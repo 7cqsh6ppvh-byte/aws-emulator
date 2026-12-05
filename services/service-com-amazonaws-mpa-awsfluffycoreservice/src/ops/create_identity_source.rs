@@ -234,6 +234,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // ---------------------------------------------------------------------------
+        // Every refusal this request earns from its OWN CONTENT is decided here, before
+        // the store is reached, so a request the service would refuse whatever it holds is
+        // refused the same way whatever it holds; the store's ceiling and a replayed token
+        // follow, below the lock. `CreateApprovalTeam` orders its own refusals the same
+        // way.
+        // ---------------------------------------------------------------------------
+
+        // `IdentitySourceParameters` is required, but which parameters it carries is not:
+        // the request has to name the resource that provides the identities, and
+        // `IamIdentityCenter` is the only one `IdentitySourceParameters` declares.
+        let Some(parameters) = input.identity_source_parameters.iam_identity_center.as_ref() else {
+            return Err(CreateIdentitySourceErrorModeled::ValidationException(
+                ValidationException {
+                    message: "IdentitySourceParameters must name the resource that provides \
+                              identities to the identity source; IamIdentityCenter is the only \
+                              member it declares."
+                        .to_string(),
+                },
+            )
+            .into());
+        };
+        let source_type = crate::state::IdentitySourceType::IamIdentityCenter;
+
         // The instance ARN's own GRAMMAR, read from the request alone before this store is
         // reached: a value that is not an IAM Identity Center instance's ARN addresses no
         // instance whatever is stored, so it is the malformed-ARN class this service states
@@ -241,14 +265,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // class is raised HERE rather than at the framework's constraint boundary so the
         // sentence reaches the caller on the modelled `ValidationException`'s own `Message`
         // member (`crate::state::addressed_arn`).
-        if let Some(refusal) = input
-            .identity_source_parameters
-            .iam_identity_center
-            .as_ref()
-            .and_then(|parameters| {
-                crate::state::addressed_arn::malformed_idc_instance_arn(&parameters.instance_arn)
-            })
+        if let Some(refusal) =
+            crate::state::addressed_arn::malformed_idc_instance_arn(&parameters.instance_arn)
         {
+            return Err(CreateIdentitySourceErrorModeled::ValidationException(refusal).into());
+        }
+
+        // `IamIdentityCenter$Region` names the Amazon Web Services Region the IAM
+        // Identity Center instance is located in, so it has to name a Region that
+        // exists: the member is a plain string with only a length bound, so the
+        // constraint boundary cannot decide it and the store would otherwise keep — and
+        // later report — a value that names no Region at all. The source is refused with
+        // the `ValidationException` (400) the operation declares before anything is
+        // written.
+        if !crate::state::is_aws_region(&parameters.region) {
+            return Err(CreateIdentitySourceErrorModeled::ValidationException(
+                crate::state::invalid_region("Region", &parameters.region),
+            )
+            .into());
+        }
+
+        // The two rules every path that writes tags holds a request to are decided in ONE
+        // order, by the one gate in `crate::state`: a key in the namespace reserved for
+        // Amazon Web Services first, because it is a property of the request's own keys,
+        // and the per-resource ceiling `TagResource` reports with `TooManyTagsException`
+        // second, because it is a property of the tag set the resource would be left
+        // holding — which on a create is the request's own `Tags` and nothing else, since
+        // the resource does not exist yet. So a map that breaks both is refused the same
+        // way here as on `CreateApprovalTeam` and `TagResource`, and both breaches are
+        // decided from the request alone, ahead of the store's ceiling below.
+        // `CreateIdentitySource` declares neither `TooManyTagsException` nor a second
+        // validation error, so either breach is the `ValidationException` (400) it does
+        // declare, raised before any identity source is stored.
+        if let Some(refusal) = crate::state::create_tags_refusal(input.tags.as_ref()) {
             return Err(CreateIdentitySourceErrorModeled::ValidationException(refusal).into());
         }
 
@@ -288,35 +337,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // `IdentitySourceParameters` is required, but which parameters it carries is not:
-        // the request has to name the resource that provides the identities, and
-        // `IamIdentityCenter` is the only one `IdentitySourceParameters` declares.
-        let Some(parameters) = input.identity_source_parameters.iam_identity_center.as_ref() else {
-            return Err(CreateIdentitySourceErrorModeled::ValidationException(
-                ValidationException {
-                    message: "IdentitySourceParameters must name the resource that provides \
-                              identities to the identity source; IamIdentityCenter is the only \
-                              member it declares."
-                        .to_string(),
-                },
-            )
-            .into());
-        };
-        let source_type = crate::state::IdentitySourceType::IamIdentityCenter;
-
-        // `IamIdentityCenter$Region` names the Amazon Web Services Region the IAM
-        // Identity Center instance is located in, so it has to name a Region that
-        // exists: the member is a plain string with only a length bound, so the
-        // constraint boundary cannot decide it and the store would otherwise keep — and
-        // later report — a value that names no Region at all. The source is refused with
-        // the `ValidationException` (400) the operation declares before anything is
-        // written.
-        if !crate::state::is_aws_region(&parameters.region) {
-            return Err(CreateIdentitySourceErrorModeled::ValidationException(
-                crate::state::invalid_region("Region", &parameters.region),
-            )
-            .into());
-        }
+        // `IdentitySourceParameters`, the instance ARN's grammar, the `Region` and both tag
+        // rules are decided from the request alone, so they are decided above, before this
+        // store is reached.
 
         // The store is bounded, so a caller looping on create cannot grow this process's
         // memory without end. The model declares `ServiceQuotaExceededException` for
@@ -332,20 +355,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
-        }
-
-        // The two rules every path that writes tags holds a request to are decided in ONE
-        // order, by the one gate in `crate::state`: a key in the namespace reserved for
-        // Amazon Web Services first, because it is a property of the request's own keys,
-        // and the per-resource ceiling `TagResource` reports with `TooManyTagsException`
-        // second, because it is a property of the tag set the resource would be left
-        // holding. So a map that breaks both is refused the same way here as on
-        // `CreateApprovalTeam` and `TagResource`. `CreateIdentitySource` declares neither
-        // `TooManyTagsException` nor a second validation error, so either breach is the
-        // `ValidationException` (400) it does declare, raised before any identity source is
-        // stored.
-        if let Some(refusal) = crate::state::create_tags_refusal(input.tags.as_ref()) {
-            return Err(CreateIdentitySourceErrorModeled::ValidationException(refusal).into());
         }
 
         // The identity source is a regional resource of the caller's account, so its ARN

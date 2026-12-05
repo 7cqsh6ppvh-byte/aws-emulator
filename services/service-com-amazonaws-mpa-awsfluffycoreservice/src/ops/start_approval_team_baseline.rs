@@ -180,6 +180,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             },
         )?;
+
+        // The session asks the approvers the request named; a request that names none asks
+        // every approver on the team, since `ApproverIds` carries no minimum and a baseline
+        // session with no approver would ask nobody.
+        //
+        // That the list names an approver TWICE is settled by the list alone, so it is
+        // decided here, beside the ARN grammar above and before this store is reached: a
+        // request the service would refuse whatever the store holds is refused the same way
+        // whatever it holds, and the store-state refusals below — an ARN no team is stored
+        // under, a team that is not ACTIVE, an id the team does not carry — never classify
+        // it. Which ids the team really carries is the store's to answer, so that is
+        // decided there.
+        let requested: Vec<String> = input.approver_ids.clone().unwrap_or_default();
+        let mut seen = ::std::collections::BTreeSet::new();
+        for approver_id in &requested {
+            if !seen.insert(approver_id.as_str()) {
+                return Err(StartApprovalTeamBaselineErrorModeled::ValidationException(
+                    ValidationException {
+                        message: crate::state::bounded_message(format!(
+                            "ApproverIds names approver '{approver_id}' more than once; each \
+                             approver may take part in a session once."
+                        )),
+                    },
+                )
+                .into());
+            }
+        }
+
         let store = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StartApprovalTeamBaselineError::Modeled(
                 StartApprovalTeamBaselineErrorModeled::InternalServerException(
@@ -225,11 +253,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The session asks the approvers the request named; a request that names none
-        // asks every approver on the team, since `ApproverIds` carries no minimum and a
-        // baseline session with no approver would ask nobody.
-        let requested: Vec<String> = input.approver_ids.clone().unwrap_or_default();
-        let mut seen = ::std::collections::BTreeSet::new();
+        // WHICH approvers the team carries is the store's to answer, so an id it does not
+        // carry is refused here; that the request names one twice was decided above, from
+        // the request alone.
         for approver_id in &requested {
             if !team
                 .approvers
@@ -242,17 +268,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             "ApproverIds names '{approver_id}', which is not an approver of \
                              approval team '{}'.",
                             input.arn
-                        )),
-                    },
-                )
-                .into());
-            }
-            if !seen.insert(approver_id.as_str()) {
-                return Err(StartApprovalTeamBaselineErrorModeled::ValidationException(
-                    ValidationException {
-                        message: crate::state::bounded_message(format!(
-                            "ApproverIds names approver '{approver_id}' more than once; each \
-                             approver may take part in a session once."
                         )),
                     },
                 )

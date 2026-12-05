@@ -37,8 +37,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// Region every request below is signed for, and so the Region of the ARNs mpa mints
-/// here.
-const REGION: &str = "us-east-1";
+/// here. `mpa_request_only_refusals_precede_the_store.rs` signs for the same Region
+/// through the helpers below.
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The wire error code of the refusal a caller outside the organization's management
 /// account earns — `AccessDeniedException`, `@httpError(403)`.
@@ -53,7 +54,11 @@ const MANAGEMENT_ACCOUNT_ONLY: &str =
 /// A SigV4 `Authorization` header whose credential scope names `service`, which is the
 /// routing key the front door reads. The signature is never checked: the router here runs
 /// with request authentication off.
-fn authorization(service: &str) -> String {
+///
+/// This and the helpers below are the ONE copy the mpa suites of this crate share —
+/// `mpa_request_only_refusals_precede_the_store.rs` borrows them rather than carrying a
+/// second set that can drift.
+pub(crate) fn authorization(service: &str) -> String {
     format!(
         "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/{service}/aws4_request, \
          SignedHeaders=host, Signature=0"
@@ -76,7 +81,7 @@ fn build_router() -> MultiServiceRouter {
 }
 
 /// One mpa call, over its `restJson1` wire: the operation's own method and URI.
-async fn mpa(
+pub(crate) async fn mpa(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
@@ -101,7 +106,7 @@ async fn mpa(
 }
 
 /// One Organizations call, over its awsJson1_1 wire.
-async fn organizations(
+pub(crate) async fn organizations(
     router: &MultiServiceRouter,
     operation: &str,
     body: &Value,
@@ -128,13 +133,13 @@ async fn organizations(
 
 /// The account every emulated service presents, and so the management account of the
 /// organization `CreateOrganization` creates.
-fn account() -> &'static str {
+pub(crate) fn account() -> &'static str {
     engine::emulator_account_id()
 }
 
 /// The one request a client can send to establish the fact the gate reads: the calling
 /// account becomes the management account of the organization it creates.
-async fn given_an_organization(router: &MultiServiceRouter) {
+pub(crate) async fn given_an_organization(router: &MultiServiceRouter) {
     let (status, created) = organizations(router, "CreateOrganization", &json!({})).await;
     assert_eq!(
         status, 200,
@@ -148,7 +153,7 @@ async fn given_an_organization(router: &MultiServiceRouter) {
 }
 
 /// The `__type` a `restJson1` error body carries, without any namespace prefix.
-fn error_code(body: &Value) -> String {
+pub(crate) fn error_code(body: &Value) -> String {
     body.get("__type")
         .and_then(Value::as_str)
         .unwrap_or_default()
@@ -159,7 +164,7 @@ fn error_code(body: &Value) -> String {
 }
 
 /// A modelled error's `Message`.
-fn message(body: &Value) -> &str {
+pub(crate) fn message(body: &Value) -> &str {
     body.get("Message").and_then(Value::as_str).unwrap_or_default()
 }
 
@@ -180,7 +185,7 @@ fn encode_label(value: &str) -> String {
 /// client discovers it: `ListPolicies` names the policy and `$DEFAULT` selects the version
 /// it defaults to — the two forms `QualifiedPolicyArn`'s pattern admits are a version
 /// number and `$DEFAULT`.
-async fn published_policy_version(router: &MultiServiceRouter) -> String {
+pub(crate) async fn published_policy_version(router: &MultiServiceRouter) -> String {
     let (status, listed) = mpa(router, "POST", "/policies/?List", None).await;
     assert_eq!(
         status, 200,
@@ -198,13 +203,13 @@ async fn published_policy_version(router: &MultiServiceRouter) -> String {
 
 /// An identity-source ARN in the GRAMMAR `PrimaryIdentitySourceArn` references one by —
 /// the form mpa mints for an identity source, which the served create below reads back.
-fn identity_source_arn(id: &str) -> String {
+pub(crate) fn identity_source_arn(id: &str) -> String {
     format!("arn:aws:mpa:{REGION}:{}:identity-source/{id}", account())
 }
 
 /// One approver. `PrimaryIdentityId` is `@length(1..100)`; `PrimaryIdentitySourceArn`
 /// references the identity source the approver authenticates through.
-fn approver(n: usize) -> Value {
+pub(crate) fn approver(n: usize) -> Value {
     json!({
         "PrimaryIdentityId": format!("identity-{n:04}"),
         "PrimaryIdentitySourceArn": identity_source_arn(&format!("ids-{n:012}")),
@@ -212,7 +217,12 @@ fn approver(n: usize) -> Value {
 }
 
 /// A `CreateApprovalTeam` body.
-fn team_body(name: &str, min_approvals: i64, approvers: Vec<Value>, policy_arn: &str) -> Value {
+pub(crate) fn team_body(
+    name: &str,
+    min_approvals: i64,
+    approvers: Vec<Value>,
+    policy_arn: &str,
+) -> Value {
     json!({
         "Name": name,
         "Description": "the organization's approval team",
@@ -224,7 +234,7 @@ fn team_body(name: &str, min_approvals: i64, approvers: Vec<Value>, policy_arn: 
 
 /// A `CreateIdentitySource` body. `IamIdentityCenter` is the only member
 /// `IdentitySourceParameters` declares.
-fn identity_source_body(instance_arn: &str, region: &str) -> Value {
+pub(crate) fn identity_source_body(instance_arn: &str, region: &str) -> Value {
     json!({
         "IdentitySourceParameters": {
             "IamIdentityCenter": { "InstanceArn": instance_arn, "Region": region }
@@ -235,7 +245,7 @@ fn identity_source_body(instance_arn: &str, region: &str) -> Value {
 /// A well-formed IAM Identity Center instance ARN, satisfying `IdcInstanceArn`'s
 /// `@pattern ^arn:.+:sso:::instance/(?:sso)?ins-[a-zA-Z0-9-.]{16}$` — an instance this
 /// emulator has never been told about, which the gate decides nothing from.
-const INSTANCE_ARN: &str = "arn:aws:sso:::instance/ssoins-1234567890abcdef";
+pub(crate) const INSTANCE_ARN: &str = "arn:aws:sso:::instance/ssoins-1234567890abcdef";
 
 /// Which gated operation a row drives, and where its resource is reported.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

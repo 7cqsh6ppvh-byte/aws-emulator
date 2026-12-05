@@ -250,6 +250,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             },
         )?;
+
+        // Both refusals an `Approvers` list earns from its OWN CONTENT, decided here —
+        // beside the ARN grammar above and before this store is reached — so a request the
+        // service would refuse whatever the store holds is refused the same way whatever
+        // it holds: the store-state refusals below (an ARN no team is stored under, a team
+        // being deleted, a team already waiting on a change) never classify a request that
+        // breaks a request-only rule.
+        if let Some(requested) = input.approvers.as_ref() {
+            // `PrimaryIdentitySourceArn` is documented to carry the identity source's ARN
+            // and the model gives it no pattern, so the boundary validator passes a value
+            // that addresses no identity source: this service's own ARN rule refuses it
+            // here, before the approver set is rebuilt, so the stored approver's identity
+            // source is always one this service could have minted.
+            if let Some(malformed) = crate::state::malformed_approver_identity_source(
+                requested
+                    .iter()
+                    .map(|a| a.primary_identity_source_arn.as_str()),
+            ) {
+                return Err(
+                    UpdateApprovalTeamErrorModeled::ValidationException(malformed).into()
+                );
+            }
+            // One identity cannot hold two seats on a team, which the list says on its own.
+            if let Some(repeated) = crate::state::repeated_identity(requested.iter().map(|a| {
+                (
+                    a.primary_identity_id.as_str(),
+                    a.primary_identity_source_arn.as_str(),
+                )
+            })) {
+                return Err(
+                    UpdateApprovalTeamErrorModeled::ValidationException(repeated).into()
+                );
+            }
+        }
+
         let store = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateApprovalTeamError::Modeled(
                 UpdateApprovalTeamErrorModeled::InternalServerException(InternalServerException {
@@ -316,32 +351,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        if let Some(requested) = input.approvers.as_ref() {
-            // `PrimaryIdentitySourceArn` is documented to carry the identity source's ARN
-            // and the model gives it no pattern, so the boundary validator passes a value
-            // that addresses no identity source: this service's own ARN rule refuses it
-            // here, before the approver set is rebuilt, so the stored approver's identity
-            // source is always one this service could have minted.
-            if let Some(malformed) = crate::state::malformed_approver_identity_source(
-                requested
-                    .iter()
-                    .map(|a| a.primary_identity_source_arn.as_str()),
-            ) {
-                return Err(
-                    UpdateApprovalTeamErrorModeled::ValidationException(malformed).into()
-                );
-            }
-            if let Some(repeated) = crate::state::repeated_identity(requested.iter().map(|a| {
-                (
-                    a.primary_identity_id.as_str(),
-                    a.primary_identity_source_arn.as_str(),
-                )
-            })) {
-                return Err(
-                    UpdateApprovalTeamErrorModeled::ValidationException(repeated).into()
-                );
-            }
-        }
+        // Both refusals an `Approvers` list earns from its own content are decided above,
+        // before this store is reached.
 
         // Rebuilding the approver set MINTS an id for every approver the request adds,
         // which advances the store's approver sequence: it is a write, so it waits until
@@ -358,7 +369,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         });
 
-        // M of N is checked against the set the update PRODUCES, not the one it replaces.
+        // M of N is checked against the set the update PRODUCES, not the one it replaces:
+        // a request that omits `Approvers` keeps the team's own approvers and one that
+        // omits `ApprovalStrategy` keeps its own strategy, so this comparison reads the
+        // STORED team and is therefore decided here, with the other refusals the store
+        // decides — unlike the approver rules above, which the request settles on its own.
         let resulting_count = i32::try_from(requested_approver_count).unwrap_or(i32::MAX);
         let resulting_min = new_strategy
             .unwrap_or(current_strategy)

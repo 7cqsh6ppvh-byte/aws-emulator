@@ -63,6 +63,16 @@
 //!   the same policy version; the modelled pattern fixes an attachment's FORM, not the
 //!   existence or the status of what it names.
 //!
+//! The ORDER those refusals are decided in is itself a rule of this service: every one of
+//! them that is settled by the request's own content — the two ARN grammars, the repeated
+//! identity, the M-of-N comparison and both tag rules — is decided BEFORE the ones that
+//! depend on what the store holds (a replayed `ClientToken`, a `Name` a live team already
+//! holds, the store's team ceiling, an attachment the catalog cannot resolve), as
+//! `ListSessions`, `StartActiveApprovalTeamDeletion` and `CreateIdentitySource` decide
+//! theirs. So a request that breaks a request-only rule earns the same status, code and
+//! sentence whatever the store holds, and one and the same doubly-bad request is never
+//! classified by WHICH of its members carries the fault.
+//!
 //! A new team is `PENDING` / `PENDING_ACTIVATION` until its approvers have answered their
 //! invitations; see [`crate::state`] for who materialises that.
 //!
@@ -252,6 +262,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // ---------------------------------------------------------------------------
+        // Every refusal this request earns from its OWN CONTENT is decided here, before
+        // the store is reached: a request the service would refuse whatever it holds is
+        // refused the same way whatever it holds, so one and the same doubly-bad request
+        // is classified by its own shape and not by which store fact happened to be
+        // consulted first. The refusals that depend on the store — a replayed token, a
+        // `Name` a live team holds, the store's ceiling, an attachment the catalog cannot
+        // resolve — all follow, below the lock.
+        // ---------------------------------------------------------------------------
+
         // `Policies` ATTACHES policies to the team, and a reference's FORM is a property
         // of the request alone: a value that is not a qualified policy reference names no
         // version whatever the catalog holds, so it is the malformed-ARN class this
@@ -263,6 +283,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refusal) = crate::state::addressed_arn::malformed_policy_reference(
             input.policies.iter().map(|policy| policy.policy_arn.as_str()),
         ) {
+            return Err(CreateApprovalTeamErrorModeled::ValidationException(refusal).into());
+        }
+
+        // `PrimaryIdentitySourceArn` is documented to carry the identity source's ARN and
+        // the model gives it no pattern, so the boundary validator passes a value that
+        // addresses no identity source: this service's own ARN rule refuses it here — a
+        // pure grammar test on the request, so it is the SAME malformed-ARN class the
+        // `Policies` screen above raises and is decided beside it, before any approver is
+        // invited and before the store is reached, so a stored approver's identity source
+        // is always one this service could have minted.
+        if let Some(malformed) = crate::state::malformed_approver_identity_source(
+            input
+                .approvers
+                .iter()
+                .map(|a| a.primary_identity_source_arn.as_str()),
+        ) {
+            return Err(CreateApprovalTeamErrorModeled::ValidationException(malformed).into());
+        }
+        // One identity cannot hold two seats on a team, which the `Approvers` list says on
+        // its own.
+        if let Some(repeated) = crate::state::repeated_identity(
+            input
+                .approvers
+                .iter()
+                .map(|a| (a.primary_identity_id.as_str(), a.primary_identity_source_arn.as_str())),
+        ) {
+            return Err(CreateApprovalTeamErrorModeled::ValidationException(repeated).into());
+        }
+
+        // The strategy the team would be stored with, read off the request: a create
+        // brings every approver with it, so M and N are both the request's own and the
+        // comparison between them is settled without the store.
+        let approval_strategy = match &input.approval_strategy {
+            ApprovalStrategy::MofN(strategy) => crate::state::StoredApprovalStrategy::MofN {
+                min_approvals_required: strategy.min_approvals_required,
+            },
+        };
+        let approver_count = i32::try_from(input.approvers.len()).unwrap_or(i32::MAX);
+        if approval_strategy.min_approvals_required() > approver_count {
+            return Err(CreateApprovalTeamErrorModeled::ValidationException(ValidationException {
+                message: format!(
+                    "ApprovalStrategy.MofN.MinApprovalsRequired ({}) must not exceed the number \
+                     of Approvers ({approver_count}).",
+                    approval_strategy.min_approvals_required()
+                ),
+            })
+            .into());
+        }
+
+        // The two rules every path that writes tags holds a request to are decided in ONE
+        // order, by the one gate in `crate::state`: a key in the namespace reserved for
+        // Amazon Web Services first, because it is a property of the request's own keys,
+        // and the per-resource ceiling `TagResource` reports with `TooManyTagsException`
+        // second, because it is a property of the tag set the resource would be left
+        // holding — which on a create is the request's own `Tags` and nothing else, since
+        // the resource does not exist yet. So a map breaking both is refused for the
+        // namespace here exactly as it is on `TagResource`, and both breaches are decided
+        // from the request alone. `CreateApprovalTeam` declares neither
+        // `TooManyTagsException` nor a second validation error, so either breach is the
+        // `ValidationException` (400) it does declare, raised before any team is stored:
+        // no team is ever stored past the ceiling, or already carrying a key
+        // `TagResource` is not allowed to write or change.
+        if let Some(refusal) = crate::state::create_tags_refusal(input.tags.as_ref()) {
             return Err(CreateApprovalTeamErrorModeled::ValidationException(refusal).into());
         }
 
@@ -331,20 +414,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The two rules every path that writes tags holds a request to are decided in ONE
-        // order, by the one gate in `crate::state`: a key in the namespace reserved for
-        // Amazon Web Services first, because it is a property of the request's own keys,
-        // and the per-resource ceiling `TagResource` reports with `TooManyTagsException`
-        // second, because it is a property of the tag set the resource would be left
-        // holding. So a map that breaks both is refused the same way here as on
-        // `TagResource`. `CreateApprovalTeam` declares neither `TooManyTagsException` nor a
-        // second validation error, so either breach is the `ValidationException` (400) it
-        // does declare, raised before any team is stored: no team is ever stored past the
-        // ceiling, or already carrying a key `TagResource` is not allowed to write or
-        // change.
-        if let Some(refusal) = crate::state::create_tags_refusal(input.tags.as_ref()) {
-            return Err(CreateApprovalTeamErrorModeled::ValidationException(refusal).into());
-        }
+        // The two rules every path that writes tags holds a request to are decided from
+        // the request alone, so they are decided above, before this store is reached.
 
         // `Policies` ATTACHES policies to the team, and a policy is AWS-owned: nothing in
         // this model mints one, so a reference is attachable only when the catalog holds
@@ -359,44 +430,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.policies.iter().map(|policy| policy.policy_arn.as_str()),
         ) {
             return Err(CreateApprovalTeamErrorModeled::ValidationException(refusal).into());
-        }
-
-        let approval_strategy = match &input.approval_strategy {
-            ApprovalStrategy::MofN(strategy) => crate::state::StoredApprovalStrategy::MofN {
-                min_approvals_required: strategy.min_approvals_required,
-            },
-        };
-        let approver_count = i32::try_from(input.approvers.len()).unwrap_or(i32::MAX);
-        // `PrimaryIdentitySourceArn` is documented to carry the identity source's ARN and
-        // the model gives it no pattern, so the boundary validator passes a value that
-        // addresses no identity source: this service's own ARN rule refuses it here,
-        // before any approver is invited, so a stored approver's identity source is always
-        // one this service could have minted.
-        if let Some(malformed) = crate::state::malformed_approver_identity_source(
-            input
-                .approvers
-                .iter()
-                .map(|a| a.primary_identity_source_arn.as_str()),
-        ) {
-            return Err(CreateApprovalTeamErrorModeled::ValidationException(malformed).into());
-        }
-        if let Some(repeated) = crate::state::repeated_identity(
-            input
-                .approvers
-                .iter()
-                .map(|a| (a.primary_identity_id.as_str(), a.primary_identity_source_arn.as_str())),
-        ) {
-            return Err(CreateApprovalTeamErrorModeled::ValidationException(repeated).into());
-        }
-        if approval_strategy.min_approvals_required() > approver_count {
-            return Err(CreateApprovalTeamErrorModeled::ValidationException(ValidationException {
-                message: format!(
-                    "ApprovalStrategy.MofN.MinApprovalsRequired ({}) must not exceed the number \
-                     of Approvers ({approver_count}).",
-                    approval_strategy.min_approvals_required()
-                ),
-            })
-            .into());
         }
 
         // The approver set is built through the one store path that mints an approver id
