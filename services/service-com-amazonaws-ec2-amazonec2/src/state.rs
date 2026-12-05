@@ -2408,6 +2408,13 @@ pub use launch_template_parameters::*;
 pub mod ssm_image_aliases;
 pub use ssm_image_aliases::*;
 
+/// The FORM an `ImageId` a launch-template write stores has to be printed in — an AMI id or a
+/// Systems Manager parameter reference, and nothing else — read by both writers so neither can
+/// store a launch parameter the other would refuse. Everything it declares is re-exported
+/// below.
+pub mod launch_template_image_references;
+pub use launch_template_image_references::*;
+
 /// The PRIMARY network interface a LAUNCH creates for the instance it stores, in the subnet
 /// the launch places it in — one method on the state, in a module of its own, beside the
 /// root volume the same launch creates.

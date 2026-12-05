@@ -1604,9 +1604,9 @@ mod describe_launch_template_versions {
 
         // Three templates, each with a different number of versions and a different default,
         // so "the latest" and "the default" are distinct answers per template.
-        let first = create_template(&router, "account.one", &[data("ImageId", "ami-1")]).await;
-        let second = create_template(&router, "account.two", &[data("ImageId", "ami-2")]).await;
-        let third = create_template(&router, "account.three", &[data("ImageId", "ami-3")]).await;
+        let first = create_template(&router, "account.one", &[data("ImageId", "ami-00000001")]).await;
+        let second = create_template(&router, "account.two", &[data("ImageId", "ami-00000002")]).await;
+        let third = create_template(&router, "account.three", &[data("ImageId", "ami-00000003")]).await;
         seed_versions(
             &engine,
             &second,

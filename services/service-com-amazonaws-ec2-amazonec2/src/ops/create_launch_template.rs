@@ -281,6 +281,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // THE FORM THE IMAGE THIS TEMPLATE NAMES IS PRINTED IN, screened before anything is
+        // stored: the member carries either an AMI id or a Systems Manager parameter
+        // reference, so a value that is neither names no image a launch from this template
+        // could ever run and the create is refused `InvalidAMIID.Malformed`
+        // ([`crate::state::screen_launch_template_image_id`], the one screen of that member
+        // `CreateLaunchTemplateVersion` takes as well). Whether an AMI of that id EXISTS is
+        // not asked here — a template may name an image of another account, and a
+        // `resolve:ssm:` reference resolves on launch.
+        crate::state::screen_launch_template_image_id(specified.image_id.as_deref())?;
+
         // `OperatorRequest$Principal` is "the service provider that manages the
         // resource", and `OperatorResponse$Managed` is true "if the resource is managed by
         // a service provider" — so a request naming a principal creates a managed
