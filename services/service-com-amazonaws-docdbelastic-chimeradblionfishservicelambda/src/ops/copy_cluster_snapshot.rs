@@ -188,10 +188,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // Caller-sized values are bounded BEFORE they are stored. The target name is
-        // stored twice — on the record and as the key of the name index — so it is
-        // bounded here as well as by its modelled member length.
-        state::validate_snapshot_name("targetSnapshotName", &input.target_snapshot_name)
+        // Caller-sized values are bounded BEFORE they are stored, and `targetSnapshotName`
+        // is held to the whole FORM its documentation states — letters, numbers and
+        // hyphens, opening on a letter, with no trailing or doubled hyphen — and not to
+        // the length half of it alone.
+        state::validate_snapshot_name_form("targetSnapshotName", &input.target_snapshot_name)
             .map_err(CopyClusterSnapshotErrorModeled::ValidationException)?;
         if let Some(tags) = input.tags.as_ref() {
             state::validate_tags("tags", tags)
@@ -242,7 +243,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // count is capped.
         state::ensure_snapshot_capacity(guard.snapshots.len())
             .map_err(CopyClusterSnapshotErrorModeled::ServiceQuotaExceededException)?;
-        if let Some(existing_arn) = guard.snapshot_names.get(&input.target_snapshot_name) {
+        // The target name "is not case sensitive", so the name is taken when a snapshot
+        // holds it in ANY spelling and not only in the one the request sent.
+        if let Some(existing_arn) = guard.snapshot_arn_by_name(&input.target_snapshot_name) {
             return Err(CopyClusterSnapshotErrorModeled::ConflictException(
                 state::name_conflict(state::ResourceKind::ClusterSnapshot, existing_arn),
             )
@@ -277,9 +280,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let snapshot = record.as_snapshot();
-        guard
-            .snapshot_names
-            .insert(record.snapshot_name.clone(), snapshot_arn.clone());
+        guard.claim_snapshot_name(&record.snapshot_name, &snapshot_arn);
         guard.snapshots.insert(snapshot_arn, record);
         drop(guard);
 

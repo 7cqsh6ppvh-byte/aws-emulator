@@ -162,7 +162,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        guard.snapshot_names.remove(&record.snapshot_name);
+        guard.release_snapshot_name(&record.snapshot_name);
         drop(guard);
 
         // The caller is told the snapshot is going away; nothing settles it to ACTIVE

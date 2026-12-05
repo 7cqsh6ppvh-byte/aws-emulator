@@ -214,7 +214,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // count is capped.
         state::ensure_snapshot_capacity(guard.snapshots.len())
             .map_err(CreateClusterSnapshotErrorModeled::ServiceQuotaExceededException)?;
-        if let Some(existing_arn) = guard.snapshot_names.get(&input.snapshot_name) {
+        // The name is taken when a snapshot holds it in ANY spelling: snapshot names
+        // are compared case-insensitively.
+        if let Some(existing_arn) = guard.snapshot_arn_by_name(&input.snapshot_name) {
             return Err(CreateClusterSnapshotErrorModeled::ConflictException(
                 state::name_conflict(state::ResourceKind::ClusterSnapshot, existing_arn),
             )
@@ -245,9 +247,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let snapshot = record.as_snapshot();
-        guard
-            .snapshot_names
-            .insert(record.snapshot_name.clone(), snapshot_arn.clone());
+        guard.claim_snapshot_name(&record.snapshot_name, &snapshot_arn);
         guard.snapshots.insert(snapshot_arn, record);
         drop(guard);
 

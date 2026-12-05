@@ -59,6 +59,14 @@ pub struct ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState {
     pub snapshots: BTreeMap<String, SnapshotRecord>,
     /// `snapshotName` -> `snapshotArn`, so a duplicate snapshot name is refused
     /// without a linear scan of `snapshots`.
+    ///
+    /// Keyed by the name's CASE-FOLDED form ([`snapshot_name_key`]), because a snapshot
+    /// name identifies one snapshot whatever its spelling — reach it through
+    /// [`snapshot_arn_by_name`](Self::snapshot_arn_by_name),
+    /// [`claim_snapshot_name`](Self::claim_snapshot_name) and
+    /// [`release_snapshot_name`](Self::release_snapshot_name) rather than keying it by
+    /// hand, so one spelling of the key serves every operation that mints, reads or
+    /// frees a snapshot name.
     pub snapshot_names: BTreeMap<String, String>,
     /// The socket this emulator answers each cluster's MongoDB wire on, keyed by the
     /// cluster's `clusterArn`, holding that cluster's documents with it
@@ -98,6 +106,42 @@ impl ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState {
         }
         self.snapshots.get_mut(arn).map(|snapshot| &mut snapshot.tags)
     }
+
+    /// The ARN of the snapshot already holding the name `name`, or `None` when the name
+    /// is free.
+    ///
+    /// The comparison is case-insensitive ([`snapshot_name_key`]), so a name an existing
+    /// snapshot holds is taken in every spelling of it.
+    pub fn snapshot_arn_by_name(&self, name: &str) -> Option<&String> {
+        self.snapshot_names.get(&snapshot_name_key(name))
+    }
+
+    /// Record that the snapshot `arn` holds the name `name`, so a later request asking
+    /// for that name in any spelling is refused.
+    pub fn claim_snapshot_name(&mut self, name: &str, arn: &str) {
+        self.snapshot_names
+            .insert(snapshot_name_key(name), arn.to_string());
+    }
+
+    /// Free the name `name`, so a snapshot minted after the one holding it is gone may
+    /// take it again.
+    pub fn release_snapshot_name(&mut self, name: &str) {
+        self.snapshot_names.remove(&snapshot_name_key(name));
+    }
+}
+
+/// How this service compares two snapshot names: case-folded, so names differing only
+/// in case are ONE name.
+///
+/// Source: `CopyClusterSnapshotInput$targetSnapshotName` doc — "This parameter is not
+/// case sensitive", the only statement this service's model makes about the case of a
+/// snapshot name, and a statement about the identifier rather than about one operation:
+/// every operation that mints a snapshot takes a name out of the same space. The
+/// spelling the request sent is what the record carries and what a reader reports back —
+/// unlike `clusterName`, which the model additionally documents as "stored as a lowercase
+/// string" — so the folding lives in the index key alone.
+pub fn snapshot_name_key(name: &str) -> String {
+    name.to_lowercase()
 }
 
 /// One persisted elastic cluster.
@@ -948,6 +992,23 @@ pub fn validate_admin_user_password(
     Ok(())
 }
 
+/// Whether `value` matches the name FORM this service documents for the name members
+/// that state one, with `min..=max` as that member's own length bound.
+///
+/// Source: the sentence `CreateClusterInput$clusterName` and
+/// `CopyClusterSnapshotInput$targetSnapshotName` both carry — "Must contain from 1 to 63
+/// letters, numbers, or hyphens. The first character must be a letter. Cannot end with a
+/// hyphen or contain two consecutive hyphens." One predicate, so the two members cannot
+/// drift apart on what the same documented sentence admits; they differ only in how the
+/// service WORDS the refusal.
+fn is_well_formed_name(value: &str, (min, max): (usize, usize)) -> bool {
+    (min..=max).contains(&value.chars().count())
+        && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && value.starts_with(|c: char| c.is_ascii_alphabetic())
+        && !value.ends_with('-')
+        && !value.contains("--")
+}
+
 /// Refuse a `clusterName` outside the documented form.
 ///
 /// Source: `CreateClusterInput$clusterName` doc — "Must contain from 1 to 63 letters,
@@ -959,13 +1020,7 @@ pub fn validate_admin_user_password(
 /// and the service states it in the sentence [`invalid_cluster_name`] builds rather
 /// than in the per-member rule sentence the other members' refusals carry.
 pub fn validate_cluster_name(value: &str) -> Result<(), ValidationException> {
-    let (min, max) = NAME_LEN;
-    let well_formed = (min..=max).contains(&value.chars().count())
-        && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        && value.starts_with(|c: char| c.is_ascii_alphabetic())
-        && !value.ends_with('-')
-        && !value.contains("--");
-    if well_formed {
+    if is_well_formed_name(value, NAME_LEN) {
         Ok(())
     } else {
         Err(invalid_cluster_name(value))
@@ -1388,6 +1443,32 @@ pub fn validate_snapshot_name(member: &str, value: &str) -> Result<(), Validatio
         member,
         &format!(
             "{} must contain from {min} to {max} characters.",
+            member_label(member)
+        ),
+    ))
+}
+
+/// Refuse a snapshot name outside the FORM this service documents for the member it
+/// arrived on, for a member that documents one.
+///
+/// Source: `CopyClusterSnapshotInput$targetSnapshotName` doc — "Must contain from 1 to
+/// 63 letters, numbers, or hyphens. The first character must be a letter. Cannot end
+/// with a hyphen or contain two consecutive hyphens." (`CreateClusterSnapshotInput$snapshotName`
+/// documents no form, so it is bounded by [`validate_snapshot_name`] alone.)
+///
+/// The length half of the form is answered by the member-named refusal every length rule
+/// of this service states, so an oversized name is not repeated back to the caller; the
+/// rest of the form is a refusal about the VALUE, which is what the caller recognises.
+pub fn validate_snapshot_name_form(member: &str, value: &str) -> Result<(), ValidationException> {
+    validate_snapshot_name(member, value)?;
+    if is_well_formed_name(value, SNAPSHOT_NAME_LEN) {
+        return Ok(());
+    }
+    Err(invalid_input(
+        value,
+        &format!(
+            "{} must contain only letters, numbers or hyphens, must begin with a letter, and \
+             cannot end with a hyphen or contain two consecutive hyphens.",
             member_label(member)
         ),
     ))

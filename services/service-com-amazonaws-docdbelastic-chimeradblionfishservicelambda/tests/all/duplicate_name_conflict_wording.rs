@@ -257,19 +257,42 @@ fn cluster_name_rows() -> Vec<(&'static str, String, String)> {
 }
 
 /// Snapshot names differing in length (both published bounds), case and character set.
-fn snapshot_name_rows() -> Vec<(&'static str, String)> {
+///
+/// Each row is `(case, the name a snapshot is created under, the name a COPY of it asks
+/// for)`. The two differ only on the rows whose name is outside the FORM
+/// `CopyClusterSnapshotInput$targetSnapshotName` documents and `snapshotName` does not
+/// ("Must contain from 1 to 63 letters, numbers, or hyphens. The first character must be
+/// a letter. Cannot end with a hyphen or contain two consecutive hyphens"): such a name
+/// is a legal snapshot name but not a legal copy target, so those rows exercise the
+/// copy's taken-name refusal through a well-formed name an extra snapshot holds. What is
+/// asserted here is the WORDING of the taken-name refusal, not which names are legal.
+fn snapshot_name_rows() -> Vec<(&'static str, String, String)> {
     let (min, max) = SNAPSHOT_NAME_LEN;
     vec![
-        ("the shortest allowed name", "s".repeat(min)),
-        ("the longest allowed name", "q".repeat(max)),
+        (
+            "the shortest allowed name",
+            "s".repeat(min),
+            "s".repeat(min),
+        ),
+        (
+            "the longest allowed name",
+            "q".repeat(max),
+            "q".repeat(max),
+        ),
         (
             "a name of letters, digits and hyphens",
             "nightly-2026-10-31".to_string(),
+            "nightly-2026-10-31".to_string(),
         ),
-        ("a name carrying spaces and case", "Nightly Backup".to_string()),
+        (
+            "a name carrying spaces and case",
+            "Nightly Backup".to_string(),
+            "well-formed-copy-target-spaces".to_string(),
+        ),
         (
             "a name outside ASCII",
             "sauvegarde-de-nuit-é".to_string(),
+            "well-formed-copy-target-non-ascii".to_string(),
         ),
     ]
 }
@@ -330,38 +353,55 @@ async fn a_duplicate_snapshot_name_is_refused_with_the_fixed_snapshot_sentence()
     let other = create_cluster(&router, "snapshot-conflicts-other").await;
     let other_arn = other["clusterArn"].as_str().expect("clusterArn").to_string();
 
-    for (case, name) in snapshot_name_rows() {
+    for (case, name, copy_target) in snapshot_name_rows() {
         let snapshot = create_snapshot(&router, &cluster_arn, &name).await;
         let snapshot_arn = snapshot["snapshotArn"]
             .as_str()
             .expect("the created snapshot carries its ARN")
             .to_string();
         let copy_path = format!("/cluster-snapshot/{}/copy", label(&snapshot_arn));
+        // The snapshot already holding the name the copy asks for: the row's own
+        // snapshot when that name is a legal copy target, and an extra snapshot under a
+        // well-formed name otherwise.
+        let target_holder_arn = if copy_target == name {
+            snapshot_arn.clone()
+        } else {
+            create_snapshot(&router, &cluster_arn, &copy_target).await["snapshotArn"]
+                .as_str()
+                .expect("the created snapshot carries its ARN")
+                .to_string()
+        };
 
         // Every operation that mints a snapshot refuses the taken name the same way:
         // the same cluster, another cluster, and a copy of the snapshot itself.
-        let attempts: Vec<(String, &str, String, Value)> = vec![
+        let attempts: Vec<(String, &str, String, Value, String, String)> = vec![
             (
                 format!("CreateClusterSnapshot on the same cluster / {case}"),
                 "POST",
                 "/cluster-snapshot".to_string(),
                 json!({"clusterArn": cluster_arn, "snapshotName": name}),
+                snapshot_arn.clone(),
+                name.clone(),
             ),
             (
                 format!("CreateClusterSnapshot on another cluster / {case}"),
                 "POST",
                 "/cluster-snapshot".to_string(),
                 json!({"clusterArn": other_arn, "snapshotName": name}),
+                snapshot_arn.clone(),
+                name.clone(),
             ),
             (
                 format!("CopyClusterSnapshot / {case}"),
                 "POST",
                 copy_path.clone(),
-                json!({"targetSnapshotName": name}),
+                json!({"targetSnapshotName": copy_target}),
+                target_holder_arn.clone(),
+                copy_target.clone(),
             ),
         ];
 
-        for (attempt, method, path, body) in attempts {
+        for (attempt, method, path, body, existing_arn, requested) in attempts {
             let (status, response) = call(&router, method, &path, Some(body)).await;
             assert_fixed_conflict(
                 &attempt,
@@ -369,8 +409,8 @@ async fn a_duplicate_snapshot_name_is_refused_with_the_fixed_snapshot_sentence()
                 &response,
                 SNAPSHOT_SENTENCE,
                 SNAPSHOT_TYPE,
-                &snapshot_arn,
-                &name,
+                &existing_arn,
+                &requested,
             );
         }
 
@@ -417,7 +457,7 @@ async fn one_sentence_serves_every_taken_name_of_a_class() {
 
     let cluster = create_cluster(&router, "sentence-probe").await;
     let cluster_arn = cluster["clusterArn"].as_str().expect("clusterArn").to_string();
-    for (case, name) in snapshot_name_rows() {
+    for (case, name, _) in snapshot_name_rows() {
         create_snapshot(&router, &cluster_arn, &name).await;
         let (status, response) = call(
             &router,
