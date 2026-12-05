@@ -334,6 +334,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is minted (a client bootstrapping against the service reads that refusal as
         // "nothing deployed yet" and keeps waiting).
         //
+        // Resolving the triple is also where the session records WHICH three records its
+        // identifiers named (`crate::state::Session::resolved`): that resolution is what
+        // every poll of the session then reads, so a record the control plane renames,
+        // deletes, or whose freed name another record claims neither redirects the session
+        // nor hands it to a different record.
+        //
         // Resolving the triple is also where the session records the configuration that
         // triple has in force (`crate::state::Session::bound_configuration`): a copy of
         // an immutable version, which every token of the session's poll chain then shares
@@ -414,6 +420,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.application_identifier,
                 &input.environment_identifier,
                 &input.configuration_profile_identifier,
+                binding.resolved,
                 input.required_minimum_poll_interval_in_seconds,
                 binding.configuration,
                 rollout_bucket,

@@ -40,7 +40,8 @@ use std::time::{Duration, SystemTime};
 use bytes::Bytes;
 use service_com_amazonaws_appconfig_amazonappconfig::state::ComAmazonawsAppconfigAmazonappconfigState;
 use service_com_amazonaws_appconfigdata_appconfigdata::state::{
-    ComAmazonawsAppconfigdataAppconfigdataState, DEFAULT_POLL_INTERVAL_IN_SECONDS, MAX_SESSIONS,
+    ComAmazonawsAppconfigdataAppconfigdataState, ResolvedTriple, DEFAULT_POLL_INTERVAL_IN_SECONDS,
+    MAX_SESSIONS,
 };
 use service_com_amazonaws_appconfigdata_appconfigdata::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -55,6 +56,19 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 
 /// The AppConfigData endpoint host an SDK client addresses.
 const ENDPOINT_HOST: &str = "appconfigdata.us-east-1.amazonaws.com";
+
+/// The records a session minted against the state API carries as its own resolution
+/// ([`ResolvedTriple`], what `StartConfigurationSession` resolves its identifiers to).
+///
+/// A store-level test mints sessions to reach the store's own bounds and never polls
+/// them, so the three ids only have to be the ones the session would carry.
+pub(crate) fn resolved_triple() -> ResolvedTriple {
+    ResolvedTriple::new(
+        "application-of-the-minted-session",
+        "environment-of-the-minted-session",
+        "profile-of-the-minted-session",
+    )
+}
 
 /// The predefined deployment strategy that reaches every target at once
 /// (`state::PREDEFINED_DEPLOYMENT_STRATEGIES`), so a deployment's rollout has begun
@@ -1688,14 +1702,32 @@ fn the_session_store_is_bounded() {
     // is minted at the position in a rollout the store mints for it, exactly as
     // `StartConfigurationSession` does.
     let bucket = state.mint_rollout_bucket(now);
-    let stale = state.start_session("MyApp", "Prod", "MyProfile", None, None, bucket, now);
+    let stale = state.start_session(
+        "MyApp",
+        "Prod",
+        "MyProfile",
+        resolved_triple(),
+        None,
+        None,
+        bucket,
+        now,
+    );
     state
         .sessions
         .get_mut(&stale)
         .expect("the session was persisted under its token")
         .expires_at = now - Duration::from_secs(1);
     let bucket = state.mint_rollout_bucket(now);
-    let fresh = state.start_session("MyApp", "Prod", "MyProfile", None, None, bucket, now);
+    let fresh = state.start_session(
+        "MyApp",
+        "Prod",
+        "MyProfile",
+        resolved_triple(),
+        None,
+        None,
+        bucket,
+        now,
+    );
     assert!(
         state.session(&stale).is_none(),
         "case expired entry: an entry past its expiry must be reclaimed"
@@ -1709,7 +1741,16 @@ fn the_session_store_is_bounded() {
     let mut latest = fresh;
     for round in 0..(MAX_SESSIONS + 200) {
         let bucket = state.mint_rollout_bucket(now);
-        latest = state.start_session("MyApp", "Prod", "MyProfile", None, None, bucket, now);
+        latest = state.start_session(
+            "MyApp",
+            "Prod",
+            "MyProfile",
+            resolved_triple(),
+            None,
+            None,
+            bucket,
+            now,
+        );
         assert!(
             state.sessions.len() <= MAX_SESSIONS,
             "case round {round}: the store must stay within {MAX_SESSIONS} entries, holds {}",

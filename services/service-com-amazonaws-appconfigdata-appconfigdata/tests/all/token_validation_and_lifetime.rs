@@ -43,7 +43,9 @@ use service_com_amazonaws_appconfigdata_appconfigdata::state::{
     MAX_RECLAIMED_TOKENS, MAX_SESSIONS, TOKEN_LIFETIME,
 };
 
-use super::configuration_session_poll::{is_modelled_token, Emulator, Hierarchy, Reply};
+use super::configuration_session_poll::{
+    is_modelled_token, resolved_triple, Emulator, Hierarchy, Reply,
+};
 
 /// The sentence AppConfigData answers a request that supplied no token with. It names
 /// the input member and the operation that mints a token, and interpolates nothing from
@@ -761,14 +763,32 @@ fn a_reclaimed_tokens_expiry_outlives_its_entry() {
     // says about itself stays.
     let mut store = ComAmazonawsAppconfigdataAppconfigdataState::default();
     let bucket = store.mint_rollout_bucket(now);
-    let stale = store.start_session("MyApp", "Prod", "MyProfile", None, None, bucket, now);
+    let stale = store.start_session(
+        "MyApp",
+        "Prod",
+        "MyProfile",
+        resolved_triple(),
+        None,
+        None,
+        bucket,
+        now,
+    );
     store
         .sessions
         .get_mut(&stale)
         .expect("the session was persisted under its token")
         .expires_at = now - Duration::from_secs(1);
     let bucket = store.mint_rollout_bucket(now);
-    let fresh = store.start_session("MyApp", "Prod", "MyProfile", None, None, bucket, now);
+    let fresh = store.start_session(
+        "MyApp",
+        "Prod",
+        "MyProfile",
+        resolved_triple(),
+        None,
+        None,
+        bucket,
+        now,
+    );
     assert!(
         store.session(&stale).is_none(),
         "case expired entry: an entry past its expiry must be reclaimed, it is still held"
@@ -794,10 +814,28 @@ fn a_reclaimed_tokens_expiry_outlives_its_entry() {
     let mut store = ComAmazonawsAppconfigdataAppconfigdataState::default();
     let earlier = now - Duration::from_secs(60);
     let bucket = store.mint_rollout_bucket(earlier);
-    let oldest = store.start_session("MyApp", "Prod", "MyProfile", None, None, bucket, earlier);
+    let oldest = store.start_session(
+        "MyApp",
+        "Prod",
+        "MyProfile",
+        resolved_triple(),
+        None,
+        None,
+        bucket,
+        earlier,
+    );
     for _ in 1..=MAX_SESSIONS {
         let bucket = store.mint_rollout_bucket(now);
-        store.start_session("MyApp", "Prod", "MyProfile", None, None, bucket, now);
+        store.start_session(
+            "MyApp",
+            "Prod",
+            "MyProfile",
+            resolved_triple(),
+            None,
+            None,
+            bucket,
+            now,
+        );
     }
     assert!(
         store.session(&oldest).is_none(),
@@ -820,7 +858,16 @@ fn a_reclaimed_tokens_expiry_outlives_its_entry() {
     let mut last = String::new();
     for round in 0..rounds {
         let bucket = store.mint_rollout_bucket(now);
-        let token = store.start_session("MyApp", "Prod", "MyProfile", None, None, bucket, now);
+        let token = store.start_session(
+            "MyApp",
+            "Prod",
+            "MyProfile",
+            resolved_triple(),
+            None,
+            None,
+            bucket,
+            now,
+        );
         // Each round's token ran out of lifetime later than the one before it, so what
         // the record gives up under its cap is decided by the expiry rather than by the
         // token's spelling.
@@ -844,7 +891,16 @@ fn a_reclaimed_tokens_expiry_outlives_its_entry() {
     // The last token minted was expired but not swept yet (nothing has stored a session
     // since), so one more mint reclaims it — and the record remembers it.
     let bucket = store.mint_rollout_bucket(now);
-    store.start_session("MyApp", "Prod", "MyProfile", None, None, bucket, now);
+    store.start_session(
+        "MyApp",
+        "Prod",
+        "MyProfile",
+        resolved_triple(),
+        None,
+        None,
+        bucket,
+        now,
+    );
     assert!(
         store.reclaimed_token_has_expired(&last, now),
         "case bounded record: the most recently reclaimed token must be the one kept"

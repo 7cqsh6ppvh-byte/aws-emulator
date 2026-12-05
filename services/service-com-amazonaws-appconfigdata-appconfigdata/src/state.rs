@@ -45,7 +45,9 @@
 //! binding afterwards ([`NameBindings`]), instead of asking the control plane again
 //! what currently carries it. A rename therefore neither breaks the consumers
 //! configured with the old name nor re-points that name at whatever record claims it
-//! next.
+//! next. A name is resolved at all only by the call that STARTS a session: the session it
+//! mints carries the three records that resolution identified ([`Session::resolved`]), and
+//! every poll of it reads those records rather than resolving its identifiers again.
 
 /// Whether the caller's own identity-based IAM policies allow the action a request asks
 /// for, which both operations decide before they read anything.
@@ -155,6 +157,18 @@ pub struct Session {
     pub environment_identifier: String,
     /// `ConfigurationProfileIdentifier` as the session was started with.
     pub configuration_profile_identifier: String,
+    /// The three RECORDS this session's own mint resolved those identifiers to
+    /// ([`resolve_deployed_triple`]).
+    ///
+    /// Each identifier is "the ID or the name" of its level, and which record a NAME names
+    /// is the control plane's to change: it may rename the record, delete it, and let
+    /// another record take the freed name. Resolving the triple is what STARTING a session
+    /// does, so the records that resolution identified are recorded here and every poll of
+    /// the session reads THOSE — never whatever the control plane says carries those names
+    /// at the instant of the poll. So a record the control plane no longer holds withdraws
+    /// the session ([`Session::withdrawal_due_at`]) rather than the session being handed to
+    /// a different record.
+    pub resolved: ResolvedTriple,
     /// `RequiredMinimumPollIntervalInSeconds`, when the session set one.
     pub required_minimum_poll_interval_in_seconds: Option<i32>,
     /// The configuration version this client has already received, as
@@ -318,10 +332,17 @@ pub struct LearnedName {
 ///
 /// A session identifier is "the ID or the name" of its level. An id is immutable, so it
 /// needs no binding; a name is not, so the first resolution of one is recorded here and
-/// every later resolution of that name answers from the record it was bound to — even
-/// after the control plane renames that record, and even after another record takes the
-/// freed name, which therefore keeps answering for the record that held it rather than
-/// for the one that holds it now.
+/// every later resolution of that name answers from the record it was bound to for as
+/// long as the control plane still holds that record — after it has been renamed, and
+/// after another record has taken the freed name, which therefore keeps answering for the
+/// record that held it rather than for the one that holds it now. Once the bound record
+/// is GONE the name has no record left to answer for, so the name is resolved against the
+/// control plane's current records again and bound to what it resolves to — which only
+/// the call that STARTS a session does, the one resolution that records a binding at all.
+///
+/// A session already started resolves no identifier through this: it carries the records
+/// its own mint resolved ([`Session::resolved`]), so what the control plane does to those
+/// names afterwards neither re-points nor redirects it.
 #[derive(Debug, Default, Clone)]
 pub struct NameBindings {
     /// Each bound name, with the id it resolves to and when it was bound (which is the
@@ -422,6 +443,8 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
     /// Start a session over `(application, environment, profile)` and return the
     /// token that resolves to it.
     ///
+    /// `resolved` is the three records the mint's own resolution of those identifiers
+    /// identified ([`Session::resolved`]), which every poll of this session reads;
     /// `bound_configuration` is what the triple resolved to as the session was started
     /// ([`Session::bound_configuration`]), and `rollout_bucket` where the session stands
     /// in a rollout ([`Session::rollout_bucket`]) — the one this resolution was made
@@ -433,6 +456,7 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
         application_identifier: &str,
         environment_identifier: &str,
         configuration_profile_identifier: &str,
+        resolved: ResolvedTriple,
         required_minimum_poll_interval_in_seconds: Option<i32>,
         bound_configuration: Option<Arc<ServedConfiguration>>,
         rollout_bucket: RolloutBucket,
@@ -443,6 +467,7 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
             application_identifier: application_identifier.to_string(),
             environment_identifier: environment_identifier.to_string(),
             configuration_profile_identifier: configuration_profile_identifier.to_string(),
+            resolved,
             required_minimum_poll_interval_in_seconds,
             last_served_version: None,
             bound_configuration,
@@ -865,6 +890,10 @@ pub struct SessionBinding {
     /// for the caller to record once it has decided the call succeeds
     /// ([`ComAmazonawsAppconfigdataAppconfigdataState::bind_names`]).
     pub learned_names: Vec<LearnedName>,
+    /// The three records this resolution identified, for the session being started to
+    /// carry ([`Session::resolved`]): what its polls read, whatever the control plane
+    /// later does to the names those records hold.
+    pub resolved: ResolvedTriple,
     /// The configuration the triple serves at this instant, as
     /// [`Session::bound_configuration`] carries it — `None` when the profile has been
     /// deployed into the environment but has nothing in force there.
@@ -983,6 +1012,7 @@ pub fn resolve_deployed_triple<Eng: Send + Sync + 'static>(
         .map(Arc::new);
     Some(Ok(SessionBinding {
         learned_names,
+        resolved,
         configuration,
     }))
 }
@@ -1016,14 +1046,15 @@ pub fn resolve_deployed_triple<Eng: Send + Sync + 'static>(
 /// is the endpoint the source is resolved through.
 ///
 /// Reporting-only: the environment is brought up to whatever state the CLOCK already
-/// owes it on a COPY, so a poll never writes to the control plane. The session's
-/// identifiers are resolved through `bindings` exactly as the session's own mint
-/// resolved them ([`resolve_deployed_triple`]), and a poll binds no name of its own: the
-/// names it resolves were bound when the session was started.
+/// owes it on a COPY, so a poll never writes to the control plane. The records read are
+/// the ones the session's own mint resolved its identifiers to (`resolved`,
+/// [`Session::resolved`]), so a poll re-resolves no identifier of its own and binds no
+/// name: one of those records the control plane no longer holds is reported as that
+/// level's missing resource, naming the identifier the session was started with.
 #[allow(clippy::too_many_arguments)]
 pub fn served_configuration<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    bindings: &NameBindings,
+    resolved: &ResolvedTriple,
     region: &str,
     application_identifier: &str,
     environment_identifier: &str,
@@ -1040,19 +1071,18 @@ pub fn served_configuration<Eng: Send + Sync + 'static>(
     ::service_com_amazonaws_appconfig_amazonappconfig::state::alarm_monitors::settle(engine, now);
     let state = app_config_state(engine)?;
     let store = state.lock();
-    let (resolved, _learned) = match resolve_in(
+    if let Err(unresolved) = held_in(
         &store,
-        bindings,
+        resolved,
         application_identifier,
         environment_identifier,
         configuration_profile_identifier,
     ) {
-        Err(unresolved) => return Some(Err(unresolved)),
-        Ok(resolution) => resolution,
-    };
+        return Some(Err(unresolved));
+    }
     let pending = match served_in(
         &store,
-        &resolved,
+        resolved,
         application_identifier,
         environment_identifier,
         configuration_profile_identifier,
@@ -1221,11 +1251,84 @@ fn served_in(
     })))
 }
 
-/// The ids a triple resolves to inside an already-locked AppConfig store.
-struct ResolvedTriple {
-    application_id: String,
-    environment_id: String,
-    configuration_profile_id: String,
+/// The ids a triple resolves to: WHICH three records of the control plane's hierarchy a
+/// session's identifiers named when they were resolved.
+///
+/// Resolved once, by the call that starts a session ([`resolve_deployed_triple`]), and
+/// carried by that session ([`Session::resolved`]) so each of its polls reads the same
+/// three records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedTriple {
+    /// The id of the application the session's `ApplicationIdentifier` resolved to.
+    pub application_id: String,
+    /// The id of the environment the session's `EnvironmentIdentifier` resolved to.
+    pub environment_id: String,
+    /// The id of the configuration profile the session's
+    /// `ConfigurationProfileIdentifier` resolved to.
+    pub configuration_profile_id: String,
+}
+
+impl ResolvedTriple {
+    /// The records a resolution identified, in the order a session's triple names them.
+    pub fn new(
+        application_id: impl Into<String>,
+        environment_id: impl Into<String>,
+        configuration_profile_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            application_id: application_id.into(),
+            environment_id: environment_id.into(),
+            configuration_profile_id: configuration_profile_id.into(),
+        }
+    }
+}
+
+/// Whether the control plane still holds each of the three records a resolution already
+/// identified, inside an already-locked AppConfig store — the check a POLL makes of the
+/// triple its session carries ([`Session::resolved`]).
+///
+/// Nothing is resolved here: a poll re-resolves no identifier, because which record each
+/// of its identifiers names was decided when the session was started. What a poll asks is
+/// whether those records are still there, and the first one that is not is the missing
+/// resource it reports — the application before its children and, of those two, the
+/// configuration profile before the environment, the same precedence the resolution
+/// itself answers in ([`resolve_in`]). The refusal names the identifier the SESSION was
+/// started with, which is what the request referenced the resource through.
+fn held_in(
+    store: &AppConfigState,
+    resolved: &ResolvedTriple,
+    application_identifier: &str,
+    environment_identifier: &str,
+    configuration_profile_identifier: &str,
+) -> Result<(), UnresolvedResource> {
+    let application = store.application(&resolved.application_id).ok_or_else(|| {
+        UnresolvedResource::named(
+            RESOURCE_TYPE_APPLICATION,
+            APPLICATION_IDENTIFIER_MEMBER,
+            application_identifier,
+        )
+    })?;
+    if !application
+        .profiles
+        .contains_key(&resolved.configuration_profile_id)
+    {
+        return Err(UnresolvedResource::named(
+            RESOURCE_TYPE_CONFIGURATION_PROFILE,
+            CONFIGURATION_PROFILE_IDENTIFIER_MEMBER,
+            configuration_profile_identifier,
+        ));
+    }
+    if !application
+        .environments
+        .contains_key(&resolved.environment_id)
+    {
+        return Err(UnresolvedResource::named(
+            RESOURCE_TYPE_ENVIRONMENT,
+            ENVIRONMENT_IDENTIFIER_MEMBER,
+            environment_identifier,
+        ));
+    }
+    Ok(())
 }
 
 /// Resolve the three identifiers against `store` and `bindings`: the application first,
@@ -1320,7 +1423,9 @@ fn resolve_in(
 ///
 /// `holds_id` says whether the control plane holds a record with that id at this level
 /// and scope, and `by_name` resolves a NAME against the control plane's current records.
-/// An identifier is answered, in order, by:
+/// Only the call that STARTS a session resolves an identifier at all — a poll reads the
+/// records its session already carries ([`Session::resolved`]) — and an identifier is
+/// answered, in order, by:
 ///
 /// 1. the record the control plane holds under it as an ID — an id names one record for
 ///    as long as that record exists, so nothing about it is remembered here;

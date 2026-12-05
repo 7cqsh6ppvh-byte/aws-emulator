@@ -76,7 +76,16 @@ fn the_positions_sessions_are_minted_at_spread_over_the_whole_range() {
         let position = store.mint_rollout_bucket(now);
         // Minted exactly as `StartConfigurationSession` mints one, so what is counted is
         // what a fleet of sessions would be assigned.
-        store.start_session("MyApp", "Prod", "MyProfile", None, None, position, now);
+        store.start_session(
+            "MyApp",
+            "Prod",
+            "MyProfile",
+            super::configuration_session_poll::resolved_triple(),
+            None,
+            None,
+            position,
+            now,
+        );
         let percentile = position.percentile();
         assert!(
             (0.0..100.0).contains(&percentile),
