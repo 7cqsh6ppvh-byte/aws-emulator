@@ -1168,6 +1168,14 @@ fn write_alarm(
         .get(&input.alarm_name)
         .map(|stored| stored.tags.clone())
         .unwrap_or_default();
+    // The INVOCATION of its actions the alarm last raised, which carries over with the state it
+    // was raised for: "its state is left unchanged" by an update, and the invocation is a fact
+    // about that state rather than about the configuration this write replaces
+    // (`crate::state::alarm_actions::ActionInvocation`).
+    let existing_invocation = store
+        .alarms
+        .get(&input.alarm_name)
+        .and_then(|stored| stored.action_invocation);
     // The WARM-UP window this write leaves the alarm in: "After you create or update the alarm,
     // the alarm stays in INSUFFICIENT_DATA for this duration"
     // (`WarmUpConfiguration$WarmUpPeriodDurationInMinutes`), measured against the window the
@@ -1382,6 +1390,7 @@ fn write_alarm(
             // its missing-data arm stood in for, so there is no explanation here for a later
             // evaluation to replace ([`crate::state::alarm_evaluation`]).
             state_reached_without_datapoints: false,
+            action_invocation: existing_invocation,
         },
     );
     store.record_history(

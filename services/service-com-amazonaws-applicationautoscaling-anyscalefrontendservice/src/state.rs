@@ -219,14 +219,15 @@ pub struct ScalingPolicyRecord {
     pub alarms: Vec<Alarm>,
     pub creation_time: SystemTime,
     /// The alarm action invocations this policy has already been EXECUTED for: the instant, in
-    /// epoch seconds, of the transition that raised the last invocation of each alarm this
-    /// service performed an execution for, by alarm name.
+    /// epoch seconds, of the last invocation of each alarm this service performed an execution
+    /// for, by alarm name.
     ///
     /// One invocation fires one execution, so this is what makes a breach idempotent: a later
     /// pass performs an alarm's invocation only when it is newer than the one recorded here. An
-    /// alarm executes the actions its state names when it TRANSITIONS into that state, so an
-    /// alarm that STAYS in `ALARM` raised one invocation and a breach that does not let up is
-    /// decided once, however many passes read it (see [`policy_execution`]).
+    /// alarm invokes the actions its state names on moving into that state, and again on every
+    /// later evaluation that re-asserts it over a measurement it has not decided on yet, so a
+    /// breach that does not let up raises an invocation per such measurement and one nothing new
+    /// has been measured for raises none (see [`policy_execution`]).
     pub executed_invocations: BTreeMap<String, f64>,
     /// When the movement this policy's `Cooldown` is a wait on was made, which is the instant
     /// that wait is measured from.
@@ -696,6 +697,32 @@ impl ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState {
             .filter(|activity| &activity.target == target && activity.movement)
             .find(|activity| activity.start_time >= measured_at)
             .map(|activity| activity.moved_from)
+    }
+
+    /// The instant the capacity movement of `target` that started at `started` TOOK EFFECT —
+    /// the `EndTime` of the activity that recorded it — or `None` while it has not taken effect
+    /// yet, and for an instant no movement of this target started at.
+    ///
+    /// A movement is two things: this service sets a capacity on the resource, and the service
+    /// that owns it has to realise that capacity, which is what the activity reports it is
+    /// waiting for until it has ([`capacity_fulfilment`]). So the instant a movement took
+    /// effect is the instant its activity ended, and a movement still awaiting its owning
+    /// service has not taken effect at all. What reads it is the wait a policy asks for a
+    /// previous scaling activity to take effect ([`policy_execution`]).
+    pub fn movement_took_effect_at(
+        &self,
+        target: &TargetKey,
+        started: SystemTime,
+    ) -> Option<SystemTime> {
+        // Newest first, so a second movement recorded at the same instant as the one being
+        // asked about answers for it rather than being passed over.
+        self.activities
+            .iter()
+            .rev()
+            .filter(|activity| &activity.target == target && activity.movement)
+            .find(|activity| activity.start_time == started)
+            .filter(|activity| !activity.awaiting_owner)
+            .and_then(|activity| activity.fulfilled_at)
     }
 
     /// Drop the oldest entries past the emulator's own ceiling on the log, exactly as
@@ -3803,6 +3830,13 @@ fn apply_alarms<Eng: Send + Sync + 'static>(
             .get(&spec.name)
             .map(|stored| stored.creation_id.clone())
             .unwrap_or_else(|| cloudwatch::state::alarm_creation_id(now));
+        // And so does the INVOCATION of its actions it last raised, which belongs to the state
+        // it keeps rather than to the configuration this write rewrites
+        // (`cloudwatch::state::alarm_actions::ActionInvocation`).
+        let action_invocation = store
+            .alarms
+            .get(&spec.name)
+            .and_then(|stored| stored.action_invocation);
         let alarm = MetricAlarm {
             alarm_name: Some(spec.name.clone()),
             alarm_arn: Some(arn.clone()),
@@ -3871,6 +3905,7 @@ fn apply_alarms<Eng: Send + Sync + 'static>(
                 // here for a later evaluation to replace
                 // (`cloudwatch::state::alarm_evaluation`).
                 state_reached_without_datapoints: false,
+                action_invocation,
             },
         );
         minted.push(Alarm {

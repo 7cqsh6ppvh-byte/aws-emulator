@@ -614,6 +614,13 @@ fn write(
         .map(|stored| stored.creation_id.clone())
         .unwrap_or_else(|| cw::alarm_creation_id(now));
     let tags = desired.tags;
+    // The INVOCATION of its actions the alarm last raised carries over with the state it was
+    // raised for: the invocation is a fact about that state rather than about the configuration
+    // this write replaces (`cw::alarm_actions::ActionInvocation`).
+    let action_invocation = store
+        .alarms
+        .get(identifier)
+        .and_then(|stored| stored.action_invocation);
     store.alarms.insert(
         identifier.to_string(),
         cw::StoredAlarm {
@@ -639,6 +646,7 @@ fn write(
             // the alarm's missing-data treatment stood in for, so there is no explanation
             // here for a later evaluation to replace (`cw::alarm_evaluation`).
             state_reached_without_datapoints: false,
+            action_invocation,
         },
     );
     store.record_history(

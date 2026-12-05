@@ -268,6 +268,14 @@ fn force_state(
         stored.alarm.state_updated_timestamp = Some(crate::state::to_timestamp(now));
         if changed {
             stored.alarm.state_transitioned_timestamp = Some(crate::state::to_timestamp(now));
+            // The move invokes the actions the state it moved to names, over NO measurement of
+            // the series: the state is the caller's rather than one an evaluation decided, so
+            // the first evaluation that re-asserts it over real data invokes them again
+            // (`crate::state::alarm_actions::ActionInvocation`).
+            stored.action_invocation = Some(crate::state::alarm_actions::ActionInvocation {
+                invoked_at_secs: now,
+                over_measurement_secs: None,
+            });
         }
         // "When the updated state differs from the previous value, the action configured
         // for the appropriate state is invoked. For example, if your alarm is configured

@@ -1537,6 +1537,14 @@ pub struct StoredAlarm {
     /// same state ([`alarm_evaluation`]). Stored rather than read back out of the explanation,
     /// because what decided a state is a fact about the evaluation that decided it.
     pub state_reached_without_datapoints: bool,
+    /// The INVOCATION of the actions this alarm's state names that it last raised, and `None`
+    /// for an alarm that has raised none.
+    ///
+    /// An alarm invokes those actions on moving into the state, and again on every later
+    /// evaluation that re-asserts it over a measurement it has not decided on yet
+    /// ([`alarm_actions::ActionInvocation`]) — which is what a scaling service driving its own
+    /// policies from the alarm state reads to tell one invocation from the next.
+    pub action_invocation: Option<alarm_actions::ActionInvocation>,
 }
 
 /// One CONTRIBUTOR of a multi-time-series alarm, as the evaluation that graded it left it: the

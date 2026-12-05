@@ -176,6 +176,23 @@ pub const EVALUATION_DELAY_SECS: f64 = 0.5;
 /// Like every other instant here it is stored and never slept on.
 pub const WRITE_EVALUATION_DELAY_SECS: f64 = 3.0;
 
+/// How long an alarm that goes on reporting the SAME state waits before it invokes the actions
+/// that state names again, in seconds
+/// ([`super::alarm_actions::ActionInvocation`]).
+///
+/// An alarm standing in a state re-decides it on its own cadence — "The length, in seconds, used
+/// each time the metric specified in `MetricName` is evaluated"
+/// (`PutMetricAlarmInput$Period`), whose regular resolution is the minute — and each such
+/// decision over data that has arrived meanwhile invokes the actions of the state it reaffirms.
+/// CloudWatch publishes no cadence for those repeat invocations, so the minute is the one this
+/// emulator takes, for every alarm whatever its own period: it is the interval a standing alarm's
+/// actions are observed to be re-invoked at, and taking a sub-minute alarm's shorter period
+/// instead would have a breach that does not let up acted upon several times inside the span one
+/// of those actions takes to be carried out.
+///
+/// Like every other instant here it is stored and never slept on.
+pub const REINVOCATION_INTERVAL_SECS: f64 = 60.0;
+
 /// The most period windows ONE alarm's LOOK-BACK covers.
 ///
 /// A capacity bound, not an AWS quota: `EvaluationPeriods` is modelled with a minimum only,
@@ -1040,6 +1057,14 @@ struct Evaluation {
     /// the treatment alone is one the first evaluation that grades real datapoints explains
     /// again ([`State::evaluate_metric_alarm`]).
     measured: bool,
+    /// The newest instant, in epoch seconds, of a datapoint of the series this alarm reads that
+    /// this evaluation had measured, and `None` where it measured none.
+    ///
+    /// What says whether an evaluation decided over data the alarm has not already decided on:
+    /// an evaluation that re-asserts the state the alarm reports over a NEWER measurement
+    /// invokes the actions that state names again ([`super::alarm_actions::ActionInvocation`]),
+    /// while one that grades the same data over again has nothing further to say about it.
+    measured_through_secs: Option<f64>,
 }
 
 /// The Metrics Insights query one alarm's evaluation reads the store by: the query the alarm
@@ -1178,6 +1203,56 @@ impl State {
         self.alarms
             .get(name)
             .is_some_and(|stored| stored.state_reached_without_datapoints)
+    }
+
+    /// Record that the alarm `name` has INVOKED the actions the state it reports names again,
+    /// for an `evaluation` that re-asserted that state over a measurement no invocation of it
+    /// has been raised for yet.
+    ///
+    /// An alarm's actions are "the actions to execute when this alarm transitions to the ALARM
+    /// state from any other state" (`PutMetricAlarmInput$AlarmActions`), and the transition is
+    /// what announces the state. What a later evaluation of the same state adds is a DECISION
+    /// over data: an evaluation that graded a datapoint newer than the one the last invocation
+    /// rests on has found the state to hold of the series afresh, and the actions of that state
+    /// are invoked for it — which is how a breach that does not let up goes on being acted upon
+    /// while one nothing new has been measured for does not
+    /// ([`super::alarm_actions::ActionInvocation`]).
+    ///
+    /// Only the invocation is recorded. Nothing else about the alarm moves — no state, no
+    /// transition instant, no history item and no notification: a state that did not change
+    /// announced nothing, and what the receiving service makes of an invocation is its own
+    /// decision ([`super::alarm_actions::scaling_policy_actions`]).
+    ///
+    /// Two things gate it, and both are about the alarm rather than about any receiver. The data
+    /// has to be NEW: an evaluation that graded the same datapoints over again has found nothing
+    /// out, which is why an alarm nothing has published for goes on standing in its state without
+    /// invoking anything. And the invocations are spaced by the cadence a standing alarm
+    /// re-invokes at ([`REINVOCATION_INTERVAL_SECS`]), rather than one per evaluation this store
+    /// happens to take.
+    fn reinvoke_actions(&mut self, name: &str, evaluation: &Evaluation, now_secs: f64) {
+        // A state no datapoint of the series decided says nothing new about it: the arm that
+        // stood in for the empty window is the same arm the last invocation rests on.
+        let Some(measured_through_secs) = evaluation
+            .measured_through_secs
+            .filter(|_| evaluation.measured)
+        else {
+            return;
+        };
+        let Some(stored) = self.alarms.get_mut(name) else {
+            return;
+        };
+        let decided_anew = stored.action_invocation.is_none_or(|held| {
+            held.over_measurement_secs
+                .is_none_or(|over| measured_through_secs > over)
+                && now_secs - held.invoked_at_secs >= REINVOCATION_INTERVAL_SECS
+        });
+        if !decided_anew {
+            return;
+        }
+        stored.action_invocation = Some(super::alarm_actions::ActionInvocation {
+            invoked_at_secs: now_secs,
+            over_measurement_secs: Some(measured_through_secs),
+        });
     }
 
     /// How long a state `SetAlarmState` forces on `alarm` stands before the evaluation takes
@@ -1321,11 +1396,19 @@ impl State {
             // is no transition instant, no history item and no action.
             if evaluation.measured && self.state_reached_without_datapoints(name) {
                 if let Some(stored) = self.alarms.get_mut(name) {
-                    stored.alarm.state_reason = Some(evaluation.reason);
-                    stored.alarm.state_reason_data = Some(evaluation.reason_data);
+                    stored.alarm.state_reason = Some(evaluation.reason.clone());
+                    stored.alarm.state_reason_data = Some(evaluation.reason_data.clone());
                     stored.state_reached_without_datapoints = false;
                 }
             }
+            // What DOES happen again is the INVOCATION of the actions the state names, for an
+            // evaluation that re-asserted that state over a measurement the alarm had not
+            // decided on yet: the series has been published into since, and the state this
+            // evaluation computed from it is a fresh decision about the load rather than the one
+            // the move into the state announced. An alarm nothing new has been measured for
+            // invokes nothing, however long it stands where it is
+            // ([`super::alarm_actions::ActionInvocation`]).
+            self.reinvoke_actions(name, &evaluation, now_secs);
             return;
         }
 
@@ -1342,9 +1425,16 @@ impl State {
             return;
         };
         stored.alarm.state_value = Some(evaluation.state.to_string());
-        stored.alarm.state_reason = Some(evaluation.reason);
-        stored.alarm.state_reason_data = Some(evaluation.reason_data);
+        stored.alarm.state_reason = Some(evaluation.reason.clone());
+        stored.alarm.state_reason_data = Some(evaluation.reason_data.clone());
         stored.state_reached_without_datapoints = !evaluation.measured;
+        // The move itself invokes the actions the state it moved to names, over the measurement
+        // this evaluation decided it on — which is the invocation a later evaluation re-asserting
+        // the same state compares its own against.
+        stored.action_invocation = Some(super::alarm_actions::ActionInvocation {
+            invoked_at_secs: now_secs,
+            over_measurement_secs: evaluation.measured_through_secs,
+        });
         stored.alarm.state_updated_timestamp = Some(to_timestamp(now_secs));
         // "The timestamp of the last change to the alarm's StateValue."
         // (`MetricAlarm$StateTransitionedTimestamp`) — this evaluation changed it.
@@ -1782,6 +1872,13 @@ impl State {
             evaluated,
             now_secs,
         )
+        .map(|evaluation| Evaluation {
+            // How far the series this alarm reads had been MEASURED when this evaluation
+            // decided: what says whether a later evaluation that computes the same state
+            // decided over data this one had not seen ([`Evaluation::measured_through_secs`]).
+            measured_through_secs: watched.newest_instant,
+            ..evaluation
+        })
     }
 
     /// What the series this alarm READS hold, in ONE pass over them ([`WatchedData`]). The
@@ -2277,6 +2374,9 @@ impl State {
         Some(Evaluation {
             state,
             measured: evaluated.iter().any(Evaluated::measured),
+            // The field `verdict_over` fills in from the series this alarm reads, which this
+            // grading of its windows does not have in hand.
+            measured_through_secs: None,
             reason: state_reason(
                 state,
                 counts,

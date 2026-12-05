@@ -192,6 +192,31 @@ pub fn unknown_action_relative_id_error(actions: [Option<&[String]>; 3]) -> Opti
     })
 }
 
+/// One INVOCATION of the actions the state an alarm reports names.
+///
+/// An alarm invokes those actions when it MOVES into that state — "the actions to execute when
+/// this alarm transitions to the ALARM state from any other state"
+/// (`PutMetricAlarmInput$AlarmActions`) — and, while it goes on reporting the same state, about
+/// once a minute ([`super::alarm_evaluation::REINVOCATION_INTERVAL_SECS`]) for as long as its
+/// evaluations go on reaffirming that state over MEASUREMENTS it has not decided on yet: the
+/// state is re-asserted over new data, which is a fresh decision about the series rather than the
+/// one the move announced. An alarm nothing new has been measured for has nothing further to say,
+/// so it invokes nothing however long it stands there.
+///
+/// What a receiving service needs of it is the INSTANT: a scaling service that drives its own
+/// policies from the alarm state it reads ([`scaling_policy_actions`]) tells one invocation from
+/// the next by it, and measures the wait its policy asks for against it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ActionInvocation {
+    /// The instant, in epoch seconds, the alarm invoked the actions at.
+    pub invoked_at_secs: f64,
+    /// The newest instant, in epoch seconds, of a datapoint the evaluation that raised this
+    /// invocation had measured; `None` where that evaluation graded no datapoint of the series
+    /// at all — a state a caller forced, or one the alarm's missing-data treatment decided —
+    /// which is a decision no measurement of the series stands behind.
+    pub over_measurement_secs: Option<f64>,
+}
+
 /// One notification an alarm state transition owes: the document, and the action ARNs the
 /// transition fires it at.
 #[derive(Debug, Clone)]

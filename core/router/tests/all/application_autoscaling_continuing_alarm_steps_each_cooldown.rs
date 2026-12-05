@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A step scaling policy fires once per alarm TRANSITION, and holds while the alarm stays in
-//! `ALARM` — the expiry of its cooldown invokes nothing.
+//! A step scaling policy keeps stepping while its alarm STANDS in `ALARM` over a load that does
+//! not let up — one step per wait, with no fresh transition anywhere in it.
 //!
-//! RULE: a CloudWatch alarm executes the actions its state names when it CHANGES state — "the
-//! actions to execute when this alarm transitions to the ALARM state from any other state. Each
-//! action is specified as an Amazon Resource Name (ARN)"
-//! (`PutMetricAlarmInput$AlarmActions`) — so one `OK`/`INSUFFICIENT_DATA` -> `ALARM` edge
-//! invokes a policy that list names exactly ONCE: one scaling activity, and one capacity change
-//! of the adjustment the step its breach falls in names, clamped into the registered
-//! `MinCapacity`/`MaxCapacity`. While the alarm then HOLDS `ALARM` with no further state change,
-//! the policy is invoked again by nothing: the capacity stays where that one activity left it,
-//! however long the wait the policy asks for ("the amount of time, in seconds, to wait for a
-//! previous scaling activity to take effect. If not specified, the default value is 300",
-//! `StepScalingPolicyConfiguration$Cooldown`) has been over. Only the NEXT transition into
-//! `ALARM` invokes the policy again, and that invocation applies the adjustment to the capacity
-//! the target holds by then.
+//! RULE: a CloudWatch alarm invokes the actions its state names when it moves into that state —
+//! "the actions to execute when this alarm transitions to the ALARM state from any other state.
+//! Each action is specified as an Amazon Resource Name (ARN)"
+//! (`PutMetricAlarmInput$AlarmActions`) — and a breach that keeps being MEASURED keeps invoking
+//! them: while the alarm goes on reporting `ALARM`, its own evaluations go on finding that state
+//! to hold of datapoints it has not decided on yet, and each such decision invokes the policy
+//! again, about one a minute. What those invocations do to the capacity is the wait the policy
+//! asks for ("the amount of time, in seconds, to wait for a previous scaling activity to take
+//! effect. If not specified, the default value is 300",
+//! `StepScalingPolicyConfiguration$Cooldown`): one raised while the previous activity's wait is
+//! still running adds nothing, and the FIRST one raised after that wait has elapsed applies the
+//! adjustment of the step its breach falls in to the capacity the target then holds, clamped
+//! into the registered `MinCapacity`/`MaxCapacity`. So a load that does not let up goes on being
+//! answered, and the ledger gains one movement per step.
 //!
 //! Why this suite is here rather than beside one service's own: the chain spans three services
 //! over one engine — CloudWatch holds the alarm, grades the datapoints that keep it breaching
@@ -25,16 +26,15 @@
 //! The cases differ along what the rule generalises over: how the adjustment is interpreted
 //! (`ChangeInCapacity` and `PercentChangeInCapacity`), its magnitude, its DIRECTION (a scale out
 //! and a scale in), the capacity the climb starts from, the registered window it happens inside,
-//! and the wait the policy asks for — including the case that asks for none at all, where
-//! nothing but a transition could ever hold a movement back. Each case is its own test, so the
-//! cases watch their alarms side by side.
+//! and the wait the policy asks for — including the case that asks for none at all. Each case is
+//! its own test, so the cases watch their alarms side by side.
 //!
-//! What makes each watch a statement about a CONTINUING alarm rather than about a lull: the
-//! alarm's own `StateValue` and `StateTransitionedTimestamp` — "the timestamp of the last change
-//! to the alarm's StateValue" (`MetricAlarm$StateTransitionedTimestamp`) — are read after the
-//! movement and again at the end of the watch, and they are the SAME state and the SAME instant.
-//! The alarm never left `ALARM`, so anything that moved the capacity in between would have been
-//! invoked by the state it was holding.
+//! What makes each climb a statement about a STANDING alarm rather than about a fresh breach:
+//! the alarm's own `StateValue` and `StateTransitionedTimestamp` — "the timestamp of the last
+//! change to the alarm's StateValue" (`MetricAlarm$StateTransitionedTimestamp`) — are read after
+//! the first movement and again after the second, and they are the SAME state and the SAME
+//! instant. The alarm never left `ALARM`, so what moved the capacity again was the state it was
+//! standing in.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -84,8 +84,8 @@ const POLL: Duration = Duration::from_millis(250);
 const BUDGET: Duration = Duration::from_secs(240);
 
 /// One case: the window the target is registered with, the capacity the ECS service starts at,
-/// the policy that is invoked, the capacity its one invocation lands on, how long the alarm is
-/// then watched standing in `ALARM`, and the capacity the NEXT transition lands it on.
+/// the policy that is invoked, the capacity its first invocation lands on, and the capacity the
+/// next invocation of the SAME standing alarm lands it on.
 struct Case {
     case: &'static str,
     /// The `desiredCount` the ECS service is created with.
@@ -100,18 +100,11 @@ struct Case {
     /// Whether the breach is ABOVE the threshold, which names both the alarm's comparison and
     /// the side of the threshold the step's interval covers.
     above: bool,
-    /// The capacity the one invocation the first transition raised lands on.
+    /// The capacity the invocation the move into `ALARM` raised lands on.
     first: i64,
-    /// How long the capacity is watched while the alarm goes on standing in `ALARM`.
-    ///
-    /// Longer than the wait the case's policy asks for, and long enough over the cadence the
-    /// alarm is graded at that the state has been read, and the policy could have been asked for
-    /// a decision about it, many times over.
-    hold: Duration,
-    /// The capacity the NEXT transition into `ALARM` lands the target on, for a case that drives
-    /// one — and `None` for the case that only watches, whose whole statement is that the
-    /// capacity does not move.
-    second: Option<i64>,
+    /// The capacity the next invocation of the standing alarm lands the target on, once the wait
+    /// the policy asked for has elapsed.
+    second: i64,
 }
 
 /// The `Authorization` header a call carries while the router authenticates nothing: the
@@ -393,21 +386,6 @@ async fn until_desired_count(router: &MultiServiceRouter, case: &Case, wanted: i
     }
 }
 
-/// Keep the breach alive for the whole of `case.hold` and answer the `desiredCount` the ECS
-/// service last reported — returning as soon as it LEAVES `held`, which is the movement a case
-/// that expects none fails on.
-async fn while_holding_alarm(router: &MultiServiceRouter, case: &Case, held: i64) -> i64 {
-    let deadline = Instant::now() + case.hold;
-    loop {
-        publish(router, case).await;
-        let last = desired_count(router, case.case).await;
-        if last != held || Instant::now() >= deadline {
-            return last;
-        }
-        tokio::time::sleep(POLL).await;
-    }
-}
-
 /// What the alarm reports now: its `StateValue` and the instant its state last CHANGED.
 async fn alarm_state(router: &MultiServiceRouter, case: &str) -> (String, Value) {
     let described = cloudwatch(
@@ -422,39 +400,6 @@ async fn alarm_state(router: &MultiServiceRouter, case: &str) -> (String, Value)
         alarm["StateValue"].as_str().unwrap_or_default().to_string(),
         alarm["StateTransitionedTimestamp"].clone(),
     )
-}
-
-/// Drive the alarm out of `ALARM` and let the series it is still breaching put it back, so its
-/// state CHANGES into `ALARM` afresh — the edge that executes the actions its state names.
-///
-/// Answered with the instant of the new transition.
-async fn given_fresh_transition(router: &MultiServiceRouter, case: &Case) -> Value {
-    let name = case.case;
-    cloudwatch(
-        router,
-        "SetAlarmState",
-        json!({
-            "AlarmName": ALARM,
-            "StateValue": "OK",
-            "StateReason": "the case lets the breach up",
-        }),
-        name,
-    )
-    .await;
-    let deadline = Instant::now() + BUDGET;
-    loop {
-        publish(router, case).await;
-        let (state, transitioned) = alarm_state(router, name).await;
-        if state == "ALARM" {
-            return transitioned;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {name:?}: expected the still-breaching series to put {ALARM:?} back in ALARM, \
-             it reports {state:?}"
-        );
-        tokio::time::sleep(POLL).await;
-    }
 }
 
 /// Every capacity MOVEMENT the target's log holds, oldest first.
@@ -512,53 +457,52 @@ async fn until_ended(router: &MultiServiceRouter, case: &Case, description: &str
     }
 }
 
-/// Drive one case: the one movement its first transition invokes, the watch over which the
-/// standing alarm invokes nothing, and the movement its next transition invokes.
-async fn one_movement_per_transition(case: &Case) {
+/// Drive one case: the movement the alarm's move into `ALARM` invokes, and the movement the next
+/// invocation of that same STANDING alarm makes once the policy's wait has elapsed.
+async fn steps_again_while_its_alarm_stands(case: &Case) {
     let name = case.case;
     let router = emulator();
     given_ecs_service(&router, case).await;
     given_policy_and_alarm(&router, case).await;
 
-    // The breach puts the alarm in `ALARM`, and the invocation that TRANSITION raises executes
-    // the policy: one step adjustment, clamped into the registered window.
+    // The breach puts the alarm in `ALARM`, and the invocation that move raises executes the
+    // policy: one step adjustment, clamped into the registered window.
     let first = until_desired_count(&router, case, case.first).await;
     assert_eq!(
         first, case.first,
-        "case {name:?}: expected the transition into ALARM to drive the ECS desiredCount to {}, \
+        "case {name:?}: expected the move into ALARM to drive the ECS desiredCount to {}, \
          got {first:?}",
         case.first
     );
     let first_description = describes(case.first);
-    until_ended(&router, case, &first_description)
+    // The wait the policy asks for is a wait for that activity to TAKE EFFECT, so the instant it
+    // ended is what the next movement's own start is measured against.
+    let ended = until_ended(&router, case, &first_description)
         .await
         .unwrap_or_else(|| panic!("case {name:?}: expected the movement to reach an EndTime"));
+    let first_end = ended["EndTime"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("case {name:?}: expected an EndTime instant, got {ended}"));
     let (state, transitioned) = alarm_state(&router, name).await;
     assert_eq!(
         state, "ALARM",
         "case {name:?}: expected the alarm that invoked the policy to report ALARM, got {state:?}"
     );
 
-    // And now nothing else happens. The metric goes on breaching and the alarm goes on standing
-    // in `ALARM`, past the wait the policy asked for — and the capacity stays where the one
-    // invocation left it, because no state change has invoked the policy again.
-    let watched = while_holding_alarm(&router, case, case.first).await;
+    // And the breach does not let up. The metric goes on breaching, so the alarm goes on finding
+    // `ALARM` to hold of datapoints it has not decided on yet and invokes the policy again — and
+    // the first of those invocations after the wait has elapsed applies the next step.
+    let reached = until_desired_count(&router, case, case.second).await;
     assert_eq!(
-        watched, case.first,
-        "case {name:?}: expected the ECS desiredCount to stay at {} while the alarm held ALARM \
-         past its policy's {}s cooldown, got {watched:?}",
-        case.first, case.cooldown
-    );
-    let held_descriptions = movement_descriptions(&router, name).await;
-    assert_eq!(
-        held_descriptions,
-        vec![first_description.clone()],
-        "case {name:?}: expected the one movement the transition invoked and no other, got \
-         {held_descriptions:?}"
+        reached, case.second,
+        "case {name:?}: expected the standing alarm's next invocation to drive the ECS \
+         desiredCount to {}, got {reached:?}",
+        case.second
     );
 
     // The same breach throughout: the alarm is still in `ALARM` and its state has not changed
-    // since the movement, so nothing in the watch was an invocation of anything.
+    // since the first movement, so what invoked the policy again was the state it was standing
+    // in rather than a fresh transition.
     let (held, still) = alarm_state(&router, name).await;
     assert_eq!(
         held, "ALARM",
@@ -567,36 +511,20 @@ async fn one_movement_per_transition(case: &Case) {
     assert_eq!(
         still, transitioned,
         "case {name:?}: expected the alarm's StateTransitionedTimestamp to be the one it \
-         carried at the movement ({transitioned}), got {still}"
-    );
-
-    let Some(second) = case.second else {
-        return;
-    };
-    // The next TRANSITION into `ALARM` is the next invocation, and it applies the adjustment to
-    // the capacity the target holds by then.
-    let moved_on = given_fresh_transition(&router, case).await;
-    assert_ne!(
-        moved_on, transitioned,
-        "case {name:?}: expected the fresh breach to be a new transition, got the instant the \
-         first one carried ({transitioned})"
-    );
-    let reached = until_desired_count(&router, case, second).await;
-    assert_eq!(
-        reached, second,
-        "case {name:?}: expected the next transition into ALARM to drive the ECS desiredCount \
-         to {second}, got {reached:?}"
+         carried at the first movement ({transitioned}), got {still}"
     );
 
     // Two movements, in the order they happened, each naming the capacity it set — one per
-    // transition and no more.
+    // invocation the wait let through, and no more.
     let descriptions = movement_descriptions(&router, name).await;
     assert_eq!(
         descriptions,
-        vec![first_description, describes(second)],
-        "case {name:?}: expected one movement per transition, got {descriptions:?}"
+        vec![first_description, describes(case.second)],
+        "case {name:?}: expected one movement per step, got {descriptions:?}"
     );
-    // The cause of a movement an alarm invoked names that alarm and the policy it invoked.
+    // The cause of a movement an alarm invoked names that alarm and the policy it invoked, and
+    // the movement STARTS no earlier than the wait the policy asked for after the first one took
+    // effect.
     let expected_cause = format!("monitor alarm {ALARM} in state ALARM triggered policy {POLICY}");
     let second_activity = movements(&router, name).await.remove(1);
     assert_eq!(
@@ -604,15 +532,24 @@ async fn one_movement_per_transition(case: &Case) {
         json!(expected_cause),
         "case {name:?}: expected Cause {expected_cause:?}, got {second_activity}"
     );
+    let started = second_activity["StartTime"].as_f64().unwrap_or_else(|| {
+        panic!("case {name:?}: expected a StartTime instant, got {second_activity}")
+    });
+    let due = first_end + f64::from(case.cooldown);
+    assert!(
+        started >= due,
+        "case {name:?}: expected the second movement to start at or after the first one's \
+         EndTime plus the {}s cooldown ({due}), got {started}",
+        case.cooldown
+    );
 }
 
-/// A policy that asks for NO wait at all, watched while its alarm holds `ALARM` for far longer
-/// than any wait it could have asked for: with no cooldown to withhold anything, a second
-/// movement could only come from a second invocation — and the standing state raises none.
+/// A policy that asks for NO wait at all: every invocation the standing alarm raises is one
+/// nothing withholds, so the capacity goes on climbing one task at a time.
 #[tokio::test]
-async fn a_policy_without_a_cooldown_moves_once_while_its_alarm_holds_alarm() {
-    one_movement_per_transition(&Case {
-        case: "one task per transition, no cooldown",
+async fn a_policy_without_a_cooldown_steps_again_while_its_alarm_stands() {
+    steps_again_while_its_alarm_stands(&Case {
+        case: "one task per invocation, no cooldown",
         starting: 1,
         min: 1,
         max: 10,
@@ -621,19 +558,17 @@ async fn a_policy_without_a_cooldown_moves_once_while_its_alarm_holds_alarm() {
         cooldown: 0,
         above: true,
         first: 2,
-        hold: Duration::from_secs(65),
-        second: None,
+        second: 3,
     })
     .await;
 }
 
-/// The adjustment interpreted as a PERCENTAGE, and a wait that is really waited out inside the
-/// watch: the capacity still holds, and the next transition applies the percentage to the
-/// capacity it then finds.
+/// The adjustment interpreted as a PERCENTAGE, and a wait that is really waited out: the next
+/// invocation after it applies the percentage to the capacity it then finds.
 #[tokio::test]
-async fn a_percent_change_step_holds_past_its_cooldown_and_moves_on_the_next_transition() {
-    one_movement_per_transition(&Case {
-        case: "a percentage of the capacity each transition finds",
+async fn a_percent_change_step_is_applied_again_once_its_cooldown_has_elapsed() {
+    steps_again_while_its_alarm_stands(&Case {
+        case: "a percentage of the capacity each invocation finds",
         starting: 2,
         min: 1,
         max: 20,
@@ -642,18 +577,17 @@ async fn a_percent_change_step_holds_past_its_cooldown_and_moves_on_the_next_tra
         cooldown: 30,
         above: true,
         first: 4,
-        hold: Duration::from_secs(45),
-        second: Some(8),
+        second: 8,
     })
     .await;
 }
 
-/// The other direction: a breach BELOW the threshold removes capacity once per transition, and
-/// the capacity holds between them.
+/// The other direction: a breach BELOW the threshold goes on removing capacity, one step per
+/// wait, while its alarm stands in `ALARM`.
 #[tokio::test]
-async fn a_scale_in_step_removes_capacity_once_per_transition() {
-    one_movement_per_transition(&Case {
-        case: "one task removed per transition toward the floor",
+async fn a_scale_in_step_removes_capacity_again_while_its_alarm_stands() {
+    steps_again_while_its_alarm_stands(&Case {
+        case: "one task removed per invocation toward the floor",
         starting: 4,
         min: 1,
         max: 10,
@@ -662,8 +596,7 @@ async fn a_scale_in_step_removes_capacity_once_per_transition() {
         cooldown: 5,
         above: false,
         first: 3,
-        hold: Duration::from_secs(20),
-        second: Some(2),
+        second: 2,
     })
     .await;
 }

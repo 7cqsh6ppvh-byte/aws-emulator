@@ -1074,6 +1074,13 @@ pub fn sync_policy_alarms<Eng: Send + Sync + 'static>(
                 stored.creation_id.clone(),
             )
         });
+        // And the INVOCATION of its actions it last raised, which belongs to the state it keeps
+        // rather than to the configuration this write rewrites
+        // ([`cloudwatch::state::alarm_actions::ActionInvocation`]).
+        let action_invocation = store
+            .alarms
+            .get(&name)
+            .and_then(|stored| stored.action_invocation);
         let (
             state_value,
             state_reason,
@@ -1157,6 +1164,11 @@ pub fn sync_policy_alarms<Eng: Send + Sync + 'static>(
                 // explanation here for a later evaluation to replace
                 // (`cloudwatch::state::alarm_evaluation`).
                 state_reached_without_datapoints: false,
+                // The invocation of its actions the alarm has already raised, for one this
+                // writer is rewriting; a freshly minted alarm has raised none, so the first is
+                // the one its own evaluation raises
+                // ([`cloudwatch::state::alarm_actions::ActionInvocation`]).
+                action_invocation,
             },
         );
         minted.push(Alarm {

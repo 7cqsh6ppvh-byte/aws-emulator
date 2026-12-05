@@ -64,6 +64,8 @@ chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs`, so a new suite is picked up by being added.
+automod = { workspace = true }
 # `base64`: an instance's user data is base64 on the wire ("user data must be base64-encoded",
 # `RunInstancesRequest$UserData`), so the launch the metric-driven scenario suite makes encodes
 # the container agent's configuration the way a client's launch carries it.

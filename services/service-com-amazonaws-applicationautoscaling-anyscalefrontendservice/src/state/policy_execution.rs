@@ -7,8 +7,9 @@
 //! alarm, and the wiring is the alarm's own action list: "The actions to execute when this
 //! alarm transitions to the ALARM state from any other state. Each action is specified as an
 //! Amazon Resource Name (ARN)" (`PutMetricAlarmInput$AlarmActions`). So a policy fires when an
-//! alarm that names its `PolicyARN` among those actions moves into `ALARM`, whoever created
-//! that alarm.
+//! alarm that names its `PolicyARN` among those actions invokes them — on moving into `ALARM`,
+//! and again while it goes on reporting `ALARM` over data it has not decided on yet (below) —
+//! whoever created that alarm.
 //!
 //! Two policy types are executed here, each answering the same question — what capacity does
 //! this breach ask for — from what its own document states:
@@ -53,27 +54,33 @@
 //! has made due ([`super::apply_due_scheduled_actions`]) and delivers the capacity they moved,
 //! and the same task keeps watching while the store holds one.
 //!
-//! One INVOCATION fires one execution, and what raises an invocation is the alarm's STATE
-//! CHANGE. What wires an alarm to a policy is the alarm's own action list: "The actions to
-//! execute when this alarm transitions to the ALARM state from any other state. Each action is
-//! specified as an Amazon Resource Name (ARN)" (`PutMetricAlarmInput$AlarmActions`) — the
-//! actions are what the MOVE into `ALARM` executes, not what standing in `ALARM` keeps
-//! executing. So an alarm whose metric goes on breaching has invoked its actions ONCE, at the
-//! instant it transitioned, and asks a policy for no further decision until it leaves `ALARM`
-//! and breaches again. The instant of the transition a breach belongs to is recorded on the
-//! policy ([`remember_invocation`]), so no later pass performs the same invocation twice,
-//! however often it reads that alarm standing in `ALARM`.
+//! One INVOCATION fires one execution, and what raises an invocation is the ALARM. What wires an
+//! alarm to a policy is the alarm's own action list: "The actions to execute when this alarm
+//! transitions to the ALARM state from any other state. Each action is specified as an Amazon
+//! Resource Name (ARN)" (`PutMetricAlarmInput$AlarmActions`) — so the move into `ALARM` raises
+//! the first invocation. A breach that does not LET UP raises more: while the alarm goes on
+//! reporting `ALARM`, it invokes those actions again about once a minute for as long as its
+//! evaluations go on reaffirming that state over a MEASUREMENT it has not decided on yet
+//! (`cloudwatch::state::alarm_actions::ActionInvocation`), because the series was published into
+//! since and the state this evaluation computed from it is a fresh decision about the load. An
+//! alarm nothing new has been measured for raises nothing, however long it stands there: the
+//! state it reports was decided once, over data it has already been acted upon for.
 //!
-//! That is what keeps one breach one movement: the adjustment a single transition asks for is
-//! applied once, and the expiry of the policy's cooldown synthesizes no invocation of its own —
-//! a wait only gates the decision an invocation a transition RAISED is given, and when it runs
-//! out it is the NEXT transition that is decided against the capacity the target then holds.
+//! The instant of the invocation a breach belongs to is recorded on the policy
+//! ([`remember_invocation`]), so no later pass performs the same invocation twice, however often
+//! it reads that alarm standing in `ALARM`.
+//!
+//! What keeps one breach one movement is therefore the WAIT and not the count of invocations:
+//! the adjustment is applied once per wait, and an invocation raised inside one adds nothing
+//! (below). When the wait runs out, the next invocation the breach raises is decided against the
+//! capacity the target then holds and its step is applied in full — which is how a load that
+//! does not let up goes on being answered, one step per cooldown, up to the registered bound.
 //!
 //! That is what a cooldown is a wait against: for the span the policy asks to "wait for a
 //! previous scaling activity to take effect" (`StepScalingPolicyConfiguration$Cooldown`) the
 //! movement that started it is still in flight ([`super::InFlightMovement`]), so an action
-//! raised inside that span — by another alarm of the same policy, or by that alarm leaving
-//! `ALARM` and breaching again — is
+//! raised inside that span — by another alarm of the same policy, by the breach that does not let
+//! up, or by that alarm leaving `ALARM` and breaching again — is
 //! NOT discarded: it is decided against that movement rather
 //! than against the capacity the movement left behind. Its adjustment is computed from the
 //! capacity the in-flight movement started at, which NETS OUT the capacity that movement has
@@ -84,6 +91,9 @@
 //! after it applies the next adjustment in full. Each action is decided as of the instant it
 //! was RAISED rather than the instant a pass reads it, so a pass that comes late performs
 //! exactly what the invocation it reads was owed.
+//!
+//! The span runs from the instant the previous activity TOOK EFFECT ([`wait_measured_from`]) —
+//! the wait is a wait for it to, so it is not up until it has.
 //!
 //! A wait is a wait against ONE DIRECTION — the direction the activity that started it moved in
 //! ([`scale_in_wait_broken_by`]). The wait a scale in leaves behind blocks scale ins, and an
@@ -215,24 +225,34 @@ const SCALING_CLOCK_WAIT: Duration = Duration::from_millis(250);
 /// settles starts one if none is running) or by the next call that settles.
 const MAX_SCALING_CLOCK_WAKE_UPS: usize = 2_400;
 
-/// One alarm breach that has not been executed yet: which alarm, when it moved into `ALARM`,
-/// and how far past its threshold the metric that moved it there was.
+/// One alarm breach that has not been executed yet: which alarm, which of its invocations this
+/// is, when the measurement behind it was graded, and how far past its threshold the metric was.
 #[derive(Debug, Clone)]
 struct Breach {
     /// The alarm whose `ALARM` state fires the policy, as its `AlarmName`.
     alarm_name: String,
-    /// The instant it moved into `ALARM`, in epoch seconds.
+    /// The instant the alarm raised THIS invocation of its actions, in epoch seconds.
     ///
-    /// Both the IDENTITY of the invocation and WHEN it was raised. An alarm executes the
-    /// actions its state names when it TRANSITIONS into that state, so one move into `ALARM`
-    /// raises one invocation of every policy that list names, and the invocation a policy has
-    /// already been executed for is the one it does not perform again
-    /// ([`remember_invocation`]) — however long the alarm then stands there. It is also the
-    /// instant the policy's cooldown is measured against, and the instant the alarms of one
-    /// scalable target are read as having been triggered TOGETHER at
-    /// ([`arbitration_windows`]): what makes two policies "triggered at the same time" is their
-    /// alarms moving into `ALARM` together.
-    transitioned_secs: f64,
+    /// Both the IDENTITY of the invocation and WHEN it was raised. An alarm invokes the actions
+    /// its state names when it moves into that state, and again on every later evaluation that
+    /// re-asserts it over a measurement it has not decided on yet
+    /// (`cloudwatch::state::alarm_actions::ActionInvocation`), so a breach that does not let up
+    /// goes on raising invocations while one nothing new has been measured for raises none. The
+    /// invocation a policy has already been executed for is the one it does not perform again
+    /// ([`remember_invocation`]), however many passes read the alarm standing there. It is also
+    /// the instant the policy's wait for its previous scaling activity is measured against, and
+    /// the instant the alarms of one scalable target are read as having been triggered TOGETHER
+    /// at ([`arbitration_windows`]).
+    invoked_secs: f64,
+    /// The instant the MEASUREMENT this invocation is decided over was graded, in epoch
+    /// seconds: the alarm's last state change, which is the evaluation its decision record
+    /// explains.
+    ///
+    /// Not the same instant as the invocation above, and not interchangeable with it: an
+    /// invocation raised while the alarm stands in `ALARM` is decided over the datapoints the
+    /// record still names, so what the measurement describes is the capacity the resource was
+    /// serving the load with THEN ([`measured_capacity`]).
+    measured_secs: f64,
     /// The alarm's own `Threshold`, which the difference below is measured from.
     threshold: f64,
     /// The difference between the metric and the alarm's `Threshold`, which is what a step
@@ -860,13 +880,14 @@ fn firing_candidates(
 /// the difference between the metric and the alarm's `Threshold`, and a composite alarm has
 /// neither.
 ///
-/// A breach is one INVOCATION of the actions that state names, and the alarm's TRANSITION into
-/// `ALARM` is what raises it: the actions are the ones executed "when this alarm transitions to
-/// the ALARM state from any other state", so the invocation a pass reads is the one that move
-/// raised, and a policy owes it exactly when it has not been executed for that transition yet.
-/// Every pass while the alarm stands in `ALARM` reads that SAME invocation, which is what keeps
-/// one transition one execution; the next invocation comes only from the next transition into
-/// `ALARM`.
+/// A breach is one INVOCATION of the actions that state names. The alarm's move into `ALARM`
+/// raises the first — the actions are the ones executed "when this alarm transitions to the
+/// ALARM state from any other state" — and while it goes on reporting `ALARM` each evaluation
+/// that re-asserts that state over a MEASUREMENT it has not decided on yet raises another
+/// (`cloudwatch::state::alarm_actions::ActionInvocation`), which is the invocation this pass
+/// reads. A policy owes the newest of them exactly when it has not been executed for it yet;
+/// every pass that reads the same invocation again reads one already performed, which is what
+/// keeps one invocation one execution.
 fn unexecuted_breaches<Eng: Send + Sync + 'static>(
     engine: &Eng,
     candidates: &[FiringPolicy],
@@ -894,14 +915,22 @@ fn unexecuted_breaches<Eng: Send + Sync + 'static>(
             continue;
         };
         // The instant the alarm last CHANGED state, which for an alarm standing in `ALARM` is
-        // when this breach began — and the one invocation that move raised. An evaluation that
-        // grades the same state again moves the alarm nowhere, so it executes no action and
-        // leaves this instant alone.
-        let transitioned_secs = alarm
+        // when this breach began: the evaluation its decision record explains, and so the
+        // instant the measurement that record names was graded at.
+        let measured_secs = alarm
             .state_transitioned_timestamp
             .as_ref()
             .or(alarm.state_updated_timestamp.as_ref())
             .map_or(0.0, ::aws_smithy_types::DateTime::as_secs_f64);
+        // And the instant it last INVOKED the actions this state names, which is this
+        // invocation: the move itself, or a later evaluation that re-asserted `ALARM` over a
+        // measurement the alarm had not decided on yet. Never earlier than the move, whose
+        // actions were invoked by it.
+        let invoked_secs = stored
+            .action_invocation
+            .map_or(measured_secs, |invocation| {
+                invocation.invoked_at_secs.max(measured_secs)
+            });
         let Some(graded) = breach_of(alarm) else {
             continue;
         };
@@ -911,12 +940,12 @@ fn unexecuted_breaches<Eng: Send + Sync + 'static>(
             let Some(policy) = wired.get(super::policy_arn_in_action(action)) else {
                 continue;
             };
-            // The invocation this policy was last executed for; a newer transition is a breach
-            // it owes, and the same one is a breach it has already performed.
+            // The invocation this policy was last executed for; a newer one is a breach it
+            // owes, and the same one is a breach it has already performed.
             if policy
                 .executed
                 .get(&alarm_name)
-                .is_some_and(|executed| *executed >= transitioned_secs)
+                .is_some_and(|executed| *executed >= invoked_secs)
             {
                 continue;
             }
@@ -924,7 +953,8 @@ fn unexecuted_breaches<Eng: Send + Sync + 'static>(
                 (*policy).clone(),
                 Breach {
                     alarm_name: alarm_name.clone(),
-                    transitioned_secs,
+                    invoked_secs,
+                    measured_secs,
                     threshold: graded.threshold,
                     difference: graded.difference,
                     above: graded.above,
@@ -1082,7 +1112,7 @@ fn apply_breaches(
             // Suppressed by the policy that provides the larger capacity: the invocation is
             // consumed, so no later pass performs it, and the breach reaches neither the
             // resource nor the activity log.
-            remember_invocation(store, &policy.key, &breach.alarm_name, breach.transitioned_secs);
+            remember_invocation(store, &policy.key, &breach.alarm_name, breach.invoked_secs);
             continue;
         }
         // Decided again under this lock, against what the movements already performed in this
@@ -1092,12 +1122,7 @@ fn apply_breaches(
             // perform this breach does.
             Disposition::Hold => {}
             Disposition::Consume => {
-                remember_invocation(
-                    store,
-                    &policy.key,
-                    &breach.alarm_name,
-                    breach.transitioned_secs,
-                );
+                remember_invocation(store, &policy.key, &breach.alarm_name, breach.invoked_secs);
             }
             Disposition::NotScaled { reason, consume } => {
                 record_not_scaled(store, policy, breach, reason, now);
@@ -1106,7 +1131,7 @@ fn apply_breaches(
                         store,
                         &policy.key,
                         &breach.alarm_name,
-                        breach.transitioned_secs,
+                        breach.invoked_secs,
                     );
                 }
             }
@@ -1232,7 +1257,7 @@ fn plan_breach(
     if record
         .executed_invocations
         .get(&breach.alarm_name)
-        .is_some_and(|executed| *executed >= breach.transitioned_secs)
+        .is_some_and(|executed| *executed >= breach.invoked_secs)
     {
         return Disposition::Hold;
     }
@@ -1286,15 +1311,17 @@ fn plan_breach(
     )
     .is_some_and(|wanted| wanted > current);
     // "The amount of time, in seconds, to wait for a previous scaling activity to take
-    // effect": the movement this policy made last is still in flight for that span, so an
+    // effect": the movement this policy made last is still in flight until that span has run
+    // from the instant it TOOK EFFECT ([`wait_measured_from`]), so an
     // action RAISED inside it is decided against that movement rather than against the
     // capacity it left behind. Decided as of the instant the action was raised and not as of
     // the instant a pass reads it, so a pass that comes late performs exactly what the
     // invocation it is reading was owed.
     let waiting = record
         .last_executed
-        .map(|last| epoch_secs(last) + cooldown_of(record, tracked_kind).as_secs_f64())
-        .is_some_and(|due| breach.transitioned_secs < due);
+        .map(|started| wait_measured_from(store, &policy.key.target, started))
+        .map(|from| epoch_secs(from) + cooldown_of(record, tracked_kind).as_secs_f64())
+        .is_some_and(|due| breach.invoked_secs < due);
     // What that in-flight movement did, while the wait for it is still running. A wait this
     // policy has no movement recorded for has nothing to net an action against — a later
     // movement of the same target has taken that one over — so it suppresses the action
@@ -1471,8 +1498,28 @@ fn measured_capacity(
     base: i32,
 ) -> i32 {
     store
-        .capacity_when_measured(target, super::instant_of_epoch_secs(breach.transitioned_secs))
+        .capacity_when_measured(target, super::instant_of_epoch_secs(breach.measured_secs))
         .unwrap_or(base)
+}
+
+/// The instant the wait a movement of `target` started at `started` is measured FROM: the
+/// instant that movement TOOK EFFECT, and `started` itself while it has not taken effect yet.
+///
+/// "The amount of time, in seconds, to wait for a previous scaling activity to take effect"
+/// (`StepScalingPolicyConfiguration$Cooldown`) is a wait on the activity HAVING TAKEN EFFECT, so
+/// the span runs from the instant it did — the `EndTime` of the activity that recorded the
+/// movement, which is when the service that owns the scaled resource had realised the capacity
+/// ([`super::capacity_fulfilment`]) — rather than from the instant this service set it. A
+/// movement still on its way there has not taken effect at all, and the wait a policy that asks
+/// for none (a zero cooldown) is given stays none either way.
+fn wait_measured_from(
+    store: &ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState,
+    target: &TargetKey,
+    started: SystemTime,
+) -> SystemTime {
+    store
+        .movement_took_effect_at(target, started)
+        .map_or(started, |ended| ended.max(started))
 }
 
 /// Perform one movement: consume the transition, set the capacity, record the activity — which
@@ -1493,7 +1540,7 @@ fn perform_movement(
         continues_wait_from,
     } = movement;
     // This invocation has now been performed, so no later pass performs it again.
-    remember_invocation(store, &policy.key, &breach.alarm_name, breach.transitioned_secs);
+    remember_invocation(store, &policy.key, &breach.alarm_name, breach.invoked_secs);
     let cause = breach_cause(policy, breach);
     // The instant THIS movement is made at, which is not the instant the pass started:
     // the pass performs the breaches it found one after another, and two movements that
@@ -1730,7 +1777,7 @@ fn arbitration_windows(
             continue;
         }
         let Some(closes) =
-            super::instant_of_epoch_secs(breach.transitioned_secs).checked_add(ARBITRATION_WINDOW)
+            super::instant_of_epoch_secs(breach.invoked_secs).checked_add(ARBITRATION_WINDOW)
         else {
             continue;
         };
@@ -1823,21 +1870,20 @@ fn cooldown_of(
     )
 }
 
-/// Record on a policy that it has been executed for the invocation `alarm_name` raised when it
-/// transitioned at `transitioned_secs`, forgetting the oldest invocation it remembers once the
-/// memory is full.
+/// Record on a policy that it has been executed for the invocation `alarm_name` raised at
+/// `invoked_secs`, forgetting the oldest invocation it remembers once the memory is full.
 fn remember_invocation(
     store: &mut ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState,
     key: &PolicyKey,
     alarm_name: &str,
-    transitioned_secs: f64,
+    invoked_secs: f64,
 ) {
     let Some(record) = store.policies.get_mut(key) else {
         return;
     };
     record
         .executed_invocations
-        .insert(alarm_name.to_string(), transitioned_secs);
+        .insert(alarm_name.to_string(), invoked_secs);
     while record.executed_invocations.len() > MAX_REMEMBERED_ALARMS_PER_POLICY {
         let Some(oldest) = record
             .executed_invocations
