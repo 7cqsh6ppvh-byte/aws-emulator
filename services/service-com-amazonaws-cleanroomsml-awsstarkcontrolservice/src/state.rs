@@ -68,7 +68,7 @@ use crate::ops::types::{
     ConfiguredModelAlgorithmAssociationSummary, ConflictException, ContainerConfig, Dataset,
     IncrementalTrainingDataChannelOutput, InferenceContainerConfig, InferenceOutputConfiguration,
     MLOutputConfiguration, PayerConfiguration, PrivacyConfiguration, ResourceNotFoundException,
-    TrainingDatasetSummary, ValidationException,
+    TrainedModelInferenceJobSummary, TrainingDatasetSummary, ValidationException,
 };
 
 /// The region a minted ARN names when the request carries no SigV4 credential
@@ -548,6 +548,34 @@ impl TrainedModelInferenceJob {
         self.update_time = now;
     }
 
+    /// The `TrainedModelInferenceJobSummary` projection
+    /// `ListTrainedModelInferenceJobs` returns — the membership-scoped list,
+    /// whose summary names no creator account because every job it reports was
+    /// started under the one membership the request addressed.
+    pub fn to_summary(&self) -> TrainedModelInferenceJobSummary {
+        TrainedModelInferenceJobSummary {
+            trained_model_inference_job_arn: self.arn.clone(),
+            configured_model_algorithm_association_arn: self
+                .configured_model_algorithm_association_arn
+                .clone(),
+            membership_identifier: self.membership_identifier.clone(),
+            trained_model_arn: self.trained_model_arn.clone(),
+            trained_model_version_identifier: self.trained_model_version_identifier.clone(),
+            collaboration_identifier: self.collaboration_identifier.clone(),
+            status: self.status.clone(),
+            output_configuration: self.output_configuration.clone(),
+            name: self.name.clone(),
+            description: self.description.clone(),
+            metrics_status: self.metrics_status.clone(),
+            metrics_status_details: self.metrics_status_details.clone(),
+            logs_status: self.logs_status.clone(),
+            logs_status_details: self.logs_status_details.clone(),
+            ml_model_inference_payer_account_id: self.ml_model_inference_payer_account_id.clone(),
+            create_time: ::aws_smithy_types::DateTime::from(self.create_time),
+            update_time: ::aws_smithy_types::DateTime::from(self.update_time),
+        }
+    }
+
     /// The `CollaborationTrainedModelInferenceJobSummary` projection
     /// `ListCollaborationTrainedModelInferenceJobs` returns.
     pub fn to_collaboration_summary(&self) -> CollaborationTrainedModelInferenceJobSummary {
@@ -807,6 +835,36 @@ pub fn membership_page<'a, Record: MembershipScoped + 'a>(
     resume_at: Option<&str>,
     now: SystemTime,
 ) -> (Vec<Record::Summary>, Option<String>) {
+    membership_page_where(
+        records,
+        membership_identifier,
+        region,
+        page_size,
+        resume_at,
+        now,
+        |_| true,
+    )
+}
+
+/// [`membership_page`], reporting only the records `reported` admits.
+///
+/// The membership-scoped twin of [`collaboration_page_where`], and for the same
+/// reasons: a membership-scoped list whose request carries filter members
+/// (`ListTrainedModelInferenceJobs` filters on the trained model and its
+/// version) narrows the same walk, the filter is applied BEFORE the page fills
+/// so the token a full page carries names the next record the list would report
+/// rather than one it would skip, and a record of this membership is settled
+/// before `reported` sees it so a filter reads the record in the same state the
+/// summary beside it reports.
+pub fn membership_page_where<'a, Record: MembershipScoped + 'a>(
+    records: impl Iterator<Item = &'a mut Record>,
+    membership_identifier: &str,
+    region: &str,
+    page_size: usize,
+    resume_at: Option<&str>,
+    now: SystemTime,
+    reported: impl Fn(&Record) -> bool,
+) -> (Vec<Record::Summary>, Option<String>) {
     let mut page = Vec::with_capacity(page_size);
     let mut next_token = None;
     for record in records {
@@ -816,9 +874,12 @@ pub fn membership_page<'a, Record: MembershipScoped + 'a>(
         if record.scope_region() != region || record.scope_membership() != membership_identifier {
             continue;
         }
-        // Settled before the page-full check names it as the next token: the
-        // transition was owed at `now` regardless of this call.
+        // Settled before the filter reads it, and before the page-full check names it
+        // as the next token: the transition was owed at `now` regardless of this call.
         record.settle_now(now);
+        if !reported(record) {
+            continue;
+        }
         if page.len() == page_size {
             next_token = Some(record.page_key().to_string());
             break;
@@ -826,6 +887,30 @@ pub fn membership_page<'a, Record: MembershipScoped + 'a>(
         page.push(record.summary());
     }
     (page, next_token)
+}
+
+impl MembershipScoped for TrainedModelInferenceJob {
+    type Summary = TrainedModelInferenceJobSummary;
+
+    fn page_key(&self) -> &str {
+        &self.arn
+    }
+
+    fn scope_region(&self) -> &str {
+        &self.region
+    }
+
+    fn scope_membership(&self) -> &str {
+        &self.membership_identifier
+    }
+
+    fn settle_now(&mut self, now: SystemTime) {
+        self.settle(now);
+    }
+
+    fn summary(&self) -> Self::Summary {
+        self.to_summary()
+    }
 }
 
 /// One Clean Rooms ML configured model algorithm, as this emulator persists it.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! `ListCollaborationTrainedModelInferenceJobs` and `CancelTrainedModelInferenceJob`, end
-//! to end over HTTP.
+//! `ListCollaborationTrainedModelInferenceJobs`, `ListTrainedModelInferenceJobs` and
+//! `CancelTrainedModelInferenceJob`, end to end over HTTP.
 //!
 //! The rule under test for the LIST: the call reports exactly the persisted trained model
 //! inference
@@ -38,6 +38,18 @@
 //! one the model was trained through, so a refusal about it is stated through the trained
 //! model the request did name. Those cases live beside the list's and the cancel's because
 //! all three turn on the one persisted trained-model-inference chain, and this crate still
+//! declares its suites by hand in `tests/all.rs`, which a fix may not edit.
+//!
+//! The rule under test for the MEMBERSHIP-SCOPED LIST (at the end of this file): the same
+//! rule over the other scope the one job record is reported through —
+//! `ListTrainedModelInferenceJobs` reports exactly the persisted jobs whose MEMBERSHIP is
+//! the one the request names, whose region is the endpoint the request reached, and which
+//! ran the trained model and the model version the request filters on, each projected as a
+//! `TrainedModelInferenceJobSummary` (the projection that names no creator account), in
+//! the one stable order the store's ARN keys give, paged by `maxResults` with `nextToken`
+//! resuming — so a membership holding none is reported as an empty list rather than
+//! refused. Its cases live here for the same reason the cancel's do: they read the one
+//! persisted job record, the cancel is the write they read back, and this crate still
 //! declares its suites by hand in `tests/all.rs`, which a fix may not edit.
 
 use std::sync::Arc;
@@ -1945,5 +1957,814 @@ async fn a_start_states_an_association_it_was_never_given_through_the_trained_mo
                 );
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `ListTrainedModelInferenceJobs`
+// ---------------------------------------------------------------------------
+
+/// `ListTrainedModelInferenceJobs` on `membership`, through `region`'s endpoint, with
+/// `query` appended verbatim.
+async fn list_under_membership(
+    router: &MultiServiceRouter,
+    region: &str,
+    membership: &str,
+    query: &str,
+) -> Answer {
+    signed_call(
+        router,
+        region,
+        "GET",
+        &format!("/memberships/{membership}/trained-model-inference-jobs{query}"),
+        None,
+    )
+    .await
+}
+
+/// The summaries the membership-scoped call reported, in the order it reported them.
+fn membership_summaries(answer: &Answer) -> Vec<Value> {
+    answer.body["trainedModelInferenceJobs"]
+        .as_array()
+        .unwrap_or_else(|| {
+            panic!(
+                "ListTrainedModelInferenceJobs must return a trainedModelInferenceJobs list: {:?}",
+                answer.body
+            )
+        })
+        .clone()
+}
+
+/// The `trainedModelInferenceJobArn` of each summary the membership-scoped call reported,
+/// in the reported order.
+fn membership_listed_arns(answer: &Answer) -> Vec<String> {
+    membership_summaries(answer)
+        .iter()
+        .map(|summary| {
+            summary["trainedModelInferenceJobArn"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+/// Until a job is started under it, every membership holds none — and a membership holding
+/// none is reported as an empty list, not refused: the operation models no not-found error
+/// for a membership.
+///
+/// The rows differ along why the membership holds nothing: an empty store, a store holding
+/// another membership's jobs only, and a store holding that membership's own jobs in
+/// another region only.
+#[tokio::test]
+async fn a_membership_holding_no_inference_jobs_reports_an_empty_list() {
+    let (router, engine) = emulator();
+    let collaboration = uuid(300);
+    let membership = uuid(301);
+    let other_membership = uuid(302);
+
+    let cases: &[&str] = &[
+        "an empty store",
+        "another membership's jobs only",
+        "its own jobs, in another region only",
+    ];
+    for case in cases.iter().copied() {
+        match case {
+            "another membership's jobs only" => {
+                seed(
+                    &engine,
+                    inference_job(&collaboration, &other_membership, REGION, "elsewhere-0"),
+                );
+            }
+            "its own jobs, in another region only" => {
+                seed(
+                    &engine,
+                    inference_job(&collaboration, &membership, OTHER_REGION, "other-region-0"),
+                );
+            }
+            _ => {}
+        }
+
+        let answer = list_under_membership(&router, REGION, &membership, "").await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: a membership holding no jobs must answer HTTP 200, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert!(
+            membership_listed_arns(&answer).is_empty(),
+            "case {case:?}: expected no jobs, got {:?}",
+            answer.body
+        );
+        assert!(
+            answer.at("nextToken").is_null(),
+            "case {case:?}: an empty list carries no nextToken, got {:?}",
+            answer.body
+        );
+    }
+}
+
+/// Each reported summary is the projection of the stored record: every member the record
+/// holds is reported with the stored value, and a member the record does not hold — the
+/// creator account the collaboration-scoped summary carries and this one does not model —
+/// is not reported at all.
+///
+/// The rows differ along what the projection generalises over: the status, whether the
+/// description, the model version, the association, the payer account and the metrics and
+/// logs statuses are set, the output configuration's accept type and receiver, the name,
+/// and the create/update instants.
+#[tokio::test]
+async fn a_membership_summary_projects_the_stored_record() {
+    let (router, engine) = emulator();
+    let collaboration = uuid(310);
+    let membership = uuid(311);
+
+    let mut expected: Vec<(String, Value)> = Vec::new();
+    for (index, status) in INFERENCE_JOB_STATUSES.iter().enumerate() {
+        let id = format!("summary-{index}");
+        let mut record = inference_job(&collaboration, &membership, REGION, &id);
+        record.status = (*status).to_string();
+        record.create_time = instant(1_700_000_000 + index as u64);
+        record.update_time = instant(1_700_000_500 + index as u64);
+        record.output_configuration = output_configuration(
+            // `InferenceOutputConfiguration$accept` is a 0..256 string; rows alternate so
+            // a handler that reports one fixed content type fails here.
+            if index % 2 == 0 {
+                "application/json"
+            } else {
+                "text/csv"
+            },
+            if index % 3 == 0 {
+                RECEIVER_ACCOUNT
+            } else {
+                PAYER_ACCOUNT
+            },
+        );
+        // Every other row carries the optional members, so a handler that always reports
+        // them, or never does, fails here.
+        if index % 2 == 0 {
+            record.description = Some(format!("the {status} job"));
+            record.trained_model_version_identifier = Some(uuid(3_000 + index as u32));
+            record.configured_model_algorithm_association_arn = Some(format!(
+                "arn:aws:cleanrooms-ml:{REGION}:{ACCOUNT}:membership/{membership}\
+                 /configured-model-algorithm-association/assoc-{index}"
+            ));
+            record.ml_model_inference_payer_account_id = Some(PAYER_ACCOUNT.to_string());
+            record.metrics_status =
+                Some(PUBLISH_STATUSES[index % PUBLISH_STATUSES.len()].to_string());
+            record.metrics_status_details = Some(format!("metrics of job {index}"));
+            record.logs_status =
+                Some(PUBLISH_STATUSES[(index + 1) % PUBLISH_STATUSES.len()].to_string());
+            record.logs_status_details = Some(format!("logs of job {index}"));
+        }
+        if index == 1 {
+            // `NameString` admits 1..63 characters; a one-character name is the shortest
+            // the model allows.
+            record.name = "j".to_string();
+        }
+
+        let mut summary = json!({
+            "trainedModelInferenceJobArn": &record.arn,
+            "membershipIdentifier": &membership,
+            "collaborationIdentifier": &collaboration,
+            "trainedModelArn": &record.trained_model_arn,
+            "name": &record.name,
+            "status": &record.status,
+            "outputConfiguration": {
+                "accept": &record.output_configuration.accept,
+                "members": [{
+                    "accountId": &record.output_configuration.members[0].account_id,
+                }],
+            },
+            "createTime": epoch_seconds(record.create_time),
+            "updateTime": epoch_seconds(record.update_time),
+        });
+        for (member, value) in [
+            ("description", record.description.as_deref()),
+            (
+                "trainedModelVersionIdentifier",
+                record.trained_model_version_identifier.as_deref(),
+            ),
+            (
+                "configuredModelAlgorithmAssociationArn",
+                record.configured_model_algorithm_association_arn.as_deref(),
+            ),
+            (
+                "mlModelInferencePayerAccountId",
+                record.ml_model_inference_payer_account_id.as_deref(),
+            ),
+            ("metricsStatus", record.metrics_status.as_deref()),
+            (
+                "metricsStatusDetails",
+                record.metrics_status_details.as_deref(),
+            ),
+            ("logsStatus", record.logs_status.as_deref()),
+            ("logsStatusDetails", record.logs_status_details.as_deref()),
+        ] {
+            if let Some(value) = value {
+                summary[member] = json!(value);
+            }
+        }
+        expected.push((seed(&engine, record), summary));
+    }
+
+    let answer = list_under_membership(&router, REGION, &membership, "").await;
+    assert_eq!(
+        answer.status, 200,
+        "listing the membership must answer HTTP 200, got {} with {:?}",
+        answer.status, answer.body
+    );
+    let reported = membership_summaries(&answer);
+    assert_eq!(
+        reported.len(),
+        expected.len(),
+        "expected one summary per stored inference job, got {:?}",
+        answer.body
+    );
+    expected.sort_by(|left, right| left.0.cmp(&right.0));
+    for ((arn, want), got) in expected.iter().zip(reported.iter()) {
+        assert_summary(arn, want, got);
+    }
+}
+
+/// The membership-scoped list reports the jobs of the membership the request names, held
+/// by the region the request reached, and no others: a job of another membership, and one
+/// of this membership in another region, is reported by neither endpoint's call for it.
+#[tokio::test]
+async fn inference_jobs_are_reported_only_through_their_own_membership_and_region() {
+    let (router, engine) = emulator();
+    let collaboration = uuid(320);
+    let membership = uuid(321);
+    let other_membership = uuid(322);
+
+    let here = seed(
+        &engine,
+        inference_job(&collaboration, &membership, REGION, "here-0"),
+    );
+    let other_member = seed(
+        &engine,
+        inference_job(&collaboration, &other_membership, REGION, "other-member-0"),
+    );
+    let other_region = seed(
+        &engine,
+        inference_job(&collaboration, &membership, OTHER_REGION, "other-region-0"),
+    );
+
+    // (case, the endpoint's region, the membership addressed, the jobs it must report)
+    let cases: &[(&str, &str, &str, &[&String])] = &[
+        ("its own membership, its own region", REGION, &membership, &[&here]),
+        (
+            "the other membership, same region",
+            REGION,
+            &other_membership,
+            &[&other_member],
+        ),
+        (
+            "the same membership through the other region",
+            OTHER_REGION,
+            &membership,
+            &[&other_region],
+        ),
+        (
+            "the other membership through the other region",
+            OTHER_REGION,
+            &other_membership,
+            &[],
+        ),
+    ];
+
+    for (case, region, addressed, want) in cases.iter().copied() {
+        let answer = list_under_membership(&router, region, addressed, "").await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: expected HTTP 200, got {} with {:?}",
+            answer.status, answer.body
+        );
+        let mut expected: Vec<String> = want.iter().map(|arn| (*arn).clone()).collect();
+        expected.sort();
+        assert_eq!(
+            membership_listed_arns(&answer),
+            expected,
+            "case {case:?}: expected exactly the jobs that endpoint holds under that \
+             membership, got {:?}",
+            answer.body
+        );
+    }
+}
+
+/// The request filters on the trained model, and on the version of that model: a job of
+/// the addressed membership is reported only when it ran what the request names, and a
+/// filter naming something no job of it ran reports the empty list.
+///
+/// The rows differ along which filter members the request carries, and along what the
+/// store holds for them: two models under the addressed membership, versioned and
+/// unversioned jobs, and a job of another membership that ran one of those models.
+#[tokio::test]
+async fn the_membership_list_narrows_to_the_model_and_version_a_job_ran() {
+    let (router, engine) = emulator();
+    let collaboration = uuid(330);
+    let membership = uuid(331);
+    let other_membership = uuid(332);
+    let model_a = trained_model_arn(&membership, "model-a", REGION);
+    let model_b = trained_model_arn(&membership, "model-b", REGION);
+    let version_one = uuid(333);
+    let version_two = uuid(334);
+
+    // (id, the membership the job was started under, the model it ran, the version it ran)
+    let stored: &[(&str, &str, &str, Option<&str>)] = &[
+        ("job-a1", &membership, &model_a, Some(&version_one)),
+        ("job-a2", &membership, &model_a, Some(&version_two)),
+        ("job-a3", &membership, &model_a, None),
+        ("job-b1", &membership, &model_b, Some(&version_one)),
+        ("job-b2", &membership, &model_b, None),
+        ("job-x1", &other_membership, &model_a, Some(&version_one)),
+    ];
+    let mut arns = Vec::new();
+    for (id, started_under, model, version) in stored.iter().copied() {
+        let mut record = inference_job(&collaboration, started_under, REGION, id);
+        record.trained_model_arn = model.to_string();
+        record.trained_model_version_identifier = version.map(str::to_string);
+        arns.push((id, seed(&engine, record)));
+    }
+    let arn_of = |id: &str| -> String {
+        arns.iter()
+            .find(|(stored_id, _)| *stored_id == id)
+            .map(|(_, arn)| arn.clone())
+            .expect("every seeded job is in the table")
+    };
+    let sorted = |ids: &[&str]| -> Vec<String> {
+        let mut expected: Vec<String> = ids.iter().copied().map(arn_of).collect();
+        expected.sort();
+        expected
+    };
+
+    // (case, the query the request carries, the jobs it must report)
+    let cases: Vec<(&str, String, Vec<String>)> = vec![
+        (
+            "no filter at all",
+            String::new(),
+            sorted(&["job-a1", "job-a2", "job-a3", "job-b1", "job-b2"]),
+        ),
+        (
+            "one model",
+            format!("?trainedModelArn={model_a}"),
+            sorted(&["job-a1", "job-a2", "job-a3"]),
+        ),
+        (
+            "the other model",
+            format!("?trainedModelArn={model_b}"),
+            sorted(&["job-b1", "job-b2"]),
+        ),
+        (
+            "one model and one of its versions",
+            format!("?trainedModelArn={model_a}&trainedModelVersionIdentifier={version_two}"),
+            sorted(&["job-a2"]),
+        ),
+        (
+            "a version alone, across both models",
+            format!("?trainedModelVersionIdentifier={version_one}"),
+            sorted(&["job-a1", "job-b1"]),
+        ),
+        (
+            "a model and a version no job of it ran",
+            format!("?trainedModelArn={model_b}&trainedModelVersionIdentifier={version_two}"),
+            Vec::new(),
+        ),
+        (
+            "a model no job ran",
+            format!(
+                "?trainedModelArn={}",
+                trained_model_arn(&membership, "model-never-run", REGION)
+            ),
+            Vec::new(),
+        ),
+        (
+            "a version no job ran",
+            format!("?trainedModelVersionIdentifier={}", uuid(335)),
+            Vec::new(),
+        ),
+    ];
+
+    for (case, query, want) in &cases {
+        let answer = list_under_membership(&router, REGION, &membership, query).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: expected HTTP 200, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            &membership_listed_arns(&answer),
+            want,
+            "case {case:?}: expected exactly the jobs the filter admits, in ARN order"
+        );
+
+        // The same filter, served one job per page, enumerates the same set: the filter
+        // is applied before the page fills, so no token names a job the list skips.
+        let mut walked: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        for page in 0..=want.len() + 1 {
+            let mut paged =
+                format!("{query}{}maxResults=1", if query.is_empty() { '?' } else { '&' });
+            if let Some(token) = token.as_deref() {
+                paged.push_str(&format!("&nextToken={token}"));
+            }
+            let answer = list_under_membership(&router, REGION, &membership, &paged).await;
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?}: page {page} expected HTTP 200, got {} with {:?}",
+                answer.status, answer.body
+            );
+            walked.extend(membership_listed_arns(&answer));
+            token = answer
+                .at("nextToken")
+                .as_str()
+                .map(std::string::ToString::to_string);
+            if token.is_none() {
+                break;
+            }
+        }
+        assert_eq!(
+            &walked, want,
+            "case {case:?}: paging a filtered list must enumerate the same jobs"
+        );
+    }
+}
+
+/// `ListTrainedModelInferenceJobs` is `@paginated(items: trainedModelInferenceJobs)`:
+/// whatever `maxResults` it is given, following `nextToken` to the end enumerates every
+/// inference job of the membership exactly once, in one stable order, and no page is
+/// longer than was asked for.
+#[tokio::test]
+async fn paging_a_membership_enumerates_every_inference_job_exactly_once() {
+    let (router, engine) = emulator();
+    let collaboration = uuid(340);
+    let membership = uuid(341);
+    let mut expected = Vec::new();
+    for index in 0..7 {
+        expected.push(seed(
+            &engine,
+            inference_job(&collaboration, &membership, REGION, &format!("paged-{index}")),
+        ));
+    }
+    // A job of another membership, so a walk that forgets the scope reports eight.
+    seed(
+        &engine,
+        inference_job(&collaboration, &uuid(342), REGION, "paged-elsewhere"),
+    );
+    expected.sort();
+
+    // Rows differ in the page size: none at all, one, a size that does not divide the
+    // total, the exact total, and the ceiling the model admits.
+    let cases: &[(&str, Option<i64>)] = &[
+        ("no maxResults at all", None),
+        ("one at a time", Some(1)),
+        ("two at a time", Some(2)),
+        ("three at a time, which does not divide seven", Some(3)),
+        ("exactly the number persisted", Some(7)),
+        ("the ceiling the model admits", Some(MAX_RESULTS_CEILING)),
+    ];
+
+    for (case, max_results) in cases.iter().copied() {
+        let page_limit = max_results.unwrap_or(MAX_RESULTS_CEILING);
+        let mut walked: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        // One more page than the smallest size could need, so a token that never
+        // terminates fails here instead of hanging.
+        for page in 0..=expected.len() + 1 {
+            let mut query = String::new();
+            if let Some(max) = max_results {
+                query.push_str(&format!("?maxResults={max}"));
+            }
+            if let Some(token) = token.as_deref() {
+                query.push(if query.is_empty() { '?' } else { '&' });
+                query.push_str(&format!("nextToken={token}"));
+            }
+            let answer = list_under_membership(&router, REGION, &membership, &query).await;
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?}: page {page} expected HTTP 200, got {} with {:?}",
+                answer.status, answer.body
+            );
+            let page_arns = membership_listed_arns(&answer);
+            assert!(
+                i64::try_from(page_arns.len()).expect("a page fits in i64") <= page_limit,
+                "case {case:?}: page {page} is longer than {page_limit}, got {page_arns:?}"
+            );
+            walked.extend(page_arns);
+            token = answer
+                .at("nextToken")
+                .as_str()
+                .map(std::string::ToString::to_string);
+            if token.is_none() {
+                break;
+            }
+        }
+        assert!(
+            token.is_none(),
+            "case {case:?}: paging must terminate, still holding {token:?} after {} pages",
+            expected.len() + 2
+        );
+        assert_eq!(
+            walked, expected,
+            "case {case:?}: following nextToken must enumerate every inference job of the \
+             membership exactly once, in the unpaged order"
+        );
+    }
+}
+
+/// `maxResults` is modelled `@range(min: 1, max: 100)`: each published bound is served and
+/// a value past either one is refused.
+#[tokio::test]
+async fn max_results_outside_the_modelled_range_is_refused_by_the_membership_list() {
+    let (router, engine) = emulator();
+    let collaboration = uuid(350);
+    let membership = uuid(351);
+    seed(
+        &engine,
+        inference_job(&collaboration, &membership, REGION, "bounded-0"),
+    );
+
+    for accepted in [1, MAX_RESULTS_CEILING] {
+        let answer =
+            list_under_membership(&router, REGION, &membership, &format!("?maxResults={accepted}"))
+                .await;
+        assert_eq!(
+            answer.status, 200,
+            "case {accepted:?}: a published bound must be served, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            membership_listed_arns(&answer).len(),
+            1,
+            "case {accepted:?}: expected the one persisted inference job, got {:?}",
+            answer.body
+        );
+    }
+
+    for refused in [0, MAX_RESULTS_CEILING + 1] {
+        let answer =
+            list_under_membership(&router, REGION, &membership, &format!("?maxResults={refused}"))
+                .await;
+        assert_eq!(
+            answer.status, 400,
+            "case {refused:?}: a value past the modelled range must be refused with HTTP 400, \
+             got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "ValidationException",
+            "case {refused:?}: expected ValidationException, got {:?}",
+            answer.body
+        );
+    }
+}
+
+/// A `nextToken` this operation never issued is refused rather than silently serving the
+/// first page, and a token of the right shape past the last inference job reports the
+/// empty tail.
+#[tokio::test]
+async fn an_unissued_next_token_is_refused_by_the_membership_list() {
+    let (router, engine) = emulator();
+    let collaboration = uuid(360);
+    let membership = uuid(361);
+    seed(
+        &engine,
+        inference_job(&collaboration, &membership, REGION, "token-0"),
+    );
+
+    // Rows differ along how the token is wrong: not an ARN at all, an ARN of another
+    // resource type in this service, a membership identifier that is not a UUID, a
+    // missing trained-model-inference-job segment, an empty resource id and a short
+    // account id.
+    let cases: &[(&str, String)] = &[
+        ("not an ARN at all", "page-2".to_string()),
+        (
+            "a training-dataset ARN",
+            format!("arn:aws:cleanrooms-ml:{REGION}:{ACCOUNT}:training-dataset/abc"),
+        ),
+        (
+            "a trained model ARN",
+            trained_model_arn(&membership, "model-0", REGION),
+        ),
+        (
+            "an ML input channel ARN",
+            ml_input_channel_arn(&membership, "channel-0", REGION),
+        ),
+        (
+            "a membership that is not a UUID",
+            format!(
+                "arn:aws:cleanrooms-ml:{REGION}:{ACCOUNT}:membership/not-a-uuid\
+                 /trained-model-inference-job/job-0"
+            ),
+        ),
+        (
+            "no trained-model-inference-job segment",
+            format!("arn:aws:cleanrooms-ml:{REGION}:{ACCOUNT}:membership/{membership}"),
+        ),
+        (
+            "an empty trained-model-inference-job id",
+            format!(
+                "arn:aws:cleanrooms-ml:{REGION}:{ACCOUNT}:membership/{membership}\
+                 /trained-model-inference-job/"
+            ),
+        ),
+        (
+            "a short account id",
+            format!(
+                "arn:aws:cleanrooms-ml:{REGION}:00000:membership/{membership}\
+                 /trained-model-inference-job/j"
+            ),
+        ),
+    ];
+
+    for (case, token) in cases {
+        let answer =
+            list_under_membership(&router, REGION, &membership, &format!("?nextToken={token}"))
+                .await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case:?}: an unissued nextToken must be refused with HTTP 400, got {} with \
+             {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {:?}",
+            answer.body
+        );
+    }
+
+    // A token this operation DID issue the shape of — an inference job ARN past every
+    // persisted one — is honoured, and reports the empty tail.
+    let tail = trained_model_inference_job_arn(&membership, "zzzz", REGION);
+    let answer =
+        list_under_membership(&router, REGION, &membership, &format!("?nextToken={tail}")).await;
+    assert_eq!(
+        answer.status, 200,
+        "a well-formed token past the last inference job must be honoured, got {} with {:?}",
+        answer.status, answer.body
+    );
+    assert!(
+        membership_listed_arns(&answer).is_empty(),
+        "a token past the last inference job reports no jobs, got {:?}",
+        answer.body
+    );
+}
+
+/// An inference job runs asynchronously, so the status the membership-scoped read reports
+/// is the one the clock owes it now: a transition already due is materialised, one not yet
+/// due is not, and the read itself changes nothing a later caller sees.
+///
+/// The rows differ along what the clock owes the stored record, and each is read twice
+/// over — unfiltered and narrowed to the model those jobs ran — because the transition was
+/// owed whichever call arrived.
+#[tokio::test]
+async fn the_membership_list_reports_the_status_the_clock_owes() {
+    let (router, engine) = emulator();
+    let collaboration = uuid(370);
+    let membership = uuid(371);
+    let now = SystemTime::now();
+
+    // (case, the stored status, when the transition falls due, the status it moves to,
+    //  the status the call must report)
+    let cases: &[(&str, &str, Option<Duration>, &str, &str)] = &[
+        ("no transition owed", "ACTIVE", None, "ACTIVE", "ACTIVE"),
+        (
+            "a transition already due",
+            "CREATE_PENDING",
+            Some(Duration::from_secs(0)),
+            "ACTIVE",
+            "ACTIVE",
+        ),
+        (
+            "a transition not yet due",
+            "CREATE_PENDING",
+            Some(Duration::from_secs(3_600)),
+            "ACTIVE",
+            "CREATE_PENDING",
+        ),
+        (
+            "a cancel not yet due",
+            "CANCEL_PENDING",
+            Some(Duration::from_secs(3_600)),
+            "INACTIVE",
+            "CANCEL_PENDING",
+        ),
+    ];
+
+    let mut expected = Vec::new();
+    let mut ran_model = String::new();
+    for (index, (case, stored, due_in, moves_to, reported)) in cases.iter().copied().enumerate() {
+        let mut record =
+            inference_job(&collaboration, &membership, REGION, &format!("clock-{index}"));
+        record.status = stored.to_string();
+        record.pending = due_in.map(|due_in| PendingTransition {
+            // A transition "already due" is one whose instant has passed, so it is owed
+            // whether or not anybody called.
+            due: if due_in.is_zero() {
+                now - Duration::from_secs(1)
+            } else {
+                now + due_in
+            },
+            status: moves_to.to_string(),
+        });
+        ran_model = record.trained_model_arn.clone();
+        expected.push((case, seed(&engine, record), reported));
+    }
+
+    let queries = [
+        ("unfiltered", String::new()),
+        (
+            "filtered to the model these jobs ran",
+            format!("?trainedModelArn={ran_model}"),
+        ),
+    ];
+    // Read twice over: a reporting operation materialises only what the clock already
+    // owed, so the second attempt answers exactly what the first one did.
+    for attempt in 0..2 {
+        for (view, query) in &queries {
+            let answer = list_under_membership(&router, REGION, &membership, query).await;
+            assert_eq!(
+                answer.status, 200,
+                "view {view:?}: attempt {attempt} expected HTTP 200, got {} with {:?}",
+                answer.status, answer.body
+            );
+            let reported = membership_summaries(&answer);
+            for (case, arn, want) in &expected {
+                let summary = reported
+                    .iter()
+                    .find(|summary| {
+                        summary["trainedModelInferenceJobArn"].as_str() == Some(arn.as_str())
+                    })
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "case {case:?}: {arn} is missing from the {view} page {:?}",
+                            answer.body
+                        )
+                    });
+                assert_eq!(
+                    summary["status"].as_str(),
+                    Some(*want),
+                    "case {case:?}: attempt {attempt} of the {view} page expected status \
+                     {want:?}, got {summary:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The membership-scoped list reports the persisted record another handler wrote, not a
+/// copy of its own: a job stopped through `CancelTrainedModelInferenceJob` is read back
+/// here carrying the status that cancel gave it, and then the one the clock owes it.
+#[tokio::test]
+async fn a_cancelled_job_is_read_back_through_the_membership_list() {
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration, membership) =
+        collaboration_with_membership(&router, REGION, "membership-list-cancel").await;
+    let arn = seed(
+        &engine,
+        inference_job(&collaboration, &membership, REGION, "read-back-0"),
+    );
+
+    let answer = cancel(&router, REGION, &membership, &arn).await;
+    assert_eq!(
+        answer.status, 200,
+        "the cancel must answer HTTP 200, got {} with {:?}",
+        answer.status, answer.body
+    );
+
+    let summary = membership_summaries(&list_under_membership(&router, REGION, &membership, "").await)
+        .into_iter()
+        .find(|summary| summary["trainedModelInferenceJobArn"].as_str() == Some(arn.as_str()))
+        .unwrap_or_else(|| panic!("{arn} is missing from {membership}'s jobs"));
+    let status = summary["status"].as_str().unwrap_or_default();
+    // The cancel put the job on its way to stopping: it reports the transient status, or —
+    // on a host slow enough for the clock-owed transition to have fallen due between the
+    // cancel and this read — the one that transition materialises.
+    assert!(
+        status == CANCELLING || status == CANCELLED,
+        "the cancelled job must be read back as {CANCELLING:?} or {CANCELLED:?}, got {summary:?}"
+    );
+
+    // The terminal status is owed by the CLOCK, so wait for that CONDITION.
+    let deadline = SystemTime::now() + SETTLE_DEADLINE;
+    loop {
+        let answer = list_under_membership(&router, REGION, &membership, "").await;
+        let reported = membership_summaries(&answer)
+            .into_iter()
+            .find(|summary| summary["trainedModelInferenceJobArn"].as_str() == Some(arn.as_str()))
+            .unwrap_or_else(|| panic!("{arn} is missing from {membership}'s jobs: {:?}", answer.body));
+        let status = reported["status"].as_str().unwrap_or_default().to_string();
+        if status == CANCELLED {
+            break;
+        }
+        assert!(
+            SystemTime::now() < deadline,
+            "the cancelled job never reached {CANCELLED:?} in the membership-scoped list, it \
+             still reports {status:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
