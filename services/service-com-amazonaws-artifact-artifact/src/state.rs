@@ -102,9 +102,14 @@ use crate::ops::types::{
 };
 
 /// The ANSWER a compliance-inquiry query carries — the response this service retrieved for
-/// it out of the published catalog, and the citations that support it.
+/// it out of the published compliance material, and the citations that support it.
 mod inquiry_answers;
 pub use inquiry_answers::*;
+
+/// The PUBLISHED compliance material an inquiry's queries are answered out of: one row per
+/// document AWS publishes, with the locator it is published at.
+mod compliance_sources;
+pub use compliance_sources::{published_compliance_sources, ComplianceSource};
 
 /// The ARN syntax the tagging surface reads a caller-supplied `resourceArn` against.
 /// Re-exported by name, so a handler reaches it through `crate::state` like every other
@@ -557,15 +562,6 @@ pub struct Report {
     /// Who can see this report — [`VISIBILITY_PUBLIC`] for everything AWS publishes in
     /// the catalog. Stored rather than assumed, so the projections report the record.
     pub visibility: String,
-    /// WHERE this compliance document is published — the locator of the source itself,
-    /// which is what a citation of it carries (`Citation$sourceLink`, "Link to the
-    /// compliance source").
-    ///
-    /// A property of the SOURCE, so it is held on the record beside the report's name and
-    /// its published text: a citation reports this stored value
-    /// ([`QueryCitation::source_link`]), which is therefore the same whichever endpoint a
-    /// reader reached this emulator on and the same in every projection of that citation.
-    pub source_link: String,
     /// Every published version, keyed by version number. A `BTreeMap` is what gives
     /// `ListReportVersions` the ascending total order its pagination token indexes into,
     /// and what makes "the latest version" the last entry.
@@ -861,8 +857,8 @@ impl InquiryContentRecord {
     /// A unit is reported under its own handle and nothing more: the questions a section
     /// holds are written INSIDE the document, no document understanding runs in this
     /// emulator, and no question text is invented for them. What each unit is ANSWERED
-    /// with is the retrieval over the published catalog for the handle it carries (see
-    /// [`InquiryQuery::answer`]).
+    /// with is the retrieval over the published compliance material for the handle it
+    /// carries (see [`InquiryQuery::answer`]).
     ///
     /// Content with [`nothing_to_process`](Self::nothing_to_process) submits NO unit: there
     /// is nothing for a unit of work to be about, which is the one thing that makes an
@@ -924,10 +920,10 @@ pub struct InquiryQuery {
     /// bounds of the member that reports it ([`reportable_query_text`]).
     pub query: String,
     /// "Generated response to the query", and "[s]upporting citations for the response",
-    /// as the retrieval over the published report catalog produced them for this query's
-    /// text ([`answer_from_catalog`]).
+    /// as the retrieval over the published compliance material produced them for this
+    /// query's text ([`answer_from_sources`]).
     ///
-    /// `None` when the catalog holds nothing bearing on the query: there is no passage to
+    /// `None` when the corpus holds nothing bearing on the query: there is no passage to
     /// quote, so the members stay absent rather than carrying text no source supports.
     /// Produced when the query was SUBMITTED and reported once the clock has made its
     /// processing due ([`Self::reported_answer`]) — the catalog is service-owned and never
@@ -1093,8 +1089,8 @@ impl ComplianceInquiry {
     ///   instant, so it reaches `COMPLETED`, and an inquiry whose queries all did
     ///   reaches the modelled clean-completion message. From that instant the query
     ///   REPORTS the answer it holds ([`InquiryQuery::reported_answer`]) — the passages the
-    ///   retrieval over the published catalog found for it and the citations naming where
-    ///   they are published — and a query the catalog holds nothing bearing on reports
+    ///   retrieval over the published compliance material found for it and the citations
+    ///   naming where they are published — and a query the corpus holds nothing bearing on reports
     ///   none, which is the honest signal rather than a query-level error that never
     ///   happened. Every reader of an inquiry (`GetComplianceInquiryMetadata`,
     ///   `ListComplianceInquiries`, `ListComplianceInquiryQueries`) and every writer
@@ -3310,15 +3306,6 @@ struct SeedReport {
     /// The file name of the TERM document governing this report, which is also the
     /// term's identity: a grant minted under it covers every report it governs.
     term_object: &'static str,
-    /// Where the compliance material this row publishes is PUBLISHED — the link a
-    /// citation of this source reports ([`Report::source_link`]).
-    ///
-    /// Catalog data, as `description` above is: AWS publishes each compliance programme's
-    /// material under a page of its own, and a programme that publishes several documents
-    /// publishes them under that one page, so the rows of such a programme carry one link.
-    /// The corpus discloses a published link for none of these rows, so the values below
-    /// are this catalog's, written in the same register as the descriptions beside them.
-    source_link: &'static str,
     versions: &'static [SeedVersion],
 }
 
@@ -3351,11 +3338,6 @@ fn seed_catalog() -> BTreeMap<String, Report> {
                 company_name: COMPANY_NAME.to_string(),
                 product_name: PRODUCT_NAME.to_string(),
                 acceptance_type: seed.acceptance_type.to_string(),
-                // The published location of this compliance document, held beside its name
-                // and its published text because it locates the SOURCE: a citation of it
-                // reports this stored value rather than a locator assembled per read
-                // ([`QueryCitation::source_link`]).
-                source_link: seed.source_link.to_string(),
                 // Every report AWS publishes in the Artifact catalog is visible to every
                 // account; a report scoped to one customer is not part of this catalog.
                 visibility: VISIBILITY_PUBLIC.to_string(),

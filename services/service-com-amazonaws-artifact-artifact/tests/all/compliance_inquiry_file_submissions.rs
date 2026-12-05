@@ -23,9 +23,9 @@
 //!   the modelled bounds of `QuerySummary$query`.
 //!
 //! A query reports an answer only once its processing is over, and only when the published
-//! report catalog holds a document bearing on the handle that unit of work was submitted
-//! under: the `response` and the `citations` supporting it are always reported together, and
-//! a unit of work the catalog has nothing on reports neither.
+//! compliance material this service holds carries a passage bearing on the handle that unit
+//! of work was submitted under: the `response` and the `citations` supporting it are always
+//! reported together, and a unit of work the corpus has nothing on reports neither.
 //!
 //! The rows differ along what the rule generalises over: the form of the content, how many
 //! sections an upload names (none, one, several, and `FileSectionList`'s published

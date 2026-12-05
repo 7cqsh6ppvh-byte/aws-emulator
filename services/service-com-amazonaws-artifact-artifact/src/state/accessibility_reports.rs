@@ -67,12 +67,6 @@ const ACCESSIBILITY_DESCRIPTION: &str =
      communications technology including: Section 508 (U.S.), EN 301 549 (EU), and \
      W3C/WAI WCAG.";
 
-/// Where the material of this class is PUBLISHED: AWS publishes the accessibility
-/// conformance of its products under one page, so every row of the class carries that one
-/// link, the same way they share one description. It is what a citation of such a report
-/// reports as its `sourceLink` ([`super::Report::source_link`]).
-const ACCESSIBILITY_SOURCE_LINK: &str = "https://aws.amazon.com/accessibility/";
-
 /// One publication cycle of this class: when a batch of accessibility-conformance reports
 /// is published, and the instant the versions it publishes are effective to.
 ///
@@ -151,7 +145,6 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
         acceptance_type: ACCESSIBILITY_ACCEPTANCE,
         document_object: "Accessibility-Conformance-Report-Amazon-Connect.pdf",
         term_object: "Accessibility-Conformance-Report-Amazon-Connect-Term.txt",
-        source_link: ACCESSIBILITY_SOURCE_LINK,
         versions: &[published_in(1, BATCH_2023), published_in(2, BATCH_2024)],
     },
     SeedReport {
@@ -167,7 +160,6 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
         acceptance_type: ACCESSIBILITY_ACCEPTANCE,
         document_object: "Accessibility-Conformance-Report-Amazon-Polly.pdf",
         term_object: "Accessibility-Conformance-Report-Amazon-Polly-Term.txt",
-        source_link: ACCESSIBILITY_SOURCE_LINK,
         versions: &[
             published_in(1, BATCH_2023),
             published_in(2, BATCH_2024),
@@ -183,7 +175,6 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
         acceptance_type: ACCESSIBILITY_ACCEPTANCE,
         document_object: "Accessibility-Conformance-Report-AWS-Transfer-Family.pdf",
         term_object: "Accessibility-Conformance-Report-AWS-Transfer-Family-Term.txt",
-        source_link: ACCESSIBILITY_SOURCE_LINK,
         versions: &[published_in(1, BATCH_2024)],
     },
 ];

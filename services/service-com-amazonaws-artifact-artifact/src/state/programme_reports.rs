@@ -62,7 +62,6 @@ pub(super) const SEED: &[SeedReport] = &[
         acceptance_type: ACCEPTANCE_TYPE_PASSTHROUGH,
         document_object: "AWS-Outposts-Rack-Information-Security-FAQ.pdf",
         term_object: "AWS-Outposts-Rack-Information-Security-FAQ-Term.txt",
-        source_link: "https://aws.amazon.com/compliance/resources/",
         versions: &[
             SeedVersion {
                 version: 1,
@@ -108,7 +107,6 @@ pub(super) const SEED: &[SeedReport] = &[
         acceptance_type: ACCEPTANCE_TYPE_PASSTHROUGH,
         document_object: "UAE-TDRA-IAR.pdf",
         term_object: "UAE-TDRA-IAR-Term.txt",
-        source_link: "https://aws.amazon.com/compliance/uae-iar/",
         // This assessment is published on the ANNUAL November cycle: a version covers 1
         // November to 31 October of the following year, which is the window the recorded
         // catalog entry carries for the version it reports, and its earlier versions carry

@@ -12,6 +12,32 @@ Issue-Commit: 1e02b32a3b82104f31a203094409263b128a8e87
 
 # artifact ListComplianceInquiryQueries reports no QuerySummary and cites the wrong source link
 
+## Resolution (cause 2 fixed; cause 1 declined as a generated per-run value)
+
+Cause 2 is FIXED, and the replay key `$.queries[*].citations[*].sourceLink` is reported fixed. A
+compliance answer is no longer retrieved over the Artifact report catalog: a catalog report is served
+to an entitled account through this API under a term document and is published at no locator anyone
+can follow, so a citation of one could only carry a page it is not the document of. The answer plane
+now retrieves over the published compliance material the service holds
+(`src/state/compliance_sources.rs`), one row per published document carrying the title it is published
+under, the locator it is published at and the passages of its text this emulator quotes; a citation's
+three members are all read off ONE such row, so its `sourceLink` locates the document its
+`sourceContent` was quoted from and its `sourceLabel` names. `Report::source_link` and its seed
+column, which supplied one programme landing page per catalog row, are gone.
+
+Cause 1 is DECLINED. The `QuerySummary` IS served: the replay compares the leaves inside
+`$.queries[0]` and now reports every `citations[*].sourceLink` of that element as matching, which is
+only possible for an element the comparator found in the served list; the element-level key stays
+while a free-text member of it differs, and the member that differs is `response` — the answer AWS's
+own model generated for that one run, which the replay withholds and no rule of the service produces.
+Reproducing another system's generated prose is not something an emulator can derive from the request
+or from its state, so it is not implemented; `query`, `queryIdentifier`, `status`, `statusMessage`,
+`reviewType` and `createdAt` are all compared as leaves and none of them is reported.
+
+The rule both halves are now pinned by lives in `tests/all/compliance_citation_locators.rs` (every
+published source of the corpus, not only the one a recorded answer quotes) and in
+`tests/all/inquiry_query_answers.rs`.
+
 > _Note: this issue was identified against the code base at commit `1e02b32a3b82104f31a203094409263b128a8e87`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

@@ -6,18 +6,18 @@
 //! deserialization, the handler, the persisted state and serialization — the same path a
 //! client takes. The rules under test are the ones the answer plane states:
 //!
-//! * a query is answered out of the published report catalog this service serves: the
-//!   `response` a query reports is the passages of the catalog documents whose text carries
-//!   the query's terms, each under the source it was read out of, and the `citations`
-//!   beside it name those sources, quote those same passages and carry the link each one
-//!   is published under;
-//! * a query the catalog holds nothing bearing on — and one naming no term at all —
+//! * a query is answered out of the published compliance material this service holds: the
+//!   `response` a query reports is the passages of the published documents whose text
+//!   carries the query's terms, each under the source it was read out of, and the
+//!   `citations` beside it name those sources, quote those same passages and carry the
+//!   locator each one is published at;
+//! * a query the corpus holds nothing bearing on — and one naming no term at all —
 //!   reports NEITHER member: there is no passage to quote, so none is invented;
 //! * the answer is released by the CLOCK and by no read: a query whose processing is still
 //!   in progress reports neither member, every listing after the due instant reports the
 //!   same answer, and reading it twice changes nothing;
-//! * a citation's `sourceLink` is the STORED link of the compliance source it names — the
-//!   one the catalog holds for that published document — so it is the same whichever
+//! * a citation's `sourceLink` is the STORED locator of the compliance source it names —
+//!   the one the corpus holds for that published document — so it is the same whichever
 //!   endpoint the listing is read through, and it locates the source rather than a read of
 //!   this emulator.
 //!
@@ -34,13 +34,13 @@
 //!   the same triple.
 //!
 //! The rows differ along what those rules generalise over: the TERMS the query names (a
-//! series, a report name, prose from a published description, one term, several, none at
-//! all, and terms no catalog document carries), the FORM of the submission (a text
-//! query, and an uploaded document whose section labels carry the terms), the CLASS of the
-//! catalog the answer is drawn from (a compliance programme's documents and the
-//! accessibility-conformance reports), as well as how many queries one inquiry holds (one,
-//! two and three), the endpoint the listing is read through and the page size the history is
-//! walked at.
+//! compliance programme, an AWS service, prose from a published passage, one term, several,
+//! none at all, and terms no published source carries), the FORM of the submission (a text
+//! query, and an uploaded document whose section labels carry the terms), the KIND of
+//! published source the answer is drawn from (a service-level article, a programme page and
+//! the framework every programme is assessed under), as well as how many queries one inquiry
+//! holds (one, two and three), the endpoint the listing is read through and the page size the
+//! history is walked at.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -48,7 +48,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
-use service_com_amazonaws_artifact_artifact::state::service_state;
+use service_com_amazonaws_artifact_artifact::state::{
+    published_compliance_sources, ComplianceSource,
+};
 use service_com_amazonaws_artifact_artifact::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -89,8 +91,7 @@ const CITATION_CAPACITY: usize = 3;
 /// member of the answer targets.
 const LONG_STRING_MAX: usize = 2048;
 
-/// One emulator over `engine`, so a case can read the very catalog records the handler
-/// answers out of.
+/// One emulator over `engine`, so a case can reach the store the handler answers out of.
 fn emulator_on(engine: Arc<engine::InMemoryEngine>) -> MultiServiceRouter {
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -103,15 +104,25 @@ fn emulator() -> MultiServiceRouter {
     emulator_on(Arc::new(engine::InMemoryEngine::new()))
 }
 
-/// Where the catalog publishes each report, keyed by the report NAME a citation labels its
-/// source with: the stored link a citation of that source has to carry.
-fn published_source_links(engine: &engine::InMemoryEngine) -> BTreeMap<String, String> {
-    service_state(engine)
-        .expect("the in-memory engine carries this service's store")
-        .lock()
-        .reports
-        .values()
-        .map(|report| (report.name.clone(), report.source_link.clone()))
+/// The published compliance material this service answers out of — the very rows the
+/// retrieval reads, so what this suite checks a citation against is whatever this emulator
+/// holds rather than a list written out here.
+fn published_sources() -> Vec<ComplianceSource> {
+    let sources = published_compliance_sources();
+    assert!(
+        !sources.is_empty(),
+        "the service must hold published compliance material for a query to be answered out \
+         of, got none"
+    );
+    sources
+}
+
+/// Where the corpus publishes each source, keyed by the TITLE a citation labels its source
+/// with: the stored locator a citation of that source has to carry.
+fn published_source_links() -> BTreeMap<String, String> {
+    published_sources()
+        .into_iter()
+        .map(|source| (source.title, source.link))
         .collect()
 }
 
@@ -212,22 +223,6 @@ async fn list_queries_from(
         .unwrap_or_default()
 }
 
-/// The catalog as the API reports it, so what this suite checks a citation against is
-/// whatever this emulator publishes rather than a list written out here.
-async fn catalog(router: &MultiServiceRouter) -> Vec<Value> {
-    let answer = send(router, "GET", "/v1/report/list", Bytes::new(), true).await;
-    let reports = answer.body["reports"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    assert!(
-        !reports.is_empty(),
-        "the catalog must publish reports for a query to be answered out of, got {:?}",
-        answer.body
-    );
-    reports
-}
-
 /// A `CreateComplianceInquiry` body for a single submitted query.
 fn text_body(name: &str, query: &str) -> Value {
     json!({ "name": name, "inquiryContent": { "query": query } })
@@ -241,17 +236,17 @@ fn file_body(name: &str, sections: &[&str]) -> Value {
     })
 }
 
-/// One submission, and what the catalog must have been found to hold for each of the
-/// queries it submits.
+/// One submission, and what the published corpus must have been found to hold for each of
+/// the queries it submits.
 struct Case {
     label: &'static str,
     body: Value,
     /// Per query, in `queryIdentifier` order: the text a cited source must carry when the
-    /// catalog holds one bearing on that query, and `None` when it holds none at all.
+    /// corpus holds one bearing on that query, and `None` when it holds none at all.
     ///
-    /// The expected text is a term of the query the catalog really publishes — the series,
-    /// name or published description of a report — so the row says WHICH source answers it
-    /// without restating the ranking.
+    /// The expected text is a term of the query the corpus really publishes — the title of a
+    /// published source or prose from one of its passages — so the row says WHICH source
+    /// answers it without restating the ranking.
     expected: Vec<Option<&'static str>>,
 }
 
@@ -259,29 +254,28 @@ struct Case {
 fn cases() -> Vec<Case> {
     vec![
         Case {
-            label: "a query naming a report series and its subject",
+            label: "a query naming one compliance programme",
             body: text_body(
-                "Accessibility",
-                "Which VPAT accessibility conformance report applies?",
+                "Examination",
+                "Which System and Organization Controls reports does AWS publish?",
             ),
-            expected: vec![Some("VPAT")],
+            expected: vec![Some("SOC")],
         },
         Case {
-            label: "a query naming prose from a published description",
+            label: "a query naming prose from a published passage",
             body: text_body(
-                "Assurance",
-                "Who made the independent assessment against the Information Assurance \
-                 Regulation?",
+                "Responsibility",
+                "Who is responsible for protecting the infrastructure?",
             ),
-            expected: vec![Some("Information Assurance Regulation")],
+            expected: vec![Some("responsible")],
         },
         Case {
             label: "a query naming one term",
-            body: text_body("Outposts", "Outposts"),
-            expected: vec![Some("Outposts")],
+            body: text_body("Artifact", "Artifact"),
+            expected: vec![Some("Artifact")],
         },
         Case {
-            label: "a query naming terms no catalog document carries",
+            label: "a query naming terms no published source carries",
             body: text_body(
                 "Unknown",
                 "zzqqxx wibblewobble nonexistentcomplianceterm",
@@ -297,20 +291,23 @@ fn cases() -> Vec<Case> {
             label: "an uploaded document whose sections name a subject and nothing",
             body: file_body(
                 "Vendor questionnaire",
-                &["Outposts information security", "zzqqxx wibblewobble"],
+                &["Amazon S3 compliance programs", "zzqqxx wibblewobble"],
             ),
-            expected: vec![Some("Outposts"), None],
+            expected: vec![Some("Amazon S3"), None],
         },
     ]
 }
 
-/// The report the catalog publishes under `name`, as the listing reports it.
-fn published<'reports>(reports: &'reports [Value], name: &str) -> &'reports Value {
-    reports
+/// The published source the corpus holds under `title`.
+fn published<'sources>(
+    sources: &'sources [ComplianceSource],
+    title: &str,
+) -> &'sources ComplianceSource {
+    sources
         .iter()
-        .find(|report| report["name"].as_str() == Some(name))
+        .find(|source| source.title == title)
         .unwrap_or_else(|| {
-            panic!("a cited source must be a report the catalog publishes, got {name:?}")
+            panic!("a cited source must be one the corpus publishes, got {title:?}")
         })
 }
 
@@ -332,9 +329,9 @@ fn fetchable(url: &str) -> String {
 }
 
 #[tokio::test]
-async fn an_answer_quotes_the_catalog_sources_the_query_matched() {
+async fn an_answer_quotes_the_published_sources_the_query_matched() {
     let router = emulator();
-    let reports = catalog(&router).await;
+    let sources = published_sources();
 
     for case in cases() {
         let label = case.label;
@@ -357,7 +354,7 @@ async fn an_answer_quotes_the_catalog_sources_the_query_matched() {
             let Some(expected_source_text) = expected else {
                 assert!(
                     response.is_none() && citations.is_none(),
-                    "case {label:?}: query {position} has no source in the catalog, so it \
+                    "case {label:?}: query {position} has no source in the corpus, so it \
                      reports neither a response nor a citation, got {query:?}"
                 );
                 continue;
@@ -400,29 +397,36 @@ async fn an_answer_quotes_the_catalog_sources_the_query_matched() {
                 });
                 labels.push(source_label);
 
-                // The source is a report this catalog really publishes, and the passage is
-                // text that report really carries.
-                let report = published(&reports, source_label);
-                let description = report["description"].as_str().unwrap_or_default();
-                let name = report["name"].as_str().unwrap_or_default();
+                // The source is a document this corpus really publishes, and the passage is
+                // one that document really publishes.
+                let source = published(&sources, source_label);
                 assert!(
-                    description.contains(source_content) || name.contains(source_content),
-                    "case {label:?}: a cited passage must be text the source publishes, \
-                     got {source_content:?} for {source_label:?}"
+                    source
+                        .passages
+                        .iter()
+                        .any(|passage| passage == source_content),
+                    "case {label:?}: a cited passage must be a passage the source publishes, \
+                     got {source_content:?} for {source_label:?} against {:?}",
+                    source.passages
                 );
-                let report_id = report["id"].as_str().unwrap_or_default();
-                // A citation LOCATES its SOURCE: the link is a published link of the
-                // compliance document, inside the bounds of the member that carries it
+                // A citation LOCATES its SOURCE: the link is the locator that very document
+                // is published at, inside the bounds of the member that carries it
                 // (`LongStringAttribute`, `@length(min: 1, max: 2048)`, `@pattern
                 // ^[^<>]*$`) — and never a locator of a read of this emulator on whichever
                 // endpoint this listing happened to be read through.
+                assert_eq!(
+                    source_link, source.link,
+                    "case {label:?}: a citation must carry the locator its labelled source \
+                     is published at, expected {:?}, got {source_link:?}",
+                    source.link
+                );
                 assert!(
                     source_link.starts_with("https://")
                         && !source_link.contains(HOST)
                         && !source_link.contains(['<', '>'])
                         && (1..=LONG_STRING_MAX).contains(&source_link.chars().count()),
                     "case {label:?}: a citation must carry the published link of the source \
-                     it names, got {source_link:?} for {source_label:?} ({report_id:?})"
+                     it names, got {source_link:?} for {source_label:?}"
                 );
 
                 let at = response.find(source_content).unwrap_or_else(|| {
@@ -455,13 +459,30 @@ async fn an_answer_quotes_the_catalog_sources_the_query_matched() {
                 "case {label:?}: query {position} must be answered out of the source \
                  carrying {expected_source_text:?}, got {citations:?}"
             );
-            labels.sort_unstable();
-            let distinct = labels.len();
-            labels.dedup();
+            // A citation names a source the corpus publishes, and the answer quotes each of
+            // that source's passages at most once: one passage is one statement, so the
+            // same statement is never cited twice.
+            let mut quoted: Vec<(&str, &str)> = citations
+                .iter()
+                .map(|citation| {
+                    (
+                        citation["sourceLabel"].as_str().unwrap_or_default(),
+                        citation["sourceContent"].as_str().unwrap_or_default(),
+                    )
+                })
+                .collect();
+            quoted.sort_unstable();
+            let distinct = quoted.len();
+            quoted.dedup();
             assert_eq!(
-                labels.len(),
+                quoted.len(),
                 distinct,
-                "case {label:?}: each source is cited once, got {citations:?}"
+                "case {label:?}: each published passage is cited once, got {citations:?}"
+            );
+            assert!(
+                !labels.is_empty(),
+                "case {label:?}: an answered query must label every source it cites, got \
+                 {citations:?}"
             );
         }
     }
@@ -522,41 +543,36 @@ struct LinkCase {
 
 #[tokio::test]
 async fn a_citation_carries_the_stored_link_of_the_source_it_names() {
-    let engine = Arc::new(engine::InMemoryEngine::new());
-    let router = emulator_on(Arc::clone(&engine));
-    // Where the catalog publishes each of its reports — the link a citation of that source
-    // has to carry — read off the records the handler answers out of rather than written
-    // out here.
-    let links = published_source_links(&engine);
+    let router = emulator();
+    // Where the corpus publishes each of its sources — the locator a citation of that
+    // source has to carry — read off the records the handler answers out of rather than
+    // written out here.
+    let links = published_source_links();
 
-    // The rows span the TERMS a query names, the FORM of the submission and the CLASS of
-    // the catalog the answer comes out of (a compliance programme's document, several
-    // classes at once, and the accessibility-conformance reports, which publish their
-    // documents under one page); each is read back through every endpoint of
-    // `READING_ENDPOINTS`.
+    // The rows span the TERMS a query names, the FORM of the submission and the KIND of
+    // published source the answer comes out of (one AWS service's article, a programme page,
+    // the framework every programme is assessed under, and a programme several sources state
+    // something about); each is read back through every endpoint of `READING_ENDPOINTS`.
     for case in [
         LinkCase {
-            label: "a text query naming a report series and its subject",
+            label: "a text query naming one AWS service",
             body: text_body(
-                "Certification",
-                "Which certifications and attestations apply?",
+                "Storage",
+                "Is Amazon S3 in the scope of the AWS compliance programs?",
             ),
             least_sources: 1,
         },
         LinkCase {
-            label: "a text query naming prose from a published description",
+            label: "a text query naming prose from a published passage",
             body: text_body(
-                "Assurance",
-                "Who made the independent compliance assessment?",
+                "Responsibility",
+                "Who is responsible for protecting the infrastructure?",
             ),
             least_sources: 1,
         },
         LinkCase {
-            label: "a text query matching several classes of the catalog",
-            body: text_body(
-                "Audit",
-                "Which independent report assesses the information security controls?",
-            ),
+            label: "a text query naming a programme several sources state something about",
+            body: text_body("Authorization", "FedRAMP"),
             least_sources: 2,
         },
         LinkCase {
@@ -564,14 +580,14 @@ async fn a_citation_carries_the_stored_link_of_the_source_it_names() {
             body: file_body(
                 "Questionnaire",
                 &[
-                    "information security assessment report",
+                    "information security management standard",
                     "accessibility conformance report",
                 ],
             ),
             least_sources: 1,
         },
         LinkCase {
-            label: "a text query naming the accessibility-conformance class",
+            label: "a text query naming the accessibility-conformance material",
             body: text_body(
                 "Accessibility",
                 "Which products carry an Accessibility Conformance Report?",
@@ -579,7 +595,7 @@ async fn a_citation_carries_the_stored_link_of_the_source_it_names() {
             least_sources: 1,
         },
         LinkCase {
-            label: "a text query naming a class that publishes several documents",
+            label: "a text query naming material several published sources cover",
             body: text_body(
                 "ACR",
                 "Which accessibility conformance reports cover the AWS products?",
@@ -605,7 +621,14 @@ async fn a_citation_carries_the_stored_link_of_the_source_it_names() {
                     .as_array()
                     .cloned()
                     .unwrap_or_default();
-                most_sources = most_sources.max(citations.len());
+                // How many DISTINCT published sources this query was answered out of — one
+                // source can contribute several of its passages, so the sources are the
+                // labels and not the citations.
+                let cited_sources: ::std::collections::BTreeSet<&str> = citations
+                    .iter()
+                    .filter_map(|citation| citation["sourceLabel"].as_str())
+                    .collect();
+                most_sources = most_sources.max(cited_sources.len());
                 for (index, citation) in citations.iter().enumerate() {
                     let at = format!(
                         "{label:?} read through {endpoint:?}, query {position} citation {index}"
@@ -618,16 +641,16 @@ async fn a_citation_carries_the_stored_link_of_the_source_it_names() {
                     });
                     let expected = links.get(source_label).unwrap_or_else(|| {
                         panic!(
-                            "case {at}: a cited source must be a report the catalog publishes, \
+                            "case {at}: a cited source must be one the corpus publishes, \
                              got {source_label:?}"
                         )
                     });
-                    // The link is the one the catalog holds for the cited source, so it is
+                    // The link is the one the corpus holds for the cited source, so it is
                     // the same for every reader of that citation.
                     assert_eq!(
                         source_link, expected,
-                        "case {at}: a citation must carry the link its labelled source is \
-                         published under, expected {expected:?}, got {source_link:?}"
+                        "case {at}: a citation must carry the locator its labelled source is \
+                         published at, expected {expected:?}, got {source_link:?}"
                     );
                     // And it locates that source rather than a read of this emulator: the
                     // endpoint the reading request reached is nowhere in it.
@@ -818,17 +841,17 @@ struct Record {
 
 /// The submissions the query-history rule is asserted over. The rows differ along the FORM
 /// of the submission, how many queries it submits (one, two, three) and whether the
-/// catalog holds anything bearing on them — none of which changes that every query the
+/// corpus holds anything bearing on them — none of which changes that every query the
 /// inquiry holds is reported.
 fn records() -> Vec<Record> {
     vec![
         Record {
-            label: "a text query the catalog answers",
+            label: "a text query the corpus answers",
             body: text_body("Certification", "Which ISO 27001 certification applies?"),
             reported: vec!["Which ISO 27001 certification applies?"],
         },
         Record {
-            label: "a text query the catalog holds nothing bearing on",
+            label: "a text query the corpus holds nothing bearing on",
             body: text_body("Unknown", "zzqqxx wibblewobble nonexistentcomplianceterm"),
             reported: vec!["zzqqxx wibblewobble nonexistentcomplianceterm"],
         },
@@ -940,22 +963,21 @@ async fn the_history_reports_one_record_per_query_the_inquiry_holds() {
 
 #[tokio::test]
 async fn a_citation_is_one_triple_in_every_projection_of_the_query() {
-    let engine = Arc::new(engine::InMemoryEngine::new());
-    let router = emulator_on(Arc::clone(&engine));
-    let reports = catalog(&router).await;
-    let links = published_source_links(&engine);
+    let router = emulator();
+    let sources = published_sources();
+    let links = published_source_links();
 
-    // One submission per FORM, each carrying terms several catalog documents share, so the
-    // answer cites more than one source and the triples can be told apart.
+    // One submission per FORM, each carrying terms several published sources share, so the
+    // answer cites more than one passage and the triples can be told apart.
     for case in [
         Record {
             label: "a text query citing several sources",
             body: text_body(
                 "Audit",
-                "Which independent report assesses the information security controls?",
+                "Which independent examination reports are available through AWS Artifact?",
             ),
             reported: vec![
-                "Which independent report assesses the information security controls?",
+                "Which independent examination reports are available through AWS Artifact?",
             ],
         },
         Record {
@@ -963,12 +985,12 @@ async fn a_citation_is_one_triple_in_every_projection_of_the_query() {
             body: file_body(
                 "Questionnaire",
                 &[
-                    "information security assessment report",
+                    "information security management standard",
                     "accessibility conformance report",
                 ],
             ),
             reported: vec![
-                "information security assessment report",
+                "information security management standard",
                 "accessibility conformance report",
             ],
         },
@@ -1001,27 +1023,30 @@ async fn a_citation_is_one_triple_in_every_projection_of_the_query() {
                     panic!("case {label:?}: a citation must link to its source, got {citation:?}")
                 });
 
-                // The triple is ONE source: the label names a report this catalog
-                // publishes, the content is text that same report publishes, and the link
-                // LOCATES that very report — not another one the answer also cited.
-                let report = published(&reports, source_label);
-                let description = report["description"].as_str().unwrap_or_default();
-                let name = report["name"].as_str().unwrap_or_default();
+                // The triple is ONE source: the label names a document this corpus
+                // publishes, the content is a passage that same document publishes, and the
+                // link LOCATES that very document — not another one the answer also cited.
+                let source = published(&sources, source_label);
                 assert!(
-                    description.contains(source_content) || name.contains(source_content),
-                    "case {label:?}: query {position} citation {index} must quote text its \
-                     labelled source publishes, got {source_content:?} for {source_label:?}"
+                    source
+                        .passages
+                        .iter()
+                        .any(|passage| passage == source_content),
+                    "case {label:?}: query {position} citation {index} must quote a passage \
+                     its labelled source publishes, got {source_content:?} for \
+                     {source_label:?} against {:?}",
+                    source.passages
                 );
                 let published_link = links.get(source_label).unwrap_or_else(|| {
                     panic!(
                         "case {label:?}: query {position} citation {index} must name a source \
-                         the catalog publishes, got {source_label:?}"
+                         the corpus publishes, got {source_label:?}"
                     )
                 });
                 assert_eq!(
                     source_link, published_link,
-                    "case {label:?}: query {position} citation {index} must carry the link the \
-                     source its label names and its content quotes is published under, \
+                    "case {label:?}: query {position} citation {index} must carry the locator \
+                     the source its label names and its content quotes is published at, \
                      expected {published_link:?}, got {source_link:?}"
                 );
             }
