@@ -236,6 +236,22 @@ const MAX_IPV6_SUBNET_MASK: u32 = 128;
 /// record sets can make one query spin.
 const MAX_ALIAS_HOPS: usize = 8;
 
+/// How many record-set GROUPS the health the alias members of ONE answer inherit
+/// is read over, and how many referenced record sets that reading looks at.
+///
+/// The health an alias inherits is read off the record sets it references, which
+/// may themselves be aliases ([`InheritedHealth`]): a walk, not a single lookup.
+/// These are the two bounds on one answer's whole reading — the groups it reads
+/// and the record sets it looks at inside them — and each group is read once
+/// however many members reference it, so one query's reading costs a constant
+/// whatever the zones hold. Both are far above the one or two hops an alias target
+/// stands behind, and the second is the bound a single answer's record data
+/// carries anyway ([`MAX_RECORD_DATA_ENTRIES`]).
+const MAX_TARGET_GROUPS: usize = 64;
+
+/// The second of those two bounds (same documentation as [`MAX_TARGET_GROUPS`]).
+const MAX_REFERENCED_RECORDS: usize = 1_000;
+
 /// The most `RecordDataEntry` values one answer carries.
 ///
 /// A DNS answer is one message, so the answer to one simulated query is bounded
@@ -528,7 +544,16 @@ fn weighted_member<'a>(group: &[&'a ResourceRecordSet]) -> Option<&'a ResourceRe
 /// policy, or by a group whose members each carry the member that selects the
 /// policy (`SetIdentifier`'s own documentation).
 ///
-/// Before the policy chooses, the group is narrowed to the members that are
+/// Before anything else, the group loses the members that INHERIT the health of
+/// what they alias while that target is unhealthy ([`InheritedHealth`]): "when `EvaluateTargetHealth` is `true`, an
+/// alias resource record set inherits the health of the referenced Amazon Web
+/// Services resource, such as an ELB load balancer or another resource record
+/// set in the hosted zone", and when that resource is unhealthy "Route 53
+/// routes queries to other available resources that are healthy, if any"
+/// (`AliasTarget$EvaluateTargetHealth`) — so such a member is no candidate for
+/// any policy, not even as the last one left.
+///
+/// Then the group is narrowed to the members that are
 /// HEALTHY right now ([`answers_while_healthy`]): "if the health check status for
 /// a resource record set is healthy, Route 53 includes the record among the
 /// records that it responds to DNS queries with. If the health check status for a
@@ -546,7 +571,8 @@ fn weighted_member<'a>(group: &[&'a ResourceRecordSet]) -> Option<&'a ResourceRe
 /// * failover — the `PRIMARY` while it is healthy, the `SECONDARY` while the
 ///   primary is not and it is ([`failover_member`]);
 /// * multivalue answer — up to eight members, all of them when the group is
-///   that small ([`MAX_MULTIVALUE_ANSWERS`]);
+///   that small and a combination drawn for this query when it is larger
+///   ([`multivalue_members`]);
 /// * geolocation — the member whose location covers the query's origin most
 ///   specifically ([`geolocated_member`]), where the origin is the client subnet
 ///   or resolver address the request names ([`query_origin`]). A query whose
@@ -574,6 +600,18 @@ pub(crate) fn answering_members<'a>(
     origin: QueryOrigin,
 ) -> Vec<&'a ResourceRecordSet> {
     let one = |record: Option<&'a ResourceRecordSet>| record.into_iter().collect();
+    // An alias that INHERITS the health of what it targets is not a candidate at
+    // all while that target is unhealthy ([`InheritedHealth`]), so the name is
+    // answered from the other resources at it — and from none when it holds no
+    // other. One reading over the whole group, so a target several members
+    // reference is read once.
+    let mut inherited = InheritedHealth::new();
+    let candidates: Vec<&'a ResourceRecordSet> = group
+        .iter()
+        .copied()
+        .filter(|record| inherited.permits(store, record))
+        .collect();
+    let group: &[&'a ResourceRecordSet] = &candidates;
     // Failover reads the health of its two ROLES rather than answering from
     // whichever members are healthy, so it is decided over the whole group.
     if group.iter().any(|record| record.failover.is_some()) {
@@ -591,11 +629,7 @@ pub(crate) fn answering_members<'a>(
         return one(weighted_member(group));
     }
     if group.iter().any(|record| record.multi_value_answer.is_some()) {
-        return group
-            .iter()
-            .copied()
-            .take(MAX_MULTIVALUE_ANSWERS)
-            .collect();
+        return multivalue_members(group);
     }
     if group.iter().any(|record| record.geo_location.is_some()) {
         return one(geolocated_member(group, origin.location));
@@ -669,6 +703,157 @@ fn answers_while_healthy(
         .get(id)
         .and_then(StoredHealthCheck::reported_healthy)
         .unwrap_or(true)
+}
+
+/// ONE answer's reading of the health its ALIAS members inherit.
+///
+/// `AliasTarget$EvaluateTargetHealth`'s own documentation: "when
+/// `EvaluateTargetHealth` is `true`, an alias resource record set inherits the
+/// health of the referenced Amazon Web Services resource, such as an ELB load
+/// balancer or another resource record set in the hosted zone", and when that
+/// resource is unhealthy — "either no Amazon EC2 instances are healthy or the
+/// load balancer itself is unhealthy" — "Route 53 routes queries to other
+/// available resources that are healthy, if any".
+///
+/// The health a referenced GROUP reports is the same for every member that
+/// references it, so it is read once per answer and shared: what each group came
+/// to is held here, and so is how much of the reading's budget is left. One
+/// answer's reading is therefore bounded by two constants — at most
+/// [`MAX_TARGET_GROUPS`] groups and [`MAX_REFERENCED_RECORDS`] referenced record
+/// sets, whatever the zones hold and however many members stand at the queried
+/// name — rather than by the product of the group's size and the references the
+/// zones hold.
+#[derive(Debug)]
+struct InheritedHealth {
+    /// What each referenced (hosted zone, name, type) came to, and `None` while it
+    /// is still being read — a reference that comes back on itself.
+    assessed: Vec<((String, String, String), Option<bool>)>,
+    /// How many more referenced record sets this reading may look at.
+    budget: usize,
+}
+
+impl InheritedHealth {
+    /// The reading one answer starts with: nothing assessed, the whole budget
+    /// left.
+    fn new() -> Self {
+        Self {
+            assessed: Vec::new(),
+            budget: MAX_REFERENCED_RECORDS,
+        }
+    }
+
+    /// Whether the member of a group that INHERITS the health of what it aliases
+    /// is one Route 53 may answer with as things stand — `true` for every record
+    /// set that inherits nothing.
+    ///
+    /// The health the alias inherits is the health of the referenced resource:
+    ///
+    /// * a target that names a RECORD SET of a hosted zone this store holds is
+    ///   healthy while any record set at that name and type is one Route 53 may
+    ///   answer with — the health check it names ([`answers_while_healthy`]) and,
+    ///   for a target that is itself such an alias, the health IT inherits. "If
+    ///   the Amazon Web Services resource that you specify in `DNSName` is a
+    ///   record or a group of records … we recommend that you associate a health
+    ///   check with all of the records in the alias target", so a target group
+    ///   answers for the alias while one of its records does;
+    /// * a target naming a record set the zone no longer holds references a
+    ///   resource that is not there to be healthy, and so does a reference that
+    ///   comes back on itself — neither reaches a resource that could answer, so
+    ///   the alias inherits nothing to answer with;
+    /// * a target that names an ADDRESS, and one in a hosted zone this store does
+    ///   not hold, is a resource whose health nothing here assesses — there is no
+    ///   record set behind it to read a status off — so it leaves the alias with
+    ///   nothing to make it unhealthy. A reading that runs out of groups or budget
+    ///   has assessed the target no further, so it leaves the alias answering for
+    ///   the same reason.
+    ///
+    /// The record set's OWN health check is not read here: that is the narrowing
+    /// the group it stands in makes ([`answers_while_healthy`]), which has the
+    /// documented all-unhealthy fallback, while the health an alias inherits has
+    /// none — such a member is no candidate at all.
+    fn permits(
+        &mut self,
+        store: &ComAmazonawsRoute53Awsdnsv20130401State,
+        record: &ResourceRecordSet,
+    ) -> bool {
+        let Some(alias) = record
+            .alias_target
+            .as_ref()
+            .filter(|alias| alias.evaluate_target_health)
+        else {
+            return true;
+        };
+        if dns_name_address(&alias.dns_name).is_some() {
+            return true;
+        }
+        let target_zone_id = normalize_zone_id(&alias.hosted_zone_id);
+        let Some(target_zone) = store.zones.get(target_zone_id) else {
+            return true;
+        };
+        let referenced_group = (
+            target_zone_id.to_string(),
+            canonical_dns_name(&alias.dns_name),
+            record.r#type.clone(),
+        );
+        if let Some((_group, read)) = self
+            .assessed
+            .iter()
+            .find(|(assessed, _read)| *assessed == referenced_group)
+        {
+            // A group already read answers the same for every member referencing
+            // it; one still being read is a reference that comes back on itself.
+            return read.unwrap_or(false);
+        }
+        if self.assessed.len() >= MAX_TARGET_GROUPS {
+            return true;
+        }
+        let referenced = target_zone.records_at(&referenced_group.1, &referenced_group.2);
+        if referenced.len() > self.budget {
+            return true;
+        }
+        self.budget -= referenced.len();
+        let reading = self.assessed.len();
+        self.assessed.push((referenced_group, None));
+        let healthy = referenced.into_iter().any(|referenced| {
+            answers_while_healthy(store, referenced) && self.permits(store, referenced)
+        });
+        self.assessed[reading].1 = Some(healthy);
+        healthy
+    }
+}
+
+/// The members of a MULTIVALUE ANSWER group this query is answered from.
+///
+/// `MultiValueAnswer`'s own documentation: "Route 53 responds to DNS queries with
+/// up to eight healthy records; if you have eight or fewer healthy records, Route
+/// 53 responds to all DNS queries with all the healthy records … If you have more
+/// than eight healthy records, Route 53 responds to different DNS resolvers with
+/// different combinations of healthy records."
+///
+/// So a group of at most eight answers with all of it, and a LARGER group answers
+/// with a combination of eight drawn for this query ([`draw_below`]) rather than
+/// with a fixed window of the stored order — which would leave every member past
+/// the eighth unserved however many queries arrive. The draw partially shuffles
+/// the group's own positions, so each member is as likely to be drawn as any
+/// other and enough queries reach all of them; the members drawn are answered in
+/// the order the zone holds the group in, the order every other answer of a group
+/// is read in.
+fn multivalue_members<'a>(group: &[&'a ResourceRecordSet]) -> Vec<&'a ResourceRecordSet> {
+    if group.len() <= MAX_MULTIVALUE_ANSWERS {
+        return group.to_vec();
+    }
+    let mut positions: Vec<usize> = (0..group.len()).collect();
+    for drawn in 0..MAX_MULTIVALUE_ANSWERS {
+        let remaining = (positions.len() - drawn) as u64;
+        let picked = drawn + usize::try_from(draw_below(remaining)).unwrap_or(0);
+        positions.swap(drawn, picked);
+    }
+    positions.truncate(MAX_MULTIVALUE_ANSWERS);
+    positions.sort_unstable();
+    positions
+        .into_iter()
+        .filter_map(|position| group.get(position).copied())
+        .collect()
 }
 
 /// The member of a FAILOVER group this query is answered from.

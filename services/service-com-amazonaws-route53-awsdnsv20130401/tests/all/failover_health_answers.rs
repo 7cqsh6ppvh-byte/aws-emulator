@@ -79,7 +79,15 @@ fn fixed_status_config(inverted: bool) -> String {
 }
 
 /// Create one health check whose reported status is `healthy`, and answer its id.
-async fn fixed_status_check(router: &MultiServiceRouter, reference: &str, healthy: bool) -> String {
+///
+/// `pub(crate)` so the sibling suite over the answer an ALIAS that inherits its target's health
+/// gives fixes its statuses through the SAME configuration rather than growing a second copy of
+/// it.
+pub(crate) async fn fixed_status_check(
+    router: &MultiServiceRouter,
+    reference: &str,
+    healthy: bool,
+) -> String {
     let created = create_health_check(router, reference, &fixed_status_config(!healthy)).await;
     health_check_id(&created, reference)
 }
