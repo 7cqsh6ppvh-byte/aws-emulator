@@ -53,7 +53,12 @@ const TAIL_OPEN: &str = " (Service: PinpointSmsVoiceV2, Status Code: 400, Reques
 
 /// Whether `id` is written in the 8-4-4-4-12 lowercase-hexadecimal form of a UUID, which
 /// is the form an AWS request id takes.
-fn is_uuid_shaped(id: &str) -> bool {
+///
+/// `pub(crate)` so a sibling suite of this target that asserts the same FORM of another
+/// minted identifier — a published message's `MessageId` — checks it here rather than
+/// writing a second form check
+/// (`publish_batch_message_fault_is_the_entrys_own.rs`).
+pub(crate) fn is_uuid_shaped(id: &str) -> bool {
     let groups: Vec<&str> = id.split('-').collect();
     groups.len() == 5
         && groups

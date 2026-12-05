@@ -99,25 +99,44 @@ impl Entry {
         ));
         self
     }
+
+    /// The members of this entry's MESSAGE, each under the name `PublishInput` spells it
+    /// by: the members a batch entry has in common with a single publish.
+    ///
+    /// One definition of them, used both to spell the entry inside a batch
+    /// ([`batch_params`]) and to drive the SAME message through single-entry `Publish`, so
+    /// a suite comparing the two operations cannot spell one of them differently
+    /// (`publish_batch_message_fault_is_the_entrys_own.rs`).
+    pub(crate) fn message_members(&self) -> Vec<(String, String)> {
+        let mut members = vec![("Message".to_string(), self.message.clone())];
+        for (member, value) in [
+            ("Subject", self.subject.as_ref()),
+            ("MessageStructure", self.structure.as_ref()),
+            ("MessageGroupId", self.group_id.as_ref()),
+            ("MessageDeduplicationId", self.deduplication_id.as_ref()),
+        ] {
+            if let Some(value) = value {
+                members.push((member.to_string(), value.clone()));
+            }
+        }
+        members
+    }
 }
 
 /// The awsQuery form of a batch: one numbered `member` per entry
 /// (`PublishBatchRequestEntries.member.<n>.<Member>`).
-fn batch_params(topic: &str, entries: &[Entry]) -> Vec<(String, String)> {
+///
+/// `pub(crate)` so a sibling suite of this target that drives a batch through ANOTHER
+/// harness — the one with SQS mounted beside SNS, where a delivery is observed on the
+/// queue — spells the request the same way rather than building a second serialiser
+/// (`publish_batch_message_fault_is_the_entrys_own.rs`).
+pub(crate) fn batch_params(topic: &str, entries: &[Entry]) -> Vec<(String, String)> {
     let mut params = vec![("TopicArn".to_string(), topic.to_string())];
     for (index, entry) in entries.iter().enumerate() {
         let prefix = format!("PublishBatchRequestEntries.member.{}", index + 1);
         params.push((format!("{prefix}.Id"), entry.id.clone()));
-        params.push((format!("{prefix}.Message"), entry.message.clone()));
-        for (member, value) in [
-            ("Subject", entry.subject.as_ref()),
-            ("MessageStructure", entry.structure.as_ref()),
-            ("MessageGroupId", entry.group_id.as_ref()),
-            ("MessageDeduplicationId", entry.deduplication_id.as_ref()),
-        ] {
-            if let Some(value) = value {
-                params.push((format!("{prefix}.{member}"), value.clone()));
-            }
+        for (member, value) in entry.message_members() {
+            params.push((format!("{prefix}.{member}"), value));
         }
         if let Some((name, data_type, value)) = &entry.attribute {
             params.push((
