@@ -45,11 +45,14 @@
 //!
 //! The command is minted `Pending` with one `Pending` invocation per resolved node —
 //! "the command hasn't been sent to any managed nodes" — and the counts the response
-//! reports are counted from those invocations. Delivering a command is the SSM Agent's
-//! own poll from the node, and this emulator runs no agent on any node, so nothing moves
-//! an invocation on and nothing reports output, an exit code or an execution window for a
-//! step that never ran. A send whose criteria selected NO node has no invocation to wait on
-//! at all, so the clock settles that command rather than leaving it `Pending`
+//! reports are counted from those invocations. What each invocation reports from the next
+//! read on is what this send ACTUALLY DID for its node: a step the node's agent runs is in
+//! flight on the node until the instant the clock owes it
+//! (`commands::INVOCATION_COMPLETES_AFTER`), while the patch-baseline step is performed by
+//! this service against its own compliance state and is therefore finished — and reported
+//! finished — as soon as the send has performed it. A send whose criteria selected NO node
+//! has no invocation to wait on at all, so the clock settles that command rather than
+//! leaving it `Pending`
 //! ([`crate::state::commands::CommandRecord::materialize_due`]).
 //!
 //! Two members are persisted and reported but not RESOLVED here. `OutputS3BucketName` is
@@ -971,6 +974,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ) {
                 continue;
             }
+            // The instant the patching operation FINISHED, which is this one: the step was
+            // performed just above and the report it left is already in this store, so the
+            // run it is the invocation of has nothing left to do
+            // ([`crate::state::commands::CommandInvocationRecord::delivered`] takes the
+            // instant the run finished at). A step the node's AGENT performs is owed its
+            // move off `Pending` at `due_at` instead, because the window between the send
+            // and that instant is the one the command is in flight on the node in; a
+            // patch-baseline run is in flight nowhere — nothing is delivered to a guest and
+            // this service performed the whole of it — so nothing is owed for it.
+            let finished_at = ::std::time::SystemTime::now();
             if let Some(invocation) = invocations.get_mut(id) {
                 invocation.delivered(crate::state::commands::InvocationOutcome {
                     plugin_name: run.step_name.clone(),
@@ -982,7 +995,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     output_ends_with_newline: false,
                     errors_end_with_newline: false,
                     response_code: crate::state::commands::SUCCESSFUL_RESPONSE_CODE,
-                    due_at,
+                    due_at: finished_at,
                     delivered: true,
                 });
             }
