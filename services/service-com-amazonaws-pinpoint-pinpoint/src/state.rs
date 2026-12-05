@@ -177,6 +177,21 @@ pub fn channel_not_found_message(channel_type: &str, application_id: &str) -> St
     )
 }
 
+/// The service's text for a direct-send request that states its destinations in BOTH of
+/// the maps a message request declares for them.
+///
+/// A send is addressed EITHER at addresses or at endpoints of the application, so a
+/// request carrying both maps states two sets of destinations for one message and the
+/// service refuses it rather than picking one. Entirely fixed: nothing of the request is
+/// part of it, because the refusal is about which maps were supplied and not about what
+/// they held.
+pub const ONE_DESTINATION_MAP_MESSAGE: &str =
+    "Specify one map of addresses or endpoints. Not both.";
+
+/// The service's text for a direct-send request that names no destination at all —
+/// neither of those maps holds one. Fixed for the same reason.
+pub const NO_DESTINATIONS_MESSAGE: &str = "No Addresses or Endpoints to send to";
+
 /// The `errorMessage` the push notification provider a channel is configured with
 /// refuses a notification with when the device token it is addressed to is not one
 /// that provider holds a registration for.

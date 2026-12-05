@@ -181,17 +181,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             trace_id,
         } = message_request;
 
+        // A send states its destinations in ONE of the two maps the request carries them
+        // in: the addresses it is addressed to, or the endpoints of the application it is
+        // addressed to. A request that states destinations in both states two sets of them
+        // for one message, so it is refused before anything is resolved rather than served
+        // out of whichever map the service picked — the caller would have no way to tell
+        // which one was delivered to.
         let endpoints = endpoints.unwrap_or_default();
         let addresses = addresses.unwrap_or_default();
-        if endpoints.is_empty() && addresses.is_empty() {
-            return Err(SendMessagesErrorModeled::BadRequestException(BadRequestException {
-                message: Some(
-                    "MessageRequest must specify at least one of Addresses or Endpoints"
-                        .to_string(),
-                ),
-                request_id: None,
-            })
-            .into());
+        if !endpoints.is_empty() && !addresses.is_empty() {
+            return Err(bad_request(crate::state::ONE_DESTINATION_MAP_MESSAGE));
         }
 
         // One request's destinations are answered in one deterministic order, so which
@@ -199,21 +198,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // hash map's iteration order.
         let mut endpoint_ids: Vec<String> = endpoints.keys().cloned().collect();
         endpoint_ids.sort();
-        let mut address_keys: Vec<String> = addresses.keys().cloned().collect();
-        address_keys.sort();
+        // A destination named by an ADDRESS states the channel to deliver over: an
+        // address on its own does not say which channel it is an address for — the same
+        // string is a phone number to one channel and a device token to another — so an
+        // entry of that map stating no channel type names no destination at all and is
+        // no part of the send. A destination named by an endpoint id states the endpoint
+        // whose own stored channel it is delivered over, so there is nothing for the
+        // request to state about it.
+        let addressed: ::std::collections::BTreeMap<String, String> = addresses
+            .iter()
+            .filter_map(|(address, configuration)| {
+                configuration
+                    .channel_type
+                    .clone()
+                    .map(|channel| (address.clone(), channel))
+            })
+            .collect();
+        if endpoint_ids.is_empty() && addressed.is_empty() {
+            return Err(bad_request(crate::state::NO_DESTINATIONS_MESSAGE));
+        }
 
         // Refused before anything is resolved, minted or recorded, so a send past the
         // ceiling leaves the store exactly as it was.
-        let destination_count = endpoint_ids.len() + address_keys.len();
+        let destination_count = endpoint_ids.len() + addressed.len();
         if destination_count > crate::state::MAX_DESTINATIONS_PER_SEND {
-            return Err(SendMessagesErrorModeled::BadRequestException(BadRequestException {
-                message: Some(format!(
-                    "one send addresses at most {} endpoints and addresses in this emulator; this request names {destination_count}",
-                    crate::state::MAX_DESTINATIONS_PER_SEND
-                )),
-                request_id: None,
-            })
-            .into());
+            return Err(bad_request(&format!(
+                "one send addresses at most {} endpoints and addresses in this emulator; this request names {destination_count}",
+                crate::state::MAX_DESTINATIONS_PER_SEND
+            )));
         }
 
         let sent_at = crate::state::now_iso8601();
@@ -233,7 +245,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Resolve every destination against the STORED endpoints first: no id is
         // minted and nothing is written until each outcome is known.
         let mut destinations: Vec<Destination> =
-            Vec::with_capacity(endpoint_ids.len() + address_keys.len());
+            Vec::with_capacity(endpoint_ids.len() + addressed.len());
         let mut delivered_addresses: ::std::collections::BTreeSet<String> =
             ::std::collections::BTreeSet::new();
 
@@ -269,21 +281,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             destinations.push(destination);
         }
 
-        for address in address_keys {
+        for (address, channel) in addressed {
             // An address one of this application's endpoints carries brings that
-            // endpoint's opt-out and status with it, and supplies the channel when the
-            // request names none; an address the application holds no endpoint for is
-            // resolved from the request alone. An address two endpoints share is
-            // reachable through the ACTIVE one, which is the endpoint most recently
+            // endpoint's opt-out and status with it; an address the application holds no
+            // endpoint for is resolved from the request alone. The channel is the one the
+            // request states for the address either way: a caller sending to an address
+            // states which channel it is an address for. An address two endpoints share
+            // is reachable through the ACTIVE one, which is the endpoint most recently
             // written to it.
             let stored = app
                 .endpoints
                 .values()
                 .filter(|endpoint| endpoint.address.as_deref() == Some(address.as_str()))
                 .max_by_key(|endpoint| is_active(endpoint.endpoint_status.as_deref()));
-            let requested_channel = addresses
-                .get(&address)
-                .and_then(|configuration| configuration.channel_type.clone());
+            let requested_channel = Some(channel);
             let target = match stored {
                 Some(endpoint) => Target::from_endpoint(endpoint, requested_channel),
                 None => Target {
@@ -386,6 +397,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn store_unavailable() -> SendMessagesError {
     SendMessagesErrorModeled::InternalServerErrorException(InternalServerErrorException {
         message: Some("the pinpoint state store is unavailable".to_string()),
+        request_id: None,
+    })
+    .into()
+}
+
+/// The `BadRequestException` this operation refuses a request it cannot admit with: the
+/// one client-error class it states for a message request it will not resolve
+/// destinations out of. Every such refusal is built here, so two of them cannot differ in
+/// anything but the sentence they carry.
+fn bad_request(message: &str) -> SendMessagesError {
+    SendMessagesErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message.to_string()),
         request_id: None,
     })
     .into()

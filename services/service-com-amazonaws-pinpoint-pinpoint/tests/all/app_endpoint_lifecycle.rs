@@ -1464,15 +1464,32 @@ async fn every_failure_names_the_request_it_answers() {
                 body,
             )
         },
-        {
-            // A path the model binds no operation to: no operation produced this
-            // answer, so it is the entry's own routing failure.
-            let (status, body) = emulator
-                .call("GET", "/v1/not-a-modelled-resource", "us-east-1", None)
-                .await;
-            ("a path naming no modelled operation", status, body)
-        },
     ];
+
+    // A path the model binds no operation to is NOT one of the rows above: the request
+    // names no action for the authorization layer in front of this service to authorize,
+    // so it is refused by that layer — ahead of this service, with its own class and no
+    // report of this service's.
+    let (status, body) = emulator
+        .call("GET", "/v1/not-a-modelled-resource", "us-east-1", None)
+        .await;
+    assert_eq!(
+        status, 403,
+        "a path naming no modelled operation is refused by the layer that could not \
+         place it, got {status} with {body:?}"
+    );
+    assert_eq!(
+        (
+            body["message"].as_str(),
+            body.get(REQUEST_ID_MEMBER).is_none()
+        ),
+        (
+            Some("Unable to determine service/operation name to be authorized"),
+            true
+        ),
+        "that refusal is the other layer's own, so it names no request of this service's, \
+         got {body:?}"
+    );
 
     let mut reported: BTreeSet<String> = BTreeSet::new();
     for (case, status, body) in answers {

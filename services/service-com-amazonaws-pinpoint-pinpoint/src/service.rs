@@ -85,17 +85,52 @@
 //! type and its one sentence for every emulated service — so this file states only the cap
 //! this endpoint publishes and wraps the one place every operation is served through in it
 //! ([`ContentLengthCapped`]).
+//!
+//! ## The two readings in front of the operations
+//!
+//! Behind that cap, the one place every operation is served through carries two rules this
+//! model's own wire needs, each in its own module:
+//!
+//! * [`stated_message_configuration`] — the message configuration a direct send does not
+//!   state. The model marks it `@required` together with `@clientOptional`, so it is not a
+//!   member the service requires of a request, while the framework refuses an absent
+//!   `@required` body member before any handler runs.
+//! * [`unreadable_enum_token`] — a token no enumerated type of this model accepts, which is
+//!   a failure of the layer that READS the body rather than a broken constraint, and is
+//!   answered with that layer's own sentence. Its two halves meet here: the words in
+//!   [`Service::override_refusal`] below, and the position in the submitted document in the
+//!   wrapper's own answer ([`with_request_id_and_token_position`]).
+//!
+//! A path no operation of this model is bound to, under a method no operation binds it
+//! under, never reaches either: the layer in front of this service can name no action to
+//! authorize for such a request, and [`Service::override_routing_error`] answers it with
+//! that layer's refusal ([`unauthorizable_request`]).
 
+use aws_smithy_runtime_api::http::{
+    Request as RtRequest, Response as RtResponse, StatusCode,
+};
+use aws_smithy_types::body::SdkBody;
 use service_common::front_door::ContentLengthCapped;
 use service_common::query_error_envelope::{
-    with_request_id_error_member_named, RequestIdEnvelopeDefinition, RequestIdReportedOperation,
+    with_request_id_error_member_named, RequestIdEnvelopeDefinition,
 };
+use service_common::restated_refusal::RestatedRefusalOperation;
 use smithy_server_runtime::{
     http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
 use aws_smithy_schema_server::constraints::ViolationKind;
+
+/// How this service refuses a request body carrying a token no enumerated type of its
+/// model accepts — the READING failure such a token is, rather than a broken constraint.
+mod unreadable_enum_token;
+
+/// The message configuration a direct send does not state, which this model marks as a
+/// member the service does not require.
+mod stated_message_configuration;
+
+use stated_message_configuration::MessageConfigurationOptional;
 
 /// The error shape this service answers a request it could not read with: the one
 /// client-error shape of this model that every operation declares for a malformed
@@ -143,6 +178,52 @@ const MODELLED_MESSAGE_MEMBER: &str = "Message";
 /// synthetic shape it builds a refusal from, for a request refused before any handler ran.
 const RENDERED_MESSAGE_MEMBER: &str = "message";
 
+/// The error code a request this endpoint cannot place on one of its operations is refused
+/// with: the authorization layer in front of this service derives the action to authorize
+/// from the request's method and URI, so a request whose method and URI name no operation
+/// of this model names no action either, and what answers it is an authorization failure.
+/// That layer's own class — not one this model declares, because the refusal is made
+/// before the request reaches the service at all — is what a client reads out of
+/// `x-amzn-errortype`.
+const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
+
+/// The whole sentence that refusal carries: fixed text, naming neither the method, the URI
+/// nor any operation, because the layer got far enough to look for an action and no
+/// further.
+const UNAUTHORIZABLE_REQUEST: &str = "Unable to determine service/operation name to be authorized";
+
+/// The status it carries: the request was not authorized, so it is not a report that this
+/// emulator has yet to implement something.
+const UNAUTHORIZABLE_REQUEST_STATUS: u16 = 403;
+
+/// The media type that refusal's body carries: this service speaks `restJson1`, and the
+/// refusal is made ahead of any operation, so it is written here rather than through a
+/// modelled error shape.
+const JSON_MEDIA_TYPE: &str = "application/json";
+
+/// The refusal of a request that reached this service's endpoint but whose method and URI
+/// name no operation of its model: HTTP [`UNAUTHORIZABLE_REQUEST_STATUS`] with the
+/// authorization layer's own class and fixed sentence.
+///
+/// The body carries the one lower-case `message` member and nothing else: the SHAPE of
+/// this refusal is that layer's rather than one this model declares, so there is no
+/// modelled discriminator to name and no report of this service's own to add —
+/// `restJson1` resolves the class from the `x-amzn-errortype` header. The sentence is a
+/// constant, so nothing of the request is echoed back into it.
+fn unauthorizable_request() -> RtResponse {
+    let body = ::serde_json::json!({ RENDERED_MESSAGE_MEMBER: UNAUTHORIZABLE_REQUEST }).to_string();
+    let mut response = RtResponse::new(
+        StatusCode::try_from(UNAUTHORIZABLE_REQUEST_STATUS)
+            .expect("the status is a constant of this module"),
+        SdkBody::from(body),
+    );
+    response.headers_mut().insert("content-type", JSON_MEDIA_TYPE);
+    response
+        .headers_mut()
+        .insert("x-amzn-errortype", ACCESS_DENIED_EXCEPTION);
+    response
+}
+
 /// Every error shape of this model, by the wire code (`__type`) it renders under — the
 /// seven the module docs cite, each declaring `Message` beside `RequestID`.
 ///
@@ -183,6 +264,24 @@ fn with_request_id_member(
     with_request_id_error_member_named(resp, REQUEST_ID_MEMBER)
 }
 
+/// How this service answers ONE served request: the position of an unreadable token added
+/// to the refusal that noted it ([`unreadable_enum_token`]), and then the request this
+/// response answers named the way every response of this service names it
+/// ([`with_request_id_member`]).
+///
+/// The order is the one the two rules need: the position is added to the text where the
+/// FRAMEWORK's renderer wrote it, and the renaming that moves that text into the modelled
+/// member comes after. Nothing else about the response changes, and a response that noted
+/// no token keeps every byte the renderer wrote apart from that renaming.
+fn with_request_id_and_token_position(
+    req: &RtRequest,
+    resp: RtResponse,
+    noted: Option<String>,
+) -> RtResponse {
+    let positioned = unreadable_enum_token::with_token_position(req, resp, noted.as_deref());
+    with_request_id_member(positioned)
+}
+
 /// The `com-amazonaws-pinpoint-pinpoint` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -193,12 +292,13 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// NO operation produced still names the request it answers (see the module docs).
     entry: RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
     /// Serves the modelled operation this service's own routing table names for a request,
-    /// so every failure an operation answers names the request it answers — behind the
+    /// so every failure an operation answers names the request it answers and a refusal
+    /// that noted an unreadable token carries the position it stopped at — behind the
     /// front door's request-size cap ([`MAX_REQUEST_CONTENT_LENGTH_BYTES`]), which is read
     /// before the request is deserialized and refuses an over-sized body with the
     /// application never reached. Held, not built per request: `override_operation` hands
     /// back a reference to it.
-    served: ContentLengthCapped<RequestIdReportedOperation>,
+    served: ContentLengthCapped<MessageConfigurationOptional<RestatedRefusalOperation>>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -212,7 +312,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 with_request_id_member,
             ),
             served: ContentLengthCapped::new(
-                RequestIdReportedOperation::new(with_request_id_member),
+                MessageConfigurationOptional::new(RestatedRefusalOperation::new(
+                    with_request_id_and_token_position,
+                )),
                 MAX_REQUEST_CONTENT_LENGTH_BYTES,
             ),
         }
@@ -285,6 +387,32 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // raised anywhere else read the same.
         match refusal {
             Refusal::Invalid(violations) => {
+                // A token no enumerated type of this model accepts is not a value that
+                // broke a constraint: the layer that READS the body could not bind it to
+                // that type at all, so what this service answers is that reading failure
+                // and not the member-by-member clause — and the reading stops at the first
+                // such token, so one is what is answered however many the body carries.
+                if let Some((unreadable, accepted)) =
+                    violations.iter().find_map(|violation| match &violation.kind {
+                        ViolationKind::EnumValue(accepted) => Some((violation, accepted)),
+                        _ => None,
+                    })
+                {
+                    let token = unreadable.value.clone().unwrap_or_default();
+                    let message = unreadable_enum_token::unreadable_token_message(
+                        &unreadable_enum_token::enum_type_named_by(&unreadable.path),
+                        &token,
+                        accepted,
+                    );
+                    // Where in the submitted text the reading stopped is a fact about the
+                    // request, which this seam is not handed: it is added to this sentence
+                    // by the wrapper every operation is served through.
+                    unreadable_enum_token::note(&token, &message);
+                    return Some(Refused {
+                        code: BAD_REQUEST_SHAPE.to_string(),
+                        message,
+                    });
+                }
                 let required: Vec<String> = violations
                     .iter()
                     .filter(|violation| {
@@ -315,13 +443,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<aws_smithy_runtime_api::http::Response> {
         // The router calls this when a request reached this service but named no
-        // modeled operation — neither `override_operation` nor the generated
-        // routing table resolved it. Returning `None` renders the protocol-correct
-        // default for this service's envelope (query -> 400 InvalidAction text/xml,
-        // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
-        // word that routing failure in your own envelope instead.
+        // modeled operation — neither `override_operation` nor the generated routing
+        // table resolved it, which for this REST service means its method and URI pair
+        // matches no route of the model (a path no operation is bound to, or a method no
+        // operation binds that path under).
+        //
+        // The authorization layer in front of this service derives the action to
+        // authorize from exactly that pair, so such a request names no action for it to
+        // authorize and is refused THERE, before the service is reached: HTTP 403 with
+        // that layer's own class and sentence ([`unauthorizable_request`]). The
+        // framework's default for a rest protocol — 501 `NotImplemented` — would instead
+        // report the emulator as not having built something, which is a server fault an
+        // SDK retries and not the client error the request is.
         let _ = req;
-        None
+        Some(unauthorizable_request())
     }
 
     fn override_framework_error(

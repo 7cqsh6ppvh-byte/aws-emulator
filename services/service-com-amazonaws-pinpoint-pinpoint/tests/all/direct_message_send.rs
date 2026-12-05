@@ -688,37 +688,44 @@ async fn one_address_takes_delivery_once_in_one_send() {
     let app = emulator.create_app("duplicate-address").await;
     emulator.enable_baidu(&app).await;
     let address = "shared-token";
-    let (status, _) = emulator
-        .update_endpoint(
-            &app,
-            "owner",
-            json!({"Address": address, "ChannelType": "BAIDU"}),
-        )
-        .await;
-    assert_eq!(status, 202, "UpdateEndpoint must answer 202");
+    // Two endpoints of the application carry the same address. The address is reachable
+    // through the endpoint written to it LAST, so the first is written again to make it
+    // the one of the two the address resolves to.
+    for endpoint_id in ["owner", "second", "owner"] {
+        let (status, body) = emulator
+            .update_endpoint(
+                &app,
+                endpoint_id,
+                json!({"Address": address, "ChannelType": "BAIDU"}),
+            )
+            .await;
+        assert_eq!(
+            status, 202,
+            "case {endpoint_id:?}: UpdateEndpoint must answer 202, got {body:?}"
+        );
+    }
 
-    // The same address named twice in one send — once by its endpoint, once as a raw
-    // address: the second naming is a duplicate of the delivery the first took.
+    // One send naming both endpoints: the address takes delivery once, and the endpoint
+    // that names it a second time is a duplicate of that delivery.
     let (status, body) = emulator
         .send_messages(
             &app,
             json!({
-                "Endpoints": {"owner": {}},
-                "Addresses": {address: {"ChannelType": "BAIDU"}},
+                "Endpoints": {"owner": {}, "second": {}},
                 "MessageConfiguration": {"BaiduMessage": {"Body": "baidu body"}},
             }),
         )
         .await;
     assert_eq!(status, 200, "SendMessages: expected 200, got {body:?}");
     assert_outcome(
-        "the endpoint that holds the address",
+        "the endpoint the address is reachable through",
         &endpoint_result_for(&body, "owner"),
         "SUCCESSFUL",
         200,
     );
     assert_outcome(
         "the same address again",
-        &result_for(&body, address),
+        &endpoint_result_for(&body, "second"),
         "DUPLICATE",
         400,
     );

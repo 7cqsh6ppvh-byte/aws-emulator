@@ -408,28 +408,42 @@ async fn a_send_over_an_unenabled_channel_names_that_channel_and_that_applicatio
             );
 
             // The same refused destination both ways round: named by its address, and
-            // named by the id of an endpoint that carries one.
-            let (status, body) = emulator
+            // named by the id of an endpoint that carries one. A send states its
+            // destinations in ONE of the two maps, so each way round is its own send.
+            let (addressed_status, addressed) = emulator
                 .send_messages(
                     app,
                     json!({
                         "Addresses": {address.clone(): {"ChannelType": channel}},
+                        "MessageConfiguration": message_configuration_for(channel),
+                    }),
+                )
+                .await;
+            let (by_endpoint_status, by_endpoint) = emulator
+                .send_messages(
+                    app,
+                    json!({
                         "Endpoints": {endpoint_id.clone(): {}},
                         "MessageConfiguration": message_configuration_for(channel),
                     }),
                 )
                 .await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}/{channel}: SendMessages answers 200 overall, got {body:?}"
-            );
+            for (sent, status, body) in [
+                ("by address", addressed_status, &addressed),
+                ("by endpoint id", by_endpoint_status, &by_endpoint),
+            ] {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}/{channel}/{sent}: SendMessages answers 200 overall, got {body:?}"
+                );
+            }
 
             let expected = expected_channel_not_found(channel, app);
             for (destination, outcome) in [
-                ("Result", body["Result"][&address].clone()),
+                ("Result", addressed["Result"][&address].clone()),
                 (
                     "EndpointResult",
-                    body["EndpointResult"][&endpoint_id].clone(),
+                    by_endpoint["EndpointResult"][&endpoint_id].clone(),
                 ),
             ] {
                 assert_eq!(
