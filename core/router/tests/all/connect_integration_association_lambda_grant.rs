@@ -36,10 +36,10 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_connect_amazonconnectservice::state as connect_state;
 
 /// The Region every request here is signed for, and so the Region the records live in.
-const REGION: &str = "us-east-1";
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The account id every emulated ARN carries (`engine::EMULATOR_ACCOUNT_ID`).
-const ACCOUNT: &str = "000000000000";
+pub(crate) const ACCOUNT: &str = "000000000000";
 
 /// A role ARN inside Lambda's `Role` pattern: an execution role is provisioned outside the
 /// client that creates a function, and Lambda serves a role it holds no record of.
@@ -55,12 +55,16 @@ const ZIP_FILE: &str = "UEsDBAoAAAAAAAAAAAA=";
 const CONNECT_PRINCIPAL: &str = "connect.amazonaws.com";
 const INVOKE_ACTION: &str = "lambda:InvokeFunction";
 
-/// The sentence Amazon Connect's `ResourceNotFoundException` carries.
-const RESOURCE_NOT_FOUND: &str = "Resource not found";
+/// The sentence Amazon Connect's `ResourceNotFoundException` carries for a resource of
+/// ANOTHER service a request referenced — the function an integration points at. Written out
+/// here rather than read off the implementation, so the suite pins the text itself; the
+/// sentence is driven over the class it belongs to in
+/// `connect_integration_target_not_found_sentence.rs`.
+pub(crate) const REFERENCED_RESOURCE_NOT_FOUND: &str = "Specified resource not found";
 
 /// Amazon Connect and Lambda over ONE shared engine, as `core/router/src/lib.rs` mounts
 /// them, so Connect's in-process callback reaches this very Lambda.
-fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // The suite exercises the two services, not SigV4: each call carries a credential
@@ -79,14 +83,14 @@ fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
 
 /// One answered request: its status, the `x-amzn-errortype` error code `restJson1` names a
 /// modelled error shape with (empty on a success), and the parsed JSON body.
-struct Answered {
-    status: u16,
-    error_code: String,
-    body: Value,
+pub(crate) struct Answered {
+    pub(crate) status: u16,
+    pub(crate) error_code: String,
+    pub(crate) body: Value,
 }
 
 /// One call to the service whose SigV4 signing name is `signing_name`, at `uri`.
-async fn call(
+pub(crate) async fn call(
     router: &MultiServiceRouter,
     signing_name: &str,
     method: &str,
@@ -134,7 +138,7 @@ async fn call(
 }
 
 /// `CreateInstance`, handing back the instance's id and ARN.
-async fn create_instance(router: &MultiServiceRouter, alias: &str) -> (String, String) {
+pub(crate) async fn create_instance(router: &MultiServiceRouter, alias: &str) -> (String, String) {
     let created = call(
         router,
         "connect",
@@ -160,7 +164,7 @@ async fn create_instance(router: &MultiServiceRouter, alias: &str) -> (String, S
 }
 
 /// `CreateFunction`, handing back the ARN Lambda minted for `name`.
-async fn create_function(router: &MultiServiceRouter, name: &str) -> String {
+pub(crate) async fn create_function(router: &MultiServiceRouter, name: &str) -> String {
     let created = call(
         router,
         "lambda",
@@ -193,7 +197,7 @@ async fn create_function(router: &MultiServiceRouter, name: &str) -> String {
 }
 
 /// `CreateIntegrationAssociation` on `instance_id`.
-async fn associate(
+pub(crate) async fn associate(
     router: &MultiServiceRouter,
     instance_id: &str,
     integration_type: &str,
@@ -214,7 +218,10 @@ async fn associate(
 
 /// The statements of the resource-based policy Lambda reports for `name`, or `None` when
 /// Lambda states it can show no policy for it.
-async fn policy_statements(router: &MultiServiceRouter, name: &str) -> Option<Vec<Value>> {
+pub(crate) async fn policy_statements(
+    router: &MultiServiceRouter,
+    name: &str,
+) -> Option<Vec<Value>> {
     let answered = call(
         router,
         "lambda",
@@ -246,7 +253,7 @@ async fn policy_statements(router: &MultiServiceRouter, name: &str) -> Option<Ve
 }
 
 /// How many integration associations the Amazon Connect store holds for `instance_id`.
-fn held_associations(engine: &engine::InMemoryEngine, instance_id: &str) -> usize {
+pub(crate) fn held_associations(engine: &engine::InMemoryEngine, instance_id: &str) -> usize {
     let state = connect_state::service_state(engine)
         .expect("the shared engine carries the Amazon Connect store");
     let store = state.lock();
@@ -398,7 +405,7 @@ async fn an_association_to_an_absent_function_is_refused() {
         );
         assert_eq!(
             refused.body["Message"],
-            json!(RESOURCE_NOT_FOUND),
+            json!(REFERENCED_RESOURCE_NOT_FOUND),
             "case {case:?}: got {}",
             refused.body
         );

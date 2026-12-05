@@ -10,7 +10,9 @@
 //!
 //! An integration whose target is an AWS Lambda function is resolved against LAMBDA before
 //! it is stored, because such an integration exists so the instance can invoke that
-//! function: a function Lambda states it does not hold is a 404 with nothing persisted, and
+//! function: a function Lambda states it does not hold is a 404 — in the sentence this
+//! service states for a resource of ANOTHER service a request referenced, not the one it
+//! states for a resource of its own — with nothing persisted, and
 //! a function it does hold is granted `lambda:InvokeFunction` for the service principal
 //! Amazon Connect invokes as, scoped to this instance's ARN, so the instance can really
 //! invoke it afterwards. Both halves of that hop live in this crate's
@@ -284,12 +286,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             match crate::state::function_answer(ctx, &region, function_arn).await {
                 // Lambda stated it holds no such function: there is nothing to integrate
                 // with, and nothing is persisted.
-                crate::state::FunctionAnswer::NoSuchFunction => {
-                    return Err(CreateIntegrationAssociationErrorModeled::ResourceNotFoundException(
-                        crate::state::resource_not_found(),
-                    )
-                    .into())
-                }
+                crate::state::FunctionAnswer::NoSuchFunction => return Err(target_not_found()),
                 crate::state::FunctionAnswer::Held => {
                     if !crate::state::grant_instance_invoke(
                         ctx,
@@ -420,6 +417,18 @@ fn invalid_enum_value(member: &str) -> CreateIntegrationAssociationError {
 fn instance_not_found() -> CreateIntegrationAssociationError {
     CreateIntegrationAssociationErrorModeled::ResourceNotFoundException(
         crate::state::resource_not_found(),
+    )
+    .into()
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) an `IntegrationArn` whose TARGET the
+/// service that owns it states it does not hold is refused with: the sentence this service
+/// states for a resource of another service a request referenced
+/// ([`crate::state::referenced_resource_not_found`]), which is not the sentence it states for a
+/// resource of its own.
+fn target_not_found() -> CreateIntegrationAssociationError {
+    CreateIntegrationAssociationErrorModeled::ResourceNotFoundException(
+        crate::state::referenced_resource_not_found(),
     )
     .into()
 }

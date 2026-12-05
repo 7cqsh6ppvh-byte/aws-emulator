@@ -131,14 +131,15 @@ pub use refusals::{
     invalid_request_body, length_at_least_rule, mandatory_parameter_values,
     max_results_above_maximum,
     max_results_below_minimum, missing_mandatory_parameter, next_token_not_issued, not_null_rule,
-    page_size_below_minimum, resource_not_found, resource_not_found_of_type,
+    page_size_below_minimum, referenced_resource_not_found, resource_not_found,
+    resource_not_found_of_type,
     specified_resource_not_found, value_above_maximum_length, value_below_minimum_length,
     RetiredInstanceSentence,
     INSTANCE_ID_MAX_LENGTH, INSTANCE_ID_NOT_VALID_MESSAGE, INSTANCE_NOT_FOUND_MESSAGE,
     INVALID_REQUEST_BODY_MESSAGE, INVALID_REQUEST_MESSAGE, MAX_RESULT_100_MAXIMUM,
     MAX_RESULT_100_MINIMUM, NEXT_TOKEN_NOT_ISSUED_MESSAGE, QUEUE_NAME_MAX_LENGTH,
-    QUEUE_NAME_MIN_LENGTH, QUEUE_NAME_PARAMETER, RESOURCE_NOT_FOUND_MESSAGE,
-    SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE,
+    QUEUE_NAME_MIN_LENGTH, QUEUE_NAME_PARAMETER, REFERENCED_RESOURCE_NOT_FOUND_MESSAGE,
+    RESOURCE_NOT_FOUND_MESSAGE, SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE,
 };
 
 /// The rules a metric request's own members are held to — how many dimensions it may aggregate

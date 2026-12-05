@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteIntegrationAssociation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteIntegrationAssociation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteIntegrationAssociation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes one integration association from the instance that holds it: an `InstanceId` the
+//! account does not hold and an `IntegrationAssociationId` that instance does not hold are
+//! both the service's 404, and the record the call removes is gone from every reader of it
+//! afterwards.
+//!
+//! An association whose target is an AWS Lambda function was granted that function's
+//! invocation when it was written, so removing it TAKES THAT GRANT BACK: the statement the
+//! create left on the function carries the association's identifier, and an association
+//! nothing holds leaves no grant behind. The hop into Lambda lives in this crate's
+//! `state::integration_target` module, beside the one the create drives.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +168,81 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteIntegrationAssociation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteIntegrationAssociationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteIntegrationAssociation"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
+        // The chat-session store is resolved BEFORE anything is removed, so a configuration
+        // that has to be published to it cannot be dropped here and left standing there.
+        // LOCK ORDER: this service's store first and that one second (the order
+        // `crate::state::chat_session_state` documents), so it is only locked below.
+        let chats =
+            crate::state::chat_session_state(&*self.engine).ok_or_else(chat_store_unavailable)?;
+        let region = crate::state::request_region(ctx.parts());
+
+        // The record is removed under the lock; the guard is then RELEASED, because taking
+        // the grant back asks Lambda and no lock of this store is held across that call.
+        let removed = {
+            let mut store = state.lock();
+            // Both resources the request names are resolved: the instance that holds the
+            // association, and then the association itself. Connect states ONE not-found
+            // sentence for a resource of its own (`crate::state::resource_not_found`),
+            // quoting nothing the request carried, so both refusals are the same words as
+            // the create's and the listing's.
+            let instance = store
+                .instances
+                .get_mut(&input.instance_id)
+                .ok_or_else(not_found)?;
+            let removed = instance
+                .integration_associations
+                .remove(&input.integration_association_id)
+                .ok_or_else(not_found)?;
+            // An integration that scans this instance's attached files acts where an upload
+            // is CONFIRMED, which is the Connect Participant Service's operation: removing
+            // it leaves this instance's chats — the ones already running included — held to
+            // no scan, so what the instance is configured with NOW is written onto the chats
+            // of it that service is serving, exactly as associating the scanner was.
+            if removed.integration_type == crate::state::FILE_SCANNER_INTEGRATION_TYPE {
+                crate::state::publish_chat_file_configuration(instance, &mut chats.lock());
+            }
+            removed
+        };
+
+        // The association was what the function's grant was written for, so an association
+        // that is gone leaves no grant on it: the statement the create wrote carries this
+        // association's own identifier, which is what is taken back here. Lambda's answer is
+        // not the caller's business — the association is removed either way — so a function
+        // Lambda no longer holds does not turn this removal into a failure.
+        if let Some(function_arn) = crate::state::integration_function(&removed.integration_arn) {
+            crate::state::revoke_instance_invoke(ctx, &region, function_arn, &removed.id).await;
+        }
+
+        Ok(DeleteIntegrationAssociationOutput)
     }
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) an `InstanceId` that resolved to no
+/// instance, or an `IntegrationAssociationId` that instance does not hold, is refused with:
+/// this service's fixed not-found sentence, as every operation whose addressed resource lives
+/// INSIDE an instance words it ([`crate::state::resource_not_found`]).
+fn not_found() -> DeleteIntegrationAssociationError {
+    DeleteIntegrationAssociationErrorModeled::ResourceNotFoundException(
+        crate::state::resource_not_found(),
+    )
+    .into()
+}
+
+/// The modelled `InternalServiceException` (HTTP 500) for an engine that does not carry this
+/// service's store at all.
+fn store_unavailable() -> DeleteIntegrationAssociationError {
+    DeleteIntegrationAssociationErrorModeled::InternalServiceException(InternalServiceException {
+        message: Some("the Amazon Connect store is unavailable".to_string()),
+    })
+    .into()
+}
+
+/// The same, for an engine that does not carry the chat-session store a configuration this
+/// instance's chats act on has to be published to.
+fn chat_store_unavailable() -> DeleteIntegrationAssociationError {
+    DeleteIntegrationAssociationErrorModeled::InternalServiceException(InternalServiceException {
+        message: Some("the chat-session store is unavailable".to_string()),
+    })
+    .into()
 }

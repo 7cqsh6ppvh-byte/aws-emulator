@@ -22,7 +22,9 @@
 //!   is the one place that choice is made); plus the two sentences the operations whose
 //!   failures carry the lowercase wire member state — the error shape's own documented
 //!   sentence ([`specified_resource_not_found`]) and, for an operation that reports WHICH
-//!   kind of resource it could not resolve, [`resource_not_found_of_type`];
+//!   kind of resource it could not resolve, [`resource_not_found_of_type`]; and, for a
+//!   resource of ANOTHER service a request referenced by its ARN and that service does not
+//!   hold, [`referenced_resource_not_found`];
 //! * a value a member-level constraint refuses, stated in the validation envelope
 //!   ([`constraint_violation`] with [`enum_value_set_rule`] / [`at_least_rule`]), which
 //!   names the member path and the rule and never the rejected value, and the page-size
@@ -415,6 +417,30 @@ pub const SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE: &str = "The specified resource w
 pub fn specified_resource_not_found() -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: Some(SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+    }
+}
+
+/// The `Message` a Connect `ResourceNotFoundException` carries when the resource it could not
+/// resolve belongs to ANOTHER service — the resource a request REFERENCED by its ARN, and whose
+/// owning service states it holds no such thing.
+///
+/// Entirely fixed text, with no variable part: it names neither the service that owns the
+/// resource, nor its kind, nor the ARN the request carried, so nothing the caller sent is
+/// reflected back. It is a sentence of its own, distinct from the one this service states for a
+/// resource of ITS OWN that it could not resolve ([`RESOURCE_NOT_FOUND_MESSAGE`]) and from the
+/// error shape's documented sentence ([`SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE`]): the three are
+/// not interchangeable.
+pub const REFERENCED_RESOURCE_NOT_FOUND_MESSAGE: &str = "Specified resource not found";
+
+/// Connect's refusal for a resource of ANOTHER service a request referenced by its ARN, which
+/// that service states it does not hold ([`REFERENCED_RESOURCE_NOT_FOUND_MESSAGE`]).
+///
+/// Every operation of this service that resolves such a reference before it acts on it words
+/// its modelled 404 here, whichever service owns the resource and whichever kind of resource it
+/// is, so the service has exactly one spelling of that refusal.
+pub fn referenced_resource_not_found() -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(REFERENCED_RESOURCE_NOT_FOUND_MESSAGE.to_string()),
     }
 }
 
@@ -818,6 +844,29 @@ mod tests {
             Some("The specified resource was not found."),
             "got {documented:?}"
         );
+    }
+
+    /// The sentence a resource of ANOTHER service that a request referenced carries: fixed
+    /// text with no variable part, and a sentence of its own — none of this service's other
+    /// not-found sentences is the same string.
+    #[test]
+    fn a_referenced_resource_not_found_is_its_own_fixed_sentence() {
+        let actual = referenced_resource_not_found().message;
+        assert_eq!(
+            actual.as_deref(),
+            Some("Specified resource not found"),
+            "got {actual:?}"
+        );
+        for other in [
+            RESOURCE_NOT_FOUND_MESSAGE,
+            SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE,
+            INSTANCE_NOT_FOUND_MESSAGE,
+        ] {
+            assert_ne!(
+                REFERENCED_RESOURCE_NOT_FOUND_MESSAGE, other,
+                "the referenced-resource sentence is not {other:?}"
+            );
+        }
     }
 
     /// The validation envelope names the member path and the rule it broke, and NEVER the
