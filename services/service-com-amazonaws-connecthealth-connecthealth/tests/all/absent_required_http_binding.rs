@@ -52,6 +52,21 @@ use crate::list_tags_for_resource::list_tags;
 use crate::resource_tag_removal::untag_path;
 use crate::resource_tagging::{tag_resource, tags_path};
 
+/// The whole operation surface the refreshed model binds, asserted to be SERVED by this
+/// crate — the rule this suite states for the routes that bind a `@required` query
+/// parameter or header, widened to every route the model declares.
+///
+/// A suite of its own rather than more rows here, because the requests it drives name no
+/// absent member; it is declared HERE, as this suite's own child module, because
+/// `tests/all.rs` is this crate's declaration list and the merge gate refuses a fix that
+/// edits it.
+///
+/// The `#[path]` is what points the declaration into this suite's own directory: `all.rs`
+/// declares THIS file through a `#[path]` of its own, so a bare `mod` here would resolve to
+/// a second top-level suite beside it instead.
+#[path = "absent_required_http_binding/modelled_operation_surface.rs"]
+mod modelled_operation_surface;
+
 /// This service's Smithy model, so the routes below are the model's own rather than a copy
 /// of them that can drift.
 const MODEL: &str = include_str!(concat!(

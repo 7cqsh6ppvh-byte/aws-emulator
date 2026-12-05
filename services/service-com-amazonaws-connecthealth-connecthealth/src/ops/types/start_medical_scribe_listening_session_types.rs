@@ -30,10 +30,16 @@
 //! split: the `Headers` struct serializes the modelled response headers and the event
 //! stream is the body.
 //!
-//! No OUTPUT-stream event structure is declared here. That is deliberate: this
-//! emulator runs no speech recogniser, so no `MedicalScribeTranscriptEvent` is ever
-//! constructed (see the operation's own module documentation); the one in-band member
-//! it does frame, `InternalServerException`, is already declared in `shared_types`.
+//! No OUTPUT-stream event structure is declared here. That is deliberate:
+//! `MedicalScribeOutputStream` is a union of two in-band ERRORS and three EVENTS whose
+//! content is recognised from the streamed audio — a transcript segment, a periodontal
+//! chart and a note-template checklist — and this emulator runs no speech recogniser, so
+//! none of those three is ever constructed (see the operation's own module documentation).
+//! The two in-band errors, `InternalServerException` and `ValidationException`, are
+//! already declared in `shared_types`. Whoever adds a recogniser declares the event
+//! shapes then, beside the code that fills them; until then the union's whole membership
+//! is named by the constants below, so a member a later model adds has to be placed in one
+//! of the two groups rather than passing unnoticed.
 #![allow(unused_imports)]
 
 use crate::ops::types::*;
@@ -51,9 +57,41 @@ pub const MEMBER_BINARY_AUDIO_EVENT: &str = "binaryAudioEvent";
 /// See [`MEMBER_CONFIGURATION_EVENT`].
 pub const MEMBER_SESSION_CONTROL_EVENT: &str = "sessionControlEvent";
 
-/// The member of `MedicalScribeOutputStream` this service frames into a response
-/// stream (`smithy_query(query="shape", shape="MedicalScribeOutputStream")`).
+/// The members of `MedicalScribeOutputStream`, as the `:event-type` (for an event) or
+/// `:exception-type` (for an in-band error) header of a response frame spells them
+/// (`smithy_query(query="shape", shape="MedicalScribeOutputStream")`).
 pub const MEMBER_INTERNAL_FAILURE_EXCEPTION: &str = "internalFailureException";
+/// See [`MEMBER_INTERNAL_FAILURE_EXCEPTION`].
+pub const MEMBER_VALIDATION_EXCEPTION: &str = "validationException";
+/// See [`MEMBER_INTERNAL_FAILURE_EXCEPTION`].
+pub const MEMBER_TRANSCRIPT_EVENT: &str = "transcriptEvent";
+/// See [`MEMBER_INTERNAL_FAILURE_EXCEPTION`].
+pub const MEMBER_PERIODONTAL_CHART_EVENT: &str = "periodontalChartEvent";
+/// See [`MEMBER_INTERNAL_FAILURE_EXCEPTION`].
+pub const MEMBER_CHECKLIST_EVENT: &str = "checklistEvent";
+
+/// The in-band ERRORS of `MedicalScribeOutputStream`: the members a response stream of
+/// this service can carry, because what each reports is this service's own answer about
+/// the call rather than anything read out of the audio. One of them is framed
+/// ([`MEMBER_INTERNAL_FAILURE_EXCEPTION`]); the other is the shape a refused request is
+/// answered with, which this operation answers before the stream opens.
+pub const IN_BAND_ERROR_MEMBERS: &[&str] = &[
+    MEMBER_INTERNAL_FAILURE_EXCEPTION,
+    MEMBER_VALIDATION_EXCEPTION,
+];
+
+/// The members of `MedicalScribeOutputStream` whose content is RECOGNISED from the
+/// streamed audio: the transcript of what was said, the periodontal chart read out of it
+/// and the checklist of which note-template sections it covered.
+///
+/// No speech recogniser runs in this process, so this service frames none of them — there
+/// is nothing it could put in one that the audio did not say, and a value it invented
+/// would be indistinguishable from a recognised one to the client reading it.
+pub const RECOGNISER_DERIVED_MEMBERS: &[&str] = &[
+    MEMBER_TRANSCRIPT_EVENT,
+    MEMBER_PERIODONTAL_CHART_EVENT,
+    MEMBER_CHECKLIST_EVENT,
+];
 
 /// The one value `MedicalScribeSessionControlEventType` accepts: the event that ends
 /// a listening session

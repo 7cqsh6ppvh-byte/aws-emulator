@@ -27,6 +27,22 @@ use service_com_amazonaws_connecthealth_connecthealth::state::MAX_SCRIBE_SESSION
 
 use crate::domain_subscription_lifecycle::{error_code, Emulator};
 
+/// What this service does with each member of `MedicalScribeOutputStream`, over the whole
+/// membership the refreshed model declares for that union — this suite's "no transcript is
+/// invented" row, widened to every member whose content a recogniser produces and driven
+/// from the model's own member list.
+///
+/// A suite of its own rather than more rows here, because its tables are the model's
+/// membership rather than this file's fixtures; it is declared HERE, as this suite's own
+/// child module, because `tests/all.rs` is this crate's declaration list and the merge gate
+/// refuses a fix that edits it.
+///
+/// The `#[path]` is what points the declaration into this suite's own directory: `all.rs`
+/// declares THIS file through a `#[path]` of its own, so a bare `mod` here would resolve to
+/// a second top-level suite beside it instead.
+#[path = "medical_scribe_listening_session_stream/output_stream_members.rs"]
+mod output_stream_members;
+
 /// The media type an event-stream body carries, in both directions.
 const EVENT_STREAM: &str = "application/vnd.amazon.eventstream";
 

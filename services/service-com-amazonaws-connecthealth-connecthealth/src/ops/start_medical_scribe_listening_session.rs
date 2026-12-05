@@ -38,12 +38,14 @@
 //!
 //! ## What the response stream carries
 //!
-//! `MedicalScribeOutputStream` carries a transcript event or one of two in-band errors,
-//! and this emulator has NO speech recogniser. So no `transcriptEvent` is ever framed
-//! and none is invented: a stream that carried audio is answered with the modelled
+//! `MedicalScribeOutputStream` carries two in-band errors and three events whose content
+//! is RECOGNISED from the streamed audio — a transcript segment, a periodontal chart and a
+//! note-template checklist ([`RECOGNISER_DERIVED_MEMBERS`]) — and this emulator has NO
+//! speech recogniser. So none of those three is ever framed and none is invented, whatever
+//! the stream configured: a stream that carried audio is answered with the modelled
 //! `internalFailureException` member, framed as an in-band exception with
 //! [`NO_RECOGNISER`] as its message, and a stream that carried no audio is answered with
-//! no event at all — there is nothing to transcribe and nothing failed. The SESSION is
+//! no event at all — there was nothing to recognise and nothing failed. The SESSION is
 //! real either way, which is the point of the operation: it is stored, it is readable
 //! through `GetMedicalScribeListeningSession`, and the response headers are read back
 //! out of the stored record.
@@ -97,7 +99,10 @@ use super::types::*;
 // those shapes, where no update can drop it again.
 #[path = "types/start_medical_scribe_listening_session_types.rs"]
 mod session_wire;
-use session_wire::*;
+// RE-EXPORTED, not merely imported: the union member names this module routes and frames
+// by are the service's own statement of what each stream carries, and the crate's tests
+// drive their tables off that statement rather than off a second copy of the names.
+pub use session_wire::*;
 // This operation's exception shapes: the hand-written set, which carries the WIRE KEY the
 // plane answering this call writes their detail text under
 // (`crate::service::exception_wire`), named explicitly so they shadow the model-keyed
@@ -133,20 +138,21 @@ pub const MODELED_PATH: &str = "/medical-scribe-stream/";
 /// The method the model binds this operation to.
 pub const MODELED_METHOD: &str = "POST";
 
-/// What this emulator answers the TRANSCRIPTION itself with.
+/// What this emulator answers the RECOGNITION itself with.
 ///
 /// The control plane of this operation runs for real — the request is validated against
 /// the model, the domain and the subscription are resolved, the session and its
 /// negotiated settings are stored, and all of it is reported back — but no speech
-/// recogniser exists in this process, so there is no transcript to report for the audio
-/// a stream carried. Rather than invent words, that stream carries the modelled
-/// `internalFailureException` member of `MedicalScribeOutputStream`, framed as an in-band
-/// exception, with this message: the model's own channel for a stream that yields no
-/// result.
-pub const NO_RECOGNISER: &str = "This service performs no speech recognition here, so no \
-     transcript segment is produced for the streamed audio. The listening session, its \
-     negotiated settings and its status are real and are reported by \
-     GetMedicalScribeListeningSession.";
+/// recogniser exists in this process, so there is nothing to report ABOUT the audio a
+/// stream carried: no transcript segment, no periodontal chart and no note-template
+/// checklist ([`RECOGNISER_DERIVED_MEMBERS`]). Rather than invent any of them, that stream
+/// carries the modelled `internalFailureException` member of `MedicalScribeOutputStream`,
+/// framed as an in-band exception, with this message: the model's own channel for a stream
+/// that yields no result.
+pub const NO_RECOGNISER: &str = "This service performs no speech recognition here, so \
+     nothing is produced from the streamed audio: no transcript segment, no periodontal \
+     chart and no note template checklist. The listening session, its negotiated settings \
+     and its status are real and are reported by GetMedicalScribeListeningSession.";
 
 /// The operation's MODELLED errors; `#[operation_error]` accepts only variants the model
 /// declares for it.
@@ -343,7 +349,8 @@ impl<Eng: Send + Sync + 'static> StartMedicalScribeListeningSession<Eng> {
             }
         };
 
-        // No recogniser ran, so the response stream carries no transcript. A stream that
+        // No recogniser ran, so the response stream carries none of the members whose
+        // content comes out of the audio ([`RECOGNISER_DERIVED_MEMBERS`]). A stream that
         // sent audio is told so in band; one that sent none has nothing to be told.
         let frames = if streamed.audio_bytes > 0 {
             frame_event(
