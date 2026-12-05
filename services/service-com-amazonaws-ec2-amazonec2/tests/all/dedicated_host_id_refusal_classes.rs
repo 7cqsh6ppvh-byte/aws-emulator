@@ -68,7 +68,7 @@ pub(super) enum Unresolvable {
 /// ([`ec2::state::INVALID_HOST_ID_NOT_FOUND`]) for a host the account released; the purchase is
 /// recorded answering `InvalidHostID.Malformed` for a value outside the printed id form and
 /// `InvalidHostId.NotFound` for every value inside it.
-fn expected_code(action: &str, kind: Unresolvable) -> &'static str {
+pub(super) fn expected_code(action: &str, kind: Unresolvable) -> &'static str {
     const PREVIEW: &str = "GetHostReservationPurchasePreview";
     match (action, kind) {
         (PREVIEW, Unresolvable::Released) => ec2::state::INVALID_HOST_ID_NOT_FOUND,
