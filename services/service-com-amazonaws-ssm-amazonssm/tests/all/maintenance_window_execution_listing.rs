@@ -5,8 +5,9 @@
 //!
 //! "Lists the executions of a maintenance window"
 //! (`smithy_query(query="doc",shape="DescribeMaintenanceWindowExecutions")`): the listing
-//! reports the runs THIS endpoint holds for the `WindowId` it names, in the order they
-//! started, narrowed by the two documented filter keys (`ExecutedBefore` and `ExecutedAfter`,
+//! reports the runs THIS endpoint holds for the `WindowId` it names, NEWEST FIRST (recorded
+//! behaviour; the model states no order), narrowed by the two documented filter keys
+//! (`ExecutedBefore` and `ExecutedAfter`,
 //! `DescribeMaintenanceWindowExecutionsRequest$Filters`) and bounded by the modelled
 //! `MaintenanceWindowMaxResults` range. It models no not-found error, so a window that has run
 //! nothing — including a `WindowId` nothing created — is reported as holding no execution
@@ -310,12 +311,15 @@ async fn a_held_run_is_listed_with_what_the_record_holds() {
         );
         assert_eq!(
             listed_ids(&response),
-            (0..seeded.len()).map(run_id).collect::<Vec<String>>(),
-            "round {round}: expected the runs in the order they started, got {response}"
+            (0..seeded.len()).rev().map(run_id).collect::<Vec<String>>(),
+            "round {round}: expected the runs newest first, got {response}"
         );
 
         for (ordinal, expected_status, ended, details) in seeded {
-            let reported = &response["WindowExecutions"][ordinal];
+            // Newest first, so the run that started at `ordinal` stands that far from the END
+            // of the page.
+            let at = seeded.len() - 1 - ordinal;
+            let reported = &response["WindowExecutions"][at];
             let case = format!("the run at {ordinal}");
             assert_eq!(
                 reported["WindowId"].as_str(),
@@ -399,6 +403,10 @@ async fn a_listing_pages_by_the_id_it_resumes_at() {
         );
     }
 
+    // The order a page is cut out of: newest first, which is the records' own starts
+    // descending.
+    let order: Vec<usize> = (0..held).rev().collect();
+
     // (case, MaxResults, how many runs the page carries, whether it continues)
     let rows: [(&str, Option<usize>, usize, bool); 3] = [
         ("no page size asked for", None, held, false),
@@ -424,8 +432,12 @@ async fn a_listing_pages_by_the_id_it_resumes_at() {
         let reported = listed_ids(&response);
         assert_eq!(
             reported,
-            (0..expected).map(run_id).collect::<Vec<String>>(),
-            "case {case:?}: expected {expected} runs in the order they started, got {reported:?}"
+            order[..expected]
+                .iter()
+                .copied()
+                .map(run_id)
+                .collect::<Vec<String>>(),
+            "case {case:?}: expected the {expected} newest runs first, got {reported:?}"
         );
         assert_eq!(
             !response["NextToken"].is_null(),
@@ -442,7 +454,7 @@ async fn a_listing_pages_by_the_id_it_resumes_at() {
                 .to_string();
             assert_eq!(
                 token,
-                run_id(expected),
+                run_id(order[expected]),
                 "case {case:?}: expected the id the next page starts at, got {response}"
             );
             let (status, rest) = listing(
@@ -457,7 +469,11 @@ async fn a_listing_pages_by_the_id_it_resumes_at() {
             );
             assert_eq!(
                 listed_ids(&rest),
-                (expected..held).map(run_id).collect::<Vec<String>>(),
+                order[expected..]
+                    .iter()
+                    .copied()
+                    .map(run_id)
+                    .collect::<Vec<String>>(),
                 "case {case:?}: expected the runs past the page, got {rest}"
             );
         }
@@ -593,10 +609,11 @@ async fn a_listing_narrows_by_the_documented_instant_filters() {
             listed_ids(&response),
             selected
                 .iter()
+                .rev()
                 .copied()
                 .map(run_id)
                 .collect::<Vec<String>>(),
-            "case {case:?}: expected the runs {filters} selects, got {response}"
+            "case {case:?}: expected the runs {filters} selects, newest first, got {response}"
         );
     }
 

@@ -3,9 +3,8 @@
 //! @op DescribeMaintenanceWindowExecutions
 //!
 //! Lists the RUNS of one maintenance window: the executions this endpoint holds for the
-//! `WindowId` the request names ([`crate::state::maintenance_window_executions`]), in the
-//! order they started, narrowed by the two documented filter keys and bounded by the
-//! modelled page size. The operation models no not-found error, so a window that has run
+//! `WindowId` the request names ([`crate::state::maintenance_window_executions`]), NEWEST
+//! FIRST, narrowed by the two documented filter keys and bounded by the modelled page size. The operation models no not-found error, so a window that has run
 //! nothing — including a `WindowId` nothing created — is reported as holding no execution
 //! rather than refused, the reading the sibling listings of this layer take
 //! ([`crate::ops::describe_maintenance_window_execution_tasks`]).
@@ -233,8 +232,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // materialised before this listing resolves anything
         // (`crate::state::maintenance_window_runs`).
         store.materialize_due(now);
+        // Newest first: the most recent run of the window is the first item of the first
+        // page, so a caller reading `WindowExecutions[0]` reads the window's last run and an
+        // older one falls onto a later page
+        // (`crate::state::maintenance_window_executions`).
         let matching: Vec<&MaintenanceWindowExecutionRecord> = store
-            .maintenance_window_executions_of(&region, &input.window_id)
+            .maintenance_window_executions_newest_first(&region, &input.window_id)
             .into_iter()
             .filter(|execution| {
                 filters.iter().all(|filter| {

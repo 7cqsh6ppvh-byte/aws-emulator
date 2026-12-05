@@ -18,8 +18,8 @@
 //! "lists the executions of a maintenance window"
 //! (`smithy_query(query="doc",shape="DescribeMaintenanceWindowExecutions")`) reports the runs
 //! of ONE window this endpoint holds
-//! ([`super::ComAmazonawsSsmAmazonssmState::maintenance_window_executions_of`]), in the order
-//! they started, narrowed by the two documented filter keys
+//! ([`super::ComAmazonawsSsmAmazonssmState::maintenance_window_executions_newest_first`]),
+//! newest first, narrowed by the two documented filter keys
 //! ([`EXECUTION_FILTER_KEYS`]) and bounded by the modelled page size
 //! ([`execution_page_size`]). It models no not-found error, so a window that has run
 //! nothing — including a `WindowId` nothing created — is reported as holding no execution
@@ -286,6 +286,24 @@ impl ComAmazonawsSsmAmazonssmState {
                 .cmp(&right.started_at)
                 .then_with(|| left.window_execution_id.cmp(&right.window_execution_id))
         });
+        held
+    }
+
+    /// The same runs NEWEST FIRST — descending by the instant each run started — which is the
+    /// order a LISTING of a window's executions reports them in.
+    ///
+    /// RECORDED BEHAVIOUR: Systems Manager lists a window's executions most recent first, so
+    /// the first item of the first page is the window's latest run and an older one falls onto
+    /// a later page. The id breaks a tie between two runs that started at the same instant, so
+    /// the order stays total and a page can resume at an id.
+    #[must_use]
+    pub fn maintenance_window_executions_newest_first(
+        &self,
+        region: &str,
+        window_id: &str,
+    ) -> Vec<&MaintenanceWindowExecutionRecord> {
+        let mut held = self.maintenance_window_executions_of(region, window_id);
+        held.reverse();
         held
     }
 }

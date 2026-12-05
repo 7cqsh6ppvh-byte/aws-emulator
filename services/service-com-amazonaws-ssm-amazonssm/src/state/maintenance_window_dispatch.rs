@@ -81,8 +81,8 @@
 //! work it handed over does — which is why the group queued behind it has not been dispatched
 //! while that work is still being performed ([`super::maintenance_window_runs`]) — so a
 //! SUBMITTED dispatch whose work THIS service runs to completion is read off the record it
-//! keeps of that work: the Automation execution an `AUTOMATION` dispatch started, reached by
-//! the id Automation minted
+//! keeps of that work: the Automation execution an `AUTOMATION` dispatch started and the
+//! command a `RUN_COMMAND` dispatch sent, each reached by the id that surface minted
 //! ([`ComAmazonawsSsmAmazonssmState::observe_performed_maintenance_window_work`]). Nothing is
 //! guessed: a dispatch is reported as running for exactly as long as that record is not
 //! terminal, as having ended when that record says the work ended, and as having come to what
@@ -96,6 +96,17 @@
 //! documentation puts it — so the call it owed is given up rather than made, and what the work
 //! of one the cancel caught RUNNING comes to afterwards changes nothing about the run that
 //! stopped reporting it.
+//!
+//! Work this service RUNS TO COMPLETION itself is also DRIVEN from here: an Automation
+//! execution's own steps are performed by whoever is waiting for the execution
+//! ([`super::automation::actions::advance_automation_actions`]), and for work a window started
+//! that is the window — nothing else need ever read it — so every request that reports a run
+//! performs what the executions its dispatches started still owe
+//! ([`ComAmazonawsSsmAmazonssmState::maintenance_window_automation_work_in_flight`]), bounded
+//! the way the calls above are. A `RUN_COMMAND` dispatch's command needs no such driving: Run
+//! Command performs its script in each node's guest as the send goes through and the delivery
+//! a node whose guest was not up yet is still owed is armed for the instant it comes due at
+//! ([`super::command_deliveries`]).
 //!
 //! The same seam PUBLISHES what the clock carried this Region's runs to
 //! ([`super::maintenance_window_events`]): the walk that carries a run forward holds this
@@ -225,6 +236,14 @@ pub const WORK_CEILING: Duration = Duration::from_secs(1_800);
 /// calls.
 pub const MAX_STARTS_PER_CALL: usize = 8;
 
+/// How many executions of the WORK a Region's dispatches handed to this service ONE request
+/// drives ([`advance_maintenance_window_dispatches`]).
+///
+/// CHOSEN, for the reason the bound above is: a request that finds several runs waiting on work
+/// of their own drives this many and leaves the rest to the next one, so no single request can
+/// be made to run an unbounded number of steps.
+pub const MAX_WORK_ADVANCED_PER_CALL: usize = 4;
+
 /// How long ONE request spends performing owed calls before it leaves the rest to the next
 /// one.
 ///
@@ -332,9 +351,14 @@ impl ComAmazonawsSsmAmazonssmState {
     /// group before it has FINISHED, which means the dispatch lasts as long as the work it
     /// handed over does ([`super::maintenance_window_runs::DispatchWork`]). So a dispatch whose
     /// work this service RUNS TO COMPLETION itself — the Automation execution an `AUTOMATION`
-    /// dispatch started ([`super::automation`]), reached by the id Automation minted and the
-    /// invocation reports — is reported as running for exactly as long as that execution is not
-    /// terminal, and as having ended at the instant it reports ending at.
+    /// dispatch started ([`super::automation`]) and the command a `RUN_COMMAND` dispatch sent
+    /// ([`super::commands`]), each reached by the id that surface minted and the invocation
+    /// reports — is reported as running for exactly as long as that record is not terminal, and
+    /// as having ended at the instant it reports ending at: a command whose script waits a
+    /// minute is a dispatch that ran for a minute, and its own delivery timeout
+    /// (`SendCommandRequest$TimeoutSeconds`) is enforced on that record by Run Command. A
+    /// command no node's agent has taken has run nowhere, so such a dispatch has no record of a
+    /// run to wait on either ([`super::commands::CommandRecord::was_taken`]).
     ///
     /// A dispatch that still OWES its call has handed nothing over at all, so nothing has
     /// performed its work and it cannot have finished — however long ago the clock alone would
@@ -344,12 +368,9 @@ impl ComAmazonawsSsmAmazonssmState {
     /// so there is no serving record to read for one here.
     ///
     /// Every other dispatch is left exactly as it stands. One whose call RAN the work reports
-    /// the end of it by answering ([`StartKind::Awaited`]); one whose work another component
-    /// keeps — a state machine execution — is left to the clock, because this service holds no
-    /// record of it to read; and a `RUN_COMMAND` dispatch's work is a command whose completion
-    /// waits on the node's agent taking it and on the send's own delivery timeout
-    /// (`SendCommandRequest$TimeoutSeconds`), which Run Command already records on the command
-    /// itself ([`super::commands`]). A dispatch this store has already recorded an end for is
+    /// the end of it by answering ([`StartKind::Awaited`]), and one whose work another
+    /// component keeps — a state machine execution — is left to the clock, because this service
+    /// holds no record of it to read. A dispatch this store has already recorded an end for is
     /// left where it stands; how long any dispatch may be reported as running is bounded by the
     /// one ceiling on it ([`WORK_CEILING`]), whatever the serving record says.
     pub fn observe_performed_maintenance_window_work(&mut self, now: SystemTime) {
@@ -373,8 +394,10 @@ impl ComAmazonawsSsmAmazonssmState {
             if record.owed_start.is_some() {
                 continue;
             }
-            // A dispatch of any other type is left exactly as it was.
-            if record.task_type != TASK_TYPE_AUTOMATION {
+            // A dispatch whose work no record of THIS service tracks is left exactly as it
+            // was, which [`Self::performed_work`] answers nothing for.
+            if record.task_type != TASK_TYPE_AUTOMATION && record.task_type != TASK_TYPE_RUN_COMMAND
+            {
                 continue;
             }
             // The call has been made. A dispatch that started work is as far along as that work
@@ -414,10 +437,11 @@ impl ComAmazonawsSsmAmazonssmState {
     /// completion under that id.
     ///
     /// The record's own status decides: an Automation execution that has not reached a terminal
-    /// `AutomationExecutionStatus` ([`super::automation::is_terminal`]) is work still being
-    /// performed, and one that has is work that ended at the instant it reports ending at,
-    /// carrying what it came to ([`work_outcome`]) — so a dispatch is never reported as having
-    /// succeeded over an execution that failed.
+    /// `AutomationExecutionStatus` ([`super::automation::is_terminal`]), and a command that has
+    /// not reached a terminal `CommandStatus` ([`super::commands::is_terminal_status`]), are
+    /// work still being performed; one that has is work that ended at the instant it reports
+    /// ending at, carrying what it came to ([`work_outcome`]) — so a dispatch is never reported
+    /// as having succeeded over work that failed.
     #[must_use]
     fn performed_work(
         &self,
@@ -437,6 +461,29 @@ impl ComAmazonawsSsmAmazonssmState {
                     )
                 } else {
                     (DispatchWork::Running(execution.started_at), None)
+                })
+            }
+            // The command a `RUN_COMMAND` dispatch sent, which Run Command runs to completion
+            // itself: its invocations are the work on the nodes the task targeted, so the
+            // dispatch lasts as long as they do ([`super::commands::CommandRecord::ended_at`])
+            // and reports what the command came to. A command no node's agent has TAKEN has run
+            // nowhere ([`super::commands::CommandRecord::was_taken`]), so there is no run to
+            // wait on and the dispatch is left to the clock, like every other whose work this
+            // service keeps no record of.
+            TASK_TYPE_RUN_COMMAND => {
+                let command = self.command(region, execution_id)?;
+                if !command.was_taken() {
+                    return None;
+                }
+                Some(match command.ended_at() {
+                    Some(ended_at) => {
+                        let outcome = work_outcome(&command.status);
+                        (
+                            DispatchWork::Ended(ended_at, outcome),
+                            outcome.map(|_| command.status_details.clone()),
+                        )
+                    }
+                    None => (DispatchWork::Running(command.requested_at), None),
                 })
             }
             _ => None,
@@ -634,6 +681,50 @@ impl ComAmazonawsSsmAmazonssmState {
         record.work = DispatchWork::Running(now);
         record.owed_start = None;
     }
+
+    /// The work of `region`'s maintenance-window dispatches that THIS service is still
+    /// performing and still owes a run: the Automation executions its `AUTOMATION` dispatches
+    /// started, by the id Automation minted for each of them.
+    ///
+    /// A dispatch lasts as long as the work it handed over does, so the run — and every
+    /// priority group queued behind it — is waiting on exactly these executions
+    /// ([`Self::observe_performed_maintenance_window_work`]). An execution's own steps are run
+    /// by whoever is WAITING for it ([`super::automation::actions::advance_automation_actions`]),
+    /// which for work a window started is the window: nothing else need ever read it, so
+    /// without this a run would wait on an execution no caller is driving.
+    ///
+    /// Work already over is left out, and so is a dispatch a cancel of its run stopped: the run
+    /// stopped reporting that work as its own, so nothing goes on performing it.
+    #[must_use]
+    pub fn maintenance_window_automation_work_in_flight(&self, region: &str) -> Vec<String> {
+        let mut in_flight: Vec<String> = Vec::new();
+        for record in self.maintenance_window_execution_task_invocations.values() {
+            if record.region != region || record.task_type != TASK_TYPE_AUTOMATION {
+                continue;
+            }
+            if matches!(record.work, DispatchWork::Ended(..)) {
+                continue;
+            }
+            if record.status == EXECUTION_STATUS_CANCELLED
+                || record.status == EXECUTION_STATUS_CANCELLING
+            {
+                continue;
+            }
+            let Some(execution_id) = record.execution_id.as_deref() else {
+                continue;
+            };
+            if self
+                .automation_execution(region, execution_id)
+                .is_none_or(super::automation::AutomationExecutionRecord::ended)
+            {
+                continue;
+            }
+            if !in_flight.iter().any(|held| held == execution_id) {
+                in_flight.push(execution_id.to_string());
+            }
+        }
+        in_flight
+    }
 }
 
 /// A refusal as an invocation's `StatusDetails`: the sentence the serving service answered,
@@ -643,17 +734,18 @@ fn bounded_detail(why: &str) -> String {
 }
 
 /// The `MaintenanceWindowExecutionStatus` a dispatch reports for work whose own record ended
-/// at the `AutomationExecutionStatus` `status`, or `None` for work that ended without a
-/// failure of its own — where the dispatch's own progression stands.
+/// at the status `status`, or `None` for work that ended without a failure of its own — where
+/// the dispatch's own progression stands.
 ///
-/// A window execution registered with an `AUTOMATION` task is a wrapper over the executions
-/// its tasks started, so the outcome travels up from the execution: a run is "SUCCESS" only
-/// where every one of them completed, and reports the failure, the timeout or the
-/// cancellation of one that did not ([`super::maintenance_window_runs::rolled_up_status`]).
-/// `Success` and `Exited` — an execution that ran to its end, and one a step ended early as
-/// the runbook instructed — are ends without a failure; the three remaining terminal values of
-/// that enum ([`super::automation::TERMINAL_STATUSES`]) are the one each names in this
-/// surface's own enum.
+/// A window execution is a wrapper over the work its tasks started, so the outcome travels up
+/// from that work's own record: a run is "SUCCESS" only where every one of them completed, and
+/// reports the failure, the timeout or the cancellation of one that did not
+/// ([`super::maintenance_window_runs::rolled_up_status`]). The three failures are spelled the
+/// same way by the enums of the work a window's tasks start — an `AutomationExecutionStatus`
+/// ([`super::automation::TERMINAL_STATUSES`]) and a `CommandStatus`
+/// ([`super::commands::TERMINAL_INVOCATION_STATUSES`]) — so one reading serves both. Every
+/// other terminal value is an end without a failure: `Success`, and the `Exited` of an
+/// execution a step ended early as the runbook instructed.
 #[must_use]
 fn work_outcome(status: &str) -> Option<&'static str> {
     match status {
@@ -750,6 +842,30 @@ pub async fn advance_maintenance_window_dispatches<Eng: Send + Sync + 'static>(
             // call's own ceiling ([`START_CEILING`]).
             break;
         }
+    }
+    // The WORK the dispatches above handed to this service is run by whoever is waiting for
+    // it, and for work a window started that is the window: the Automation executions its
+    // `AUTOMATION` tasks started are driven here, before this request reports the run, so a run
+    // waiting on one of them is carried along by the same calls that report it rather than
+    // waiting for a caller that reads the automation surface instead
+    // ([`ComAmazonawsSsmAmazonssmState::maintenance_window_automation_work_in_flight`]).
+    // Bounded like the calls above: at most [`MAX_WORK_ADVANCED_PER_CALL`] executions, and
+    // only while this request has [`STARTS_CALL_CEILING`] left.
+    let in_flight = {
+        let store = state.lock();
+        store.maintenance_window_automation_work_in_flight(region)
+    };
+    for execution_id in in_flight.iter().take(MAX_WORK_ADVANCED_PER_CALL) {
+        if began.elapsed() >= STARTS_CALL_CEILING {
+            break;
+        }
+        super::automation::actions::advance_automation_actions(
+            &**engine,
+            ctx,
+            region,
+            Some(execution_id),
+        )
+        .await;
     }
     // The statuses the clock carried this Region's runs to while the calls above were made are
     // owed to EventBridge ([`super::maintenance_window_events`]), published here with no guard

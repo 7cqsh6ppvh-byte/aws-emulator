@@ -168,10 +168,14 @@ async fn settle_one<Eng: Send + Sync + 'static>(
             output_ends_with_newline: run.output_ends_with_newline,
             errors_end_with_newline: run.errors_end_with_newline,
             response_code: run.status,
-            // The instant the SEND fixed, or now for a run whose instant has already
-            // passed: a delivery that was owed does not report the invocation finished
-            // before the send said it would be.
-            due_at: owed.due_at.max(SystemTime::now()),
+            // The instant the SEND fixed, or the end of the run this delivery performed where
+            // that stands later: a delivery that was owed does not report the invocation
+            // finished before the send said it would be, and a script that waits is still
+            // running until that wait is out
+            // ([`super::commands::run_finishes_at`]).
+            due_at: owed
+                .due_at
+                .max(super::commands::run_finishes_at(SystemTime::now(), run.took)),
             delivered: true,
         };
         // The run this call performed is the one whose output is streamed, so the records

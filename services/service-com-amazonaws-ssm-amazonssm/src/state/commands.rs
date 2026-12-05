@@ -481,6 +481,29 @@ pub const COMMAND_STATUS_DETAILS_NO_INSTANCES_IN_TAG: &str = "NoInstancesInTag";
 /// inside any budget.
 pub const INVOCATION_COMPLETES_AFTER: Duration = Duration::from_secs(3);
 
+/// When the run of the invocation an agent took at `taken_at` has FINISHED, given how long
+/// the program it ran stated it took.
+///
+/// "The sleep utility shall suspend execution for at least the integral number of seconds"
+/// — the guest's session performs a script in process and spends none of this host's clock on
+/// it, so the time a program took is the time it STATED it took
+/// (`::service_common::posix_shell_session::ShellSession::slept`, reported as
+/// `GuestRun::took`), and a caller whose own API reports a duration honours it. Run Command's
+/// does: "`ExecutionStartDateTime`", "`ExecutionEndDateTime`" and "`ExecutionElapsedTime`"
+/// report when the invocation's run began, when it finished and how long it took
+/// ([`iso8601_elapsed`]) — so a script that waits a minute is an invocation that ran for a
+/// minute, and the invocation is still running until then.
+///
+/// Never sooner than the span the clock owes the move off `Pending`
+/// ([`INVOCATION_COMPLETES_AFTER`]): a program that stated no time at all leaves the
+/// invocation exactly where that span places it.
+#[must_use]
+pub fn run_finishes_at(taken_at: SystemTime, took: Duration) -> SystemTime {
+    taken_at
+        .checked_add(INVOCATION_COMPLETES_AFTER.max(took))
+        .unwrap_or(taken_at)
+}
+
 /// How many guests ONE send performs its document's script in.
 ///
 /// The emulator's own guard, NOT an AWS quota: a send selects its nodes by criteria the
@@ -681,6 +704,61 @@ impl CommandRecord {
         self.requested_at + COMMAND_HISTORY_RETENTION
     }
 
+    /// Whether a node's agent has TAKEN this command: an invocation something was really
+    /// delivered to ([`InvocationOutcome::delivered`]), or one a cancel reached.
+    ///
+    /// A command nothing has taken has run nowhere, so neither its own status
+    /// ([`Self::materialize_due`]) nor the end of its work ([`Self::ended_at`]) is read off its
+    /// invocations: a node this emulator holds no booted guest for has picked nothing up, and
+    /// such an invocation waits for the delivery the clock owes it, or times out at the
+    /// command's own delivery timeout ([`super::command_deliveries`]).
+    #[must_use]
+    pub fn was_taken(&self) -> bool {
+        self.invocations.values().any(|invocation| {
+            invocation.cancel_settles_at.is_some()
+                || invocation
+                    .outcome
+                    .as_ref()
+                    .is_some_and(|outcome| outcome.delivered)
+        })
+    }
+
+    /// When this command's WORK was over, or `None` while the command has not reached a
+    /// terminal `CommandStatus` ([`is_terminal_status`]).
+    ///
+    /// A command is as far along as its invocations are ([`Self::materialize_due`]), so it is
+    /// over when the last of them is: the latest instant one of its invocations' runs was owed
+    /// to have finished at, which is where the cancel of a cancelled one settled and where the
+    /// run of every other one ended ([`InvocationOutcome::due_at`]). A command whose criteria
+    /// selected NO node has no invocation to wait on and finishes at the span the clock owes
+    /// that move instead ([`INVOCATION_COMPLETES_AFTER`]).
+    ///
+    /// Read by whoever WAITS for the command rather than by a read of the command itself: a
+    /// maintenance window's `RUN_COMMAND` task lasts as long as the command it sent
+    /// ([`super::maintenance_window_dispatch`]).
+    #[must_use]
+    pub fn ended_at(&self) -> Option<SystemTime> {
+        if !is_terminal_status(&self.status) {
+            return None;
+        }
+        let last = self
+            .invocations
+            .values()
+            .filter_map(|invocation| {
+                invocation
+                    .cancel_settles_at
+                    .or_else(|| invocation.outcome.as_ref().map(|outcome| outcome.due_at))
+            })
+            .max();
+        Some(
+            self.cancel_settles_at
+                .into_iter()
+                .chain(last)
+                .max()
+                .unwrap_or_else(|| run_finishes_at(self.requested_at, Duration::ZERO)),
+        )
+    }
+
     /// "The number of targets for the command" (`Command$TargetCount`): the nodes the
     /// send resolved, which is what it created an invocation for.
     pub fn target_count(&self) -> i32 {
@@ -772,18 +850,9 @@ impl CommandRecord {
         }
         // Only a command something DELIVERED or CANCELLED is read off its invocations: a
         // record whose invocations nothing has run and nobody has cancelled carries the
-        // status whatever wrote it recorded, and this is not the place to overwrite it.
-        if !self
-            .invocations
-            .values()
-            .any(|invocation| {
-                invocation.cancel_settles_at.is_some()
-                    || invocation
-                        .outcome
-                        .as_ref()
-                        .is_some_and(|outcome| outcome.delivered)
-            })
-        {
+        // status whatever wrote it recorded, and this is not the place to overwrite it
+        // ([`Self::was_taken`]).
+        if !self.was_taken() {
             return;
         }
         let terminal = self.completed_count();

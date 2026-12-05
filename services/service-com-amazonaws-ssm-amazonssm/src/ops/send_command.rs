@@ -898,7 +898,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 output_ends_with_newline: run.output_ends_with_newline,
                 errors_end_with_newline: run.errors_end_with_newline,
                 response_code: run.status,
-                due_at,
+                // The agent took the command as this send went through, and the run is over
+                // when the script it ran stated it was
+                // (`crate::state::commands::run_finishes_at`): a script that waits is an
+                // invocation that is still running until that wait is out.
+                due_at: crate::state::commands::run_finishes_at(now, run.took),
                 delivered: true,
             };
             // What the plugin wrote is streamed into the log group the send asked for, each
