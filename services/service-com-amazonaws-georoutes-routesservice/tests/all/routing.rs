@@ -414,20 +414,27 @@ async fn a_leg_geometry_follows_the_roads_it_travels_through_their_crossings() {
             .collect(),
         };
 
-        // The line is still the leg's own: it begins at the submitted origin and ends at
-        // the submitted destination, whatever the roads between them do.
+        // The line is the leg's own: it begins where the leg departs and ends where it
+        // arrives — the two positions the leg's own places report, which are the submitted
+        // positions matched onto the network — whatever the roads between them do.
         assert!(
             line.len() >= 2,
             "case {case:?}: a leg's geometry is a line, so it carries 2 vertices at least, got {line:?}"
         );
-        for (which, vertex, expected) in [
-            ("start", line.first().copied(), origin),
-            ("end", line.last().copied(), destination),
+        let details = &answer["Routes"][0]["Legs"][0][if travel_mode == "Pedestrian" {
+            "PedestrianLegDetails"
+        } else {
+            "VehicleLegDetails"
+        }];
+        for (which, vertex, place) in [
+            ("start", line.first().copied(), &details["Departure"]["Place"]),
+            ("end", line.last().copied(), &details["Arrival"]["Place"]),
         ] {
             let vertex = vertex.unwrap_or_else(|| panic!("case {case:?}: the line carries vertices, got {line:?}"));
+            let expected = position(&place["Position"], case);
             assert!(
-                (vertex[0] - expected[0]).abs() < 1e-5 && (vertex[1] - expected[1]).abs() < 1e-5,
-                "case {case:?}: the line's {which} is the submitted position {expected:?}, got {vertex:?}"
+                (vertex[0] - expected[0]).abs() < 1e-6 && (vertex[1] - expected[1]).abs() < 1e-6,
+                "case {case:?}: the line's {which} is the place it terminates, {expected:?}, got {vertex:?}"
             );
         }
 
@@ -439,13 +446,13 @@ async fn a_leg_geometry_follows_the_roads_it_travels_through_their_crossings() {
             line.len()
         );
 
-        // Every vertex between the two ends is a point ON a road — a place travel joined or
-        // left one, or a crossing it passed — and one road of this grid runs at a constant
+        // EVERY vertex of the line is a point ON a road — a place travel joined or left
+        // one, or a crossing it passed — and one road of this grid runs at a constant
         // longitude or a constant latitude, give or take the bow its carriageway runs with
         // between its junctions, so a step between two of them holds one coordinate and
-        // moves the other. The first and last step are the hops between a submitted position
-        // and the road it matched onto, which follow no road.
-        for pair in line[1..line.len() - 1].windows(2) {
+        // moves the other. The ends are matched points too, so the first and last step
+        // follow a road like every other.
+        for pair in line.windows(2) {
             assert!(
                 crate::road_graph_metrics::runs_along_one_road(pair[0], pair[1]),
                 "case {case:?}: a step along one road moves in one coordinate only, got {pair:?}"

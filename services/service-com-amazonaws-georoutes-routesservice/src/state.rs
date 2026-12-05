@@ -755,12 +755,12 @@ impl LegType {
 pub struct PathVertex {
     /// `[longitude, latitude]` of the vertex.
     pub position: Position,
-    /// The road the leg is on here. A leg's two submitted endpoints are not snapped
-    /// points, so they carry the road of the nearest snapped vertex: the traveller departs
-    /// on the road the leg's first snapped point is on and arrives on the road of its last.
+    /// The road the leg is on here. `None` only on a vertex the network has no road for at
+    /// all — an endpoint outside every mapped territory — which is the one kind of vertex a
+    /// leg's geometry carries off the network.
     pub road: Option<TravelledRoad>,
-    /// Whether this vertex is itself a point snapped onto the network, as against an
-    /// endpoint that inherited its road.
+    /// Whether this vertex is itself a point snapped onto the network, as against a
+    /// submitted position the network held no road for.
     pub snapped: bool,
     /// Whether this vertex is a SHAPE POINT of the road travelled — one of the crossings
     /// that road passes between the places travel joins and leaves it
@@ -774,8 +774,8 @@ pub struct PathVertex {
 }
 
 impl PathVertex {
-    /// A vertex off the road network: a leg's submitted endpoint, or a sample the network
-    /// held no road for.
+    /// A vertex off the road network: an endpoint the network held no road for, so there
+    /// was nothing to match it onto.
     fn off_network(position: Position) -> Self {
         Self {
             position,
@@ -783,6 +783,29 @@ impl PathVertex {
             snapped: false,
             shape_point: false,
             junction: None,
+        }
+    }
+
+    /// A vertex ON the network: a point read off `road`, which is where a leg's geometry
+    /// begins, ends and changes road.
+    fn matched(position: Position, road: TravelledRoad) -> Self {
+        Self {
+            position,
+            road: Some(road),
+            snapped: true,
+            shape_point: false,
+            junction: None,
+        }
+    }
+
+    /// The vertex a leg's geometry starts or ends at for the submitted position
+    /// `submitted`: the point it was MATCHED onto, which is the position the leg's place
+    /// reports and the point travel actually departs from or arrives at, or `submitted`
+    /// itself where the network held no road to match it onto.
+    fn endpoint(submitted: Position, matched: Option<&SnappedPosition>) -> Self {
+        match matched {
+            Some(matched) => Self::matched(matched.position, matched.road.clone()),
+            None => Self::off_network(submitted),
         }
     }
 }
@@ -1302,17 +1325,25 @@ impl ComAmazonawsGeoroutesRoutesserviceState {
     /// covers and takes, and whether the network carries it the whole way.
     ///
     /// Both endpoints are matched onto the network ([`Self::snap`]) and the roads between
-    /// them are chosen by the objective's own cost ([`road_graph::traverse`]). The leg's
-    /// geometry is that path — the submitted origin, the stretches travelled along the
-    /// roads, the submitted destination — so its DISTANCE is the length of the geometry the
-    /// response carries, and its DURATION is the sum of what travelling each stretch takes
-    /// at the speed of the road that stretch runs on. Where the road changes, the two
-    /// roads' own junction is recorded on the vertex: that is the manoeuvre boundary the
-    /// leg's travel steps are cut at.
+    /// them are chosen by the objective's own cost ([`road_graph::traverse`]).
     ///
-    /// A position the network holds no road near has nothing to travel on, so a leg with
-    /// one is reported as the straight line between the two positions and is NOT carried by
-    /// the network.
+    /// The leg's geometry BEGINS at the point its origin was matched onto and ENDS at the
+    /// point its destination was matched onto, with the stretches travelled along the roads
+    /// between them: those two points are where travel departs from and arrives at, and
+    /// they are the very positions the leg's places report, so the line a caller draws ends
+    /// exactly at the markers it draws beside it. A submitted coordinate is not a point of
+    /// the network — nothing travels the hop from it to the road it was matched onto — so it
+    /// is reported only as the place's own echo of the request and never as a vertex of the
+    /// travelled line. Hence the leg's DISTANCE is the length of the geometry the response
+    /// carries, and its DURATION the sum of what travelling each stretch takes at the speed
+    /// of the road that stretch runs on. Where the road changes, the two roads' own junction
+    /// is recorded on the vertex: that is the manoeuvre boundary the leg's travel steps are
+    /// cut at.
+    ///
+    /// A position the network holds no road near has nothing to travel on and nothing to be
+    /// matched onto, so a leg with one is reported as the straight line between the points
+    /// its places report — that position itself at the end that went unmatched — and is NOT
+    /// carried by the network.
     fn leg_between(
         &mut self,
         from: Position,
@@ -1338,26 +1369,31 @@ impl ComAmazonawsGeoroutesRoutesserviceState {
             connected,
         };
         // A leg between two positions that are the same place has nothing to travel: it
-        // reports that pair as its geometry and costs zero, rather than wandering onto the
-        // road network and back.
+        // costs zero and its geometry is the place it starts and ends at, held twice so the
+        // leg is still a line, rather than a wander onto the road network and back.
         if positions_equal(from, to) {
-            let path = vec![PathVertex::off_network(from), PathVertex::off_network(to)];
-            return leg(path, 0, 0, is_mapped_territory(from));
+            let here = PathVertex::endpoint(from, self.snap(from, mode).as_ref());
+            return leg(vec![here.clone(), here], 0, 0, is_mapped_territory(from));
         }
         let carried = self.corridor_is_carried(from, to, mode);
-        let (Some(start), Some(end)) = (self.snap(from, mode), self.snap(to, mode)) else {
+        let (matched_from, matched_to) = (self.snap(from, mode), self.snap(to, mode));
+        let (Some(start), Some(end)) = (matched_from.clone(), matched_to.clone()) else {
             // No road of the network is near one of the endpoints, so there is no path
-            // through the graph to travel: the straight line between the two positions is
-            // what there is to report, and nothing of this network carries it.
-            let path = vec![PathVertex::off_network(from), PathVertex::off_network(to)];
-            let distance_m = clamp_cost(haversine_m(from, to));
+            // through the graph to travel: the straight line between the two points the
+            // places report is what there is to report, and nothing of this network carries
+            // it.
+            let path = vec![
+                PathVertex::endpoint(from, matched_from.as_ref()),
+                PathVertex::endpoint(to, matched_to.as_ref()),
+            ];
+            let distance_m = clamp_cost(polyline_length_m(&path_positions(&path)));
             let duration_s = clamp_cost(distance_m as f64 / top_speed_mps);
             return leg(path, distance_m, duration_s, false);
         };
 
         let stretches = road_graph::traverse(&start, &end, mode, objective, top_speed_mps, variant);
         let mut path = Vec::with_capacity(stretches.len() + 3);
-        path.push(PathVertex::off_network(from));
+        path.push(PathVertex::matched(start.position, start.road.clone()));
         let mut previous: Option<TravelledRoad> = None;
         for stretch in &stretches {
             // A run boundary is a junction of two roads: where the road changes, the two
@@ -1406,15 +1442,14 @@ impl ComAmazonawsGeoroutesRoutesserviceState {
                 },
             );
         }
-        push_vertex(&mut path, PathVertex::off_network(to));
+        let arrival = PathVertex::matched(end.position, end.road.clone());
+        push_vertex(&mut path, arrival.clone());
         if path.len() < 2 {
-            path.push(PathVertex::off_network(to));
+            path.push(arrival);
         }
-        inherit_endpoint_roads(&mut path);
 
         // The distance IS the length of the geometry this leg reports, so a client that
-        // measures the returned line gets the number beside it; the hops between a
-        // submitted endpoint and the road it matched onto are part of that line too.
+        // measures the returned line gets the number beside it.
         let distance_m = clamp_cost(polyline_length_m(&path_positions(&path)));
         let travelled: f64 = stretches.iter().map(|stretch| stretch.length_m).sum();
         let seconds: f64 = stretches.iter().map(|stretch| stretch.seconds).sum();
@@ -1423,8 +1458,10 @@ impl ComAmazonawsGeoroutesRoutesserviceState {
         } else {
             top_speed_mps
         };
-        // Whatever the geometry carries beyond the stretches travelled — the matching hops
-        // at the two ends — is covered at the pace of the path itself.
+        // The geometry follows the carriageway's own bends between the junctions the
+        // stretches are measured straight between, so it is a little longer than they are;
+        // that difference is travel on the roads travelled, covered at the pace of the path
+        // itself.
         let duration_s = clamp_cost(seconds + (distance_m as f64 - travelled).max(0.0) / pace);
         leg(path, distance_m, duration_s, carried)
     }
@@ -1466,25 +1503,6 @@ fn push_vertex(path: &mut Vec<PathVertex>, vertex: PathVertex) {
             }
         }
         _ => path.push(vertex),
-    }
-}
-
-/// A leg's submitted endpoints are not snapped points, so they carry no road of their own:
-/// the traveller departs on the road the leg's first snapped vertex is on and arrives on
-/// the road of its last. Without it a leg's first and last step would be a run of no road
-/// rather than the stretch on those roads.
-fn inherit_endpoint_roads(path: &mut [PathVertex]) {
-    if let Some(first) = path.iter().position(|vertex| vertex.road.is_some()) {
-        let road = path[first].road.clone();
-        for vertex in &mut path[..first] {
-            vertex.road = road.clone();
-        }
-    }
-    if let Some(last) = path.iter().rposition(|vertex| vertex.road.is_some()) {
-        let road = path[last].road.clone();
-        for vertex in &mut path[last + 1..] {
-            vertex.road = road.clone();
-        }
     }
 }
 

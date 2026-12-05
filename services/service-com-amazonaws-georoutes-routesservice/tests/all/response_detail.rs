@@ -8,7 +8,8 @@
 //! * a place reports the SUBMITTED position in `OriginalPosition` ("Position provided in
 //!   the request") at full double precision, and the position MATCHED onto the road
 //!   network in `Position` — the same match `SnapToRoads` reports for that position, so
-//!   the two members differ by the snap offset;
+//!   the two members differ by the snap offset, and the matched point is where the leg's
+//!   own geometry begins or ends;
 //! * a leg's `Summary` summarises the leg that was computed, so every leg carries it;
 //! * a travel step carries the members the model requires, the `ExitNumber` list the
 //!   service computes, and narration only where the request asked for it;
@@ -63,6 +64,242 @@ fn route_request(origin: [f64; 2], destination: [f64; 2], travel_mode: &str) -> 
         "Destination": destination,
         "TravelMode": travel_mode,
     })
+}
+
+/// The leg geometry's own line, which the places of a leg terminate.
+fn leg_line(leg: &Value, case: &str) -> Vec<[f64; 2]> {
+    leg["Geometry"]["LineString"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: the leg's line string is required, got {:?}", leg["Geometry"]))
+        .iter()
+        .map(|vertex| position(vertex, case))
+        .collect()
+}
+
+/// `position` written on the grid of nine decimal places — a tenth of a millimetre on the
+/// ground, far finer than anything this service reports.
+///
+/// These suites send their request as JSON, so what the service receives is whatever the
+/// request's own decimal form parses back to; a coordinate reached by arithmetic needs
+/// seventeen significant digits to write and is not read back bit for bit. Nine decimals is
+/// written and read without loss, so an echo that differs from the submitted coordinate is
+/// the service rounding it and never these tests' own number formatting.
+fn at_nine_decimals(position: [f64; 2]) -> [f64; 2] {
+    position.map(|coordinate| (coordinate * 1e9).round() / 1e9)
+}
+
+/// A place of a leg reports the SUBMITTED coordinate in `OriginalPosition` ("Position
+/// provided in the request") exactly as it was sent, and the point that coordinate was
+/// resolved onto the road network in `Position` — which is the point the leg's own geometry
+/// begins or ends at, so the marker a client draws sits on the line it draws beside it.
+///
+/// Rows span what the rule generalises over: how many decimals the request wrote (four, and
+/// the nine [`at_nine_decimals`] holds), whether the coordinate sits on a road or between
+/// roads in one or both axes, the travel mode (so both leg-detail shapes), the hemisphere,
+/// and how many stops the route has (so a middle place that is both an arrival and a
+/// departure). `off_the_network` is true for a row whose two endpoints lie between roads,
+/// where the match has to move BOTH coordinates — a resolution onto a routable segment, not
+/// an offset applied to one axis.
+#[tokio::test]
+async fn a_leg_place_echoes_the_request_and_terminates_the_leg_geometry() {
+    let router = routes_service();
+    /// name, the submitted stops in order, travel mode, whether every stop lies off the roads.
+    type PlaceTerminusCase = (&'static str, Vec<[f64; 2]>, &'static str, bool);
+    let cases: [PlaceTerminusCase; 7] = [
+        (
+            "both endpoints on a road",
+            vec![[on_a_road(-123.1), on_a_road(49.28)], [on_a_road(-123.12), on_a_road(49.26)]],
+            "Car",
+            false,
+        ),
+        (
+            "both endpoints between the roads in both axes",
+            vec![[between_roads(-123.1), between_roads(49.28)], [between_roads(-123.12), between_roads(49.26)]],
+            "Car",
+            true,
+        ),
+        (
+            // Nine decimals: more than the ~1 cm grid the service reports its OWN computed
+            // positions on, so a rounded echo would drop digits the request wrote.
+            "nine decimals of precision between the roads",
+            vec![
+                [between_roads(-123.1) + 0.000_000_789, between_roads(49.28) + 0.000_000_321],
+                [between_roads(-123.12) + 0.000_000_123, between_roads(49.26) + 0.000_000_987],
+            ],
+            "Truck",
+            true,
+        ),
+        (
+            "a pedestrian leg between the roads",
+            vec![[between_roads(-123.1), between_roads(49.28)], [between_roads(-123.102), between_roads(49.278)]],
+            "Pedestrian",
+            true,
+        ),
+        (
+            "a scooter leg in the southern hemisphere",
+            vec![[between_roads(151.21), between_roads(-33.87)], [between_roads(151.2), between_roads(-33.86)]],
+            "Scooter",
+            true,
+        ),
+        (
+            // Off the roads in longitude only: the parallel road nearest the latitude is one
+            // a car may travel, so that axis is already on the network.
+            "between the roads in one axis only",
+            vec![[between_roads(-123.1), on_a_road(49.28)], [on_a_road(-123.12), on_a_road(49.26)]],
+            "Car",
+            false,
+        ),
+        (
+            "three stops, so a place that both arrives and departs",
+            vec![
+                [between_roads(-123.1), between_roads(49.28)],
+                [between_roads(-123.11), between_roads(49.27)],
+                [between_roads(-123.12), between_roads(49.26)],
+            ],
+            "Car",
+            true,
+        ),
+    ];
+
+    for (case, stops, travel_mode, off_the_network) in cases {
+        let stops: Vec<[f64; 2]> = stops.into_iter().map(at_nine_decimals).collect();
+        let body = json!({
+            "Origin": stops[0],
+            "Destination": stops[stops.len() - 1],
+            "Waypoints": stops[1..stops.len() - 1]
+                .iter()
+                .map(|position| json!({ "Position": position }))
+                .collect::<Vec<Value>>(),
+            "TravelMode": travel_mode,
+            "LegGeometryFormat": "Simple",
+        });
+        let (status, answer, _) = post(&router, ROUTES, &body).await;
+        assert_eq!(status, 200, "case {case:?}: expected 200, got {status} with {answer:?}");
+
+        let legs = answer["Routes"][0]["Legs"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: Legs is required, got {answer:?}"))
+            .clone();
+        assert_eq!(
+            legs.len(),
+            stops.len() - 1,
+            "case {case:?}: one leg per pair of stops, got {} legs",
+            legs.len()
+        );
+
+        for (index, leg) in legs.iter().enumerate() {
+            let details = leg_details(leg, case);
+            let line = leg_line(leg, case);
+            for (which, submitted, terminus) in [
+                ("Departure", stops[index], line.first().copied()),
+                ("Arrival", stops[index + 1], line.last().copied()),
+            ] {
+                let case = &format!("{case} / leg {index} / {which}");
+                let place = &details[which]["Place"];
+                let original = position(&place["OriginalPosition"], case);
+                let reported = position(&place["Position"], case);
+                let terminus =
+                    terminus.unwrap_or_else(|| panic!("case {case:?}: the line carries vertices, got {line:?}"));
+
+                // The echo is the request's own coordinate, to the last digit it wrote.
+                assert_eq!(
+                    original, submitted,
+                    "case {case:?}: OriginalPosition is the position provided in the request, \
+                     un-rounded, got {original:?}"
+                );
+                // The resolved point terminates the line the leg reports: a marker drawn at
+                // the place sits on the geometry drawn beside it.
+                assert_eq!(
+                    reported, terminus,
+                    "case {case:?}: Position is where the leg's geometry {} , got {reported:?} \
+                     against {terminus:?}",
+                    if which == "Departure" { "begins" } else { "ends" }
+                );
+                assert!(
+                    lies_on_the_grid(reported),
+                    "case {case:?}: Position is a point of the road network, got {reported:?}"
+                );
+
+                if off_the_network {
+                    // A match onto a routable segment moves the position ALONG the road as
+                    // well as across onto it, so both coordinates move: an offset applied to
+                    // one axis would leave the other equal to the submitted one.
+                    for (axis, name) in [(0, "longitude"), (1, "latitude")] {
+                        assert!(
+                            (reported[axis] - original[axis]).abs() > GRID_EPSILON_DEG,
+                            "case {case:?}: a position between the roads is resolved onto one, \
+                             which moves its {name}, got {reported:?} against {original:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Two requests whose coordinates differ by less than anything this network is built on
+/// come back as the two distinct coordinates they were: the echo carries the difference, so
+/// a client correlating a leg with the waypoint it submitted never sees two waypoints
+/// collapse onto one value.
+///
+/// Rows span the size of the difference (from the smallest a double of this magnitude can
+/// express, through the service's own ~1 cm reporting grid, to the network's road spacing)
+/// and the axis it is applied to.
+#[tokio::test]
+async fn coordinates_that_differ_below_the_networks_grid_step_are_echoed_apart() {
+    let router = routes_service();
+    let base = at_nine_decimals([between_roads(-123.1), between_roads(49.28)]);
+    let destination = at_nine_decimals([between_roads(-123.12), between_roads(49.26)]);
+    // name, the delta added to the origin.
+    let cases: [(&str, [f64; 2]); 6] = [
+        ("a nanodegree of longitude", [1e-9, 0.0]),
+        ("a nanodegree of latitude", [0.0, 1e-9]),
+        ("a tenth of the reporting grid, in longitude", [1e-8, 0.0]),
+        ("the reporting grid itself, in latitude", [0.0, 1e-7]),
+        ("a tenth of the road spacing, in longitude", [5e-5, 0.0]),
+        ("both axes at once", [3e-9, 7e-9]),
+    ];
+
+    let (status, plain, _) = post(
+        &router,
+        ROUTES,
+        &json!({ "Origin": base, "Destination": destination, "LegGeometryFormat": "Simple" }),
+    )
+    .await;
+    assert_eq!(status, 200, "case \"base\": expected 200, got {status} with {plain:?}");
+    let base_echo = position(
+        &leg_details(&plain["Routes"][0]["Legs"][0], "base")["Departure"]["Place"]["OriginalPosition"],
+        "base",
+    );
+    assert_eq!(base_echo, base, "case \"base\": the echo is the submitted position");
+
+    for (case, delta) in cases {
+        let moved = at_nine_decimals([base[0] + delta[0], base[1] + delta[1]]);
+        assert_ne!(
+            moved, base,
+            "case {case:?}: the row must submit a position the base does not equal"
+        );
+        let (status, answer, _) = post(
+            &router,
+            ROUTES,
+            &json!({ "Origin": moved, "Destination": destination, "LegGeometryFormat": "Simple" }),
+        )
+        .await;
+        assert_eq!(status, 200, "case {case:?}: expected 200, got {status} with {answer:?}");
+        let echo = position(
+            &leg_details(&answer["Routes"][0]["Legs"][0], case)["Departure"]["Place"]["OriginalPosition"],
+            case,
+        );
+        assert_eq!(
+            echo, moved,
+            "case {case:?}: OriginalPosition is the submitted position, so it carries the \
+             difference, got {echo:?}"
+        );
+        assert_ne!(
+            echo, base_echo,
+            "case {case:?}: two distinct submitted positions must not collapse onto one echo"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
