@@ -469,8 +469,8 @@ async fn a_resource_organization_perimeter_admits_every_operation_of_the_owning_
         let (status, answered) = emulator.sqs(&key, operation, &request).await;
         assert_eq!(
             status, 200,
-            "case {case:?} on {operation}: the perimeter must not cover a principal of the \
-             organization that owns the queue, got {status} with {answered}"
+            "case {case:?} on {operation}: the perimeter must not cover a principal of \
+             organization {organization}, which owns the queue, got {status} with {answered}"
         );
     }
 
