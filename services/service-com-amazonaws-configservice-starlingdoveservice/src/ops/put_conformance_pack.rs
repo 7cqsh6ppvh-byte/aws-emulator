@@ -1459,6 +1459,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Region's conformance pack quota.
         let existing = store.conformance_packs.get(&name).cloned();
 
+        // What this pack had already reached: the instant its last FINISHED workflow
+        // finished, which the deployment this call starts does not take away while it
+        // runs — the refusal above means an existing pack's own workflow is over, so this
+        // is that workflow's finish instant.
+        let previous_deployment_finished_at = existing
+            .as_ref()
+            .and_then(|pack| pack.last_deployment_finished_at(now));
+
         // "You cannot convert an existing conformance pack between a managed conformance
         // pack and a custom conformance pack": which kind a pack is was fixed when it
         // was created, and this call deploys a CUSTOM pack from a template of the
@@ -1678,6 +1686,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 failure_reason,
                 last_update_requested_at: now,
                 deployment_completes_at: completes_at,
+                previous_deployment_finished_at,
                 tags,
                 // The managed pack's own members: this call deploys a pack from a
                 // template the account wrote, which carries neither.

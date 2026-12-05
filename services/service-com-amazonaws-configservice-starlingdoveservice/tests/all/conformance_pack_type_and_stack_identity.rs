@@ -468,6 +468,7 @@ fn seed_managed_pack(
             failure_reason: None,
             last_update_requested_at: deployed_at,
             deployment_completes_at: deployed_at,
+            previous_deployment_finished_at: None,
             tags: state::TagSet::new(),
             source: Some(ConformancePackSource {
                 source_identifier: source_identifier.to_string(),

@@ -615,9 +615,10 @@ pub const CONFORMANCE_PACKS_QUOTA: usize = 50;
 /// whose documented set is `CREATE_IN_PROGRESS`, `CREATE_COMPLETE`, `CREATE_FAILED`,
 /// `DELETE_IN_PROGRESS` and `DELETE_FAILED`).
 ///
-/// A pack this emulator deploys reaches only the first two: `PutConformancePack`
-/// refuses a template it cannot deploy BEFORE the pack exists, so no stored pack is in
-/// a failed creation, and nothing holds a deletion in progress.
+/// A pack this emulator deploys reaches the first three: the deployment runs for the span
+/// the clock owes it and then settles at what it could do — complete, or failed where it
+/// could not create what the template declares — and nothing holds a deletion in
+/// progress, a delete that is accepted removing the pack.
 pub const CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS: &str = "CREATE_IN_PROGRESS";
 /// See [`CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS`].
 pub const CONFORMANCE_PACK_STATE_CREATE_COMPLETE: &str = "CREATE_COMPLETE";

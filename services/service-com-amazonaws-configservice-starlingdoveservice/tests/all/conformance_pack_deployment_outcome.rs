@@ -194,9 +194,12 @@ async fn a_pack_whose_rule_config_cannot_name_settles_in_the_failed_state() {
             "case {case:?}: a deployment that created no stack reports no StackArn member at \
              all, got {detail}"
         );
+        // The workflow itself FINISHED — it settled at the failure — so the instant it
+        // finished at is reported beside the state that says what it settled to.
         assert!(
-            detail["LastUpdateCompletedTime"].is_null(),
-            "case {case:?}: a deployment that failed never completed, got {detail}"
+            !detail["LastUpdateCompletedTime"].is_null(),
+            "case {case:?}: a deployment that settled reports when its workflow finished, got \
+             {detail}"
         );
         // The pack is still reported as the account's own pack, in every other respect.
         assert_eq!(

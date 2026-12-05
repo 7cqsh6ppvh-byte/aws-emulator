@@ -939,3 +939,4 @@ pub fn unusable_config_rule(name: &str, scope: Option<&Scope>) -> Option<String>
         )
     })
 }
+

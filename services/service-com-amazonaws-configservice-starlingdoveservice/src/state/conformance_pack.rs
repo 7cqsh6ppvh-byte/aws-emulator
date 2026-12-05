@@ -127,6 +127,12 @@ pub struct ConformancePackEntry {
     /// When that deployment is due to be complete; see
     /// [`CONFORMANCE_PACK_DEPLOY_SETTLE_AFTER`].
     pub deployment_completes_at: SystemTime,
+    /// When the workflow the deployment BEFORE this one ran finished, where this pack had
+    /// one — what [`Self::last_deployment_finished_at`] reports while the current
+    /// deployment is still running, so a workflow a later call re-requested does not take
+    /// away the instant the one before it finished at. A pack whose first deployment is
+    /// the one in flight has none.
+    pub previous_deployment_finished_at: Option<SystemTime>,
     /// Tags are taken at creation and not updated by `PutConformancePack` ("Tags are
     /// added at creation and cannot be updated with this operation"); they are this
     /// resource's one tag set, reached through
@@ -163,17 +169,52 @@ impl ConformancePackEntry {
         }
     }
 
+    /// Whether the deployment this pack last requested has FINISHED by `now` — reached
+    /// one of the terminal states [`Self::state_at`] reports — as opposed to still
+    /// running.
+    ///
+    /// The workflow runs for the span the clock owes it
+    /// ([`CONFORMANCE_PACK_DEPLOY_SETTLE_AFTER`]) and is over at the instant it was due,
+    /// whatever it settled to: what it settled to is reported separately, by the state
+    /// and by [`Self::failure_reason`].
+    pub fn deployment_finished(&self, now: SystemTime) -> bool {
+        self.state_at(now) != CONFORMANCE_PACK_STATE_CREATE_IN_PROGRESS
+    }
+
+    /// When the pack's last FINISHED creation-or-update workflow finished, or `None` for a
+    /// pack none of whose workflows has finished yet.
+    ///
+    /// It is the instant the workflow was over, which is the instant it was due
+    /// ([`Self::deployment_completes_at`]) once it is: a workflow is finished whatever it
+    /// settled to, so a deployment that failed finished at the instant it reached that
+    /// failure just as a deployment that succeeded did. While a workflow is still running
+    /// the instant reported is the one BEFORE it
+    /// ([`Self::previous_deployment_finished_at`]), so re-requesting a deployment does not
+    /// take away what the pack had already reached.
+    pub fn last_deployment_finished_at(&self, now: SystemTime) -> Option<SystemTime> {
+        if self.deployment_finished(now) {
+            return Some(self.deployment_completes_at);
+        }
+        self.previous_deployment_finished_at
+    }
+
     /// The modelled `ConformancePackStatusDetail`, read back out of state at `now`.
     ///
     /// `ConformancePackStatusReason` is "the reason of conformance pack creation
     /// failure", which a deployment that is in progress or complete has none of;
     /// `StackArn` is "Amazon Resource Name (ARN) of CloudFormation stack", which a pack
-    /// whose deployment created no stack has none of ([`Self::stack_arn`]); and
-    /// `LastUpdateCompletedTime` is "last time when conformation pack creation and
-    /// update was successful", which neither a deployment still in progress nor a failed
-    /// one has reached.
+    /// whose deployment created no stack has none of ([`Self::stack_arn`]).
+    ///
+    /// `LastUpdateCompletedTime` is the instant the pack's last FINISHED
+    /// creation-or-update workflow finished ([`Self::last_deployment_finished_at`]): a pack
+    /// whose deployment has settled reports both what it settled to and when it got
+    /// there, which is what lets a client tell a finished workflow from one a later call
+    /// has re-requested by comparing the two instants. A deployment that FAILED has
+    /// finished too — its outcome is carried by the state and the reason rather than by
+    /// withholding the instant it reached that outcome, the same way the instant a
+    /// remediation execution stopped is reported for a run that failed as well as for
+    /// one that succeeded.
     pub fn to_status_detail(&self, now: SystemTime) -> ConformancePackStatusDetail {
-        let complete = self.state_at(now) == CONFORMANCE_PACK_STATE_CREATE_COMPLETE;
         ConformancePackStatusDetail {
             conformance_pack_name: self.name.clone(),
             r#type: Some(self.pack_type.clone()),
@@ -183,8 +224,7 @@ impl ConformancePackEntry {
             stack_arn: self.stack_arn.clone(),
             conformance_pack_status_reason: self.failure_reason.clone(),
             last_update_requested_time: timestamp(self.last_update_requested_at),
-            last_update_completed_time: complete
-                .then(|| timestamp(self.deployment_completes_at)),
+            last_update_completed_time: self.last_deployment_finished_at(now).map(timestamp),
         }
     }
 

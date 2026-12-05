@@ -593,8 +593,9 @@ async fn a_template_declaring_a_resource_the_account_cannot_create_fails_the_dep
              created, got {detail}"
         );
         assert!(
-            detail["LastUpdateCompletedTime"].is_null(),
-            "case {case:?}: a deployment that failed never completed, got {detail}"
+            !detail["LastUpdateCompletedTime"].is_null(),
+            "case {case:?}: a deployment that settled reports when its workflow finished, got \
+             {detail}"
         );
 
         // A deployment that failed created NOTHING: neither the rules the template
@@ -1060,8 +1061,9 @@ async fn a_deployment_whose_rules_would_pass_the_config_rules_quota_fails_and_cr
             detail["ConformancePackStatusReason"]
                 .as_str()
                 .is_some_and(|reason| reason.contains(&quota.to_string()))
-                && detail["LastUpdateCompletedTime"].is_null(),
-            "case {case:?}: a failed deployment reports why and never completed, got {detail}"
+                && !detail["LastUpdateCompletedTime"].is_null(),
+            "case {case:?}: a failed deployment reports why and when its workflow finished, got \
+             {detail}"
         );
 
         // Nothing was created: the account holds no rule of that deployment.
@@ -1242,7 +1244,11 @@ async fn a_status_read_pages_over_the_packs_this_account_holds() {
 /// more resource types, a combination of a tag key and value, or a combination of one
 /// resource type and one resource ID" (`Scope`), which are ALTERNATIVES — so the account
 /// could not create the rule the template declares.
-fn both_dimensions_template(rule_name: &str) -> String {
+///
+/// `pub(crate)` because every suite that reads back what a deployment that could not be
+/// performed reports needs a template the deployment refuses
+/// (`conformance_pack_workflow_completion_time` is the other one).
+pub(crate) fn both_dimensions_template(rule_name: &str) -> String {
     format!(
         "{}      Scope:\n        ComplianceResourceTypes:\n          - AWS::S3::Bucket\n        \
          TagKey: owner\n",
@@ -1253,7 +1259,9 @@ fn both_dimensions_template(rule_name: &str) -> String {
 /// A template declaring `declared` Config rules, which is how a case reaches past this
 /// Region's Config rules quota: the deployment of a pack declaring more rules than the
 /// quota admits cannot create them all.
-fn rules_template(declared: usize) -> String {
+///
+/// `pub(crate)` for the same reason as [`both_dimensions_template`].
+pub(crate) fn rules_template(declared: usize) -> String {
     let mut body = String::from("Resources:\n");
     for index in 0..declared {
         body.push_str(&format!(
