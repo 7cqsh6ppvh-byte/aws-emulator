@@ -174,8 +174,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The token is this service's own opaque handle, marked with the data store AND
         // the status filter the position belongs to; only one this service minted for
         // THAT collection can be honoured, and anything else is a client error rather
-        // than an empty page. The refusal is the service's one fixed sentence for a token
-        // it did not issue ([`crate::state::INVALID_PAGE_TOKEN_MESSAGE`]).
+        // than an empty page. This listing is served on the CONTROL plane, which words the
+        // refusal as its one fixed sentence for a token it did not issue
+        // ([`crate::state::INVALID_PAGE_TOKEN_MESSAGE`]).
         let resume_from = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(

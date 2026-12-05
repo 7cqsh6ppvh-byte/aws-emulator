@@ -5,10 +5,13 @@
 //!
 //! RULE: a continuation token is this service's own opaque handle on a position in one
 //! collection, so a value it cannot read back as a position of the collection the request
-//! names is refused with HTTP 400 `ValidationException` carrying the service's ONE fixed
-//! sentence for that condition — text that interpolates nothing of the request and nothing
-//! of how the token is encoded: not the operation asked for, not the token's characters,
-//! not a reading of its bytes.
+//! names is refused with HTTP 400 `ValidationException` worded by the PLANE the listing
+//! belongs to: a control-plane listing (one the model binds to no host prefix of its own)
+//! answers its one fixed sentence, which interpolates nothing of the request and nothing of
+//! how the token is encoded; a runtime listing (`endpoint.hostPrefix` `runtime-`) answers
+//! its pagination diagnostic, which states the operation asked for and the wrapping schema
+//! read out of the caller's own token bytes. Neither wording echoes the token's
+//! characters, and neither carries a page beside the refusal.
 //!
 //! The suites are TABLES over the two axes the rule generalises over:
 //!
@@ -41,10 +44,11 @@ use crate::image_set_copy::seed_image_set;
 use crate::image_set_search::search;
 use crate::image_set_version_listing::list_versions;
 use crate::import_job_listing::list_jobs;
+use crate::runtime_pagination_token_diagnostic::runtime_diagnostic;
 
-/// AWS's sentence for a `nextToken` the service did not issue, written out as the literal
-/// the wire must carry rather than read off the crate's constant — so a case fails if the
-/// constant itself is ever reworded.
+/// AWS's sentence for a `nextToken` a CONTROL-plane listing did not issue, written out as
+/// the literal the wire must carry rather than read off the crate's constant — so a case
+/// fails if the constant itself is ever reworded.
 const INVALID_TOKEN_SENTENCE: &str =
     "Failed to perform requested operation due to invalid NextToken. Please try again.";
 
@@ -95,6 +99,27 @@ impl Listing {
             Self::ListImageSetVersions => "imageSetPropertiesList",
             Self::SearchImageSets => "imageSetsMetadataSummaries",
         }
+    }
+
+    /// Whether the model binds this operation to the data plane's own host prefix
+    /// (`smithy_query(query="operation")`: `endpoint.hostPrefix` is `runtime-` for the
+    /// image-set listings and absent for the control-plane ones) — which is what decides
+    /// the words its refusal is stated in.
+    fn is_runtime(self) -> bool {
+        match self {
+            Self::ListDatastores | Self::ListDicomImportJobs => false,
+            Self::ListImageSetVersions | Self::SearchImageSets => true,
+        }
+    }
+
+    /// The refusal this operation must answer `token` with: the control plane's one fixed
+    /// sentence, or the runtime plane's diagnostic over the operation asked for and the
+    /// schema the token's own bytes spell.
+    fn expected_refusal(self, token: &str) -> String {
+        if self.is_runtime() {
+            return runtime_diagnostic(self.name(), token);
+        }
+        INVALID_TOKEN_SENTENCE.to_string()
     }
 }
 
@@ -256,15 +281,16 @@ async fn unissued_tokens(seeded: &Seeded, listing: Listing) -> Vec<TokenCase> {
 }
 
 /// RULE: a `nextToken` this service cannot read back as a position in the collection the
-/// request names is refused with HTTP 400 `ValidationException` carrying the service's one
-/// fixed sentence for that condition, which echoes nothing of the request — neither the
-/// operation asked for nor anything of the token or of its encoding — and carries no page
-/// beside the refusal.
+/// request names is refused with HTTP 400 `ValidationException` worded by the PLANE the
+/// listing belongs to — the control plane's one fixed sentence, which echoes nothing of the
+/// request, or the runtime plane's diagnostic over the operation asked for and the wrapping
+/// schema the token's own bytes spell — and carries no page beside the refusal. Neither
+/// wording echoes the token's characters.
 ///
 /// The rows span both axes the rule generalises over: every paginated operation of the
 /// service, and every form an unissued value takes (see [`unissued_tokens`]).
 #[tokio::test]
-async fn an_unissued_next_token_is_refused_in_the_services_one_fixed_sentence() {
+async fn an_unissued_next_token_is_refused_in_the_wording_of_its_plane() {
     let seeded = seeded().await;
 
     for listing in LISTINGS {
@@ -283,19 +309,30 @@ async fn an_unissued_next_token_is_refused_in_the_services_one_fixed_sentence() 
                 "case {case:?}: expected ValidationException, got {refused:?}"
             );
             let message = refused.string(&["message"]);
+            let expected = listing.expected_refusal(&row.token);
             assert_eq!(
-                message, INVALID_TOKEN_SENTENCE,
-                "case {case:?}: expected the fixed invalid-token sentence, got {message:?}"
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
             );
-            assert_eq!(
-                message, INVALID_PAGE_TOKEN_MESSAGE,
-                "case {case:?}: expected the service's own constant to be what the wire \
-                 carries, got {message:?}"
-            );
-            assert!(
-                !message.contains(listing.name()),
-                "case {case:?}: the refusal must not name the operation, got {message:?}"
-            );
+            if listing.is_runtime() {
+                // The runtime plane states the operation asked for and no other.
+                assert!(
+                    message.contains(listing.name()),
+                    "case {case:?}: expected the runtime diagnostic to name the operation, got \
+                     {message:?}"
+                );
+            } else {
+                assert_eq!(
+                    message, INVALID_PAGE_TOKEN_MESSAGE,
+                    "case {case:?}: expected the service's own constant to be what the wire \
+                     carries, got {message:?}"
+                );
+                assert!(
+                    !message.contains(listing.name()),
+                    "case {case:?}: the control plane's refusal must not name the operation, got \
+                     {message:?}"
+                );
+            }
             // A value short enough to be a fragment of any English sentence says nothing
             // about echoing, so this half of the rule is asserted on the distinctive
             // values — the equality above is what pins the short ones.

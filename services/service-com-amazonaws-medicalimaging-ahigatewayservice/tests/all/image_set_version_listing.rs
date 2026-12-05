@@ -36,12 +36,12 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
-    FIRST_IMAGE_SET_VERSION_ID, IMAGE_SET_COPY_DELAY, INVALID_PAGE_TOKEN_MESSAGE,
-    MAX_LIST_PAGE_SIZE, MIN_LIST_PAGE_SIZE,
+    FIRST_IMAGE_SET_VERSION_ID, IMAGE_SET_COPY_DELAY, MAX_LIST_PAGE_SIZE, MIN_LIST_PAGE_SIZE,
 };
 
 use crate::datastore_lifecycle::{Answer, Emulator};
 use crate::image_set_copy::{copy_image_set, information, seed_image_set};
+use crate::runtime_pagination_token_diagnostic::runtime_diagnostic;
 
 /// How long a poll waits for a change the CLOCK owes before giving up. Generous on
 /// purpose: it bounds a hung emulator rather than the span this service promises, so a
@@ -62,10 +62,11 @@ const DATASTORE_NOT_FOUND: &str = "Datastore resource is not found.";
 /// which covers an absent image set and an absent version of one alike.
 const IMAGE_SET_NOT_FOUND: &str = "Requested ImageSet resource or its version does not exist.";
 
-/// The service's one sentence for a `nextToken` it did not issue: wholly fixed text,
-/// carrying nothing of the operation asked for and nothing of the token submitted.
-fn pagination_token_exception() -> String {
-    INVALID_PAGE_TOKEN_MESSAGE.to_string()
+/// The refusal this RUNTIME listing answers a `nextToken` it did not issue with: the
+/// plane's pagination diagnostic over the operation asked for and the wrapping schema read
+/// out of the token's own bytes.
+fn pagination_token_exception(token: &str) -> String {
+    runtime_diagnostic("ListImageSetVersions", token)
 }
 
 /// A well-formed `[0-9a-z]{32}` resource id no call ever mints (the ids the service mints
@@ -349,8 +350,9 @@ async fn an_absent_datastore_or_image_set_is_refused_rather_than_answered_empty(
 }
 
 /// RULE: a continuation token is honoured only where this service issued it — for THIS
-/// collection; anything else is refused with the service's one fixed sentence rather than
-/// honoured as a resume point.
+/// collection; anything else is refused with this runtime listing's pagination diagnostic,
+/// which states the operation asked for and the wrapping schema the token's own bytes
+/// spell, rather than honoured as a resume point.
 ///
 /// Rows span the token forms a caller can supply: one that is not this service's encoding
 /// at all, one that is but carries no position this service minted, one minted for
@@ -409,22 +411,22 @@ async fn a_token_this_listing_did_not_issue_is_refused() {
             // of this service however it is read.
             "not this service's encoding",
             "not-a-token".to_string(),
-            pagination_token_exception(),
+            pagination_token_exception("not-a-token"),
         ),
         (
             "well-formed hex holding no position",
             ::hex::encode("some other payload"),
-            pagination_token_exception(),
+            pagination_token_exception(&::hex::encode("some other payload")),
         ),
         (
             "another image set's versions",
             other_collection_token.clone(),
-            pagination_token_exception(),
+            pagination_token_exception(&other_collection_token),
         ),
         (
             "another collection of the same data store",
             other_listing_token.clone(),
-            pagination_token_exception(),
+            pagination_token_exception(&other_listing_token),
         ),
     ];
 

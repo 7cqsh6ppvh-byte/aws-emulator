@@ -390,9 +390,12 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 //    [`IMPORT_JOB_NOT_FOUND_MESSAGE`]) — including on the ARN-keyed tagging routes,
 //    whose lookup reports the absent kind rather than the ARN it was named by
 //    ([`MissingResource`]).
-// 2. A continuation token this service did not issue is refused with ONE fixed sentence,
-//    which carries nothing of the request — not the operation, not the token
-//    ([`INVALID_PAGE_TOKEN_MESSAGE`]).
+// 2. A continuation token a listing cannot read a position out of is refused in the
+//    words of the PLANE the listing belongs to: a control-plane listing's one fixed
+//    sentence, which carries nothing of the request — not the operation, not the token
+//    ([`INVALID_PAGE_TOKEN_MESSAGE`]) — or the runtime plane's diagnostic, which names
+//    the operation asked for and the wrapping schema read out of the caller's own token
+//    bytes ([`invalid_page_token_diagnostic`]).
 // 3. An input-constraint violation is stated in the AWS envelope over the framework's
 //    own clauses, with every `@pattern` quoted WITHOUT the anchors the model spells it
 //    with — and with the rejected value withheld for the members this service does not
@@ -406,10 +409,12 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 // Over all three, and over the state-conflict texts below them, one shape holds: a
 // refusal sentence states the RULE the request broke, as a constant of this module, and
 // carries no identifier naming the resource the request addressed — a store id, an image
-// set id, a job id, an ARN or a token. The only request-derived value any of them
-// interpolates is a COUNT measured against a bound the same sentence names
-// ([`too_many_tags_message`]), which says which side of the published limit the caller landed
-// on and names no resource.
+// set id, a job id, an ARN or a token. The values any of them interpolates are the
+// request's own, measured against something the same sentence names: a COUNT against a
+// published bound ([`too_many_tags_message`]), which says which side of the limit the
+// caller landed on, and the operation and token-wrapping schema the runtime plane's
+// pagination diagnostic states ([`invalid_page_token_diagnostic`]). Neither names a
+// resource, and neither reads back a value the caller did not already hold.
 // ---------------------------------------------------------------------------
 
 /// The text this service answers a request naming a data store it does not hold with.
@@ -584,18 +589,91 @@ pub const DATASTORE_STILL_HOLDS_IMAGE_SETS_MESSAGE: &str =
 /// tier a new one is created in.
 pub const DEFAULT_STORAGE_TIER: &str = "FREQUENT_ACCESS";
 
-/// The sentence this service refuses a `nextToken` it did not issue with.
+/// The sentence a CONTROL-PLANE listing of this service refuses a `nextToken` it did not
+/// issue with — a listing the model binds to the service's own endpoint, with no host
+/// prefix of its own (`ListDatastores` and `ListDICOMImportJobs`:
+/// `smithy_query(query="operation")` reports no `endpoint` for either).
 ///
-/// RECORDED behaviour: AWS HealthImaging states that the operation could not be performed
+/// RECORDED behaviour: the control plane states that the operation could not be performed
 /// and which input was at fault, and asks the caller to try again — wholly FIXED text. It
 /// carries nothing of the request: not the operation whose listing was asked for, not the
 /// token, not a reading of the token's bytes, so a caller cannot read anything of a value it
 /// did not already hold back out of the refusal.
 ///
-/// ONE sentence for every paginated listing of this service, stated here beside the token
-/// codec: a listing has nothing of its own to add to it.
+/// ONE sentence for every control-plane listing, stated here beside the token codec: such a
+/// listing has nothing of its own to add to it. The RUNTIME plane words the same condition
+/// as its own diagnostic instead ([`invalid_page_token_diagnostic`]), which is recorded
+/// behaviour too — the two planes answer in their own words, so neither sentence is spoken
+/// for the other.
 pub const INVALID_PAGE_TOKEN_MESSAGE: &str =
     "Failed to perform requested operation due to invalid NextToken. Please try again.";
+
+/// How a RUNTIME listing of this service refuses a `nextToken` it cannot read a position
+/// out of — a listing the model binds to the data plane's own host prefix
+/// (`ListImageSetVersions` and `SearchImageSets`, whose `endpoint.hostPrefix` is `runtime-`
+/// in `smithy_query(query="operation")`).
+///
+/// RECORDED behaviour: the runtime plane reads a continuation token as a WRAPPED payload,
+/// and when the wrapping is not one it knows it states the operation that was asked for and
+/// the wrapping schema it read out of the caller's own bytes. Both variable parts come from
+/// the REQUEST — the operation from the route the call was made to, the schema from the
+/// token's bytes ([`page_token_wrapping_schema`]) — and nothing of service state, nor the
+/// token's own characters, appears in it.
+pub fn invalid_page_token_diagnostic(operation: &str, token: &str) -> String {
+    format!(
+        "Pagination token exception in operation '{operation}': invalid payload wrapping \
+         schema {}",
+        page_token_wrapping_schema(token)
+    )
+}
+
+/// How many base64 characters the payload's leading 16 bits are spread over: each character
+/// carries six bits, so three of them cover the first sixteen (and two bits of what
+/// follows).
+const PAGE_TOKEN_SCHEMA_CHARS: usize = 3;
+
+/// The engine those leading characters are decoded with: RFC 4648 base64, no padding, and
+/// the bits past the last whole byte left alone — they belong to the cursor behind the
+/// schema id rather than being padding whose canonical form a PREFIX of a longer payload
+/// could satisfy.
+const PAGE_TOKEN_PAYLOAD_DECODER: ::base64::engine::general_purpose::GeneralPurpose =
+    ::base64::engine::general_purpose::GeneralPurpose::new(
+        &::base64::alphabet::STANDARD,
+        ::base64::engine::general_purpose::GeneralPurposeConfig::new()
+            .with_decode_allow_trailing_bits(true)
+            .with_decode_padding_mode(::base64::engine::DecodePaddingMode::RequireNone),
+    );
+
+/// The wrapping schema a runtime listing reads out of a continuation token: the leading 16
+/// bits of the payload the token's base64 characters spell, read as a SIGNED value the way
+/// the decoder reads the schema id it compares against its own — so a payload whose leading
+/// bit is set is diagnosed by a negative number.
+///
+/// Taken from the token the caller supplied and from nothing else, so the diagnostic above
+/// says which token encoding the service made of those bytes — the one part of the refusal
+/// that tells a token minted by another paginator apart from a token cut short.
+///
+/// Total over every value a caller can send, since every unreadable one is refused and
+/// every refusal states a schema: a character outside the base64 alphabet carries no
+/// payload bits and is passed over, and a payload shorter than the schema id is read out
+/// with `A`, the alphabet's zero, so its missing bits are unset rather than borrowed from
+/// anywhere.
+pub fn page_token_wrapping_schema(token: &str) -> i16 {
+    use ::base64::Engine as _;
+
+    let alphabet = ::base64::alphabet::STANDARD.as_str();
+    let leading: String = token
+        .chars()
+        .filter(|character| alphabet.contains(*character))
+        .take(PAGE_TOKEN_SCHEMA_CHARS)
+        .collect();
+    let payload = format!("{leading:A<width$}", width = PAGE_TOKEN_SCHEMA_CHARS);
+    let bytes = PAGE_TOKEN_PAYLOAD_DECODER.decode(payload).unwrap_or_default();
+    i16::from_be_bytes([
+        bytes.first().copied().unwrap_or_default(),
+        bytes.get(1).copied().unwrap_or_default(),
+    ])
+}
 
 /// The words that join a constraint clause's subject to its requirement. The framework
 /// renders `Value '<v>' at '<path>'` before it and the requirement after it, so it is

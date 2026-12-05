@@ -6,10 +6,11 @@
 //! RULE: a listing pages the records left after the request's filter is applied, so the
 //! filter — not only the collection's scope and the order it is walked in — is part of
 //! the collection a token is a position in: a token minted while paging the records one
-//! filter selects is refused with `ValidationException` (HTTP 400) and this service's
-//! fixed invalid-token sentence when it is replayed under any other filter, or under none,
-//! rather than honoured as a resume point in a walk it is not a position in (which would
-//! serve a page that skips records the caller never saw).
+//! filter selects is refused with `ValidationException` (HTTP 400) in the words of the
+//! listing's own plane — the control plane's fixed invalid-token sentence, or the runtime
+//! plane's pagination diagnostic — when it is replayed under any other filter, or under
+//! none, rather than honoured as a resume point in a walk it is not a position in (which
+//! would serve a page that skips records the caller never saw).
 //!
 //! The three paginated listings this crate serves that take a filter are covered here:
 //! `ListDatastores` (`datastoreStatus`), `ListDICOMImportJobs` (`jobStatus`) and
@@ -42,6 +43,7 @@ use crate::datastore_lifecycle::{Answer, Emulator, SETTLE_MULTIPLE};
 use crate::image_set_copy::seed_image_set_in_hierarchy;
 use crate::image_set_search::search;
 use crate::import_job_listing::list_jobs;
+use crate::runtime_pagination_token_diagnostic::runtime_diagnostic;
 
 /// How far out the clock's next move on a seeded record is pushed, so the status a row
 /// was seeded in holds for the whole of a case instead of racing the scheduler.
@@ -78,8 +80,8 @@ fn filter_axis(catalog: &'static [&'static str]) -> Vec<Option<&'static str>> {
 }
 
 /// Assert that `answer` is this service's refusal of the token `token`, which is not a
-/// position in the walk the request asked for: HTTP 400, `ValidationException`, the
-/// service's one fixed sentence for a token it did not issue, and NO page beside it.
+/// position in the walk the request asked for: HTTP 400, `ValidationException`, the refusal
+/// `operation`'s own plane words, and NO page beside it.
 fn assert_refused(case: &str, operation: &str, token: &str, answer: &Answer, list: &str) {
     assert_eq!(
         answer.status, 400,
@@ -89,11 +91,18 @@ fn assert_refused(case: &str, operation: &str, token: &str, answer: &Answer, lis
         answer.error_code, "ValidationException",
         "case {case}: expected ValidationException, got {answer:?}"
     );
+    // `SearchImageSets` is the one listing here the model binds to the data plane's own
+    // host prefix, so it is the one that states the runtime diagnostic
+    // (`smithy_query(query="operation")`).
+    let expected = if operation == "SearchImageSets" {
+        runtime_diagnostic(operation, token)
+    } else {
+        INVALID_PAGE_TOKEN_MESSAGE.to_string()
+    };
     assert_eq!(
         answer.string(&["message"]),
-        INVALID_PAGE_TOKEN_MESSAGE,
-        "case {case} on {operation}: expected the service's pagination-token sentence, got \
-         {answer:?}"
+        expected,
+        "case {case} on {operation}: expected {expected:?}, got {answer:?}"
     );
     assert!(
         !answer.string(&["message"]).contains(token),

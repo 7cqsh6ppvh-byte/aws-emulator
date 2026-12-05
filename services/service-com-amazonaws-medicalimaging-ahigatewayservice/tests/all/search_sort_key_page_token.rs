@@ -9,8 +9,8 @@
 //! instant fields' key is a plain number of seconds and a plain sub-second remainder, and
 //! the study field's key is the stored study date and the stored study time joined by the
 //! service's own separator. A key spelled any other way is a position this service never
-//! handed out, so it is refused with `ValidationException` (HTTP 400) carrying the
-//! service's fixed invalid-token sentence rather than resumed from: resuming at a key no
+//! handed out, so it is refused with `ValidationException` (HTTP 400) carrying this
+//! runtime listing's pagination diagnostic rather than resumed from: resuming at a key no
 //! record can hold walks past the image sets the search matched, and the caller's walk
 //! then ends having been shown none of them.
 //!
@@ -43,14 +43,13 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 
-use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
-    service_state, INVALID_PAGE_TOKEN_MESSAGE,
-};
+use service_com_amazonaws_medicalimaging_ahigatewayservice::state::service_state;
 
 use crate::datastore_lifecycle::{Answer, Emulator};
 use crate::image_set_copy::seed_image_set_in_hierarchy;
 use crate::image_set_search::{reported_ids, search};
 use crate::page_token_payload_forgery::{split_issued_token, token_carrying};
+use crate::runtime_pagination_token_diagnostic::runtime_diagnostic;
 
 /// The instant the seeded timestamps are measured from — whole seconds, so a key's
 /// sub-second half is the one-character spelling the service writes for zero.
@@ -301,8 +300,9 @@ fn well_spelled_key_before_everything(key: &str, shape: KeyShape, order: &str) -
 }
 
 /// Assert that `answer` is this service's refusal of the token `token` it did not issue:
-/// HTTP 400, `ValidationException`, the service's one fixed sentence for such a token, which
-/// echoes nothing of it, and no page beside it.
+/// HTTP 400, `ValidationException`, this runtime listing's pagination diagnostic over the
+/// operation asked for and the schema the token's own bytes spell, which echoes none of its
+/// characters, and no page beside it.
 fn assert_refused(case: &str, token: &str, answer: &Answer) {
     assert_eq!(
         answer.status, 400,
@@ -313,10 +313,11 @@ fn assert_refused(case: &str, token: &str, answer: &Answer) {
         answer.error_code, "ValidationException",
         "case {case:?}: expected ValidationException, got {answer:?}"
     );
+    let expected = runtime_diagnostic("SearchImageSets", token);
     assert_eq!(
         answer.string(&["message"]),
-        INVALID_PAGE_TOKEN_MESSAGE,
-        "case {case:?}: expected the service's pagination-token sentence, got {answer:?}"
+        expected,
+        "case {case:?}: expected {expected:?}, got {answer:?}"
     );
     assert!(
         !answer.string(&["message"]).contains(token),
@@ -330,9 +331,9 @@ fn assert_refused(case: &str, token: &str, answer: &Answer) {
 
 /// RULE: a search's continuation token is honoured only when its sort key is spelled as
 /// this service writes a key for the field the token was minted under, so a token carrying
-/// any other key is refused with `ValidationException` (HTTP 400) and the fixed
-/// invalid-token sentence instead of being resumed from — which is what stops a forged key
-/// from ending a walk that has reported none of the matching image sets.
+/// any other key is refused with `ValidationException` (HTTP 400) and this runtime
+/// listing's pagination diagnostic instead of being resumed from — which is what stops a
+/// forged key from ending a walk that has reported none of the matching image sets.
 #[tokio::test]
 async fn a_forged_sort_key_is_refused_rather_than_resumed_from() {
     let emulator = Emulator::new();

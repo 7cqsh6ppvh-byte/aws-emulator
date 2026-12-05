@@ -9,9 +9,10 @@
 //! that part can hold, and the identifier that breaks a sort-key tie one of the
 //! identifiers the service MINTS (32 lowercase hex characters). A payload carrying
 //! anything else is a position this service never handed out and is refused with
-//! `ValidationException` (HTTP 400) and the service's ONE fixed invalid-token sentence,
-//! never honoured as a resume point: a resume at a key no record holds walks past the
-//! record the real token named, which the caller would then never see.
+//! `ValidationException` (HTTP 400) in the words of the PLANE the listing belongs to — the
+//! control plane's fixed invalid-token sentence, or the runtime plane's pagination
+//! diagnostic — never honoured as a resume point: a resume at a key no record holds walks
+//! past the record the real token named, which the caller would then never see.
 //!
 //! Every paginated listing whose token carries a tie-breaking identifier is covered:
 //! `ListDatastores` and `ListDICOMImportJobs` (whose tokens carry an instant and an id)
@@ -38,6 +39,7 @@ use crate::datastore_lifecycle::{Answer, Emulator};
 use crate::image_set_copy::seed_image_set_in_hierarchy;
 use crate::image_set_search::search;
 use crate::import_job_listing::list_jobs;
+use crate::runtime_pagination_token_diagnostic::runtime_diagnostic;
 
 /// A `RoleArn` the import-job submits below use (len 20..2048,
 /// `^arn:aws(-[^:]+)?:iam::[0-9]{12}:role/.+$`).
@@ -230,6 +232,17 @@ impl Listing {
             })
             .unwrap_or_default()
     }
+
+    /// The refusal this listing must answer `token` with: the control plane's one fixed
+    /// sentence, or — for the listing the model binds to the data plane's own host prefix
+    /// — the runtime plane's diagnostic over the operation asked for and the wrapping
+    /// schema the token's own bytes spell.
+    fn expected_refusal(&self, token: &str) -> String {
+        match self {
+            Self::Datastores | Self::ImportJobs(_) => INVALID_PAGE_TOKEN_MESSAGE.to_string(),
+            Self::ImageSets(_) => runtime_diagnostic(self.label(), token),
+        }
+    }
 }
 
 /// An emulator holding every collection this suite pages, and the listings over them.
@@ -285,8 +298,8 @@ async fn seeded() -> (Emulator, Vec<Listing>) {
 }
 
 /// Assert that `answer` is this service's refusal of the token `token` it did not issue:
-/// HTTP 400, `ValidationException`, the service's one fixed sentence for a token it did not
-/// issue, and no page beside it.
+/// HTTP 400, `ValidationException`, the refusal the listing's own plane words, and no page
+/// beside it.
 fn assert_refused(case: &str, listing: &Listing, token: &str, answer: &Answer) {
     assert_eq!(
         answer.status, 400,
@@ -296,10 +309,11 @@ fn assert_refused(case: &str, listing: &Listing, token: &str, answer: &Answer) {
         answer.error_code, "ValidationException",
         "case {case:?}: expected ValidationException, got {answer:?}"
     );
+    let expected = listing.expected_refusal(token);
     assert_eq!(
         answer.string(&["message"]),
-        INVALID_PAGE_TOKEN_MESSAGE,
-        "case {case:?}: expected the service's pagination-token sentence, got {answer:?}"
+        expected,
+        "case {case:?}: expected {expected:?}, got {answer:?}"
     );
     assert!(
         !answer.string(&["message"]).contains(token),
@@ -315,7 +329,7 @@ fn assert_refused(case: &str, listing: &Listing, token: &str, answer: &Answer) {
 /// service writes one — every number a plain run of ASCII digits inside the range that
 /// part holds, the tie-breaking identifier one of the 32-hex-character identifiers the
 /// service mints — so a token whose payload carries anything else is refused with
-/// `ValidationException` (HTTP 400) and the service's pagination-token sentence rather
+/// `ValidationException` (HTTP 400) in the words of the listing's own plane rather
 /// than resumed from, which is what stops a walk from being sent past a record it never
 /// served.
 #[tokio::test]

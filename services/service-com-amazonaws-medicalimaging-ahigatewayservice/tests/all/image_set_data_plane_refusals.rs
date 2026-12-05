@@ -18,10 +18,10 @@
 //! 4. A constraint violation on a member the request URI binds — a path label or a query
 //!    parameter — or on one carrying a storage location states the member and the
 //!    requirement and echoes NO value.
-//! 5. A `nextToken` the service never issued is refused with the service's ONE fixed
-//!    invalid-token sentence, which carries nothing of the request or of the token; a
-//!    `BETWEEN` filter that does not carry the two values the operator takes is refused
-//!    with the operator's own arity sentence.
+//! 5. A `nextToken` the service never issued is refused, on these RUNTIME listings, with
+//!    the plane's pagination diagnostic over the operation asked for and the wrapping
+//!    schema the token's own bytes spell; a `BETWEEN` filter that does not carry the two
+//!    values the operator takes is refused with the operator's own arity sentence.
 //!
 //! Every case drives real HTTP through the production front door
 //! (`crate::datastore_lifecycle`'s harness), so what is asserted is the wire behaviour a
@@ -39,6 +39,7 @@ use crate::image_set_metadata::get_image_set_metadata;
 use crate::image_set_metadata_updates::{dicom_updates, update_metadata};
 use crate::image_set_search::search;
 use crate::image_set_version_listing::list_versions;
+use crate::runtime_pagination_token_diagnostic::runtime_diagnostic;
 
 /// AWS's sentence for a `latestVersionId` that is not the image set's current latest,
 /// written out as the literal the wire must carry.
@@ -621,16 +622,9 @@ async fn a_clause_about_a_uri_member_or_a_location_echoes_no_value() {
 // 5. The pagination-token sentence, and the BETWEEN arity sentence
 // ---------------------------------------------------------------------------
 
-/// The sentence this service refuses an unissued `nextToken` with, written out as the
-/// literal the wire must carry: wholly fixed text, carrying neither the operation asked
-/// for nor anything of the token.
-fn pagination_exception() -> String {
-    "Failed to perform requested operation due to invalid NextToken. Please try again.".to_string()
-}
-
-/// RULE: a `nextToken` the service never issued is refused with HTTP 400
-/// `ValidationException` carrying the service's ONE sentence for that condition, which
-/// echoes nothing of the token and names no operation.
+/// RULE: a `nextToken` the service never issued is refused by a runtime listing with HTTP
+/// 400 `ValidationException` stating the operation the request was made to and the wrapping
+/// schema the caller's own token carries, and never with the CONTROL plane's fixed sentence.
 ///
 /// The rows span both axes: the operation the token was presented to
 /// (`ListImageSetVersions` and `SearchImageSets`, the two paginated readers of the
@@ -638,7 +632,7 @@ fn pagination_exception() -> String {
 /// base64 payload, an all-zero one, an all-ones one, one of this emulator's own hex shape
 /// carrying another collection's marker, and a value that is no base64 at all.
 #[tokio::test]
-async fn an_unissued_pagination_token_is_refused_with_the_services_one_sentence() {
+async fn an_unissued_pagination_token_is_refused_with_the_runtime_planes_diagnostic() {
     let emulator = Emulator::new();
     let datastore_id = emulator.active_datastore("cursor.store", "cursor-store").await;
     let image_set_id = seed_image_set(&emulator, &datastore_id, 3);
@@ -671,7 +665,7 @@ async fn an_unissued_pagination_token_is_refused_with_the_services_one_sentence(
             &listed,
             400,
             "ValidationException",
-            &pagination_exception(),
+            &runtime_diagnostic("ListImageSetVersions", token),
         );
         assert!(
             listed.field(&["imageSetPropertiesList"]).is_null(),
@@ -690,15 +684,16 @@ async fn an_unissued_pagination_token_is_refused_with_the_services_one_sentence(
             &searched,
             400,
             "ValidationException",
-            &pagination_exception(),
+            &runtime_diagnostic("SearchImageSets", token),
         );
 
-        // The sentence the service words is its own constant, so every listing of this
-        // service words the refusal the one way and echoes nothing of the token.
-        assert_eq!(
+        // The runtime plane words its own refusal: the control plane's fixed sentence
+        // (`INVALID_PAGE_TOKEN_MESSAGE`) is not what either of these listings answers.
+        assert_ne!(
             listed.string(&["message"]),
             INVALID_PAGE_TOKEN_MESSAGE,
-            "case {token:?}: expected the service's own sentence for this token"
+            "case {token:?}: expected the runtime plane's own diagnostic, got the control \
+             plane's sentence"
         );
     }
 

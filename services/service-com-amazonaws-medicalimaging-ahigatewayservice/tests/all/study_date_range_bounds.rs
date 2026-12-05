@@ -46,13 +46,12 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
-    service_state, INVALID_PAGE_TOKEN_MESSAGE,
-};
+use service_com_amazonaws_medicalimaging_ahigatewayservice::state::service_state;
 
 use crate::datastore_lifecycle::{Answer, Emulator};
 use crate::image_set_copy::seed_image_set_in_hierarchy;
 use crate::image_set_search::{reported_ids, search};
+use crate::runtime_pagination_token_diagnostic::runtime_diagnostic;
 
 /// The earliest study date the suite seeds, which carries three studies with a time and
 /// one with none.
@@ -561,8 +560,9 @@ async fn a_token_minted_under_a_time_less_bound_is_no_position_under_the_empty_t
 }
 
 /// Assert that `answer` is this service's refusal of `token`, which is not a position in
-/// the walk the request asked for: HTTP 400, `ValidationException`, the service's one fixed
-/// sentence for such a token, which echoes nothing of it, and no page beside it.
+/// the walk the request asked for: HTTP 400, `ValidationException`, this runtime listing's
+/// pagination diagnostic over the operation asked for and the schema the token's own bytes
+/// spell, which echoes none of its characters, and no page beside it.
 fn assert_refused(case: &str, token: &str, answer: &Answer) {
     assert_eq!(
         answer.status, 400,
@@ -572,10 +572,11 @@ fn assert_refused(case: &str, token: &str, answer: &Answer) {
         answer.error_code, "ValidationException",
         "case {case:?}: expected ValidationException, got {answer:?}"
     );
+    let expected = runtime_diagnostic("SearchImageSets", token);
     assert_eq!(
         answer.string(&["message"]),
-        INVALID_PAGE_TOKEN_MESSAGE,
-        "case {case:?}: expected the service's pagination-token sentence, got {answer:?}"
+        expected,
+        "case {case:?}: expected {expected:?}, got {answer:?}"
     );
     assert!(
         !answer.string(&["message"]).contains(token),
