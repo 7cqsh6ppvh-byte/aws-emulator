@@ -52,11 +52,10 @@ fn names(states: &Value) -> Vec<String> {
 /// `LocationConfiguration::OnDemandCapacity`), so these members are always numbers on
 /// a reported location state. `AlwaysOnCapacity` is not among them: a location reports
 /// as its always-on capacity the capacity it REQUESTS, which a configuration naming no
-/// always-on capacity of its own still asks for through the bound it does name.
-/// `MaximumCapacity` and the `OnDemandCapacity` it deprecates are both among them:
-/// `LocationState` declares a member of each name, so each echoes the location's own
-/// setting of that name.
-const CAPACITY_MEMBERS: [&str; 3] = ["TargetIdleCapacity", "MaximumCapacity", "OnDemandCapacity"];
+/// always-on capacity of its own still asks for through the bound it does name. Nor is
+/// `OnDemandCapacity`: that member reports the location's ELASTIC capacity, which the
+/// `MaximumCapacity` deprecating it configures just as well (see [`elastic`]).
+const CAPACITY_MEMBERS: [&str; 2] = ["TargetIdleCapacity", "MaximumCapacity"];
 
 /// What `member` of a `LocationConfiguration` asks for: the value it carries, or the
 /// default of 0 when it carries none.
@@ -75,6 +74,17 @@ fn requested(configuration: &Value) -> i64 {
         }
     }
     0
+}
+
+/// The ELASTIC capacity a `LocationConfiguration` asks for, which the location reports
+/// as its `OnDemandCapacity`: everything it may hold — the always-on floor plus the
+/// capacity the deprecated member asks for, and never less than the `MaximumCapacity`
+/// bound — above that floor, which "is allocated to you and is never released back to
+/// the service".
+fn elastic(configuration: &Value) -> i64 {
+    let setting = |member| configuration[member].as_i64().unwrap_or(0).max(0);
+    let always_on = setting("AlwaysOnCapacity");
+    ((always_on + setting("OnDemandCapacity")).max(setting("MaximumCapacity")) - always_on).max(0)
 }
 
 /// The location set of a group is the union of what its requests configured, and
@@ -169,6 +179,13 @@ async fn adding_locations_persists_exactly_the_locations_the_call_configures() {
                     configured(configuration, member)
                 );
             }
+            assert_eq!(
+                state["OnDemandCapacity"],
+                json!(elastic(configuration)),
+                "case {case:?}: OnDemandCapacity is the elastic capacity over the \
+                 location's always-on floor ({}), got {state}",
+                elastic(configuration)
+            );
             let requested = requested(configuration);
             assert_eq!(
                 state["AlwaysOnCapacity"],
@@ -417,6 +434,13 @@ async fn re_adding_a_location_the_group_holds_is_an_idempotent_no_op() {
                         configured(configuration, member)
                     );
                 }
+                assert_eq!(
+                    state["OnDemandCapacity"],
+                    json!(elastic(configuration)),
+                    "case {case:?}: OnDemandCapacity is the elastic capacity over the \
+                     location's always-on floor ({}), got {state}",
+                    elastic(configuration)
+                );
             }
         }
 

@@ -988,25 +988,37 @@ impl LocationSlot {
             .max(0)
     }
 
-    /// The ELASTIC capacity this location was configured with through the member
-    /// `LocationState::OnDemandCapacity` reports: capacity the service "can allocate
-    /// in response to stream requests, and then de-allocate when the session has
+    /// The ELASTIC capacity this location reports under the member
+    /// `LocationState::OnDemandCapacity`: capacity the service "can allocate in
+    /// response to stream requests, and then de-allocate when the session has
     /// terminated".
     ///
-    /// `LocationState` reports that member and `MaximumCapacity` SEPARATELY, so each
-    /// is the location's own setting of that name: a location configured through the
-    /// `MaximumCapacity` that deprecates this member ("this field is deprecated. Use
-    /// `MaximumCapacity` instead", `@deprecated` on
-    /// `LocationConfiguration::OnDemandCapacity`) has no on-demand capacity of its own
-    /// to report — a configuration may not name both ("this parameter cannot be used
-    /// with `MaximumCapacity` ... in the same location configuration") — and holds the
+    /// It is everything this location may hold ([`LocationSlot::stream_capacity`])
+    /// ABOVE the always-on capacity it never gives back ("this setting, if non-zero,
+    /// indicates minimum streaming capacity which is allocated to you and is never
+    /// released back to the service"): the always-on floor is the opposite of elastic,
+    /// so the capacity standing over it is exactly the capacity that comes and goes
+    /// with the stream sessions. Both spellings of that elastic setting therefore reach
+    /// this member, because they configure one setting — a location configured through
+    /// the deprecated `OnDemandCapacity` reports the capacity it named on top of its
+    /// floor, and one configured through the `MaximumCapacity` that deprecates it
+    /// ("this field is deprecated. Use `MaximumCapacity` instead", `@deprecated` on
+    /// `LocationConfiguration::OnDemandCapacity`) reports how much of that maximum the
+    /// service may allocate and release again, which is the whole bound where the
+    /// configuration names no always-on floor of its own and nothing where its floor
+    /// already reaches the bound.
+    ///
+    /// A location whose configuration names no elastic capacity at all holds the
     /// service's default of zero for it ("Default is 0 when creating a stream group or
     /// adding a location"), which is a reading of the location rather than an unknown.
-    ///
-    /// Always-on capacity is NOT part of it: that capacity "is allocated to you and
-    /// is never released back to the service", i.e. the opposite of elastic.
+    /// `MaximumCapacity` keeps reporting the stored maximum-capacity setting on its own
+    /// member.
     pub fn elastic_capacity(&self) -> i32 {
-        self.on_demand_capacity.unwrap_or(0).max(0)
+        // Saturating, not checked: the capacities come from the request, so the
+        // arithmetic must not be able to overflow whatever a caller sent.
+        self.stream_capacity()
+            .saturating_sub(self.always_on_capacity.unwrap_or(0).max(0))
+            .max(0)
     }
 
     /// The stream capacity the service has PROVISIONED for this location while
@@ -1260,12 +1272,11 @@ impl StreamGroup {
     /// that you most recently requested for a stream group" — and the always-on
     /// capacity it holds, so a location configured through any one of the capacity
     /// settings reports the capacity that configuration asked for rather than a
-    /// zero. `OnDemandCapacity` and `MaximumCapacity` are reported SEPARATELY, each
-    /// the location's own setting of that name ([`LocationSlot::elastic_capacity`]):
-    /// the two name the same elastic capacity on the CONFIGURATION, where one
-    /// deprecates the other and a configuration may not carry both, so a location
-    /// configured through either reports the one it was configured through and the
-    /// service's default of zero for the other.
+    /// zero. `OnDemandCapacity` is the ELASTIC part of what the location may hold —
+    /// everything above the always-on floor it never gives back
+    /// ([`LocationSlot::elastic_capacity`]) — so both spellings of that one
+    /// configuration setting reach it, while `MaximumCapacity` reports the stored
+    /// maximum-capacity setting on its own member.
     ///
     /// `AllocatedCapacity` is what the service has actually provisioned here
     /// ([`LocationSlot::allocated_capacity`]), and `IdleCapacity` is "the amount

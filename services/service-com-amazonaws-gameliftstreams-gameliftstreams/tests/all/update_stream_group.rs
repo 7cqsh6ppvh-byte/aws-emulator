@@ -36,8 +36,9 @@ use super::stream_workflow::{
 /// The capacity settings of `LocationConfiguration` a `LocationState` echoes back
 /// unchanged, from `smithy_query(query="shape", shape="LocationConfiguration")`: each
 /// one an optional integer `@range(min: 0)`. `AlwaysOnCapacity` is reported from the
-/// capacity the location REQUESTS instead (see [`assert_capacities`]).
-const CAPACITY_MEMBERS: [&str; 3] = ["TargetIdleCapacity", "MaximumCapacity", "OnDemandCapacity"];
+/// capacity the location REQUESTS instead, and `OnDemandCapacity` from the ELASTIC
+/// capacity the location holds over its always-on floor (see [`assert_capacities`]).
+const CAPACITY_MEMBERS: [&str; 2] = ["TargetIdleCapacity", "MaximumCapacity"];
 
 /// The `LocationStates` entry for `location`.
 fn location_state(value: &Value, location: &str, case: &str) -> Value {
@@ -67,8 +68,10 @@ fn location_state(value: &Value, location: &str, case: &str) -> Value {
 /// `MaximumCapacity` and the `OnDemandCapacity` it deprecates ("this input field is
 /// deprecated in favor of explicit MaximumCapacity values") are two names for the same
 /// elastic capacity on the CONFIGURATION, which is why one configuration may not carry
-/// both — but `LocationState` declares a member of each name, so each reports the
-/// location's own setting of that name and the other its default of 0.
+/// both — so the location's `OnDemandCapacity` is the elastic capacity either of them
+/// configured: everything the location may hold above the always-on floor that "is
+/// allocated to you and is never released back to the service", while
+/// `MaximumCapacity` reports the stored setting of its own name.
 fn assert_capacities(state: &Value, expected: &BTreeMap<&str, i64>, location: &str, case: &str) {
     for member in CAPACITY_MEMBERS {
         let wanted = expected.get(member).copied().unwrap_or(0);
@@ -79,7 +82,10 @@ fn assert_capacities(state: &Value, expected: &BTreeMap<&str, i64>, location: &s
         );
     }
     let always_on = expected.get("AlwaysOnCapacity").copied().unwrap_or(0);
+    let on_demand = expected.get("OnDemandCapacity").copied().unwrap_or(0);
+    let maximum = expected.get("MaximumCapacity").copied().unwrap_or(0);
     let target_idle = expected.get("TargetIdleCapacity").copied().unwrap_or(0);
+    let elastic = ((always_on + on_demand).max(maximum) - always_on).max(0);
     let requested = ["AlwaysOnCapacity", "MaximumCapacity", "OnDemandCapacity"]
         .into_iter()
         .find_map(|member| expected.get(member).copied())
@@ -87,6 +93,7 @@ fn assert_capacities(state: &Value, expected: &BTreeMap<&str, i64>, location: &s
     let allocated = always_on.max(target_idle);
     for (member, wanted) in [
         ("AlwaysOnCapacity", requested),
+        ("OnDemandCapacity", elastic),
         ("RequestedCapacity", requested),
         ("AllocatedCapacity", allocated),
         ("IdleCapacity", allocated),

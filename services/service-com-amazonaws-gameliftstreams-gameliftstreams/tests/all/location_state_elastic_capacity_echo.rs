@@ -3,16 +3,17 @@
 //! Two locations of ONE stream group, each configured through a different spelling of the
 //! elastic capacity.
 //!
-//! THE RULE, as `location_state_capacity_members` states it: each capacity member of a
-//! reported `LocationState` carries the setting of its OWN name, and the service's default of
-//! 0 for a setting the configuration did not name. This suite adds the one input dimension
-//! that suite does not span — a SECOND location, in the same group, configured through the
-//! other spelling of the elastic capacity, reported beside the first — and checks the rule on
-//! every response that carries a location state (the create, the add, the update and the
-//! read), on both sides of the status transition the clock owes a location it is still
-//! provisioning. A projection that reported one elastic number under both members, or that
-//! filled either member from the group's capacity roll-up, would agree with one of the two
-//! locations and diverge on the other.
+//! THE RULE, as `location_state_capacity_members` states it: `MaximumCapacity` and
+//! `TargetIdleCapacity` report the setting of their own name, and `OnDemandCapacity` reports
+//! the elastic capacity of the location — everything it may hold above the always-on floor
+//! it never gives back — whichever spelling of that elastic setting its configuration
+//! carried. This suite adds the one input dimension that suite does not span — a SECOND
+//! location, in the same group, configured through the other spelling of the elastic
+//! capacity, reported beside the first — and checks the rule on every response that carries
+//! a location state (the create, the add, the update and the read), on both sides of the
+//! status transition the clock owes a location it is still provisioning. A projection that
+//! filled either member from the group's capacity roll-up, or that read one location's
+//! settings for another, would agree with one of the two locations and diverge on the other.
 //!
 //! The row shape, the member list and the readers come from
 //! [`crate::location_state_capacity_members`], so there is one harness for the rule rather
@@ -58,7 +59,11 @@ fn pairs() -> Vec<(Row, Row)> {
                     "AlwaysOnCapacity": 1,
                     "MaximumCapacity": 6,
                 }),
-                reported: BTreeMap::from([("AlwaysOnCapacity", 1), ("MaximumCapacity", 6)]),
+                reported: BTreeMap::from([
+                    ("AlwaysOnCapacity", 1),
+                    ("MaximumCapacity", 6),
+                    ("OnDemandCapacity", 5),
+                ]),
             },
             Row {
                 case: "the deprecated member on the location added beside it",
@@ -79,7 +84,11 @@ fn pairs() -> Vec<(Row, Row)> {
                     "AlwaysOnCapacity": 1,
                     "MaximumCapacity": 9,
                 }),
-                reported: BTreeMap::from([("AlwaysOnCapacity", 1), ("MaximumCapacity", 9)]),
+                reported: BTreeMap::from([
+                    ("AlwaysOnCapacity", 1),
+                    ("MaximumCapacity", 9),
+                    ("OnDemandCapacity", 8),
+                ]),
             },
         ),
         (

@@ -8,10 +8,13 @@
 //! of the service (the always-on capacity its configuration names, or, where it names
 //! none, the bound it asks the service to be able to allocate instead: the
 //! `MaximumCapacity`, or the `OnDemandCapacity` that member deprecates), reported as
-//! both its `RequestedCapacity` and the always-on capacity it holds; each capacity
-//! SETTING as a number (the value its configuration asked for, or the service's
-//! default of 0 for one no configuration named: "Default is 0 when creating a stream
-//! group or adding a location", `LocationConfiguration::OnDemandCapacity`); what the
+//! both its `RequestedCapacity` and the always-on capacity it holds; the
+//! target-idle and maximum capacity SETTINGS as the numbers its configuration asked
+//! for, or the service's default of 0 for one no configuration named ("Default is 0
+//! when creating a stream group or adding a location",
+//! `LocationConfiguration::OnDemandCapacity`); its ELASTIC capacity, everything it may
+//! hold above the always-on floor it never gives back, reported as its
+//! `OnDemandCapacity`; what the
 //! service has PROVISIONED for it and how much of that is idle (the always-on
 //! capacity it holds at all times, plus enough beside the sessions streaming to leave
 //! the target-idle capacity free, and nothing for a bound that "is released back to
@@ -42,18 +45,18 @@ use super::stream_workflow::{as_label, call, emulator, ready_application, text, 
 /// The capacity SETTINGS a `LocationConfiguration` carries and a `LocationState`
 /// echoes back unchanged, from `smithy_query(query="shape",
 /// shape="LocationConfiguration")`: optional integers, each `@range(min: 0)`.
-/// `MaximumCapacity` and the `OnDemandCapacity` it deprecates are BOTH among them:
-/// `LocationState` declares a member of each name, so each reports the location's own
-/// setting of that name and the other its service default of 0.
 /// `AlwaysOnCapacity` is NOT among them: a location reports as its always-on
 /// capacity the capacity it requests, which a configuration naming no always-on
-/// capacity of its own still asks for through the bound it does name.
-const CAPACITY_SETTINGS: [&str; 3] = ["TargetIdleCapacity", "MaximumCapacity", "OnDemandCapacity"];
+/// capacity of its own still asks for through the bound it does name. Neither is
+/// `OnDemandCapacity`: that member reports the location's elastic capacity, which the
+/// `MaximumCapacity` deprecating it configures just as well, so it is derived below.
+const CAPACITY_SETTINGS: [&str; 2] = ["TargetIdleCapacity", "MaximumCapacity"];
 
 /// The capacities a `LocationState` DERIVES from those settings and the location's
 /// own state, from `smithy_query(query="shape", shape="LocationState")`.
-const DERIVED_CAPACITIES: [&str; 4] = [
+const DERIVED_CAPACITIES: [&str; 5] = [
     "AlwaysOnCapacity",
+    "OnDemandCapacity",
     "RequestedCapacity",
     "AllocatedCapacity",
     "IdleCapacity",
@@ -142,9 +145,11 @@ fn is_ipv4_cidr_block(value: &str) -> bool {
 }
 
 /// Assert the whole capacity projection of one location, against the configuration
-/// that asked for it and the capacity the row expects: every setting is echoed as the
-/// number it asked for (0 by default), the location reports `requested` as both its
-/// always-on capacity and the capacity it most recently requested, an `ACTIVE`
+/// that asked for it and the capacity the row expects: the target-idle and maximum
+/// settings are echoed as the numbers they asked for (0 by default), the location
+/// reports `requested` as both its always-on capacity and the capacity it most
+/// recently requested, `elastic` as the capacity the service can allocate on demand
+/// and release again, an `ACTIVE`
 /// location holds `provisioned` of it while one still being prepared holds nothing,
 /// `running` sessions are not idle, and the location reports the service VPC it runs
 /// in.
@@ -156,6 +161,7 @@ fn assert_projection(
 ) {
     let Expectation {
         requested,
+        elastic,
         provisioned,
         active,
         running,
@@ -176,6 +182,12 @@ fn assert_projection(
         );
     }
     let allocated = if active { provisioned } else { 0 };
+    assert_eq!(
+        state["OnDemandCapacity"].as_i64(),
+        Some(elastic),
+        "case {case:?}: OnDemandCapacity is the capacity the location can allocate on \
+         demand and release again ({elastic}), got {state}"
+    );
     for member in ["AlwaysOnCapacity", "RequestedCapacity"] {
         assert_eq!(
             state[member].as_i64(),
@@ -204,25 +216,28 @@ fn assert_projection(
     );
 }
 
-/// What one location is expected to report: the capacity it requests, the capacity
-/// the service has provisioned for it once it is `ACTIVE`, whether it is `ACTIVE`
+/// What one location is expected to report: the capacity it requests, the elastic
+/// capacity it holds above its always-on floor, the capacity the service has
+/// provisioned for it once it is `ACTIVE`, whether it is `ACTIVE`
 /// yet, and how many of its sessions are streaming.
 #[derive(Debug, Clone, Copy)]
 struct Expectation {
     requested: i64,
+    elastic: i64,
     provisioned: i64,
     active: bool,
     running: i64,
 }
 
 /// One row of the capacity table: the case, the `LocationConfigurations` the group is
-/// created with, and for each of them the capacity it requests and the capacity the
-/// service provisions for it once it is `ACTIVE` with nothing streaming — written
+/// created with, and for each of them the capacity it requests, the elastic capacity
+/// it reports and the capacity the service provisions for it once it is `ACTIVE`
+/// with nothing streaming — written
 /// out, so a row states the rule rather than recomputing it.
 struct CapacityCase<'a> {
     case: &'a str,
     configurations: Vec<Value>,
-    expected: Vec<(i64, i64)>,
+    expected: Vec<(i64, i64, i64)>,
 }
 
 #[tokio::test]
@@ -234,7 +249,7 @@ async fn a_stream_group_read_reports_the_whole_capacity_projection_of_every_loca
         CapacityCase {
             case: "always-on capacity alone",
             configurations: vec![json!({"LocationName": REGION, "AlwaysOnCapacity": 2})],
-            expected: vec![(2, 2)],
+            expected: vec![(2, 0, 2)],
         },
         CapacityCase {
             // The deprecated elastic member beside an always-on floor: the floor is
@@ -246,7 +261,7 @@ async fn a_stream_group_read_reports_the_whole_capacity_projection_of_every_loca
                 "AlwaysOnCapacity": 2,
                 "OnDemandCapacity": 3,
             })],
-            expected: vec![(2, 2)],
+            expected: vec![(2, 3, 2)],
         },
         CapacityCase {
             // The deprecated elastic bound: "this field is deprecated. Use
@@ -254,12 +269,12 @@ async fn a_stream_group_read_reports_the_whole_capacity_projection_of_every_loca
             // response to stream requests, so none of it stands provisioned.
             case: "on-demand capacity alone",
             configurations: vec![json!({"LocationName": REGION, "OnDemandCapacity": 3})],
-            expected: vec![(3, 0)],
+            expected: vec![(3, 3, 0)],
         },
         CapacityCase {
             case: "a maximum alone",
             configurations: vec![json!({"LocationName": REGION, "MaximumCapacity": 2})],
-            expected: vec![(2, 0)],
+            expected: vec![(2, 2, 0)],
         },
         CapacityCase {
             case: "a maximum with a target idle level",
@@ -268,18 +283,19 @@ async fn a_stream_group_read_reports_the_whole_capacity_projection_of_every_loca
                 "MaximumCapacity": 5,
                 "TargetIdleCapacity": 1,
             })],
-            expected: vec![(5, 1)],
+            expected: vec![(5, 5, 1)],
         },
         CapacityCase {
             // An always-on minimum under a maximum: the always-on capacity is the
-            // one the location requested, whatever bound stands over it.
+            // one the location requested, whatever bound stands over it, and the
+            // headroom between the two is what the service allocates on demand.
             case: "an always-on minimum under a maximum",
             configurations: vec![json!({
                 "LocationName": REGION,
                 "AlwaysOnCapacity": 1,
                 "MaximumCapacity": 4,
             })],
-            expected: vec![(1, 1)],
+            expected: vec![(1, 3, 1)],
         },
         CapacityCase {
             case: "every setting at the published lower bound",
@@ -290,17 +306,17 @@ async fn a_stream_group_read_reports_the_whole_capacity_projection_of_every_loca
                 "TargetIdleCapacity": 0,
                 "MaximumCapacity": 0,
             })],
-            expected: vec![(0, 0)],
+            expected: vec![(0, 0, 0)],
         },
         CapacityCase {
             case: "no capacity setting at all",
             configurations: vec![json!({"LocationName": REGION})],
-            expected: vec![(0, 0)],
+            expected: vec![(0, 0, 0)],
         },
         CapacityCase {
             case: "an always-on capacity far above the usual one",
             configurations: vec![json!({"LocationName": REGION, "AlwaysOnCapacity": 50})],
-            expected: vec![(50, 50)],
+            expected: vec![(50, 0, 50)],
         },
         CapacityCase {
             case: "two locations, each with its own capacity",
@@ -309,7 +325,7 @@ async fn a_stream_group_read_reports_the_whole_capacity_projection_of_every_loca
                 json!({"LocationName": "us-east-1", "MaximumCapacity": 4,
                        "TargetIdleCapacity": 2}),
             ],
-            expected: vec![(1, 1), (4, 2)],
+            expected: vec![(1, 0, 1), (4, 4, 2)],
         },
     ];
 
@@ -331,7 +347,9 @@ async fn a_stream_group_read_reports_the_whole_capacity_projection_of_every_loca
 
         // The create answers the same projection it will read back: nothing is
         // provisioned yet, so the locations hold nothing.
-        for (configuration, (requested, provisioned)) in configurations.iter().zip(&expected) {
+        for (configuration, (requested, elastic, provisioned)) in
+            configurations.iter().zip(&expected)
+        {
             let name = configuration["LocationName"].as_str().unwrap();
             let state = location(&created["LocationStates"], name, case);
             assert_projection(
@@ -339,6 +357,7 @@ async fn a_stream_group_read_reports_the_whole_capacity_projection_of_every_loca
                 configuration,
                 Expectation {
                     requested: *requested,
+                    elastic: *elastic,
                     provisioned: *provisioned,
                     active: false,
                     running: 0,
@@ -352,7 +371,9 @@ async fn a_stream_group_read_reports_the_whole_capacity_projection_of_every_loca
         // the location holds allocated. Polled for that CONDITION rather than waited
         // on for a fixed time.
         let group = stream_group_fully_active(&router, &group_id, case).await;
-        for (configuration, (requested, provisioned)) in configurations.iter().zip(&expected) {
+        for (configuration, (requested, elastic, provisioned)) in
+            configurations.iter().zip(&expected)
+        {
             let name = configuration["LocationName"].as_str().unwrap();
             let state = location(&group["LocationStates"], name, case);
             assert_projection(
@@ -360,6 +381,7 @@ async fn a_stream_group_read_reports_the_whole_capacity_projection_of_every_loca
                 configuration,
                 Expectation {
                     requested: *requested,
+                    elastic: *elastic,
                     provisioned: *provisioned,
                     active: true,
                     running: 0,
@@ -450,6 +472,7 @@ async fn a_running_session_is_subtracted_from_the_idle_capacity_of_its_location(
         &configuration,
         Expectation {
             requested: 2,
+            elastic: 0,
             provisioned: 2,
             active: true,
             running: 1,
@@ -476,6 +499,7 @@ async fn a_running_session_is_subtracted_from_the_idle_capacity_of_its_location(
         &configuration,
         Expectation {
             requested: 2,
+            elastic: 0,
             provisioned: 2,
             active: true,
             running: 0,
