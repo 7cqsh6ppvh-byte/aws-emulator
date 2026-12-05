@@ -76,6 +76,12 @@ mod refusal_bodies;
 #[path = "notify_code_configuration_lifecycle/minted_identifier.rs"]
 mod minted_identifier;
 
+// What that minted identifier is good FOR: every operation of this service that takes
+// one — by the bare id or inside the ARN that embeds it — accepts it unchanged, for the
+// whole life of the resource. Another child module of this suite, declared the same way.
+#[path = "notify_code_configuration_lifecycle/minted_identifier_consumers.rs"]
+mod minted_identifier_consumers;
+
 /// This service's sigv4 signing name, from the model (`OPERATIONS.md`, "Wire protocol").
 const SIGNING_NAME: &str = "end-user-messaging";
 
