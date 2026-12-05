@@ -28,7 +28,8 @@
 //! amount of that charge the credit has already covered, so running the pass
 //! again over the same bills and credits records and consumes nothing. That is
 //! what lets it run at every event that can make an application due — a credit
-//! entering the ledger, a bill being recorded — without applying one twice.
+//! entering the ledger, a credit moving to another account of the family, a
+//! bill being recorded — without applying one twice.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;

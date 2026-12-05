@@ -12,7 +12,10 @@
 //! credit, a credit this ledger does not hold, and a credit that has ended or has no
 //! available balance are each refused with the error the model declares for them. A
 //! `dryRun` reports the same answer and changes nothing, and a `clientToken` makes a
-//! retry answer with the transfer it already performed.
+//! retry answer with the transfer it already performed. A performed transfer changes
+//! the account a credit is applied to the bills of, so it runs the credit-application
+//! pass of `crate::state`'s `credit_application` module before answering, as every
+//! other writer that can make an application due does.
 //!
 //! ## Shape of an operation
 //!
@@ -391,6 +394,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             outcome = "transferred",
             "moved a credit to another account of the consolidated billing family"
         );
+
+        // A credit is applied to the bills of the account that OWNS it, and this
+        // transfer has just changed that account — so the move is one of the events
+        // that can make an application to a bill due, exactly as a credit entering
+        // the ledger and a bill being recorded are. The credit-application pass
+        // therefore runs here, as it does at those events (see the
+        // `credit_application` module of `crate::state`): the moved credit is
+        // applied to the charges of the bills this store already records for its new
+        // owner, and each application is persisted as the entry
+        // `GetCreditAllocationHistory` reports and consumes the balance it drew on.
+        // The pass is convergent, so a transfer to an account with no bill the credit
+        // covers applies nothing and an application already recorded is not made
+        // twice — whichever order the credit and the bill it covers reached this
+        // account in, what they owe each other is materialised by this call rather
+        // than by some later, unrelated write.
+        //
+        // The answer's `amount` is the available balance the transfer MOVED, decided
+        // above: a dry run reports the same answer, and a retry under the same token
+        // is answered from the record of what the first transfer reported, so neither
+        // depends on the applications the move then makes due. Those are read back
+        // through `GetCredits` and `GetCreditAllocationHistory`.
+        let applications = store.apply_credits_to_bills(now);
+        if applications > 0 {
+            tracing::info!(
+                operation = "TransferCredit",
+                credit_id = %source_credit_id,
+                account_id = %input.destination_account_id,
+                applications,
+                "applied the account's credits to the charges of the bills they cover"
+            );
+        }
 
         Ok(TransferCreditOutput {
             source_credit_id: source_credit_id.clone(),

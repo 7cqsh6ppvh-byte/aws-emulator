@@ -149,6 +149,13 @@ impl ComAmazonawsBillingAwsbillingState {
     /// and the owning account is what this call changes, so the former owner's
     /// setting is no longer a fact about this credit and the new owner's is not
     /// this call's to assert.
+    ///
+    /// The account this changes is the one a credit is matched to a bill BY
+    /// (the `credit_application` module of `crate::state`), so moving a credit
+    /// can make an
+    /// application to the new owner's already-recorded bills due: the caller
+    /// runs the credit-application pass after this move, as every other writer
+    /// that makes an application due does.
     pub fn move_credit_to_account(
         &mut self,
         credit_id: &str,
