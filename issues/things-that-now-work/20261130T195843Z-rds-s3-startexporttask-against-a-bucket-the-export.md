@@ -7,6 +7,39 @@ Issue-Commit: 1f60444ea2054abf0b059236db9be52c89080c5e
 
 # rds__s3: StartExportTask against a bucket the export role has no grant on never produces the IamRoleMissingPermissions refusal, and the check never completes
 
+## Fix record
+
+Status: the one cause is DECLINED, not fixed by a code change — the behaviour it reports as
+missing was already correct, and this report is filed here because nothing on this path
+diverges. Its replay key still times out, and that timeout is the CHECK's own
+`time.sleep(interval_s)` against the replay's 60 s per-check cap rather than any answer of this
+emulator: read the second bullet before re-opening it.
+
+- Cause 1: DECLINED — the refusal this cause says is never produced IS produced, on the start
+  call itself: `StartExportTask` naming a destination the role's effective identity policies
+  (inline or attached) grant nothing on answers HTTP 400 `IamRoleMissingPermissions` with
+  "The IAM role <role arn> isn't authorized to call s3:GetBucketLocation on the S3 bucket
+  <bucket>.", records no task, writes no object under `<ExportTaskIdentifier>/`, and accepts the
+  same role, snapshot and key against the bucket it IS granted on, which `DescribeExportTasks`
+  then reports. Pinned by the two suites this report added —
+  `services/service-com-amazonaws-rds-amazonrdsv19/tests/all/export_role_bucket_scope.rs` and
+  `core/router/tests/all/rds_s3_export_grant_on_an_authenticating_router.rs`, the second driving
+  the whole chain (two buckets, the key, three roles, a DB instance, its snapshot, four exports
+  and the objects the accepted one wrote) over the ASSEMBLED router with request authentication
+  ON, which is the configuration the emulator serves traffic in and the one under which the
+  in-process IAM/KMS/S3 probes this decision rests on have to be answered. That chain completes
+  in under two seconds.
+- What the replay key still reports is the check's OWN wait: its frame is
+  `time.sleep(interval_s)` inside `_start_export_task_expect_error`, against the replay's 60 s
+  per-check cap, while the check's provisioning polls look again only every 20-30 s and a DB
+  instance is `creating` on the first read after `CreateDBInstance` — a transition this service's
+  clock owes and which this crate's suites pin as owed (`tests/all/lifecycle_poll_loops.rs`
+  asserts the first poll after the call still reports the transient status,
+  `tests/all/derived_resource_readiness.rs` and `tests/all/snapshot_export_lifecycle_settlement.rs`
+  pin the rest of the chain). No emulator answer on this path is slower than milliseconds, so
+  nothing here can be made terminal to win that cap without reporting a resource ready that AWS
+  itself returns `creating`.
+
 > _Note: this issue was identified against the code base at commit `1f60444ea2054abf0b059236db9be52c89080c5e`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
