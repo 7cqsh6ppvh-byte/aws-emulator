@@ -1125,20 +1125,16 @@ async fn stopping_an_execution_settles_it_and_a_second_stop_is_refused() {
         .await;
     let execution = started["pipelineExecutionId"].as_str().unwrap().to_string();
 
-    // Creating a pipeline runs it once, and that run would deliver the same object: it is
-    // stopped too, so what the deploy bucket holds says what the stops under test did.
+    // Creating a pipeline runs it once, and that run was still at the boundary of the
+    // first stage when the start above reached it: the newest run waiting at a boundary is
+    // the one that continues, so the creation's run is already `Superseded` and delivers
+    // nothing. What the deploy bucket holds therefore says what the stops under test did.
     let created = creation_run(&emulator, pipeline).await;
-    emulator
-        .ok(
-            "StopPipelineExecution",
-            &json!({
-                "pipelineName": pipeline,
-                "pipelineExecutionId": created,
-                "abandon": true,
-                "reason": "the run the creation started is not what this test drives",
-            }),
-        )
-        .await;
+    assert_eq!(
+        status_of(&emulator, pipeline, &created).await,
+        "Superseded",
+        "the run the creation started was caught at the boundary by the start under test"
+    );
 
     emulator
         .ok(

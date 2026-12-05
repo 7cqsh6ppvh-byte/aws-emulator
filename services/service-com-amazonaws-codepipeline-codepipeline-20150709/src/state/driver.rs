@@ -294,24 +294,26 @@ struct StepContext<'a> {
 
 /// Supersede the executions a later one has caught up with.
 ///
-/// `PipelineDeclaration$executionMode` documents `SUPERSEDED` — the default — as the mode
-/// in which a more recent execution supersedes one that has not entered the stage yet. So
-/// at most one execution waits at a stage boundary: the newest that reached it, with the
-/// ones it caught up with moved to the terminal `Superseded` status, whether they were
-/// waiting at the pipeline's first stage or at a boundary further in (behind a disabled
-/// transition, or behind the execution that holds the stage). `QUEUED` keeps every waiting
-/// execution — they enter in the order they arrived — and a `PARALLEL` execution waits for
-/// no other one at all, so neither mode supersedes anything here.
+/// `PipelineExecution$status` documents `Superseded` as "while this pipeline execution was
+/// waiting for the next stage to be completed, a newer pipeline execution advanced and
+/// continued through the pipeline instead": of the executions WAITING at one stage
+/// boundary, the NEWEST is the one that continues through the pipeline, and every older
+/// one waiting at that same boundary moves to the terminal `Superseded` status — whether
+/// they wait at the pipeline's first stage or at a boundary further in.
 ///
-/// What makes an execution one a later one can CATCH UP WITH is that it is HELD at the
-/// boundary: another execution holds that stage, the stage's inbound transition is
-/// disabled, or it has not entered the pipeline at all and is waiting its turn
-/// ([`PipelineExecutionRecord::queued`]). The execution the boundary is FREE for is not
-/// waiting at it — it is the one entering the stage, and the step that takes it in is a
-/// clock-owed one like every other — so a start arriving in the span before that step
-/// falls due queues BEHIND it rather than taking its turn away: the run that was already
-/// under way performs its stage, and it is the executions held behind it that the newest
-/// of them supersedes.
+/// An execution is waiting at a boundary whenever it has not entered the stage beyond it,
+/// whatever keeps it out: another execution holds that stage, the stage's inbound
+/// transition is disabled, it has not entered the pipeline at all
+/// ([`PipelineExecutionRecord::queued`]), or the clock-owed step that takes it in has not
+/// fallen due yet ([`super::execution::StageRun::entry_due`]). What supersedes it is a
+/// newer execution having caught up with it there, and not what the boundary happens to be
+/// closed by at this instant — so releasing the thing that closed it (the execution in the
+/// stage finishing, an inbound transition being enabled) lets the NEWEST execution waiting
+/// there continue, not the one that reached the boundary first.
+///
+/// `QUEUED` keeps every waiting execution — they enter in the order they arrived — and a
+/// `PARALLEL` execution waits for no other one at all
+/// (`PipelineDeclaration$executionMode`), so neither mode supersedes anything here.
 ///
 /// An execution that is RUNNING a stage is not waiting for anything and is never
 /// superseded, and neither is a rollback, which re-runs one stage of an execution that
@@ -321,21 +323,12 @@ fn supersede_waiting(
     pipeline_name: &str,
     now: SystemTime,
 ) {
-    // Which execution each stage of the pipeline belongs to right now, and which
-    // boundaries a caller has closed: together they say whether an execution waiting at a
-    // boundary is HELD there or is the one about to enter it.
-    let claims = stage_claims(store, pipeline_name);
-    let disabled = store
-        .pipelines
-        .get(pipeline_name)
-        .map(super::execution::disabled_transitions)
-        .unwrap_or_default();
     let ids = store
         .executions_by_pipeline
         .get(pipeline_name)
         .cloned()
         .unwrap_or_default();
-    // Where each execution is HELD, oldest first.
+    // Which executions wait at each boundary, oldest first.
     let mut waiting: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for id in &ids {
         let Some(record) = store.executions.get(id) else {
@@ -348,21 +341,18 @@ fn supersede_waiting(
         {
             continue;
         }
+        // The stage this execution waits to enter: its own plan says which that is, and an
+        // execution that has not entered the pipeline at all is waiting its turn at the
+        // first stage of that plan.
         if let Some(run) = record.stages.iter().find(|run| run.status.is_none()) {
-            let held = record.queued
-                || claims
-                    .get(&run.name)
-                    .is_some_and(|holder| holder != id)
-                || transition_held(&disabled, &run.name, TRANSITION_INBOUND);
-            if held {
-                waiting.entry(run.name.clone()).or_default().push(id.clone());
-            }
+            waiting.entry(run.name.clone()).or_default().push(id.clone());
         }
     }
     for at_boundary in waiting.into_values() {
-        // The newest execution at the boundary is the one that enters the stage.
-        let superseded = at_boundary.len().saturating_sub(1);
-        for id in at_boundary.iter().take(superseded) {
+        // The newest execution at the boundary is the one that continues through the
+        // pipeline; every older one waiting there is superseded.
+        let overtaken = at_boundary.len().saturating_sub(1);
+        for id in at_boundary.iter().take(overtaken) {
             if let Some(record) = store.executions.get_mut(id) {
                 record.status = STATUS_SUPERSEDED.to_string();
                 record.status_summary =
@@ -379,9 +369,10 @@ fn supersede_waiting(
 /// until its run of that stage finishes, and the next execution to reach that boundary
 /// waits there — it is held OUT of that one stage, not out of the pipeline, so every
 /// earlier stage of it still runs. An execution occupying no stage holds the boundary it
-/// is waiting at, so the executions enter a stage in the order they reached it; an
-/// execution that has not entered the pipeline at all holds nothing yet, which is what
-/// lets [`admit_queued`] decide whether it may.
+/// is waiting at, so an execution reaches a stage only once the one ahead of it has left
+/// (and which of the executions waiting at a boundary then enters is what
+/// [`supersede_waiting`] decides); an execution that has not entered the pipeline at all
+/// holds nothing yet, which is what lets [`admit_queued`] decide whether it may.
 ///
 /// `PARALLEL` executions are independent of one another
 /// (`PipelineDeclaration$executionMode`), so one neither holds a stage against another
@@ -447,7 +438,12 @@ fn admit_queued(
         let Some(record) = store.executions.get_mut(&id) else {
             continue;
         };
-        if !record.queued || is_terminal_status(&record.status) {
+        // An execution that is stopping takes no turn: it is on its way to `Stopped` and
+        // will enter no stage, so the boundary stays free for the executions that are.
+        if !record.queued
+            || is_terminal_status(&record.status)
+            || record.status == STATUS_STOPPING
+        {
             continue;
         }
         let parallel = record.execution_mode == super::EXECUTION_MODE_PARALLEL;
@@ -483,12 +479,19 @@ fn step_execution(
     now: SystemTime,
 ) -> Option<Job> {
     let disabled = context.disabled;
-    if record.queued || is_terminal_status(&record.status) {
+    if is_terminal_status(&record.status) {
         return None;
     }
 
     // A graceful stop lets the work already in flight finish and then settles: nothing
-    // further is started, and every action still waiting is abandoned.
+    // further is started, and every action still waiting is abandoned. An execution that
+    // never entered a stage — one still waiting its turn at the boundary — has no work in
+    // flight at all, so its stop settles at the first step after the request, exactly as
+    // one that was running does: `PipelineExecution$status` documents `Stopping` as the
+    // status of an execution that is "either completing or abandoning in-progress
+    // actions" and `Stopped` as the one it reaches, so nothing left to complete is
+    // nothing left to wait for. This is decided BEFORE whose turn it is to enter a stage,
+    // because an execution that is stopping is not waiting for a turn any more.
     if record.status == STATUS_STOPPING {
         let in_flight = record
             .stages
@@ -498,6 +501,10 @@ fn step_execution(
         if !in_flight {
             settle_stopped(record, now);
         }
+        return None;
+    }
+
+    if record.queued {
         return None;
     }
 

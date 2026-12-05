@@ -6,12 +6,15 @@
 //!
 //! Two rules, both about a pipeline that has more than one run in flight:
 //!
-//! * **an execution is superseded only while it is HELD at the boundary it waits at** —
-//!   held because another execution holds that stage, or because the stage's inbound
-//!   transition is disabled — and then only by a newer execution that reached the same
-//!   boundary. The execution a boundary is FREE for is the one entering the stage, so a
-//!   start that merely followed it waits behind it instead of taking its turn away;
-//!   `PipelineDeclaration$executionMode` `QUEUED` supersedes nothing at all.
+//! * **of the executions WAITING at one stage boundary, the newest is the one that
+//!   continues through the pipeline** — `PipelineExecution$status` documents `Superseded`
+//!   as "while this pipeline execution was waiting for the next stage to be completed, a
+//!   newer pipeline execution advanced and continued through the pipeline instead" — and
+//!   an execution waits at a boundary whenever it has not entered the stage beyond it,
+//!   whatever keeps it out: another execution holds that stage, the stage's inbound
+//!   transition is disabled, or the clock-owed step that takes it in has not fallen due.
+//!   A run that has ENTERED a stage waits for nothing and is never superseded, and
+//!   `PipelineDeclaration$executionMode` `QUEUED` supersedes nothing at all;
 //! * **an execution that has reached a terminal `PipelineExecutionStatus` reports no
 //!   action of its own as `InProgress`**: `ActionExecution$status` is "the status of the
 //!   action, or for a completed action, the last status of the action", and the last
@@ -19,9 +22,9 @@
 //!   (`ActionExecutionStatus` = `InProgress` | `Abandoned` | `Succeeded` | `Failed`),
 //!   whether the execution was superseded or stopped.
 //!
-//! The rows span what those rules generalise over: what holds the boundary (nothing,
-//! another execution, a disabled transition), the execution mode, and how a run ended
-//! (superseded, stopped, still in flight, ran its action).
+//! The rows span what those rules generalise over: what holds the boundary (the step that
+//! has not fallen due, another execution, a disabled transition), the execution mode, and
+//! how a run ended (superseded, stopped, still in flight, ran its action).
 //!
 //! The harness comes from `tests/all/execution_engine.rs`, so these pipelines run their
 //! real actions through the emulated S3 service and every assertion goes through the
@@ -32,8 +35,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::execution_engine::{
-    artifact_bucket, creation_run, declaration, deploy_stage, source_stage, status_of, Emulator,
-    WAIT,
+    artifact_bucket, creation_run, declaration, deploy_stage, latest_execution, source_stage,
+    status_of, Emulator, WAIT,
 };
 
 /// The bucket the source object lives in.
@@ -96,6 +99,27 @@ async fn start(emulator: &Emulator, pipeline: &str) -> String {
         .to_string()
 }
 
+/// Poll `GetPipelineState` until `action` is `InProgress`.
+///
+/// The run that has started an action has ENTERED that action's stage and HOLDS it, which
+/// is the boundary the runs started after it wait at. Entering is a step the clock owes,
+/// so the wait is for that CONDITION with a generous deadline rather than for a span.
+async fn wait_until_holding(emulator: &Emulator, pipeline: &str, action: &str, case: &str) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let reported = latest_execution(emulator, pipeline, action).await;
+        if reported["status"] == json!("InProgress") {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: {action} never started, so no run holds its stage; last \
+             {reported}"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
 /// A first stage whose action is a `Custom`-owned source action: CodePipeline does not
 /// perform it, so the execution that enters that stage HOLDS it until a job worker reports
 /// a result — which is what makes the stage a boundary the runs behind it are held at.
@@ -134,7 +158,8 @@ async fn register_custom_source(emulator: &Emulator, provider: &str) {
 /// What holds the boundary the runs of one row wait at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Hold {
-    /// Nothing: the boundary is free for the run that reached it first.
+    /// Nothing but the clock: the step that takes a run into the stage has not fallen due,
+    /// so every run of the row is still waiting at that boundary.
     Nothing,
     /// Another execution holds the stage, because its action waits for a job worker.
     AnotherRun,
@@ -142,24 +167,24 @@ enum Hold {
     DisabledTransition,
 }
 
-/// RULE: a run is superseded only while it is HELD at the boundary it waits at, and then
-/// by the newest run that reached the same boundary — so the run a free boundary belongs
-/// to runs its stage, and `QUEUED` supersedes nothing.
+/// RULE: of the runs WAITING at one stage boundary, the newest is the one that continues
+/// through the pipeline and every older one there is superseded — so the run that has
+/// ENTERED a stage keeps it, and `QUEUED` supersedes nothing.
 ///
 /// The rows differ along what holds the boundary and along the execution mode; each row
 /// states the status every run of its pipeline settles at.
 #[tokio::test]
-async fn a_run_is_superseded_only_while_something_holds_the_boundary_it_waits_at() {
+async fn the_newest_run_waiting_at_a_boundary_is_the_one_that_continues() {
     // (case, what holds the boundary, the executionMode declared, the status the run the
     //  CREATION started reaches, the status the next start reaches, the status a third
     //  start reaches — `None` where the row starts only two runs)
     #[allow(clippy::type_complexity)]
     let rows: Vec<(&str, Hold, Option<&str>, &str, &str, Option<&str>)> = vec![
         (
-            "nothing holds the first stage",
+            "both runs wait at the first stage boundary",
             Hold::Nothing,
             None,
-            "Succeeded",
+            "Superseded",
             "Succeeded",
             None,
         ),
@@ -238,6 +263,12 @@ async fn a_run_is_superseded_only_while_something_holds_the_boundary_it_waits_at
 
         // Creating a pipeline runs it once; the starts below reach the same pipeline.
         let created = creation_run(&emulator, &pipeline).await;
+        // A row whose boundary is held by ANOTHER RUN needs that run to have entered the
+        // stage first: a run still at the boundary is itself one a later start catches up
+        // with.
+        if hold == Hold::AnotherRun {
+            wait_until_holding(&emulator, &pipeline, "Src", case).await;
+        }
         let second = start(&emulator, &pipeline).await;
         let third = match third_status {
             Some(_) => Some(start(&emulator, &pipeline).await),
@@ -347,10 +378,11 @@ async fn a_terminal_run_reports_no_action_of_its_own_as_in_progress() {
         )
         .await;
 
-    // The run the creation started holds the first stage: its action waits for a job
-    // worker, so the two runs started next are held at that boundary — and the newer of
-    // them supersedes the older.
+    // The run the creation started holds the first stage once it has ENTERED it: its
+    // action then waits for a job worker, so the two runs started next are held at that
+    // boundary — and the newer of them supersedes the older.
     let holding = creation_run(&emulator, pipeline).await;
+    wait_until_holding(&emulator, pipeline, "Src", "the run holding the stage").await;
     let superseded = start(&emulator, pipeline).await;
     let waiting = start(&emulator, pipeline).await;
     wait_for_status(&emulator, pipeline, &superseded, "Superseded", "superseded").await;

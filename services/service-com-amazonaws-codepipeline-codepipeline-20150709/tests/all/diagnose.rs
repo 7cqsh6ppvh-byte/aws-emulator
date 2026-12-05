@@ -6,12 +6,17 @@
 //!
 //! The rule under test: entering a stage is a transition the CLOCK owes, like every
 //! other step of an execution, so a run is at the boundary of its first stage for a span
-//! after the call that started it — and nothing holds that boundary against it, so it is
-//! the run that enters the stage. A newer run reaching the same boundary therefore waits
-//! BEHIND it, whatever the `PipelineDeclaration$executionMode`: the run already under way
-//! performs the stage, and what the mode decides is what happens to the runs HELD behind
-//! it (`tests/all/execution_entry_turn_taking.rs`). Nothing is superseded by a start that
-//! merely followed it.
+//! after the call that started it — it has NOT entered the stage yet. A newer run
+//! reaching the same boundary therefore catches up with it, and what
+//! `PipelineDeclaration$executionMode` decides is what becomes of the older one:
+//! `SUPERSEDED` (the default) keeps only the newest run waiting at a boundary and moves
+//! the older one to `Superseded` (`PipelineExecution$status`: "while this pipeline
+//! execution was waiting for the next stage to be completed, a newer pipeline execution
+//! advanced and continued through the pipeline instead"), `QUEUED` keeps every waiting
+//! run and lets them in the order they arrived, and `PARALLEL` runs them independently.
+//! A run that has already ENTERED a stage waits for nothing and is not superseded by a
+//! start that follows it (`tests/all/execution_entry_turn_taking.rs` covers the
+//! boundaries further in).
 //!
 //! The rows span exactly what the rule generalises over: the three `ExecutionMode`
 //! values, against the two runs every one of these pipelines has — the one its creation
@@ -44,10 +49,11 @@ const ARTIFACT: &str = "SourceArtifact";
 const PAYLOAD: &[u8] = b"the entry bytes";
 
 /// RULE: a start that follows another run within the span that run is still at the
-/// boundary for does not take its turn — the run that was already under way enters the
-/// stage and runs it to the end, and the start runs after it, in every `executionMode`.
+/// boundary for catches up with it — in `SUPERSEDED` mode the newer run continues through
+/// the pipeline and the older one settles at `Superseded`, while `QUEUED` and `PARALLEL`
+/// keep both — and whichever run took the stage ran it to the end.
 #[tokio::test]
-async fn a_following_start_waits_for_the_run_already_at_the_boundary() {
+async fn a_following_start_catches_up_with_the_run_still_at_the_boundary() {
     // (case, the executionMode declared, the status the run the CREATION started
     //  reaches, the status the following start reaches)
     let rows: Vec<(&str, Option<&str>, &str, &str)> = vec![
@@ -56,10 +62,10 @@ async fn a_following_start_waits_for_the_run_already_at_the_boundary() {
             // a declaration stating none is the same row as the one that states it.
             "the default mode",
             None,
-            "Succeeded",
+            "Superseded",
             "Succeeded",
         ),
-        ("SUPERSEDED", Some("SUPERSEDED"), "Succeeded", "Succeeded"),
+        ("SUPERSEDED", Some("SUPERSEDED"), "Superseded", "Succeeded"),
         ("QUEUED", Some("QUEUED"), "Succeeded", "Succeeded"),
         ("PARALLEL", Some("PARALLEL"), "Succeeded", "Succeeded"),
     ];
