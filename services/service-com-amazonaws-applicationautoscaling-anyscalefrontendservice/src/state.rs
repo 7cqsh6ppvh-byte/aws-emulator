@@ -3291,8 +3291,8 @@ fn tracked_series(
 /// the target tracking scaling policy won't remove capacity", so that direction has no alarm
 /// to trigger it. A SUSPENDED direction keeps its alarm — a suspension withholds the scaling
 /// activity a breach would perform, not the watching of the metric, so a suspended target
-/// reports the same alarms as an unsuspended one and the breach is delivered once the
-/// suspension is lifted ([`policy_execution`]).
+/// reports the same alarms as an unsuspended one and the direction moves capacity again on the
+/// first invocation raised after the suspension is lifted ([`policy_execution`]).
 pub fn target_tracking_alarms(
     key: &PolicyKey,
     record: &ScalingPolicyRecord,

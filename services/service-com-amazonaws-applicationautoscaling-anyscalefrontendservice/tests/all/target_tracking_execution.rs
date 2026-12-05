@@ -18,13 +18,12 @@
 //!   scaling policy or a step scaling policy is suspended" — WITHHOLDS that movement: the
 //!   suspended target keeps the same alarms as an unsuspended control, records no scaling
 //!   activity at all (including in the `IncludeNotScaledActivities` view) while its own
-//!   scale-out alarm sits in `ALARM`, and stays at the capacity it started at. What is suspended
-//!   is the ACTION and nothing else — the policy and its alarms keep running — so the decision is
-//!   HELD rather than spent: lifting the suspension while that alarm is still standing in `ALARM`
-//!   delivers the withheld scale-out on the next evaluation, with no fresh transition needed, as
-//!   a `Successful` activity whose `Cause` names the alarm and the policy and whose `Description`
-//!   names the capacity that was set
-//!   ([`a_suspended_scale_out_is_withheld_and_delivered_when_the_suspension_is_lifted`]).
+//!   scale-out alarm sits in `ALARM`, and stays at the capacity it started at. The flag gates the
+//!   ACTION at the moment the policy is triggered, so the declined invocation is SPENT: lifting
+//!   the suspension while that alarm is still standing in the state it already held moves nothing
+//!   and records nothing, and the capacity moves only on an invocation a LATER transition of that
+//!   alarm raises
+//!   ([`a_suspended_scale_out_is_dropped_rather_than_replayed_when_the_suspension_is_lifted`]).
 //! * the pair a policy minted is GRADED whether or not anybody calls CloudWatch: those alarms
 //!   are written into the alarm store by this service and the series they watch is published
 //!   into the metric store by the service that owns the scaled resource, so a client that
@@ -553,7 +552,7 @@ async fn a_breach_moves_the_capacity_the_target_value_asks_for() {
 }
 
 #[tokio::test]
-async fn a_suspended_scale_out_is_withheld_and_delivered_when_the_suspension_is_lifted() {
+async fn a_suspended_scale_out_is_dropped_rather_than_replayed_when_the_suspension_is_lifted() {
     // The first catalogue row, driven on two identical tables at once: one SUSPENDED subject
     // and one unsuspended control. The control completing its scale-out under the same load is
     // the barrier the subject is judged at — exactly what a client watching both would wait
@@ -672,11 +671,10 @@ async fn a_suspended_scale_out_is_withheld_and_delivered_when_the_suspension_is_
          got {listed:?}"
     );
 
-    // Lifting the suspension RE-ARMS the policy. A suspension withholds the action and nothing
-    // else — neither the policy nor the alarms it minted are deleted or stopped — so the breach
-    // the subject's own scale-out alarm is still reporting is decided again on the next
-    // evaluation, and the movement it was owed is delivered. The alarm is left exactly where it
-    // stood, because the breach that happened under the suspension will not repeat itself.
+    // Lifting the suspension re-arms the policy for the FUTURE and replays nothing. The
+    // suspension declined the invocation the subject's alarm raised, and that decline spent it,
+    // so the resume is not itself a trigger: the capacity holds where the suspension left it for
+    // the whole watch and the log stays empty. The alarm is left exactly where it stood.
     let mut resume = subject_target.clone();
     resume["SuspendedState"] = json!({
         "DynamicScalingInSuspended": false,
@@ -689,59 +687,33 @@ async fn a_suspended_scale_out_is_withheld_and_delivered_when_the_suspension_is_
         "case {case:?}: expected the resuming registration to answer 200, got {status} {body:?}"
     );
     let held_alarm = subject_high["AlarmName"].as_str().unwrap_or_default();
-    let delivered = await_capacity(&emulator, row, subject, row.capacity).await;
+    let held = await_capacity(&emulator, row, subject, row.capacity).await;
     assert_eq!(
-        delivered, row.capacity,
-        "case {case:?}: expected lifting the suspension to deliver the withheld scale-out to {}, \
-         got {delivered} (alarms {:?}, activities {:?})",
-        row.capacity,
+        held, row.starting,
+        "case {case:?}: expected the resume to replay nothing, so a capacity still at {}, got \
+         {held} (alarms {:?}, activities {:?})",
+        row.starting,
         alarm_states(&emulator).await,
         activities(&emulator, &subject_target, case).await,
     );
-    // Nothing drove that alarm anywhere: it stood in `ALARM` across the resume, so what was
-    // delivered is the breach that was still in effect rather than a new invocation.
+    // Nothing drove that alarm anywhere: it stood in `ALARM` across the resume, so there was no
+    // invocation for the resumed direction to perform.
     assert_eq!(
         alarm_state_of(&emulator, held_alarm, case).await,
         "ALARM",
         "case {case:?}: expected the subject's scale-out alarm to have stood in ALARM across \
          the resume"
     );
-    let listed = activities(&emulator, &subject_target, case).await;
-    assert_eq!(
-        listed.len(),
-        2,
-        "case {case:?}: expected the delivery to be one invocation and the movement it issued, \
-         got {listed:?}"
-    );
-    let activity = &listed[0];
-    let expected_description = format!(
-        "Setting {} to {}.",
-        capacity_noun(row.tracked),
-        row.capacity
-    );
-    assert_eq!(
-        activity["Description"],
-        json!(expected_description),
-        "case {case:?}: expected Description {expected_description:?}, got {activity:?}"
-    );
-    assert_eq!(
-        listed[1]["Description"],
-        json!(POLICY_INVOCATION_DESCRIPTION),
-        "case {case:?}: expected the invocation record beside the movement, got {listed:?}"
-    );
-    let expected_cause =
-        format!("monitor alarm {held_alarm} in state ALARM triggered policy subject-tracker");
-    assert_eq!(
-        activity["Cause"],
-        json!(expected_cause),
-        "case {case:?}: expected Cause {expected_cause:?}, got {activity:?}"
-    );
-    let status_code = activity["StatusCode"].as_str().unwrap_or_default();
+    let mut including_not_scaled = subject_target.clone();
+    including_not_scaled["IncludeNotScaledActivities"] = json!(true);
+    let listed = activities(&emulator, &including_not_scaled, case).await;
     assert!(
-        status_code == "Successful" || status_code == "InProgress",
-        "case {case:?}: expected the delivered activity to be a performed movement, got \
-         {activity:?}"
+        listed.is_empty(),
+        "case {case:?}: expected the resume to record no activity in either view, got {listed:?}"
     );
+    // What a later transition of that alarm then does is the ordinary execution every row of
+    // [`EXECUTION_CATALOG`] pins, and the `not_scaled_activities` suite drives the whole
+    // suspend-resume-transition sequence row by row.
 }
 
 /// The `StateValue` CloudWatch reports for one alarm.

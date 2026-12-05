@@ -352,6 +352,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // calls in a row never sees the span, while two that genuinely overlap do.
         ::tokio::task::yield_now().await;
 
+        // What the clock already owed is decided BEFORE this call changes anything about the
+        // target: every policy invocation an alarm has already raised was owed under the
+        // `SuspendedState` and the capacity window in force at the instant it was raised, so a
+        // registration that changes either of those is not what decides it. A suspension in
+        // force then declines its direction's invocation for good — a flag this call clears
+        // drains no queue of withheld actions and performs no movement of its own — which is the
+        // same rule the scheduled dimension follows below
+        // ([`crate::state::apply_due_scheduled_actions`]).
+        crate::state::policy_execution::settle_policy_executions(&*self.engine, &region);
+
         let resolved_capacity =
             crate::state::resolve_target_resource(&*self.engine, &key).map_err(validation)?;
         // The namespaces whose resource is resolved by CALLING the service that owns it
