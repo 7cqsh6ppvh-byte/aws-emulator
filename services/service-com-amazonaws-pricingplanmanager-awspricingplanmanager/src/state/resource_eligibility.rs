@@ -29,6 +29,12 @@
 //! KeyValueStore named for a free-tier CloudFront subscription is refused, while every
 //! tier that is not the free one covers it.
 //!
+//! That second question is about the PAIRING of a resource set with a tier, so it is asked
+//! whichever side of the pairing a request changes: by the operations that put resources on
+//! a plan, and by the one that moves a subscription to another tier, which would otherwise
+//! leave stored exactly the pairing the other two refuse. Both ask it through
+//! [`resources_outside_plan_tier`], so the crate holds one reading of what a tier covers.
+//!
 //! The two questions are refused in DIFFERENT words, because their remedies are opposite.
 //! A resource the plan tier does not cover is a statement about the plan — the resource set
 //! and the tier are incompatible, and the caller either drops the resource or buys a tier
@@ -117,6 +123,24 @@ pub struct IneligibleResources {
 }
 
 impl IneligibleResources {
+    /// The finding that answers only the TIER question for `resource_arns` under the plan
+    /// `plan_family`/`plan_tier` names, leaving the half another service answers empty.
+    ///
+    /// The half that needs nobody stands on its own ([`resources_outside_plan_tier`]): a
+    /// resource the tier does not cover is refused whatever the services that own the
+    /// resources would say, so a caller that asks nobody still gets a whole answer about
+    /// that question.
+    pub fn outside_tier_only(
+        plan_family: &str,
+        plan_tier: &str,
+        resource_arns: &[String],
+    ) -> Self {
+        Self {
+            outside_plan_tier: resources_outside_plan_tier(plan_family, plan_tier, resource_arns),
+            prerequisite_unmet: Vec::new(),
+        }
+    }
+
     /// Whether every named resource is eligible.
     pub fn is_empty(&self) -> bool {
         self.outside_plan_tier.is_empty() && self.prerequisite_unmet.is_empty()
@@ -186,7 +210,11 @@ pub async fn ineligible_resources(
     plan_tier: &str,
     resource_arns: &[String],
 ) -> IneligibleResources {
-    let mut ineligible = IneligibleResources::default();
+    // What the TIER covers needs no other service to answer, and it is answered in ONE
+    // place ([`resources_outside_plan_tier`]), which is also where the operation that
+    // changes a subscription's tier asks it.
+    let mut ineligible =
+        IneligibleResources::outside_tier_only(plan_family, plan_tier, resource_arns);
     // Only the CloudFront family's resources are documented, so only within it is a
     // resource placed at all: every other family establishes nothing and refuses nothing.
     if !plan_family.eq_ignore_ascii_case(CLOUDFRONT_PLAN_FAMILY) {
@@ -201,9 +229,11 @@ pub async fn ineligible_resources(
         .collect();
 
     for resource_arn in resource_arns {
-        // What the TIER covers needs no other service to answer.
+        // The tier half is collected above; a resource it refused is not asked about again
+        // — no other service is asked about it either, because no prerequisite it could
+        // meet would admit it onto this plan. The same predicate answers it here, so the
+        // pass stays one question per resource.
         if !covered_by_plan_tier(plan_tier, resource_arn) {
-            ineligible.outside_plan_tier.push(resource_arn.clone());
             continue;
         }
         let Some(id) = distribution_id(resource_arn) else {
@@ -214,6 +244,45 @@ pub async fn ineligible_resources(
         }
     }
     ineligible
+}
+
+/// The resources in `resource_arns` the plan tier `plan_tier` names does not COVER, within
+/// the plan family `plan_family` names, in the order they are given.
+///
+/// This is the half of eligibility that needs no other service to answer, and it is a
+/// question about the PLAN rather than about the request that asked for it: the same answer
+/// holds for a set a request names and for the set a stored subscription already holds, so
+/// the operation that admits resources onto a plan and the one that moves a subscription to
+/// another TIER both weigh their set here.
+pub fn resources_outside_plan_tier(
+    plan_family: &str,
+    plan_tier: &str,
+    resource_arns: &[String],
+) -> Vec<String> {
+    // Only the CloudFront family's resources are documented, so only within it is a
+    // resource placed by the tier at all.
+    if !plan_family.eq_ignore_ascii_case(CLOUDFRONT_PLAN_FAMILY) {
+        return Vec::new();
+    }
+    resource_arns
+        .iter()
+        .filter(|resource_arn| !covered_by_plan_tier(plan_tier, resource_arn))
+        .cloned()
+        .collect()
+}
+
+/// The modelled business-rule refusal of holding `resource_arns` under the plan
+/// `plan_family`/`plan_tier` names, or `None` when that tier covers every one of them.
+///
+/// The refusal is worded by [`IneligibleResources::refusal`], the one place either
+/// eligibility question is worded, so a tier a resource set does not fit is stated the same
+/// way whichever operation weighed it.
+pub fn plan_tier_coverage_refusal(
+    plan_family: &str,
+    plan_tier: &str,
+    resource_arns: &[String],
+) -> Option<crate::ops::types::ValidationException> {
+    IneligibleResources::outside_tier_only(plan_family, plan_tier, resource_arns).refusal(plan_tier)
 }
 
 /// Whether the plan tier `plan_tier` names covers the resource `value` names, within the

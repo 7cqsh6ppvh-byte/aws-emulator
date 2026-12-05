@@ -37,7 +37,10 @@ use super::subscription_wire_form::{
 };
 
 /// The pending change a published subscription or summary reports, when it reports one.
-fn pending_change(published: &Value) -> Option<&Value> {
+///
+/// Visible to the sibling suites of this test crate, so the crate reads a pending change
+/// one way.
+pub(crate) fn pending_change(published: &Value) -> Option<&Value> {
     published
         .get("scheduledChange")
         .filter(|change| !change.is_null())

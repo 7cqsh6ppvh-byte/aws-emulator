@@ -87,7 +87,13 @@ async fn associate(
 }
 
 /// What `GetSubscription` reports for `arn`: `(the body, the ETag)`.
-async fn read_back(router: &MultiServiceRouter, arn: &str, case: &str) -> (Value, String) {
+///
+/// Visible to the sibling suites of this test crate, so the read-back is written once.
+pub(crate) async fn read_back(
+    router: &MultiServiceRouter,
+    arn: &str,
+    case: &str,
+) -> (Value, String) {
     let read = call(router, "GetSubscription", json!({"arn": arn}), None).await;
     assert_eq!(
         read.status, 200,

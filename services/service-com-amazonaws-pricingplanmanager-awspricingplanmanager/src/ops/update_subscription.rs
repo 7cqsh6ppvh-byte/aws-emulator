@@ -257,6 +257,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Which resources a subscription may hold is decided by the PLAN it is on, so the
+        // tier it moves to has to cover the resources it already holds — the same pairing
+        // of a resource set with a tier the operations that put resources on a plan weigh,
+        // asked here because this is the operation that changes the other side of it. A
+        // tier that does not cover the stored set is the business-rule refusal those
+        // operations state in the same words, and nothing is written: neither the immediate
+        // move nor the scheduled one, so the pairing this crate refuses to create is one it
+        // never stores. Only the tier half is asked — what the resources themselves
+        // required of the services that own them was answered when they joined, and this
+        // request names no resource.
+        if let Some(refusal) = crate::state::plan_tier_coverage_refusal(
+            &record.plan_family,
+            &plan_tier,
+            &record.resource_arns,
+        ) {
+            return Err(UpdateSubscriptionErrorModeled::ValidationException(refusal).into());
+        }
+
         // "Upgrades take effect immediately. Downgrades are scheduled and the current
         // tier remains unchanged until the end of the billing cycle (calendar month)."
         // A tier the service docs do not publish has no rank, so it cannot be ordered
