@@ -132,6 +132,9 @@ pub mod request_metrics;
 // What this service answers a request addressed to the S3 SELECT data plane, which no
 // modelled operation is bound to — see `service/select_object_content.rs`.
 pub mod select_object_content;
+// The header values the request being served SENT, as the bytes it sent them, for the ones its
+// routing copy cannot carry as text — see `service/sent_header_bytes.rs`.
+mod sent_header_bytes;
 pub mod sigv4;
 // What this service checks about a SigV4-SIGNED request beyond comparing its signature — the
 // coverage of its `x-amz-` headers by the signed-header list, the digest its payload declared,
@@ -2865,6 +2868,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // (see [`chunked_upload`]). Recorded for EVERY request this service is offered, so
         // the note can never be read as a previous request's.
         chunked_upload::remember(parts);
+        // And the header values this request SENT that its routing copy cannot carry as text,
+        // recorded at the same seam and for the same reason: a signature covers the bytes a
+        // header carried, and a value outside UTF-8 is in no text copy of the request to
+        // recompute one over (see [`sent_header_bytes`]).
+        sent_header_bytes::remember(parts);
         // The WEBSITE ENDPOINT is this service's before anything about a credential is read:
         // such a request is addressed to a bucket's website host, to the Region's own website
         // endpoint (where the host IS the bucket's name), or to the website path this

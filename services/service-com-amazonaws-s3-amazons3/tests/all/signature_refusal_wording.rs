@@ -129,12 +129,33 @@ impl Emulator {
         headers: &[(String, String)],
         body: &[u8],
     ) -> Answer {
+        let as_bytes: Vec<(String, Vec<u8>)> = headers
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone().into_bytes()))
+            .collect();
+        self.fetch_bytes(host, method, url, &as_bytes, body).await
+    }
+
+    /// [`Self::fetch`] with each header value as the BYTES the request puts on the wire,
+    /// which is what a header field value is — for the suite whose case is a value that is
+    /// not text at all ([`super::signed_request_bytes_as_sent`]).
+    pub(crate) async fn fetch_bytes(
+        &self,
+        host: &str,
+        method: &str,
+        url: &str,
+        headers: &[(String, Vec<u8>)],
+        body: &[u8],
+    ) -> Answer {
         let mut builder = http::Request::builder()
             .method(method)
             .uri(url)
             .header("host", host);
         for (name, value) in headers {
-            builder = builder.header(name.as_str(), value.as_str());
+            builder = builder.header(
+                name.as_str(),
+                http::HeaderValue::from_bytes(value).expect("the test header value must build"),
+            );
         }
         let request = builder
             .body(bytes::Bytes::copy_from_slice(body))

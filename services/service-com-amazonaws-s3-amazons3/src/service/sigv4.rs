@@ -219,6 +219,14 @@ fn bounded(text: impl Into<String>) -> String {
     }
 }
 
+/// `bytes` cut to at most [`MAX_DIAGNOSTIC_CHARS`] bytes — the same cut [`bounded`] applies,
+/// for a value read as the BYTES the request sent rather than as text: a header value is a
+/// byte string, and not every byte string a client sends is text this process can hold as
+/// such ([`super::sent_header_bytes`]).
+fn bounded_bytes(bytes: &[u8]) -> Vec<u8> {
+    bytes[..bytes.len().min(MAX_DIAGNOSTIC_CHARS)].to_vec()
+}
+
 thread_local! {
     /// What the request this service is serving presented to authentication, for the length
     /// of that one request.
@@ -545,9 +553,10 @@ pub(super) struct Signing {
     path: String,
     /// The request's query string, which the canonical query string is built from.
     query: String,
-    /// The value of every header the request SIGNED, as the unique, sorted set SigV4's
-    /// canonical headers are, at most [`MAX_SIGNED_HEADERS`] of them.
-    headers: Vec<(String, String)>,
+    /// The value of every header the request SIGNED, as the BYTES it sent them with — the
+    /// unique, sorted set SigV4's canonical headers are, at most [`MAX_SIGNED_HEADERS`] of
+    /// them.
+    headers: Vec<(String, Vec<u8>)>,
     /// The signed-header list exactly as the request named it.
     signed_headers: String,
     /// The payload hash the signature covered, or the marker that stood in for one.
@@ -565,39 +574,66 @@ impl Signing {
     /// canonical query string, the canonical headers, the signed-header list and the payload
     /// hash, one per line — the form the specification fixes (AWS General Reference, *Create
     /// a canonical request*).
-    pub(super) fn canonical_request(&self) -> String {
+    pub(super) fn canonical_request(&self) -> Vec<u8> {
         self.canonical_request_over(HeaderValues::Canonical)
     }
 
     /// The same six lines with every signed header's value taken AS SENT instead of in its
     /// canonical form — the string a signer that canonicalises no value computes over, which
-    /// is not the one SigV4 fixes ([`collapsed`] states the rule).
-    pub(super) fn canonical_request_as_sent(&self) -> String {
+    /// is not the one SigV4 fixes ([`canonical_value`] states the rule).
+    pub(super) fn canonical_request_as_sent(&self) -> Vec<u8> {
         self.canonical_request_over(HeaderValues::AsSent)
     }
 
-    fn canonical_request_over(&self, values: HeaderValues) -> String {
-        format!(
-            "{}\n{}\n{}\n{}\n{}\n{}",
-            self.method,
-            canonical_uri(&self.path),
-            canonical_query(&self.query),
-            canonical_headers(&self.headers, values),
-            self.signed_headers,
-            self.payload_hash
-        )
+    /// The canonical form again, with each signed value read as the TEXT its bytes spell
+    /// rather than as the bytes themselves ([`HeaderValues::CanonicalText`]) — the reading a
+    /// sender whose own header values are text computes its signature over.
+    pub(super) fn canonical_request_as_text(&self) -> Vec<u8> {
+        self.canonical_request_over(HeaderValues::CanonicalText)
     }
 
-    /// Whether every value this request SIGNED is already the canonical form of itself, so
-    /// the two readings above are the same string and a signature over either verifies.
+    /// [`Self::canonical_request_as_sent`] over that same text reading: what a sender that
+    /// folds no value at all and holds its values as text computes over.
+    pub(super) fn canonical_request_as_text_sent(&self) -> Vec<u8> {
+        self.canonical_request_over(HeaderValues::AsSentText)
+    }
+
+    fn canonical_request_over(&self, values: HeaderValues) -> Vec<u8> {
+        let mut request = Vec::new();
+        request.extend_from_slice(self.method.as_bytes());
+        request.push(b'\n');
+        request.extend_from_slice(canonical_uri(&self.path).as_bytes());
+        request.push(b'\n');
+        request.extend_from_slice(canonical_query(&self.query).as_bytes());
+        request.push(b'\n');
+        request.extend_from_slice(&canonical_headers(&self.headers, values));
+        request.push(b'\n');
+        request.extend_from_slice(self.signed_headers.as_bytes());
+        request.push(b'\n');
+        request.extend_from_slice(self.payload_hash.as_bytes());
+        request
+    }
+
+    /// Whether every value this request SIGNED is read ONE WAY by every reader of it: it is
+    /// already the canonical form of itself ([`canonical_value`]), it carries no whitespace
+    /// another folding of it would change, and it is plain ASCII, so the bytes it carried and
+    /// the text they spell are the same string however they are read.
     ///
-    /// `false` is the one class of request whose signature a signer that leaves values as
-    /// sent and one that canonicalises them compute differently — the only requests this
-    /// service verifies itself ([`super::sigv4_verification`]).
-    pub(super) fn values_are_canonical(&self) -> bool {
-        self.headers
-            .iter()
-            .all(|(_, value)| collapsed(value) == *value)
+    /// `false` is the class of request whose canonical request two readers can build
+    /// differently, and the only one this service verifies itself
+    /// ([`super::sigv4_verification`]): a value with an interior run of whitespace or a
+    /// whitespace byte that is not SPACE, which a signer that folds nothing signs unfolded,
+    /// and a value carrying a byte outside ASCII, whose bytes and whose TEXT are two
+    /// different strings ([`HeaderValues::CanonicalText`]) — the second of which the routing
+    /// copy of the request does not even carry when the bytes are not UTF-8
+    /// ([`super::sent_header_bytes`]).
+    pub(super) fn values_are_read_one_way(&self) -> bool {
+        self.headers.iter().all(|(_, value)| {
+            canonical_value(value) == *value
+                && !value.iter().any(|byte| {
+                    !byte.is_ascii() || (byte.is_ascii_whitespace() && *byte != b' ')
+                })
+        })
     }
 
     /// Whether `name` — a lower-case header name — is one the request's signed-header list
@@ -616,23 +652,31 @@ impl Signing {
     /// The string the signature is taken of: the algorithm, the signing instant, the
     /// credential scope the request named with its key id dropped, and the hash of
     /// `canonical_request` (AWS General Reference, *Create a string to sign*).
-    pub(super) fn string_to_sign(&self, canonical_request: &str) -> String {
+    pub(super) fn string_to_sign(&self, canonical_request: &[u8]) -> String {
         let scope: Vec<&str> = self.scope.split('/').skip(1).collect();
         format!(
             "{SIGV4_ALGORITHM}\n{}\n{}\n{}",
             self.amz_date,
             scope.join("/"),
-            sha256_hex(canonical_request.as_bytes())
+            sha256_hex(canonical_request)
         )
     }
 }
 
 /// The value of each header the request SIGNED, as the UNIQUE, SORTED set SigV4's canonical
-/// headers are — at most [`MAX_SIGNED_HEADERS`] of them, each value [`bounded`].
+/// headers are — at most [`MAX_SIGNED_HEADERS`] of them, each value [`bounded_bytes`].
 ///
-/// `host` is answered from the host the request was ADDRESSED to rather than from a header
-/// alone, because an in-process request carries it in its URI authority instead.
-fn signed_header_values(request: &Request, signed_headers: &str) -> Vec<(String, String)> {
+/// Every value is the one the request SENT ([`super::sent_header_bytes`]), because that is
+/// what a signature covers: the routing copy of the request this service is handed carries
+/// its headers as text and has the transfer framing of a chunked body stripped out of them,
+/// so three headers a streaming write signs no longer say there what the request said, and a
+/// value outside UTF-8 is not there at all.
+///
+/// `host` is answered from the host the request was ADDRESSED to where the request sent no
+/// such header, because an in-process request carries it in its URI authority instead; and a
+/// value the note does not hold is read from that routing copy, which is where every value
+/// was read from before the note existed.
+fn signed_header_values(request: &Request, signed_headers: &str) -> Vec<(String, Vec<u8>)> {
     let names: BTreeSet<String> = signed_headers
         .split(';')
         .map(|name| name.trim().to_ascii_lowercase())
@@ -642,9 +686,19 @@ fn signed_header_values(request: &Request, signed_headers: &str) -> Vec<(String,
     names
         .into_iter()
         .map(|name| {
-            let value = match name.as_str() {
-                HOST_HEADER => bounded(super::request_host_of(request).unwrap_or_default()),
-                _ => bounded(request.headers().get(name.as_str()).unwrap_or_default()),
+            let sent = super::sent_header_bytes::value_of(&name);
+            let value = match (sent, name.as_str()) {
+                (Some(sent), _) => bounded_bytes(&sent),
+                (None, HOST_HEADER) => {
+                    bounded_bytes(super::request_host_of(request).unwrap_or_default().as_bytes())
+                }
+                (None, _) => bounded_bytes(
+                    request
+                        .headers()
+                        .get(name.as_str())
+                        .unwrap_or_default()
+                        .as_bytes(),
+                ),
             };
             (name, value)
         })
@@ -729,36 +783,101 @@ fn canonical_query(query: &str) -> String {
 /// Which form a header value is written into the canonical headers block in.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HeaderValues {
-    /// The canonical form SigV4 fixes: trimmed, with every inner run of whitespace folded
-    /// into one space ([`collapsed`]).
+    /// The canonical form SigV4 fixes, over the BYTES the header carried: trimmed, with every
+    /// inner run of SPACE folded into one space ([`canonical_value`]).
     Canonical,
+    /// The same canonical form over the TEXT those bytes spell: a header field value's bytes
+    /// are characters of ISO-8859-1 ("words of \*TEXT MAY contain characters from character
+    /// sets other than ISO-8859-1 only when encoded", RFC 2616, *Message Headers*), so a
+    /// sender that holds its header values as text and hashes its canonical request as UTF-8
+    /// — which is what a canonical request is hashed as — signs the UTF-8 spelling of those
+    /// characters rather than the bytes it put on the wire. The two differ for exactly the
+    /// values carrying a byte outside ASCII, and a request whose signature verifies under
+    /// either reading is a request its sender signed.
+    CanonicalText,
     /// The value exactly as the request sent it.
     AsSent,
+    /// The value as sent, read as text: [`Self::AsSent`] is to [`Self::Canonical`] what this
+    /// is to [`Self::CanonicalText`].
+    AsSentText,
 }
 
 /// The canonical form of the headers a request signed: `<lowercase name>:<value>` per line,
-/// sorted by name, each value trimmed with its inner runs of whitespace collapsed to one
-/// space. At most [`MAX_SIGNED_HEADERS`] lines, which is what [`signed_header_values`]
-/// bounds the set to.
-fn canonical_headers(headers: &[(String, String)], values: HeaderValues) -> String {
-    let mut lines: Vec<String> = headers
+/// sorted by name, each value in the form `values` names. At most [`MAX_SIGNED_HEADERS`]
+/// lines, which is what [`signed_header_values`] bounds the set to.
+///
+/// Built as BYTES, because a header value is a byte string and a signature covers what that
+/// string spells: a value outside UTF-8 is written into the block as it arrived, or as the
+/// text its bytes spell, rather than re-encoded or dropped.
+fn canonical_headers(headers: &[(String, Vec<u8>)], values: HeaderValues) -> Vec<u8> {
+    let mut lines: Vec<Vec<u8>> = headers
         .iter()
-        .map(|(name, value)| match values {
-            HeaderValues::Canonical => format!("{name}:{}\n", collapsed(value)),
-            HeaderValues::AsSent => format!("{name}:{value}\n"),
+        .map(|(name, value)| {
+            let read = match values {
+                HeaderValues::Canonical => canonical_value(value),
+                HeaderValues::CanonicalText => as_text(&canonical_value(value)),
+                HeaderValues::AsSent => value.clone(),
+                HeaderValues::AsSentText => as_text(value),
+            };
+            let mut line = name.clone().into_bytes();
+            line.push(b':');
+            line.extend_from_slice(&read);
+            line.push(b'\n');
+            line
         })
         .collect();
     lines.sort();
     lines.concat()
 }
 
-/// `value` with its leading and trailing whitespace removed and every inner run of it
-/// reduced to a single space, as SigV4 states a signed header's value.
-fn collapsed(value: &str) -> String {
-    value
-        .split_whitespace()
-        .collect::<Vec<&str>>()
-        .join(" ")
+/// `value`'s bytes as the UTF-8 spelling of the ISO-8859-1 characters they are — every byte
+/// below `0x80` unchanged, every byte above it the two UTF-8 bytes of that code point.
+///
+/// This is the reading [`HeaderValues::CanonicalText`] states: a value of plain ASCII is the
+/// same string either way, so the two readings differ for exactly the values carrying a byte
+/// outside ASCII.
+fn as_text(value: &[u8]) -> Vec<u8> {
+    let mut text = Vec::with_capacity(value.len());
+    for byte in value.iter().copied() {
+        match byte.is_ascii() {
+            true => text.push(byte),
+            false => {
+                let mut encoded = [0u8; 4];
+                text.extend_from_slice(char::from(byte).encode_utf8(&mut encoded).as_bytes());
+            }
+        }
+    }
+    text
+}
+
+/// `value` as SigV4 states a signed header's value in the canonical request: "trimmed of
+/// excess white space before and after, with sequential spaces converted into a single space"
+/// (AWS General Reference, *Create a canonical request*).
+///
+/// The fold is of SPACE alone, and every other byte of the value stands as the request sent
+/// it: a horizontal tab inside a value is signed where it is, and so is a byte outside ASCII,
+/// because the canonicalisation is a rule about the SPACES around and inside a value and not
+/// an encoding of it. A value that is nothing but whitespace trims to nothing at all.
+fn canonical_value(value: &[u8]) -> Vec<u8> {
+    let trimmed = {
+        let start = value
+            .iter()
+            .position(|byte| !byte.is_ascii_whitespace())
+            .unwrap_or(value.len());
+        let end = value
+            .iter()
+            .rposition(|byte| !byte.is_ascii_whitespace())
+            .map_or(start, |last| last + 1);
+        &value[start..end]
+    };
+    let mut folded: Vec<u8> = Vec::with_capacity(trimmed.len());
+    for byte in trimmed.iter().copied() {
+        if byte == b' ' && folded.last() == Some(&b' ') {
+            continue;
+        }
+        folded.push(byte);
+    }
+    folded
 }
 
 /// `text` percent-decoded — a signed query carries encoded separators inside its values.
@@ -1036,11 +1155,15 @@ impl Diagnostics {
     /// refused never pays for the canonical request, the hash of it or the rendering of
     /// either.
     fn of(presented: &Presented, signing: &Signing) -> Self {
-        let canonical_request = bounded(signing.canonical_request());
+        let canonical_request = bounded_bytes(&signing.canonical_request());
         Self {
             access_key_id: presented.access_key_id.clone(),
             string_to_sign: bounded(signing.string_to_sign(&canonical_request)),
-            canonical_request,
+            // Rendered as text for the document, which carries text: a canonical request
+            // built over a value outside UTF-8 ([`super::sent_header_bytes`]) is stated with
+            // those bytes rendered rather than with the element left out, the hash beside it
+            // being the hash of the bytes themselves.
+            canonical_request: bounded(String::from_utf8_lossy(&canonical_request).into_owned()),
             signature_provided: signing.signature.clone(),
         }
     }

@@ -14,6 +14,46 @@ Issue-Commit: d88637b76140a11a30662c46103715cfed992ddb
 
 > _Note: this issue was identified against the code base at commit `d88637b76140a11a30662c46103715cfed992ddb`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## Status after the fix
+
+Cause 1 is fixed. A SigV4 signature is now recomputed against the request AS IT ARRIVED: each
+signed header's value is the bytes that header carried, canonicalised by trimming it and
+folding its interior runs of SPACE alone, and compared under either reading of a byte outside
+ASCII (the byte itself, or the ISO-8859-1 character it spells). The two readings that refused
+these writes are gone — the routing copy of a request carries its headers as text, so a value
+written in ISO-8859-1 is not in it at all, and has the `aws-chunked` framing stripped out of
+them, so `content-length`, `content-encoding` and `x-amz-decoded-content-length` no longer say
+there what a streaming write signed. The writes of this fixture are served, and the presigned
+`GetObject` at task#7 answers 200 with the object's bytes and its checksum, SSE and
+`last-modified` headers instead of 404 `NoSuchKey`
+(`services/service-com-amazonaws-s3-amazons3/src/service/sent_header_bytes.rs`,
+`src/service/sigv4.rs`, `src/service/sigv4_verification.rs`; pinned by
+`tests/all/signed_request_bytes_as_sent.rs` and `tests/all/tolerated_signed_header_values.rs`).
+
+Two remainders, neither of them this cause and both outside a service crate:
+
+- Cause 2 (an `Origin` header on a signed request) is NOT fixed and cannot be fixed from a
+  service crate: the 403 is the CORE's. `refuse_cross_site_browsers`
+  (`vendor/smithy-server-runtime/src/multi_service_router.rs:258`) refuses every request
+  carrying an `Origin` header before authentication, with `RemoteOrigins::SameOriginOnly` and
+  `allow_remote = false` fixed in the call, and `vendor/` is read-only here. No seam of a
+  generated service runs after it: `Service::override_operation` runs before,
+  `override_routing_error` only for a request that names no operation, and `override_refusal`
+  can reword that denial but can neither serve the request nor change its status. Serving such
+  a request needs that guard to stop treating the presence of an `Origin` as grounds for
+  refusal — deciding on the browser's unforgeable `Sec-Fetch-Site`, and/or admitting a request
+  whose SigV4 signature verifies, which a cross-site page cannot produce. The same blocker is
+  recorded by `20261117T143723Z-s3-8-net-new-data-plane-and-validation.md` and
+  `20261117T221515Z-dynamodb-http-edge-omits-cors-response-headers-and.md`.
+- A user-metadata or `Content-Disposition` value whose bytes are not UTF-8 is now SIGNED over
+  correctly, so the write is served, but it is still neither stored nor echoed: the routing copy
+  of the request does not carry it
+  (`vendor/smithy-server-runtime/src/multi_service_router.rs:573`, which keeps only the values
+  that are text), and a response's headers are text too, so bytes that spell no text cannot be
+  answered back either. That half of the round trip is owned by
+  `20261128T022809Z-s3-rejects-signed-requests-whose-header-values-carry.md` (its causes 2 and
+  3) and needs the same core change.
+
 ## Operation
 GetObject
 

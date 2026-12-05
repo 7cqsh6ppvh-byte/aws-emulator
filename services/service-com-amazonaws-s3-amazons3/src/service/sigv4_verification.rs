@@ -25,13 +25,19 @@
 //!    arrived are not the bytes that were sent.
 //! 3. The canonical request a signature is taken over states each signed header's value
 //!    "trimmed of excess white space before and after, with sequential spaces converted into
-//!    a single space" (AWS General Reference, *Create a canonical request*), so a value
-//!    carrying an interior run of whitespace is signed FOLDED. A signature computed over
-//!    such a value as sent is therefore not the one that verifies, and one computed over its
-//!    folded form is — which is the opposite of what a signer that leaves values as sent
-//!    computes in both directions. This service verifies that one class of request itself
-//!    ([`Verdict::VerifiedHere`] admits it, [`UNCANONICAL_SIGNATURE`] refuses it), so the
-//!    canonicalisation decides the answer rather than the reading of the layer underneath.
+//!    a single space" (AWS General Reference, *Create a canonical request*), and every OTHER
+//!    byte of the value as the request sent it — a horizontal tab inside a value, a byte
+//!    outside ASCII — because the rule is about the spaces around and inside a value and not
+//!    an encoding of it. So a value carrying an interior run of SPACES is signed folded, a
+//!    signature computed over such a value as sent is not the one that verifies, and one
+//!    computed over its folded form is — which is the opposite of what a signer that folds
+//!    nothing computes in both directions. The same reading is what covers a value the
+//!    routing copy of a request cannot carry at all, since that copy holds its headers as
+//!    text and a value outside UTF-8 is not text ([`super::sent_header_bytes`] records the
+//!    bytes such a header arrived with). This service verifies both classes of request itself
+//!    ([`Verdict::VerifiedHere`] admits them, [`UNCANONICAL_SIGNATURE`] refuses a signature
+//!    taken over a value SigV4 states folded), so the canonicalisation and the bytes the
+//!    request sent decide the answer rather than the reading of the layer underneath.
 //!
 //! # What this surface declines to judge
 //!
@@ -66,6 +72,10 @@ const AMZ_HEADER_PREFIX: &str = "x-amz-";
 
 /// The header a request declares the digest of its payload in.
 const X_AMZ_CONTENT_SHA256: &str = "x-amz-content-sha256";
+
+/// The marker a request declares when its payload arrives as a stream of SIGNED chunks, each
+/// carrying a signature chained from the request's own (with or without trailers).
+const SIGNED_CHUNK_MARKER: &str = "STREAMING-AWS4-HMAC-SHA256-PAYLOAD";
 
 /// The number of characters a SHA-256 digest is written in as lowercase hex: a declared
 /// value of any other shape is a MARKER standing in for a digest (`UNSIGNED-PAYLOAD`,
@@ -190,7 +200,7 @@ pub(super) fn verdict(req: &RtRequest, now: SystemTime) -> Verdict {
     let Some(signed_at) = presented.signed_at() else {
         return Verdict::NotThisService;
     };
-    let carried = |canonical_request: String| {
+    let carried = |canonical_request: Vec<u8>| {
         let computed = signature_over(
             &secret,
             &scope,
@@ -199,13 +209,20 @@ pub(super) fn verdict(req: &RtRequest, now: SystemTime) -> Verdict {
         );
         computed.eq_ignore_ascii_case(signing.signature.trim())
     };
-    if !carried(signing.canonical_request()) {
+    // The signature SigV4 fixes for this request, over each signed value's canonical form —
+    // read as the bytes the header carried, or as the text those bytes spell, which are two
+    // strings for a value carrying a byte outside ASCII and one string for every other value.
+    // A signature verifying under either reading is the signature its sender computed.
+    let verifies_canonically =
+        carried(signing.canonical_request()) || carried(signing.canonical_request_as_text());
+    if !verifies_canonically {
         // The one signature this surface refuses rather than declines: the request is signed
         // over a value AS SENT that SigV4 states folded, so what verifies under the
         // canonical reading cannot be this signature — proven by reproducing it over the
-        // unfolded value, which is what the layer underneath compares against.
-        let signed_as_sent =
-            !signing.values_are_canonical() && carried(signing.canonical_request_as_sent());
+        // unfolded value, in either reading of it.
+        let signed_as_sent = !signing.values_are_read_one_way()
+            && (carried(signing.canonical_request_as_sent())
+                || carried(signing.canonical_request_as_text_sent()));
         return match signed_as_sent {
             true => Verdict::Refused(REFUSE_UNCANONICAL_SIGNATURE),
             false => Verdict::NotThisService,
@@ -217,19 +234,42 @@ pub(super) fn verdict(req: &RtRequest, now: SystemTime) -> Verdict {
     if payload_differs_from_its_digest(req, signing) {
         return Verdict::Refused(REFUSE_PAYLOAD_HASH_MISMATCH);
     }
-    // The request verifies under the canonical reading. Where the two readings differ, the
-    // layer underneath would refuse it for a signature taken over the unfolded values, so
-    // this service is the one that has authenticated it — provided the instant it signed is
-    // one it may be served at, which that layer is also what checks.
-    match !signing.values_are_canonical() && presented.signed_inside_its_window(now) {
+    // The request verifies under the canonical reading. Where a value is read more than one
+    // way, the layer underneath takes one of those readings and would refuse the request for
+    // the signature the other one carries, so this service is the one that has authenticated
+    // it — provided the instant it signed is one it may be served at, which that layer is
+    // also what checks, and provided the request is not one whose payload that layer verifies
+    // chunk by chunk ([`streams_signed_chunks`]).
+    match !signing.values_are_read_one_way()
+        && !streams_signed_chunks(signing)
+        && presented.signed_inside_its_window(now)
+    {
         true => Verdict::VerifiedHere,
         false => Verdict::NotThisService,
     }
 }
 
+/// Whether `signing` declared a payload arriving as a stream of SIGNED chunks
+/// ([`SIGNED_CHUNK_MARKER`]).
+///
+/// Such a request is DECLINED rather than authenticated here, whatever its signed values
+/// carry: each of its chunks carries a signature chained from the request's own, taken over
+/// the FRAMED body — which the request this surface is handed no longer holds, the framing
+/// being stripped from it before any operation is reached — so the layer that does hold it
+/// stays the one that verifies the payload, and a request this surface admitted would be one
+/// whose body nothing checked.
+fn streams_signed_chunks(signing: &Signing) -> bool {
+    signing.payload_hash().trim().starts_with(SIGNED_CHUNK_MARKER)
+}
+
 /// Whether `req` carries an `x-amz-` header its signed-header list does not name.
+///
+/// Asked of every header the request SENT: the ones its routing copy carries, and the ones
+/// whose value is not text and so is not in that copy
+/// ([`super::sent_header_bytes`]) — an unsigned header asks a write for something the
+/// signature does not cover whatever its value is made of.
 fn names_an_unsigned_amz_header(req: &RtRequest, signing: &Signing) -> bool {
-    req.headers().iter().any(|(name, _)| {
+    let unsigned_amz = |name: &str| {
         // `get` rather than a slice: the name is caller text, and a prefix taken by index
         // would be a panic on any value that is not the ASCII it is expected to be.
         name.len() > AMZ_HEADER_PREFIX.len()
@@ -237,7 +277,11 @@ fn names_an_unsigned_amz_header(req: &RtRequest, signing: &Signing) -> bool {
                 .get(..AMZ_HEADER_PREFIX.len())
                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case(AMZ_HEADER_PREFIX))
             && !signing.signs_header(name)
-    })
+    };
+    req.headers().iter().any(|(name, _)| unsigned_amz(name))
+        || super::sent_header_bytes::names()
+            .iter()
+            .any(|name| unsigned_amz(name))
 }
 
 /// Whether the body of `req` hashes to something other than the digest its signature

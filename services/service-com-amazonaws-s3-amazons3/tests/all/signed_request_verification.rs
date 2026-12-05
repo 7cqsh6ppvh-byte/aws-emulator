@@ -20,10 +20,11 @@
 //!    failure, with a document naming the digest it declared and the digest the bytes that
 //!    arrived hash to, and nothing is stored.
 //! 3. The canonical request a signature is taken over states each signed header's value
-//!    trimmed with its sequential whitespace folded into one space (AWS General Reference,
-//!    *Create a canonical request*), so a signature computed over such a value AS SENT does
-//!    not verify and one computed over its folded form does — and the value is stored as the
-//!    request sent it, folding being a property of the signature and not of the value.
+//!    trimmed with its sequential SPACES folded into one space and every other byte as sent
+//!    (AWS General Reference, *Create a canonical request*), so a signature computed over a
+//!    value whose canonical form differs from it does not verify and one computed over that
+//!    canonical form does — and the value is stored as the request sent it, folding being a
+//!    property of the signature and not of the value.
 //! 4. An address whose relative segments climb above the root names no resource, so it is
 //!    refused with a bare HTTP 400 and nothing is stored — a presigned URL included, whose
 //!    signature verifies.
@@ -88,10 +89,19 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(sha2::Sha256::digest(bytes))
 }
 
-/// `value` with its leading and trailing whitespace removed and every inner run of it
-/// reduced to a single space — the canonical form of a signed header's value.
+/// `value` with its leading and trailing whitespace removed and every inner run of SPACE
+/// reduced to a single space — the canonical form of a signed header's value. Every other byte
+/// stands as sent: a tab inside a value is signed where it is.
 fn folded(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<&str>>().join(" ")
+    let trimmed = value.trim();
+    let mut canonical = String::with_capacity(trimmed.len());
+    for character in trimmed.chars() {
+        if character == ' ' && canonical.ends_with(' ') {
+            continue;
+        }
+        canonical.push(character);
+    }
+    canonical
 }
 
 /// One row of a table whose case names an address and the headers the request carries at it.
@@ -556,24 +566,27 @@ async fn a_body_that_differs_from_its_signed_digest_is_refused_for_the_digest() 
     );
 }
 
-/// RULE 3: a signed header's value is signed in its canonical form, so a signature over the
-/// value AS SENT does not verify and one over the folded form does — and the value is stored
-/// as sent.
+/// RULE 3: a signed header's value is signed in its canonical form — trimmed, with its
+/// interior runs of SPACE folded into one space and every OTHER byte as sent — so a signature
+/// over a value whose canonical form differs from it does not verify, one over that canonical
+/// form does, and a value whose canonical form IS the value as sent verifies either way. The
+/// value is stored as the request sent it.
 ///
-/// The rows differ along the whitespace the value carries: an interior tab, a run of spaces,
-/// a tab among spaces, and (the boundary) a value already in canonical form, whose two
-/// readings are the same string so either signature verifies.
+/// The rows differ along the whitespace the value carries: a run of spaces (the one kind the
+/// fold changes), an interior tab, a tab among single spaces, and a value with no whitespace
+/// run at all — the last three all being their own canonical form, since the fold is of
+/// SPACE and not of whitespace at large.
 #[tokio::test]
 async fn a_signed_header_value_is_signed_in_its_canonical_form() {
     let bucket = "canonical-header-values";
     let emulator = emulator_holding(bucket).await;
 
-    // (case, the value as sent, whether the two readings of it differ)
+    // (case, the value as sent, whether its canonical form differs from it)
     let rows: [(&str, &str, bool); 4] = [
-        ("an interior tab", "left\tright", true),
         ("a run of spaces", "left   right", true),
-        ("a tab among spaces", "left \t right", true),
-        ("a value already canonical", "left right", false),
+        ("an interior tab", "left\tright", false),
+        ("a tab among spaces", "left \t right", false),
+        ("a value with no whitespace run", "left right", false),
     ];
 
     for (index, (case, value, folds)) in rows.into_iter().enumerate() {
@@ -614,8 +627,8 @@ async fn a_signed_header_value_is_signed_in_its_canonical_form() {
             }
             false => assert_eq!(
                 as_sent.status, 200,
-                "case {case:?}: a value in canonical form is signed the same either way, got {} \
-                 with body {:?}",
+                "case {case:?}: a value that IS its own canonical form is signed the same \
+                 either way, got {} with body {:?}",
                 as_sent.status,
                 String::from_utf8_lossy(&as_sent.body)
             ),
