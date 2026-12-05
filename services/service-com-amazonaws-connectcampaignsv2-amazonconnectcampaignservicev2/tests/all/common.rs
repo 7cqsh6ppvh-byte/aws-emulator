@@ -488,6 +488,31 @@ pub fn padded_arn(head: &str, len: usize) -> String {
     arn
 }
 
+/// `text` as ONE percent-encoded URI component, by the maintained `percent-encoding`
+/// crate over everything outside the alphanumerics — what an AWS SDK applies to a value
+/// it writes into a request line.
+///
+/// The one place this crate's suites escape such a value, for the two bindings that need
+/// it: an ARN in a `{arn}` path label, whose `/` would otherwise split the segment, and a
+/// tag key in the query string, which decodes `+` as a space and punctuates with `&` and
+/// `=` — all three characters `TagKey` admits.
+pub fn uri_component(text: &str) -> String {
+    ::percent_encoding::utf8_percent_encode(text, ::percent_encoding::NON_ALPHANUMERIC).to_string()
+}
+
+/// The `DELETE /v2/tags/{arn}` request line that names `keys`: one `tagKeys` query
+/// parameter per key, the binding the model gives that member (`httpQuery: "tagKeys"` on
+/// a list), with every value escaped by [`uri_component`].
+pub fn untag_path(arn: &str, keys: &[String]) -> String {
+    let mut path = format!("/v2/tags/{}", uri_component(arn));
+    for (index, key) in keys.iter().enumerate() {
+        path.push(if index == 0 { '?' } else { '&' });
+        path.push_str("tagKeys=");
+        path.push_str(&uri_component(key));
+    }
+    path
+}
+
 /// Drive the lifecycle actions in `actions` (each asserted to succeed), leaving the
 /// campaign in whatever state they wrote.
 pub async fn drive_lifecycle(

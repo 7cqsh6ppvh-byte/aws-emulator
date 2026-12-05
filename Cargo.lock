@@ -14355,6 +14355,7 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "percent-encoding",
  "serde_json",
  "service-com-amazonaws-connect-amazonconnectservice",
  "service-com-amazonaws-kms-trentservice",

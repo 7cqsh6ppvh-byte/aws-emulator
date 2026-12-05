@@ -14,7 +14,9 @@
 //!   named, its value is not;
 //! * a violation of a constraint on an ELEMENT of a list of scalars is reported
 //!   against the LIST member, with the list rendered in brackets and the element
-//!   shape's whole constraint set stated as one composite requirement;
+//!   shape's whole constraint set stated as one composite requirement — whether the
+//!   boundary walk weighed the element or a handler did, since the position an element
+//!   is reported at is not part of the sentence either way;
 //! * a parameter a request MUST name for the request it carries, and does not, is
 //!   refused with the service's missing-parameter sentence — fixed text around the NAME
 //!   of that parameter and nothing else, so neither the resource the call addresses nor
@@ -32,12 +34,13 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::state::{
-    missing_required_parameter_message, CAMPAIGN_ID_MAX_LENGTH, CAMPAIGN_ID_MIN_LENGTH,
+    campaign_arn, missing_required_parameter_message, CAMPAIGN_ID_MAX_LENGTH,
+    CAMPAIGN_ID_MIN_LENGTH, TAG_KEY_MAX_LENGTH, TAG_KEY_MIN_LENGTH,
 };
 
 use super::common::{
     call, create_campaign, error_code, error_message, onboard_instance, onboarding_succeeded,
-    router, Harness,
+    router, untag_path, Harness,
 };
 
 /// The region every case here signs for: nothing in these rules is region-dependent.
@@ -338,6 +341,120 @@ async fn a_scalar_lists_elements_are_reported_against_the_list() {
             !message.contains("campaignIds.1.member"),
             "case {case:?}: the refusal names the list member, not the element, got {message:?}"
         );
+    }
+}
+
+/// `TagKey`'s modelled `@pattern` body, from `^(?!aws:)[a-zA-Z+-=._:/]+$` — the shape
+/// every element of `UntagResource$tagKeys` targets (`smithy_query(query="shape",
+/// shape="TagKey")`), whose leading lookahead excludes the reserved `aws:` namespace.
+const TAG_KEY_PATTERN_BODY: &str = "(?!aws:)[a-zA-Z+-=._:/]+";
+
+/// The same rule as [`a_scalar_lists_elements_are_reported_against_the_list`], for a list
+/// whose elements a HANDLER weighed: the clause is stated against the LIST member, quoting
+/// the offending elements in REQUEST order and nesting the element shape's whole
+/// constraint set — the 1-based position each element was reported at is not part of the
+/// sentence.
+///
+/// `tagKeys` is the one list of this service whose elements both layers weigh. A `@length`
+/// failure is caught by the boundary walk, while `TagKey`'s `@pattern` opens with a
+/// negative lookahead the pattern engine cannot compile — so a key the pattern excludes
+/// reaches the handler, which weighs it itself. Both end up at the one renderer, so the
+/// rows below span both layers and every one of them is asserted to read the same way.
+///
+/// The rows differ along which constraint the element failed (the pattern, each published
+/// length bound and one past it, and a value past the ceiling a refusal echoes), how many
+/// elements failed, where in the list they sit and the order they arrive in.
+#[tokio::test]
+async fn a_handler_weighed_scalar_lists_elements_are_reported_against_the_list() {
+    let router = router();
+    let instance = "handler-weighed-list-instance";
+    let campaign = create_campaign(&router, REGION, instance, "handler-weighed-list", None).await;
+    let arn = campaign_arn(REGION, &campaign);
+
+    // The element shape's whole constraint set, as the composite requirement states it:
+    // `TagKey` is @length 1..128 with the pattern above.
+    let composite = format!(
+        "Member must satisfy constraint: [Member must have length less than or equal to \
+         {TAG_KEY_MAX_LENGTH}, Member must have length greater than or equal to \
+         {TAG_KEY_MIN_LENGTH}, {}]",
+        pattern_requirement(TAG_KEY_PATTERN_BODY)
+    );
+
+    // Keys AT each published length bound, which the clause must not name, and one past
+    // the maximum, which it must.
+    let shortest = "a".repeat(TAG_KEY_MIN_LENGTH);
+    let longest = "b".repeat(TAG_KEY_MAX_LENGTH);
+    let too_long = "c".repeat(TAG_KEY_MAX_LENGTH + 1);
+    // A value past the ceiling a refusal echoes arrives as a prefix of that many bytes
+    // followed by its own length, which is how every refusal in this emulator shows an
+    // over-long value (`MAX_ECHOED_VALUE` in `aws_smithy_schema_server::constraints`).
+    const MAX_ECHOED_VALUE: usize = 256;
+    let past_the_echo_ceiling = "d".repeat(MAX_ECHOED_VALUE + 44);
+    let echoed_as = format!(
+        "{}... [{} bytes]",
+        &past_the_echo_ceiling[..MAX_ECHOED_VALUE],
+        past_the_echo_ceiling.len()
+    );
+
+    // (case, the keys the request names, the list as the refusal renders it)
+    let rows: Vec<(&str, Vec<String>, String)> = vec![
+        (
+            "the reserved namespace the pattern excludes",
+            vec!["aws:reserved".to_string()],
+            "aws:reserved".to_string(),
+        ),
+        (
+            "a key outside the character class, after an admissible one",
+            vec!["Environment".to_string(), "has space".to_string()],
+            "has space".to_string(),
+        ),
+        (
+            "two keys outside the pattern, in the order they arrived",
+            vec!["zed!".to_string(), "alpha!".to_string()],
+            "zed!, alpha!".to_string(),
+        ),
+        (
+            "a key past the length maximum, beside one at each bound",
+            vec![shortest, longest, too_long.clone()],
+            too_long,
+        ),
+        (
+            "a key below the length minimum",
+            vec![String::new()],
+            String::new(),
+        ),
+        (
+            "a key past the ceiling a refusal echoes",
+            vec![past_the_echo_ceiling],
+            echoed_as,
+        ),
+    ];
+
+    for (case, keys, rendered) in rows {
+        let (status, response) =
+            call(&router, REGION, "DELETE", &untag_path(&arn, &keys), &Value::Null).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} {response}"
+        );
+        assert!(
+            error_code(&response).ends_with("ValidationException"),
+            "case {case:?}: expected ValidationException, got {} {response}",
+            error_code(&response)
+        );
+        let message = error_message(&response);
+        let expected = one_error(&clause(&format!("[{rendered}]"), "tagKeys", &composite));
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+        for position in 1..=keys.len() {
+            assert!(
+                !message.contains(&format!("tagKeys.{position}.member")),
+                "case {case:?}: the refusal names the list member, not the element at \
+                 position {position}, got {message:?}"
+            );
+        }
     }
 }
 

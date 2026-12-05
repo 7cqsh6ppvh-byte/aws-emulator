@@ -282,9 +282,17 @@ pub fn tag_keys_violation<'k>(
 /// of them is a key `TagKey` admits.
 ///
 /// Same bounds as [`tag_keys_violation`], read from the same place, differing only in
-/// how an offending element is named: a list member identifies itself by its 1-based
+/// how an offending element is REPORTED: a list element is reported at its 1-based
 /// POSITION (`<member>.<position>.member`), the spelling the boundary walk's own path
-/// builder produces, so a refusal points the caller at the element it sent. A key the
+/// builder produces, so what reaches [`crate::service::validation::stated`] here is
+/// indistinguishable from what the walk itself would have handed it for the same element
+/// — and the sentence is therefore the one that layer states for a constrained SCALAR
+/// element: ONE clause at the LIST member, quoting the offending elements and nesting the
+/// element shape's whole constraint set. The position is what puts those elements in
+/// REQUEST order inside that clause (the keys are left in the order they arrived for
+/// exactly that reason, where [`map_keys_violation`] has to impose one); the position is
+/// not itself named in the sentence, which it is only for a clause about a member INSIDE
+/// an element, as `crate::ops::put_outbound_request_batch`'s paths are. A key the
 /// `@pattern` rejects reaches a handler even in a list, because the pattern's leading
 /// negative lookahead is one the pattern engine cannot compile and so treats as
 /// matching.
@@ -295,6 +303,9 @@ pub fn tag_key_list_violation(member: &str, keys: &[String]) -> Option<String> {
         .filter_map(|(index, key)| {
             let kind = tag_key_violation_kind(key)?;
             Some(::smithy_server_runtime::Violation {
+                // The 1-based position of the element, the spelling the boundary walk's
+                // own path builder gives a list element — which is what the renderer
+                // recognises as one, and the order it states the elements in.
                 path: format!(
                     "{member}.{}",
                     ::aws_smithy_schema_server::constraints::path::element(index + 1)

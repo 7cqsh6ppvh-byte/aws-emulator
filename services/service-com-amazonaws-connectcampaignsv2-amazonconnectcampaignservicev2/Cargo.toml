@@ -46,6 +46,10 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 sha2 = { workspace = true }
 hex = { workspace = true }
+# RFC 3986 percent-encoding, so a suite can put a whole ARN in the single path segment
+# `/v2/tags/{arn}` binds and a tag key carrying a space or a `+` in the query string
+# `tagKeys` binds, rather than hand-rolling the escaping.
+percent-encoding = "2.3"
 
 [lints]
 workspace = true
