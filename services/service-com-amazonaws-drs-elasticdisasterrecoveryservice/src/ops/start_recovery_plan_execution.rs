@@ -3,9 +3,10 @@
 //! @op StartRecoveryPlanExecution
 //!
 //! Begins an execution of the Recovery Plan the request's `recoveryPlanArn` addresses:
-//! mints the execution's id and its ARN under the plan's own ARN, stores the mode, the
-//! source servers and the tags the request supplied with `startedAt` set to the instant
-//! of the call, and answers 201 with the STORED execution — so a following
+//! mints the execution's id and its ARN under the Region and account of that plan
+//! (`crate::state::recovery_plan_executions::arn`), stores the mode, the source servers
+//! and the tags the request supplied with `startedAt` set to the instant of the call,
+//! and answers 201 with the STORED execution — so a following
 //! `GetRecoveryPlanExecution` reads back exactly what was started.
 //!
 //! Three refusals are decided from the plan and the executions the store holds, BEFORE

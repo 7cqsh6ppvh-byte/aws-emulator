@@ -5,16 +5,23 @@
 //! and how an execution nothing holds is refused.
 //!
 //! An execution is addressed by its ARN alone (`GetRecoveryPlanExecutionRequest$recoveryPlanExecutionArn`),
-//! and the model gives it no ARN template of its own, so — exactly as a step's ARN is
-//! derived from the ARN of the plan that holds it (`crate::state::recovery_plan_steps`)
-//! — an execution's ARN is the ARN of the plan it executes followed by [`ARN_INFIX`]
-//! and the execution's id. That is what makes an execution's ARN carry the same
-//! partition, Region and account as its plan, and what lets an ARN a request named be
+//! and the model declares no `resource` shape for an execution, so it states no ARN
+//! template for one either: the form the service reports an execution's ARN in, and
+//! reads a caller's against, is the `<type>/<id>` form every other resource of this
+//! service carries — [`ARN_RESOURCE_PREFIX`] and the execution's id, under the Region
+//! and account of the plan being executed. That is what lets an ARN a request named be
 //! read back to the execution the store holds ([`id_from_arn`] and
-//! [`ComAmazonawsDrsElasticdisasterrecoveryserviceState::recovery_plan_execution`]).
+//! [`ComAmazonawsDrsElasticdisasterrecoveryserviceState::recovery_plan_execution`]),
+//! and the execution's own `recoveryPlanArn` is what reads it back to its plan.
 //!
-//! Three decisions live here, once each, so the start, the read and any later execution
-//! operation cannot spell them differently:
+//! The two answers an ARN a request named can get live here together, once each, so no
+//! execution operation can confuse one for the other: a value that is not an execution
+//! ARN at all is a fault in the REQUEST ([`id_from_arn`] reads none, [`invalid_arn`]
+//! refuses it, before anything is looked up), while an execution ARN this service holds
+//! nothing for is a missing RESOURCE ([`not_found`]).
+//!
+//! Three further decisions live here, once each, so the start, the read and any later
+//! execution operation cannot spell them differently:
 //!
 //! * which plan has an execution to start ([`RecoveryPlanRecord::executable`]): a
 //!   Recovery Plan orchestrates the recovery of source servers, and only a `SERVER`
@@ -45,7 +52,7 @@ use super::recovery_plans::{iso8601, RecoveryPlanRecord};
 use super::ComAmazonawsDrsElasticdisasterrecoveryserviceState;
 use crate::ops::types::{
     ErrorDetail, RecoveryPlanExecution, RecoveryPlanExecutionSourceServer,
-    ResourceNotFoundException,
+    ResourceNotFoundException, ValidationException,
 };
 
 /// The prefix of every Recovery Plan Execution id. The model declares no id shape for
@@ -55,15 +62,27 @@ use crate::ops::types::{
 /// this service in.
 pub const ID_PREFIX: &str = "exec";
 
-/// What an execution's ARN adds to the ARN of the plan it executes: the execution is a
-/// sub-resource of that plan, and the model gives it no ARN template of its own (there
-/// is no execution `resource` shape), so its ARN is the plan's ARN followed by this and
-/// the execution's id.
-pub const ARN_INFIX: &str = "/execution/";
+/// The resource part of a Recovery Plan Execution's ARN: the resource TYPE, then the
+/// execution's id — the `<type>/<id>` form every resource of this service carries an ARN
+/// in (`crate::state::recovery_plans::ARN_RESOURCE_PREFIX` and its siblings in
+/// `crate::state::tags`).
+///
+/// The model declares no `resource` shape for an execution, so it states no ARN template
+/// for one either; this is the form the service reports an execution's ARN in and reads
+/// a caller's `recoveryPlanExecutionArn` against, taken from the ARNs DRS answers with.
+pub const ARN_RESOURCE_PREFIX: &str = "recovery-plan-execution/";
 
 /// How this service names the Recovery Plan Execution resource when it reports one in
 /// an error: the `resourceType` of a refusal about an execution.
-pub const RESOURCE_TYPE: &str = "Recovery Plan Execution";
+///
+/// The resource TYPE's own token — the name of the shape that models the resource
+/// (`com.amazonaws.drs#RecoveryPlanExecution`) — rather than a human-spaced phrase,
+/// because `resourceType` is a value a client MATCHES to route its error handling, not
+/// prose it shows someone.
+pub const RESOURCE_TYPE: &str = "RecoveryPlanExecution";
+
+/// What separates the segments of an ARN's resource part (see [`id_from_arn`]).
+const ARN_PATH_SEPARATOR: char = '/';
 
 /// The status of an execution the service has accepted and not settled yet, from the
 /// model's `RecoveryPlanExecutionStatus` (see
@@ -238,35 +257,88 @@ impl RecoveryPlanExecutionRecord {
     }
 }
 
-/// The ARN of a Recovery Plan Execution: the ARN of the plan it executes, then
-/// [`ARN_INFIX`], then the execution's id.
-pub fn arn(plan_arn: &str, execution_id: &str) -> String {
-    format!("{plan_arn}{ARN_INFIX}{execution_id}")
+/// The ARN of a Recovery Plan Execution: this service's ARN under `region`, whose
+/// resource part is [`ARN_RESOURCE_PREFIX`] and the execution's id.
+///
+/// `region` is the Region of the plan being executed, so an execution's ARN carries the
+/// partition, Region and account of the plan it executes.
+pub fn arn(region: &str, execution_id: &str) -> String {
+    ::engine::emulator_arn(
+        crate::state::SERVICE_CODE,
+        region,
+        &format!("{ARN_RESOURCE_PREFIX}{execution_id}"),
+    )
 }
 
-/// The execution id an ARN addresses, or `None` for an ARN that addresses no execution
-/// of this service.
+/// The execution id an ARN addresses, or `None` for a value that is not a Recovery Plan
+/// Execution ARN at all.
+///
+/// An execution ARN's resource part is [`ARN_RESOURCE_PREFIX`] followed by ONE identifier
+/// segment (see [`arn`]), so a resource part that names another resource type, that
+/// carries no identifier under that type, or that carries a further path segment under
+/// the identifier — a deeper resource, which an execution has none of — addresses no
+/// execution. Neither does an ARN of another vendor: the third field says whose resource
+/// an ARN names, read here through the tree's one caller-supplied-ARN parse
+/// (`service_common::arn::parse_of`).
+///
+/// So `None` here is "this value is not an execution ARN", which is a fault in the
+/// REQUEST ([`invalid_arn`]) rather than a resource that happens to be missing — the
+/// distinction a client branches on, and the one the lookups below are only reached
+/// through. An id this service holds no execution for IS a well-formed ARN: the id is
+/// read back and reported ([`not_found`]).
 pub fn id_from_arn(arn: &str) -> Option<&str> {
-    let (_, id) = arn.rsplit_once(ARN_INFIX)?;
-    (!id.is_empty()).then_some(id)
+    let resource = ::service_common::arn::parse_of(arn, crate::state::SERVICE_CODE)?.resource;
+    resource
+        .strip_prefix(ARN_RESOURCE_PREFIX)
+        .filter(|id| !id.is_empty() && !id.contains(ARN_PATH_SEPARATOR))
 }
 
-/// The modelled `ResourceNotFoundException` (HTTP 404) for a Recovery Plan Execution
-/// this store does not hold.
+/// The whole message a request whose `recoveryPlanExecutionArn` is not a Recovery Plan
+/// Execution ARN is refused with: fixed text for that error class, then the value the
+/// request supplied, verbatim.
+///
+/// The value is echoed rather than described because it is what the caller has to
+/// correct, and it is the only variable part of the text.
+pub fn invalid_arn_message(execution_arn: &str) -> String {
+    format!("Invalid recovery plan execution ARN format: {execution_arn}")
+}
+
+/// The modelled `ValidationException` (HTTP 400) for a `recoveryPlanExecutionArn` that
+/// addresses no execution because it is not a well-formed execution ARN (see
+/// [`id_from_arn`]).
+///
+/// The ONE place that refusal is built, so every operation addressing an execution by
+/// its ARN refuses a malformed one alike — and refuses it on the VALUE, before any state
+/// is read: a request naming something that is not an execution ARN is wrong whatever
+/// the store holds, so reporting it as a missing resource would tell a client to retry
+/// or refresh when what it has is a programming error.
+pub fn invalid_arn(execution_arn: &str) -> ValidationException {
+    crate::state::field_validation_failed(invalid_arn_message(execution_arn))
+}
+
+/// The whole message every refusal about a Recovery Plan Execution this store does not
+/// hold carries: FIXED text for that error class, naming nothing of the request.
+///
+/// The resource the caller addressed is reported in the refusal's own members instead —
+/// `resourceId` and `resourceType` (see [`not_found`]) — because those are where a
+/// client reads an identifier and a resource type from, and a message is not a place to
+/// parse either out of.
+pub const NOT_FOUND_MESSAGE: &str = "Recovery plan execution not found.";
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) for the Recovery Plan Execution
+/// `execution_id` names, which this store does not hold.
 ///
 /// The ONE place that refusal is built, so every execution operation reports the same
-/// `resourceType`, the same `resourceId` (the ARN the request named, verbatim) and the
-/// same message — which names the execution by its id, the identifier of the resource
-/// the service could not find, exactly as a plan's refusal names the plan by its id
-/// (`crate::state::recovery_plans::not_found`). An ARN carrying no execution id
-/// addresses no execution at all, so the value the request supplied is reported
-/// instead.
-pub fn not_found(execution_arn: &str) -> ResourceNotFoundException {
-    let execution_id = id_from_arn(execution_arn).unwrap_or(execution_arn);
+/// `resourceType`, the same `resourceId` and the same message. `resourceId` is the
+/// execution's own IDENTIFIER — the id the ARN the request named addresses
+/// ([`id_from_arn`]), the value the store is keyed by — and not that whole ARN: the
+/// member is documented "the ID of the resource", and it is what a client keys a retry,
+/// a log or a cache eviction by.
+pub fn not_found(execution_id: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: Some(format!("Recovery plan execution '{execution_id}' not found.")),
+        message: Some(NOT_FOUND_MESSAGE.to_string()),
         code: None,
-        resource_id: Some(execution_arn.to_string()),
+        resource_id: Some(execution_id.to_string()),
         resource_type: Some(RESOURCE_TYPE.to_string()),
     }
 }
@@ -276,11 +348,14 @@ pub fn not_found(execution_arn: &str) -> ResourceNotFoundException {
 /// its `recoveryPlanID`.
 ///
 /// Worded in the form this service refuses a Recovery Plan in: the plan's own id in
-/// single quotes, then what is wrong with it, then a full stop — the shape
-/// `crate::state::recovery_plans::not_found` reports a missing plan with, so a client
-/// reading either refusal parses the plan out of the same place.
+/// single quotes, then what is wrong with it — and then what to do about it, because a
+/// plan holding no step at all is a plan that is not composed yet, and the remedy is the
+/// other half of what this refusal has to tell its caller.
 pub fn no_steps_message(plan_id: &str) -> String {
-    format!("Recovery plan '{plan_id}' has no steps.")
+    format!(
+        "Recovery plan '{plan_id}' has no steps. Add at least one step to the plan \
+         before starting an execution."
+    )
 }
 
 /// The whole message a start is refused with when the plan it names holds steps that
@@ -315,7 +390,7 @@ impl ComAmazonawsDrsElasticdisasterrecoveryserviceState {
     /// The ONE reading every execution operation performs: the id the ARN carries is
     /// what the store is keyed by, and the stored execution's own ARN has to equal the
     /// one the request named in full — so an ARN carrying a stored execution's id under
-    /// another partition, Region, account or plan addresses nothing here.
+    /// another partition, Region or account addresses nothing here.
     pub fn recovery_plan_execution(
         &self,
         execution_arn: &str,
@@ -354,9 +429,11 @@ impl ComAmazonawsDrsElasticdisasterrecoveryserviceState {
     /// Begin an execution of the plan `plan_arn` addresses and answer the execution as
     /// it now stands IN the store.
     ///
-    /// The id is minted first because the ARN is derived from it, and from the ARN of
-    /// the plan being executed. `startedAt` and the instant the owed transition falls
-    /// due are both taken from `now`, the instant of the call that started it.
+    /// The id is minted first because the ARN is derived from it, under the Region of
+    /// the plan being executed — read off that plan's own ARN, so an execution is
+    /// reported in the Region the plan was created in. `startedAt` and the instant the
+    /// owed transition falls due are both taken from `now`, the instant of the call that
+    /// started it.
     pub fn start_recovery_plan_execution(
         &mut self,
         plan_arn: &str,
@@ -367,8 +444,9 @@ impl ComAmazonawsDrsElasticdisasterrecoveryserviceState {
         now: SystemTime,
     ) -> &RecoveryPlanExecutionRecord {
         let id = self.next_id(ID_PREFIX);
+        let region = super::recovery_plans::arn_region(plan_arn).unwrap_or(super::DEFAULT_REGION);
         let record = RecoveryPlanExecutionRecord {
-            arn: arn(plan_arn, &id),
+            arn: arn(region, &id),
             id: id.clone(),
             plan_arn: plan_arn.to_string(),
             mode,

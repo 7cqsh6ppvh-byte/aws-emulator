@@ -5,8 +5,13 @@
 //! Reports the Recovery Plan Execution the request's `recoveryPlanExecutionArn`
 //! addresses, exactly as the store holds it
 //! (`crate::state::recovery_plan_executions`), so a started execution and an execution
-//! read back cannot disagree about any member; an ARN this account holds no execution
-//! for is the modelled `ResourceNotFoundException` (404).
+//! read back cannot disagree about any member.
+//!
+//! The ARN is read before anything is looked up: a value that does not address one
+//! execution at all is the modelled `ValidationException` (400) naming it
+//! (`crate::state::recovery_plan_executions::invalid_arn`), and an execution ARN this
+//! account holds no execution for is the modelled `ResourceNotFoundException` (404)
+//! reporting the execution's id (`crate::state::recovery_plan_executions::not_found`).
 //!
 //! A read reports the execution's status at the instant of the call — the status is a
 //! function of the stored instants and the clock alone — and writes nothing, so reading
@@ -156,6 +161,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the request, which already names its Region and account, so nothing here is
         // read off the request's credential scope.
         let _ = ctx;
+
+        // What the request named has to BE an execution ARN before there is anything to
+        // look up: the modelled `@pattern` of `StrictDRSARN` admits any resource portion
+        // made of safe characters, so whether that portion addresses one execution is
+        // this operation's own input validation
+        // (`crate::state::recovery_plan_executions::id_from_arn`). It is decided on the
+        // value, so it is decided BEFORE the store is read — a value that is not an
+        // execution ARN is wrong whatever the store holds, and a client told "not found"
+        // would retry or refresh instead of correcting the request.
+        let Some(execution_id) =
+            crate::state::recovery_plan_executions::id_from_arn(&input.recovery_plan_execution_arn)
+        else {
+            return Err(GetRecoveryPlanExecutionErrorModeled::ValidationException(
+                crate::state::recovery_plan_executions::invalid_arn(
+                    &input.recovery_plan_execution_arn,
+                ),
+            )
+            .into());
+        };
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 GetRecoveryPlanExecutionErrorModeled::InternalServerException(
@@ -178,9 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         else {
             return Err(
                 GetRecoveryPlanExecutionErrorModeled::ResourceNotFoundException(
-                    crate::state::recovery_plan_executions::not_found(
-                        &input.recovery_plan_execution_arn,
-                    ),
+                    crate::state::recovery_plan_executions::not_found(execution_id),
                 )
                 .into(),
             );

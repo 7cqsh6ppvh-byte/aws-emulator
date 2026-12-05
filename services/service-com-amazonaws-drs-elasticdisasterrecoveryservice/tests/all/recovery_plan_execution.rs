@@ -49,8 +49,8 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 use service_com_amazonaws_drs_elasticdisasterrecoveryservice::ops::types::RECOVERY_PLAN_EXECUTION_STATUS_VALUES;
 use service_com_amazonaws_drs_elasticdisasterrecoveryservice::state::recovery_plan_executions::{
-    is_terminal, no_server_steps_message, no_steps_message, not_performed, ARN_INFIX,
-    SETTLES_AFTER, STATUS_CREATED, STATUS_FAILED,
+    is_terminal, no_server_steps_message, no_steps_message, not_performed,
+    ARN_RESOURCE_PREFIX, SETTLES_AFTER, STATUS_CREATED, STATUS_FAILED,
 };
 use service_com_amazonaws_drs_elasticdisasterrecoveryservice::state::ComAmazonawsDrsElasticdisasterrecoveryserviceState as DrsState;
 use service_com_amazonaws_drs_elasticdisasterrecoveryservice::state::SourceServerRecord;
@@ -462,13 +462,19 @@ async fn a_started_execution_is_stored_and_read_back_unchanged() {
         );
         let started = execution_of(&answer).clone();
 
-        // The execution's ARN is the plan's own ARN plus the execution's id, so it
-        // carries the plan's partition, Region and account and reads back to the plan.
+        // The execution's ARN is this service's ARN for an execution under the Region
+        // and account of the plan it executes, so it reads back to the same account's
+        // store — and the plan it executes is reported beside it.
         let execution_arn = member(&started, "recoveryPlanExecutionArn");
         let suffix = execution_arn
-            .strip_prefix(&format!("{plan_arn}{ARN_INFIX}"))
+            .strip_prefix(&format!(
+                "arn:aws:drs:{region}:{ACCOUNT}:{ARN_RESOURCE_PREFIX}"
+            ))
             .unwrap_or_else(|| {
-                panic!("case {case:?}: expected an ARN under {plan_arn}, got {execution_arn:?}")
+                panic!(
+                    "case {case:?}: expected an execution ARN of {region}, \
+                     got {execution_arn:?}"
+                )
             });
         assert!(
             is_execution_id(suffix),
@@ -579,7 +585,11 @@ async fn a_plan_that_recovers_nothing_cannot_be_executed() {
     // The whole text each refusal carries, spelled out here rather than read off the
     // constructor the handler calls, so a change of wording fails this test instead of
     // moving with it. The one variable part is the plan's own `recoveryPlanID`.
-    let stepless_message = format!("Recovery plan '{}' has no steps.", plan_id_of(&stepless));
+    let stepless_message = format!(
+        "Recovery plan '{}' has no steps. Add at least one step to the plan before \
+         starting an execution.",
+        plan_id_of(&stepless)
+    );
     let wait_only_message = format!(
         "Recovery plan '{}' has no SERVER type steps and cannot be executed.",
         plan_id_of(&wait_only)
@@ -733,7 +743,8 @@ async fn an_arn_no_plan_answers_to_is_not_found() {
     }
 
     // The same rule on the read side: an execution ARN this account holds no execution
-    // for is not found, whether it hangs off a live plan or off nothing at all.
+    // for is not found. A value that is not an execution ARN at all is refused on the
+    // VALUE instead, which `recovery_plan_execution_arn_refusals` is about.
     add_server_step(&router, &engine, REGION, &live).await;
     let started = start_plan(&router, REGION, &live, "DRILL", &[]).await;
     assert_eq!(
@@ -744,16 +755,18 @@ async fn an_arn_no_plan_answers_to_is_not_found() {
 
     let unknown = [
         (
-            "an execution id no start minted, under a live plan",
-            format!("{live}{ARN_INFIX}exec-00000000000000000"),
+            "an execution id no start minted",
+            format!("arn:aws:drs:{REGION}:{ACCOUNT}:{ARN_RESOURCE_PREFIX}exec-00000000000000000"),
         ),
         (
-            "a stored execution's id under another plan",
-            format!("{deleted}{ARN_INFIX}{}", &execution_arn[execution_arn.len() - 22..]),
-        ),
-        (
-            "an ARN addressing no execution at all",
-            live.clone(),
+            "a stored execution's id under another Region",
+            format!(
+                "arn:aws:drs:us-east-1:{ACCOUNT}:{ARN_RESOURCE_PREFIX}{}",
+                execution_arn
+                    .rsplit_once('/')
+                    .expect("the execution's ARN carries its id")
+                    .1
+            ),
         ),
     ];
     for (case, arn) in &unknown {
