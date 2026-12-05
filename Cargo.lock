@@ -23787,6 +23787,7 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "proptest",
  "regress",
  "serde_json",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",

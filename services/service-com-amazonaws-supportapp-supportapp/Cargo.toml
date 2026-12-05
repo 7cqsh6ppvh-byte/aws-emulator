@@ -53,6 +53,9 @@ sha2 = { workspace = true }
 # Builds the opaque-looking pagination tokens the listing tests send back: neither
 # listing returns one, so every form of them has to be refused.
 hex = { workspace = true }
+# The generator behind the `teamId` property suite, which draws the values the
+# workspace-existence invariant quantifies over.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 
 [lints]
 workspace = true
