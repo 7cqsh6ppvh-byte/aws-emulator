@@ -8,9 +8,10 @@
 //! published ([`super::derive_csr_pem`]): the same subject, over the same public key.
 //! A certificate for another entity, or over another key, is the modelled mismatch
 //! ([`CertificateMismatch`]), and importing it would leave the CA holding a certificate
-//! whose private key this service does not have. The third mismatch the same error reports
-//! is about where that certificate sits rather than what it is over, and lives beside this
-//! one ([`super::chains_up_to`]).
+//! whose private key this service does not have. The other requirements the same error
+//! reports are about the authority that signed the certificate and about where that
+//! certificate sits rather than about what it is over, and live beside this one
+//! ([`super::import_requirements`], [`super::chains_up_to`]).
 //!
 //! The shape check above it belongs to the same surface: the certificate member of a
 //! request is published with a PEM shape ([`CERTIFICATE_PEM_PATTERN`]), and a body outside
@@ -65,12 +66,15 @@ pub fn is_published_certificate_pem(value: &[u8]) -> bool {
     ::std::str::from_utf8(value).is_ok_and(|text| shape.is_match(text))
 }
 
-/// What tells a presented CA certificate apart from the certification request the CA
-/// published, or from the chain presented with it, when something does.
+/// What tells a presented CA certificate apart from the one the private CA it is presented
+/// to has to take: from the certification request the CA published, from the authority its
+/// `CertificateAuthorityType` has its certificate signed by, or from the chain presented
+/// with it.
 ///
 /// All of them are `CertificateMismatchException`, and a caller tells them apart by the
 /// sentence: one says the certificate is for another entity, one that it is over another
-/// key, and one that it does not sit under the chain supplied beside it.
+/// key, two that the wrong authority signed it for this kind of CA, and two that the chain
+/// supplied beside it is not the path above it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CertificateMismatch {
     /// The certificate's subject is not the subject of the CA's certification request.
@@ -78,6 +82,15 @@ pub enum CertificateMismatch {
     /// The subject matches, and the certificate's `SubjectPublicKeyInfo` is not the one the
     /// CA's certification request published.
     PublicKey,
+    /// The CA is a ROOT and the certificate was issued by some OTHER authority
+    /// ([`super::import_requirements`]).
+    RootNotSelfSigned,
+    /// The CA is a SUBORDINATE and the certificate is self-signed, so it names no authority
+    /// above it ([`super::import_requirements`]).
+    SubordinateSelfSigned,
+    /// The `CertificateChain` presented beside the certificate carries the certificate being
+    /// imported ([`super::chain_carries`]).
+    ChainCarriesTheCertificate,
     /// The certificate is the one the CA's certification request asked for, and it does not
     /// chain up to the `CertificateChain` presented with it
     /// ([`super::chains_up_to`]).
@@ -86,8 +99,13 @@ pub enum CertificateMismatch {
 
 impl CertificateMismatch {
     /// What Amazon Web Services Private CA answers for this mismatch: one sentence naming
-    /// what diverges — a field of the certificate, or the chain it was presented with —
-    /// wholly fixed text that interpolates no value from the request or the store.
+    /// what diverges — a field of the certificate, the authority that signed it, or the
+    /// chain it was presented with — wholly fixed text that interpolates no value from the
+    /// request or the store.
+    ///
+    /// The sentences of the two signing requirements and of a chain carrying the certificate
+    /// being imported are those requirements as `ImportCertificateAuthorityCertificate`
+    /// publishes them, which is where the rule each states is stated.
     pub fn message(self) -> &'static str {
         match self {
             Self::Subject => {
@@ -97,6 +115,16 @@ impl CertificateMismatch {
             Self::PublicKey => {
                 "The certificate subject public key info field contains a different public \
                  key or key algorithm than the CA certificate signing request."
+            }
+            Self::RootNotSelfSigned => {
+                "Only a self-signed certificate can be imported as a root CA."
+            }
+            Self::SubordinateSelfSigned => {
+                "A self-signed certificate cannot be imported as a subordinate CA."
+            }
+            Self::ChainCarriesTheCertificate => {
+                "Your certificate chain must not include the private CA certificate that \
+                 you are importing."
             }
             Self::Chain => "Certificate does not chain up to certificate chain provided.",
         }

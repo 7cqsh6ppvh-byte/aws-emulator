@@ -255,12 +255,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(bytes) => pem_certificate_chain(bytes)?,
         };
         let chain = encode_chain(&presented_chain)?;
+        // Which extensions a CA certificate and its chain may mark CRITICAL is a property of
+        // those bodies alone, and what it decides is whether the certificate is one this
+        // service reads at all rather than whether it is THIS CA's
+        // ([`crate::state::marks_a_disallowed_extension_critical`]): an extension marked
+        // critical that Amazon Web Services Private CA does not allow to be marked critical
+        // is an invalid field of the certificate, which is what the modelled
+        // malformed-certificate failure answers.
+        if crate::state::marks_a_disallowed_extension_critical(&presented, &presented_chain) {
+            return Err(malformed_certificate());
+        }
         // Whether the certificate chains up to the chain presented with it is a question
         // about those two bodies alone, so it is answered here rather than under this
         // service's lock: the walk verifies a signature per link
-        // ([`crate::state::chains_up_to`]), and no other caller waits for it.
-        let chain_mismatch = (!crate::state::chains_up_to(&presented, &presented_chain))
-            .then_some(crate::state::CertificateMismatch::Chain);
+        // ([`crate::state::chains_up_to`]), and no other caller waits for it. The chain is
+        // the path ABOVE the certificate, so a chain carrying the certificate being imported
+        // is reported as that rather than as the path it then does not complete.
+        let chain_mismatch = if crate::state::chain_carries(&presented, &presented_chain) {
+            Some(crate::state::CertificateMismatch::ChainCarriesTheCertificate)
+        } else {
+            (!crate::state::chains_up_to(&presented, &presented_chain))
+                .then_some(crate::state::CertificateMismatch::Chain)
+        };
 
         // The store is read and written inside this block, so its guard is released at
         // the block's end: what the block answers is the CRL the CA owes object storage
@@ -335,11 +351,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(mismatch) = record.certificate_mismatch(&presented) {
                 return Err(certificate_mismatch(mismatch));
             }
-            // And where the certificate sits is judged after what it is over, so a
-            // certificate that is not this CA's at all is reported as that rather than as
-            // the path it does not complete. A certificate that does not chain up to the
-            // chain presented with it would leave the CA signing under a path no relying
-            // party can build, which is why nothing is written until both hold.
+            // Then WHO signed it: a root CA is a trust anchor, so the certificate it takes is
+            // the one it signed for itself, while a subordinate CA holds a certificate
+            // another authority issued to it — the authority that can revoke it. Taking the
+            // other kind would leave a root attesting nothing of its own, or a subordinate
+            // standing as a trust anchor
+            // ([`crate::state::CertificateAuthorityRecord::signing_requirement_mismatch`]).
+            if let Some(mismatch) = record.signing_requirement_mismatch(&presented) {
+                return Err(certificate_mismatch(mismatch));
+            }
+            // And where the certificate sits is judged after what it is over and who signed
+            // it, so a certificate that is not this CA's at all is reported as that rather
+            // than as the path it does not complete. A certificate that does not chain up to
+            // the chain presented with it would leave the CA signing under a path no relying
+            // party can build, which is why nothing is written until all of them hold.
             if let Some(mismatch) = chain_mismatch {
                 return Err(certificate_mismatch(mismatch));
             }

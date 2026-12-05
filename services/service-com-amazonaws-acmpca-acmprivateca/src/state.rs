@@ -11,8 +11,9 @@
 //! re-exported from here so every handler still reaches them as `crate::state::*`: the key
 //! pair a CA signs with ([`key_material`]), the extensions the certification request it
 //! publishes asks for ([`csr_extensions`]), what makes a presented certificate the CA's own
-//! ([`imported_certificate`]) and what makes it chain up to the chain presented with it
-//! ([`certificate_chain`]), the audit reports a CA produces over the certificates it
+//! ([`imported_certificate`]), what makes it chain up to the chain presented with it
+//! ([`certificate_chain`]) and the further requirements the import documents for it
+//! ([`import_requirements`]), the audit reports a CA produces over the certificates it
 //! has issued ([`audit_reports`]), the CloudWatch series a CA publishes about the
 //! certificates it issues ([`issuance_metrics`]), the replicas a multi-Region CA has in
 //! other Regions ([`multi_region`]) and the Amazon Web Services resources a
@@ -23,6 +24,7 @@ pub mod authorization;
 mod certificate_chain;
 mod certificate_templates;
 mod csr_extensions;
+mod import_requirements;
 mod imported_certificate;
 mod issuance_metrics;
 mod issued_extensions;
@@ -35,6 +37,7 @@ pub use audit_reports::*;
 pub use certificate_chain::*;
 pub use certificate_templates::*;
 pub use csr_extensions::*;
+pub use import_requirements::*;
 pub use imported_certificate::*;
 pub use issuance_metrics::*;
 pub use issued_extensions::*;
@@ -1580,25 +1583,27 @@ impl CertificateAuthorityRecord {
     ///
     /// A root CA's certificate is signed by the CA itself, so revoking it would have the
     /// CA attest its own revocation; a subordinate CA's certificate is signed by its
-    /// parent, which revokes it, so only a root holds such a certificate at all. The
-    /// serial is read off the certificate the CA was activated with, so it holds whether
+    /// parent, which revokes it, so only a root holds such a certificate at all — which is
+    /// the rule the import enforces ([`import_requirements`]). It is read off the
+    /// certificate the CA was activated with rather than off the CA's type, so what is
+    /// judged is whether the certificate the CA HOLDS signed itself, and it holds whether
     /// or not that certificate was issued through this emulator.
     pub fn is_own_self_signed_serial(&self, serial: &str) -> bool {
-        if self.ca_type != CA_TYPE_ROOT {
-            return false;
-        }
         let Some(wanted) = normalized_serial(serial) else {
             return false;
         };
-        self.own_certificate_serial()
-            .is_some_and(|own| own == wanted)
+        let Some(own) = self.own_certificate() else {
+            return false;
+        };
+        is_self_signed(&own)
+            && normalized_serial(&::hex::encode(own.tbs_certificate.serial_number.as_bytes()))
+                .is_some_and(|own| own == wanted)
     }
 
     /// The serial number of the certificate this CA was activated with, as the value it
     /// denotes, when the CA holds one this service can read.
     pub fn own_certificate_serial(&self) -> Option<String> {
-        let der = parse_pem_block(self.ca_certificate_pem.as_deref()?, PEM_LABEL_CERTIFICATE)?;
-        let certificate = Certificate::from_der(&der).ok()?;
+        let certificate = self.own_certificate()?;
         normalized_serial(&::hex::encode(certificate.tbs_certificate.serial_number.as_bytes()))
     }
 
@@ -1612,9 +1617,7 @@ impl CertificateAuthorityRecord {
     /// the limit set on its parents in the CA hierarchy."
     /// (`IssueCertificateRequest$Validity` docs.)
     pub fn own_certificate_not_after(&self) -> Option<SystemTime> {
-        let der = parse_pem_block(self.ca_certificate_pem.as_deref()?, PEM_LABEL_CERTIFICATE)?;
-        let certificate = Certificate::from_der(&der).ok()?;
-        Some(certificate_validity_window(&certificate).1)
+        Some(certificate_validity_window(&self.own_certificate()?).1)
     }
 
     /// Whether `presented` carries the very certification request this CA published
@@ -3112,8 +3115,9 @@ fn parse_pem_blocks_as(text: &str, label: &str) -> Option<Vec<Vec<u8>>> {
 /// * ML-DSA: the NIST CSOR arc for FIPS 204 (`2.16.840.1.101.3.4.3.17` ..
 ///   `2.16.840.1.101.3.4.3.19`);
 /// * SM2 keys and the SM3-with-SM2 signature: GM/T 0006 (`1.2.156.10197.1.*`);
-/// * the certificate and CRL extensions a published CRL names: RFC 5280 sections 4.2.1.2,
-///   5.2.1, 5.2.3 and 5.3.1 (`2.5.29.*`).
+/// * the certificate and CRL extensions a published CRL names, and the ones an imported CA
+///   certificate may mark critical ([`import_requirements`]): RFC 5280 sections 4.2.1,
+///   4.2.2.2, 5.2.1, 5.2.3 and 5.3.1 (`2.5.29.*`, `1.3.6.1.5.5.7.1.11`).
 mod oid {
     use super::ObjectIdentifier;
 
@@ -3185,12 +3189,28 @@ mod oid {
     pub const CPS_QUALIFIER: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.2.1");
 
     // Certificate and CRL extensions: RFC 5280 sections 4.2.1, 5.2 and 5.3 (`2.5.29.*`).
+    pub const SUBJECT_DIRECTORY_ATTRIBUTES: ObjectIdentifier =
+        ObjectIdentifier::new_unwrap("2.5.29.9");
     pub const SUBJECT_KEY_IDENTIFIER: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.14");
+    pub const KEY_USAGE: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.15");
     pub const SUBJECT_ALT_NAME: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.17");
+    pub const ISSUER_ALT_NAME: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.18");
+    pub const BASIC_CONSTRAINTS: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.19");
     pub const CRL_NUMBER: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.20");
     pub const CRL_REASON: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.21");
+    pub const NAME_CONSTRAINTS: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.30");
+    pub const CERTIFICATE_POLICIES: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.32");
+    pub const POLICY_MAPPINGS: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.33");
     pub const AUTHORITY_KEY_IDENTIFIER: ObjectIdentifier =
         ObjectIdentifier::new_unwrap("2.5.29.35");
+    pub const EXTENDED_KEY_USAGE: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.37");
+    pub const INHIBIT_ANY_POLICY: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.54");
+
+    // The subject information access extension (RFC 5280 section 4.2.2.2), which is the one
+    // extension of the private-internet arc the import's own list of extensions allowed to
+    // be marked critical names (`state::import_requirements`).
+    pub const SUBJECT_INFORMATION_ACCESS: ObjectIdentifier =
+        ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.1.11");
 
     // The attribute a PKCS#10 request states the extensions it asks for in: `pkcs-9-at-
     // extensionRequest` (RFC 2985 section 5.4.2).

@@ -241,6 +241,19 @@ pub(crate) fn root_ca_request(common_name: &str) -> Value {
     })
 }
 
+/// The same configuration for a SUBORDINATE CA, which is the kind that takes a certificate
+/// ANOTHER authority issued for its certification request: "A self-signed certificate cannot
+/// be imported as a subordinate CA" (`ImportCertificateAuthorityCertificate` docs), and only
+/// a self-signed certificate is imported as a root CA.
+///
+/// `pub(crate)` so every suite that presents a certificate signed by an authority of its own
+/// creates the CA it presents it to the same way.
+pub(crate) fn subordinate_ca_request(common_name: &str) -> Value {
+    let mut request = root_ca_request(common_name);
+    request["CertificateAuthorityType"] = json!("SUBORDINATE");
+    request
+}
+
 /// A PEM block of `label` around `content`, base64 in 64-character lines (RFC 7468).
 ///
 /// The framing is well formed and the body is base64 — and the body is NOT DER, which is
@@ -350,6 +363,33 @@ pub(crate) fn certificate_over_with_serial(
     algorithm: &x509_cert::spki::AlgorithmIdentifierOwned,
     serial: &[u8],
 ) -> String {
+    certificate_body(subject, key, algorithm, serial, None)
+}
+
+/// The same certificate, carrying `extensions`.
+///
+/// The extensions are the caller's to choose here, so a suite can present a CA certificate
+/// that marks one extension critical — which is what the rule about the extensions an
+/// imported CA certificate or chain may mark critical is judged over
+/// (`crate::ca_certificate_chain_import`).
+pub(crate) fn certificate_over_carrying(
+    subject: &Name,
+    key: &x509_cert::spki::SubjectPublicKeyInfoOwned,
+    algorithm: &x509_cert::spki::AlgorithmIdentifierOwned,
+    extensions: Option<x509_cert::ext::Extensions>,
+) -> String {
+    certificate_body(subject, key, algorithm, &next_test_serial(), extensions)
+}
+
+/// The certificate the two above frame: self-issued over `subject` and `key`, carrying
+/// `serial` and `extensions`.
+fn certificate_body(
+    subject: &Name,
+    key: &x509_cert::spki::SubjectPublicKeyInfoOwned,
+    algorithm: &x509_cert::spki::AlgorithmIdentifierOwned,
+    serial: &[u8],
+    extensions: Option<x509_cert::ext::Extensions>,
+) -> String {
     let not_before = SystemTime::now() - Duration::from_secs(3600);
     let not_after = not_before + Duration::from_secs(100 * 365 * 24 * 3600);
     let tbs_certificate = x509_cert::TbsCertificate {
@@ -367,7 +407,7 @@ pub(crate) fn certificate_over_with_serial(
         subject_public_key_info: key.clone(),
         issuer_unique_id: None,
         subject_unique_id: None,
-        extensions: None,
+        extensions,
     };
     let certificate = Certificate {
         signature_algorithm: tbs_certificate.signature.clone(),
@@ -528,9 +568,16 @@ async fn the_private_ca_lifecycle_runs_end_to_end() {
     let emulator = Emulator::new();
     let case = "lifecycle";
 
-    // 1. CreateCertificateAuthority mints an ARN in the signed region and account.
+    // 1. CreateCertificateAuthority mints an ARN in the signed region and account. The CA
+    // is a SUBORDINATE, because the certificate step 3 imports into it is one an authority
+    // of this suite signed for its request — only a self-signed certificate is imported as a
+    // root CA (`crate::ca_certificate_chain_import`).
     let created = emulator
-        .ok(case, "CreateCertificateAuthority", &root_ca_request("example-root"))
+        .ok(
+            case,
+            "CreateCertificateAuthority",
+            &subordinate_ca_request("example-subordinate"),
+        )
         .await;
     let arn = string(&created, "CertificateAuthorityArn", case);
     let prefix = format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/");
@@ -589,7 +636,7 @@ async fn the_private_ca_lifecycle_runs_end_to_end() {
     );
     assert_eq!(string(authority, "Arn", case), arn);
     assert_eq!(string(authority, "OwnerAccount", case), ACCOUNT);
-    assert_eq!(string(authority, "Type", case), "ROOT");
+    assert_eq!(string(authority, "Type", case), "SUBORDINATE");
     assert_eq!(
         string(authority, "UsageMode", case),
         "GENERAL_PURPOSE",
@@ -603,7 +650,7 @@ async fn the_private_ca_lifecycle_runs_end_to_end() {
     );
     assert_eq!(
         authority["CertificateAuthorityConfiguration"]["Subject"]["CommonName"],
-        json!("example-root"),
+        json!("example-subordinate"),
         "case {case:?}: the describe echoes the stored subject, got {authority:?}"
     );
     assert_eq!(
@@ -649,7 +696,7 @@ async fn the_private_ca_lifecycle_runs_end_to_end() {
     let request = request_of(&csr, case);
     assert_eq!(
         subject_common_name(&request.info.subject),
-        "example-root",
+        "example-subordinate",
         "case {case:?}: the CSR carries the CA's own subject, got {csr:?}"
     );
 
@@ -781,7 +828,7 @@ async fn the_private_ca_lifecycle_runs_end_to_end() {
     );
     assert_eq!(
         subject_common_name(&issued.tbs_certificate.issuer),
-        "example-root",
+        "example-subordinate",
         "case {case:?}: the certificate is issued by the CA's own subject"
     );
     assert_eq!(
@@ -1279,8 +1326,15 @@ async fn pem_bodies_are_accepted_only_where_they_are_well_formed() {
         ("an empty chain", Framing::Canonical, None, Some(String::new())),
     ];
     for (case, framing, signer, chain) in accepted {
+        // A row that presents a certificate one of the authorities above signed creates a
+        // SUBORDINATE CA, since only a self-signed certificate is imported as a root CA
+        // (`crate::ca_certificate_chain_import`).
+        let create = match signer {
+            Some(_) => subordinate_ca_request("pem-subordinate"),
+            None => root_ca_request("pem-root"),
+        };
         let created = emulator
-            .ok(case, "CreateCertificateAuthority", &root_ca_request("pem-root"))
+            .ok(case, "CreateCertificateAuthority", &create)
             .await;
         let arn = string(&created, "CertificateAuthorityArn", case);
         wait_for_the_clock();

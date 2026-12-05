@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What `ImportCertificateAuthorityCertificate` takes as the CHAIN under a CA certificate.
+//! What `ImportCertificateAuthorityCertificate` requires of the CA certificate presented to
+//! a private CA and of the CHAIN presented beside it.
 //!
-//! The rule under test: a CA certificate presented with a `CertificateChain` must chain up
-//! to it — walking the presented certificate and then the chain in the order it was
+//! The first rule under test: a CA certificate presented with a `CertificateChain` must chain
+//! up to it — walking the presented certificate and then the chain in the order it was
 //! supplied, every certificate's issuer is the subject of the one after it and carries a
 //! signature that one made. A certificate that does not is refused as the modelled
 //! certificate mismatch, with the sentence about the chain, and the CA keeps waiting for its
@@ -18,6 +19,19 @@
 //! that signed it, the two-certificate chain up to a root, and no chain at all under a
 //! self-signed certificate.
 //!
+//! The three further requirements the same operation documents for an imported CA
+//! certificate are under test in the second half of this suite, each with its own table:
+//!
+//! * who signed the certificate has to be the authority the CA's `CertificateAuthorityType`
+//!   names — "Only a self-signed certificate can be imported as a root CA" and "A
+//!   self-signed certificate cannot be imported as a subordinate CA";
+//! * "Your certificate chain must not include the private CA certificate that you are
+//!   importing";
+//! * only the extensions that documentation lists may be marked CRITICAL in the imported
+//!   certificate or in any certificate of its chain, Private CA rejecting "any other
+//!   extension marked as critical not contained on the preceding list of allowed
+//!   extensions".
+//!
 //! The authorities are built here, out of a real key pair and real signatures, so a chain
 //! this suite presents is a path whose signatures a verifier accepts or rejects on their own
 //! merits rather than on anything this crate wrote.
@@ -27,8 +41,9 @@ use std::time::{Duration, Instant, SystemTime};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
 use serde_json::{json, Value};
-use x509_cert::der::asn1::BitString;
+use x509_cert::der::asn1::{BitString, OctetString};
 use x509_cert::der::{DecodePem, Encode};
+use x509_cert::ext::{Extension, Extensions};
 use x509_cert::name::Name;
 use x509_cert::request::CertReq;
 use x509_cert::spki::{AlgorithmIdentifierOwned, ObjectIdentifier, SubjectPublicKeyInfoOwned};
@@ -36,8 +51,8 @@ use x509_cert::time::{Time, Validity};
 use x509_cert::{Certificate, TbsCertificate, Version};
 
 use crate::private_ca_lifecycle::{
-    blob, ca_certificate_for, certificate_der, pem_of_bytes, rcgen_subject, root_ca_request,
-    string, Emulator,
+    blob, ca_certificate_for, certificate_der, certificate_over_carrying, pem_of_bytes,
+    rcgen_subject, request_of, root_ca_request, string, subordinate_ca_request, Emulator,
 };
 use crate::resource_policy::error_message;
 
@@ -87,10 +102,21 @@ impl Authority {
 
     /// A new authority whose certificate `parent` signed, so the two are a path of two.
     pub(crate) fn issued_by(parent: &Authority, common_name: &str) -> Self {
+        Self::issued_by_carrying(parent, common_name, None)
+    }
+
+    /// The same authority, whose certificate carries `extensions`: what a row that presents a
+    /// CHAIN whose own certificates carry extensions is built from.
+    pub(crate) fn issued_by_carrying(
+        parent: &Authority,
+        common_name: &str,
+        extensions: Option<Extensions>,
+    ) -> Self {
         let mut authority = Self::new(common_name);
         authority.certificate = parent.certificate_over(
             &authority.certificate.tbs_certificate.subject,
             &authority.certificate.tbs_certificate.subject_public_key_info,
+            extensions,
         );
         authority
     }
@@ -107,9 +133,18 @@ impl Authority {
     /// certificate over the subject and the public key that request published — which is
     /// what makes it the certificate of the CA that published it — issued by this authority.
     pub(crate) fn certificate_for(&self, csr: &str) -> String {
+        self.certificate_for_carrying(csr, None)
+    }
+
+    /// The same certificate, carrying `extensions`.
+    pub(crate) fn certificate_for_carrying(
+        &self,
+        csr: &str,
+        extensions: Option<Extensions>,
+    ) -> String {
         let request = CertReq::from_pem(csr).expect("a PKCS#10 certification request");
         let certificate =
-            self.certificate_over(&request.info.subject, &request.info.public_key);
+            self.certificate_over(&request.info.subject, &request.info.public_key, extensions);
         pem_of_bytes(
             "CERTIFICATE",
             &certificate.to_der().expect("the certificate encodes"),
@@ -127,6 +162,7 @@ impl Authority {
         &self,
         subject: &Name,
         key: &SubjectPublicKeyInfoOwned,
+        extensions: Option<Extensions>,
     ) -> Certificate {
         let algorithm = AlgorithmIdentifierOwned {
             oid: ObjectIdentifier::new(ECDSA_WITH_SHA256).expect("a signature algorithm"),
@@ -148,7 +184,7 @@ impl Authority {
             subject_public_key_info: key.clone(),
             issuer_unique_id: None,
             subject_unique_id: None,
-            extensions: None,
+            extensions,
         };
         let body = tbs_certificate.to_der().expect("the body encodes");
         let signature = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &self.private_key)
@@ -171,13 +207,36 @@ fn next_serial() -> [u8; 8] {
         .to_be_bytes()
 }
 
-/// Create a CA and answer its ARN, without waiting for anything: every CA a test needs is
-/// created first, so one poll covers them all.
-async fn create_ca(emulator: &Emulator, case: &str, common_name: &str) -> String {
+/// Create a CA of `kind` and answer its ARN, without waiting for anything: every CA a test
+/// needs is created first, so one poll covers them all.
+async fn create_ca(emulator: &Emulator, case: &str, common_name: &str, kind: Kind) -> String {
+    let request = match kind {
+        Kind::Root => root_ca_request(common_name),
+        Kind::Subordinate => subordinate_ca_request(common_name),
+    };
     let created = emulator
-        .ok(case, "CreateCertificateAuthority", &root_ca_request(common_name))
+        .ok(case, "CreateCertificateAuthority", &request)
         .await;
     string(&created, "CertificateAuthorityArn", case)
+}
+
+/// The `CertificateAuthorityType` a row creates its CA with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// A trust anchor, which takes only the certificate it signed itself.
+    Root,
+    /// An authority below another, which takes only a certificate that one issued to it.
+    Subordinate,
+}
+
+/// The kind of CA the certificate a row presents belongs to: a certificate one of this
+/// suite's authorities signed is a SUBORDINATE CA's, and a self-signed one a ROOT CA's, which
+/// is what the import's own signing requirements allow.
+fn kind_of(issuer: Option<&Authority>) -> Kind {
+    match issuer {
+        Some(_) => Kind::Subordinate,
+        None => Kind::Root,
+    }
 }
 
 /// Poll `DescribeCertificateAuthority` until the CA reports `status`.
@@ -187,10 +246,7 @@ async fn create_ca(emulator: &Emulator, case: &str, common_name: &str) -> String
 async fn poll_for_status(emulator: &Emulator, case: &str, arn: &str, status: &str) {
     let deadline = Instant::now() + POLL_DEADLINE;
     loop {
-        let described = emulator
-            .ok(case, "DescribeCertificateAuthority", &json!({"CertificateAuthorityArn": arn}))
-            .await;
-        let reported = string(&described["CertificateAuthority"], "Status", case);
+        let reported = reported_status(emulator, case, arn).await;
         if reported == status {
             return;
         }
@@ -200,6 +256,18 @@ async fn poll_for_status(emulator: &Emulator, case: &str, arn: &str, status: &st
         );
         std::thread::sleep(POLL_INTERVAL);
     }
+}
+
+/// The status the CA `arn` reports.
+async fn reported_status(emulator: &Emulator, case: &str, arn: &str) -> String {
+    let described = emulator
+        .ok(
+            case,
+            "DescribeCertificateAuthority",
+            &json!({"CertificateAuthorityArn": arn}),
+        )
+        .await;
+    string(&described["CertificateAuthority"], "Status", case)
 }
 
 /// The certification request a CA published.
@@ -272,8 +340,16 @@ async fn a_ca_certificate_must_chain_up_to_the_chain_presented_with_it() {
     // Every CA is created first and polled once: a CA settles on the clock, and the rows
     // are independent of one another.
     let mut authorities: Vec<String> = Vec::with_capacity(rows.len());
-    for (index, (case, _, _)) in rows.iter().enumerate() {
-        authorities.push(create_ca(&emulator, case, &format!("chain-refused-{index}")).await);
+    for (index, (case, issuer, _)) in rows.iter().enumerate() {
+        authorities.push(
+            create_ca(
+                &emulator,
+                case,
+                &format!("chain-refused-{index}"),
+                kind_of(*issuer),
+            )
+            .await,
+        );
     }
     for (case, arn) in rows.iter().map(|(case, _, _)| *case).zip(&authorities) {
         poll_for_status(&emulator, case, arn, "PENDING_CERTIFICATE").await;
@@ -384,8 +460,16 @@ async fn a_certificate_presented_with_the_path_that_holds_is_taken() {
     ];
 
     let mut authorities: Vec<String> = Vec::with_capacity(rows.len());
-    for (index, (case, _, _)) in rows.iter().enumerate() {
-        authorities.push(create_ca(&emulator, case, &format!("chain-taken-{index}")).await);
+    for (index, (case, issuer, _)) in rows.iter().enumerate() {
+        authorities.push(
+            create_ca(
+                &emulator,
+                case,
+                &format!("chain-taken-{index}"),
+                kind_of(*issuer),
+            )
+            .await,
+        );
     }
     for (case, arn) in rows.iter().map(|(case, _, _)| *case).zip(&authorities) {
         poll_for_status(&emulator, case, arn, "PENDING_CERTIFICATE").await;
@@ -453,4 +537,500 @@ async fn a_certificate_presented_with_the_path_that_holds_is_taken() {
             "case {case:?}: the chain reads back as the certificates presented"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// The further requirements the import documents for a CA certificate: who signed it, that
+// the chain is the path ABOVE it, and which extensions either may mark critical.
+// ---------------------------------------------------------------------------
+
+/// What Amazon Web Services Private CA answers a certificate presented to a ROOT CA that some
+/// other authority issued, and what it answers a self-signed certificate presented to a
+/// SUBORDINATE CA: the two requirements as the operation publishes them. Written out here
+/// rather than read off the service's own constants, so a change to either has to be made in
+/// both.
+const ROOT_NOT_SELF_SIGNED_MESSAGE: &str =
+    "Only a self-signed certificate can be imported as a root CA.";
+const SUBORDINATE_SELF_SIGNED_MESSAGE: &str =
+    "A self-signed certificate cannot be imported as a subordinate CA.";
+
+/// What it answers a chain that carries the certificate being imported.
+const CHAIN_CARRIES_THE_CERTIFICATE_MESSAGE: &str =
+    "Your certificate chain must not include the private CA certificate that you are \
+     importing.";
+
+/// What it answers a certificate, or a chain, whose fields it rejects — here an extension
+/// marked critical that may not be.
+const MALFORMED_CERTIFICATE_MESSAGE: &str = "Malformed certificate.";
+
+// The extension object identifiers below are the ones
+// `ImportCertificateAuthorityCertificate` names in its two lists — the extensions it allows
+// to be marked critical in an imported CA certificate or chain, and the four it names as
+// rejected when they are marked critical — each with the RFC 5280 section that defines it. An
+// extension of NO list, marked critical, is rejected too, which is what the last rows below
+// present.
+/// `keyUsage` (section 4.2.1.3), allowed critical — and marked critical by a conforming CA.
+const KEY_USAGE: &str = "2.5.29.15";
+/// `basicConstraints` (section 4.2.1.9), allowed critical: "must be marked critical".
+const BASIC_CONSTRAINTS: &str = "2.5.29.19";
+/// `nameConstraints` (section 4.2.1.10), allowed critical.
+const NAME_CONSTRAINTS: &str = "2.5.29.30";
+/// `subjectInfoAccess` (section 4.2.2.2), allowed critical.
+const SUBJECT_INFORMATION_ACCESS: &str = "1.3.6.1.5.5.7.1.11";
+/// `authorityInfoAccess` (section 4.2.2.1), rejected when marked critical.
+const AUTHORITY_INFORMATION_ACCESS: &str = "1.3.6.1.5.5.7.1.1";
+/// `cRLDistributionPoints` (section 4.2.1.13), rejected when marked critical.
+const CRL_DISTRIBUTION_POINTS: &str = "2.5.29.31";
+/// `freshestCRL` (section 4.2.1.15), rejected when marked critical.
+const FRESHEST_CRL: &str = "2.5.29.46";
+/// `policyConstraints` (section 4.2.1.11), rejected when marked critical.
+const POLICY_CONSTRAINTS: &str = "2.5.29.36";
+/// An extension of neither list: the certificate-transparency poison extension of RFC 6962
+/// section 3.1, which is "any other extension marked as critical".
+const OUTSIDE_EVERY_LIST: &str = "1.3.6.1.4.1.11129.2.4.3";
+
+/// One extension carrying `oid`, marked critical or not.
+///
+/// Only the identifier and the critical mark decide the rules under test, so the value is the
+/// shortest DER a value can be: the empty SEQUENCE.
+fn extension(oid: &str, critical: bool) -> Extensions {
+    vec![Extension {
+        extn_id: ObjectIdentifier::new(oid).expect("an object identifier"),
+        critical,
+        extn_value: OctetString::new(vec![0x30, 0x00]).expect("an extension value"),
+    }]
+}
+
+/// A self-signed CA certificate over the subject and public key `csr` published, carrying
+/// `extensions`.
+fn self_signed_carrying(csr: &str, extensions: Option<Extensions>) -> String {
+    let request = request_of(csr, "a CA certification request");
+    certificate_over_carrying(
+        &request.info.subject,
+        &request.info.public_key,
+        &request.algorithm,
+        extensions,
+    )
+}
+
+/// Import `certificate` and require the modelled refusal `code` carrying `message`, then show
+/// the CA took nothing from it.
+async fn refused_import(
+    emulator: &Emulator,
+    case: &str,
+    arn: &str,
+    certificate: &str,
+    chain: Option<&str>,
+    code: &str,
+    message: &str,
+) {
+    let answer = emulator
+        .refused(
+            case,
+            "ImportCertificateAuthorityCertificate",
+            &import(arn, certificate, chain),
+            code,
+        )
+        .await;
+    let answered = error_message(&answer, case);
+    assert_eq!(
+        answered, message,
+        "case {case:?}: expected the sentence of the requirement, got {answered:?}"
+    );
+    let held = reported_status(emulator, case, arn).await;
+    assert_eq!(
+        held, "PENDING_CERTIFICATE",
+        "case {case:?}: a refused import must leave the CA waiting for its certificate, it \
+         reports {held:?}"
+    );
+}
+
+/// Import `certificate` and require the CA to be activated by it.
+async fn accepted_import(
+    emulator: &Emulator,
+    case: &str,
+    arn: &str,
+    certificate: &str,
+    chain: Option<&str>,
+) {
+    emulator
+        .ok(
+            case,
+            "ImportCertificateAuthorityCertificate",
+            &import(arn, certificate, chain),
+        )
+        .await;
+    let held = reported_status(emulator, case, arn).await;
+    assert_eq!(
+        held, "ACTIVE",
+        "case {case:?}: the certificate this kind of CA takes must activate it, it reports \
+         {held:?}"
+    );
+}
+
+/// Which authority signed a CA certificate is what decides whether the CA may take it: a ROOT
+/// CA takes only the certificate it signed itself, a SUBORDINATE CA only one another authority
+/// issued to it.
+#[tokio::test]
+async fn the_authority_that_signed_a_ca_certificate_must_be_the_one_the_ca_kind_names() {
+    let emulator = Emulator::new();
+
+    // The authorities a row presents a foreign-signed certificate from: one standing on its
+    // own, and a two-level hierarchy whose intermediate signs.
+    let signer = Authority::new("signing-authority");
+    let root = Authority::new("hierarchy-root");
+    let intermediate = Authority::issued_by(&root, "hierarchy-intermediate");
+
+    // (the case, the kind of CA, the authority that signs the certificate presented — none
+    // for a self-signed one — the chain presented, and the sentence the import is refused
+    // with, or none for a row that is taken)
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(
+        &'static str,
+        Kind,
+        Option<&Authority>,
+        Option<String>,
+        Option<&'static str>,
+    )> = vec![
+        (
+            "a root CA taking the certificate it signed itself",
+            Kind::Root,
+            None,
+            None,
+            None,
+        ),
+        (
+            "a root CA presented a certificate another authority issued",
+            Kind::Root,
+            Some(&signer),
+            Some(signer.chain()),
+            Some(ROOT_NOT_SELF_SIGNED_MESSAGE),
+        ),
+        (
+            "a root CA presented a certificate an intermediate issued",
+            Kind::Root,
+            Some(&intermediate),
+            Some(format!("{}{}", intermediate.chain(), root.chain())),
+            Some(ROOT_NOT_SELF_SIGNED_MESSAGE),
+        ),
+        (
+            "a root CA presented a self-signed certificate with an empty chain",
+            Kind::Root,
+            None,
+            Some(String::new()),
+            None,
+        ),
+        (
+            "a subordinate CA presented a self-signed certificate",
+            Kind::Subordinate,
+            None,
+            None,
+            Some(SUBORDINATE_SELF_SIGNED_MESSAGE),
+        ),
+        (
+            "a subordinate CA presented a self-signed certificate with a chain beside it",
+            Kind::Subordinate,
+            None,
+            Some(signer.chain()),
+            Some(SUBORDINATE_SELF_SIGNED_MESSAGE),
+        ),
+        (
+            "a subordinate CA taking the certificate an authority issued it",
+            Kind::Subordinate,
+            Some(&signer),
+            Some(signer.chain()),
+            None,
+        ),
+        (
+            "a subordinate CA taking the certificate an intermediate issued it",
+            Kind::Subordinate,
+            Some(&intermediate),
+            Some(format!("{}{}", intermediate.chain(), root.chain())),
+            None,
+        ),
+    ];
+
+    let mut authorities: Vec<String> = Vec::with_capacity(rows.len());
+    for (index, (case, kind, _, _, _)) in rows.iter().enumerate() {
+        authorities
+            .push(create_ca(&emulator, case, &format!("signed-by-{index}"), *kind).await);
+    }
+    for ((case, _, _, _, _), arn) in rows.iter().zip(&authorities) {
+        poll_for_status(&emulator, case, arn, "PENDING_CERTIFICATE").await;
+    }
+
+    for ((case, kind, issuer, chain, refusal), arn) in rows.iter().zip(&authorities) {
+        let csr = published_csr(&emulator, case, arn).await;
+        let certificate = match issuer {
+            Some(issuer) => issuer.certificate_for(&csr),
+            None => ca_certificate_for(&csr),
+        };
+        match refusal {
+            Some(message) => {
+                refused_import(
+                    &emulator,
+                    case,
+                    arn,
+                    &certificate,
+                    chain.as_deref(),
+                    "CertificateMismatchException",
+                    message,
+                )
+                .await;
+                // And the SAME CA takes the certificate its own kind allows, which is what
+                // says the refusal was about who signed the one presented.
+                match kind {
+                    Kind::Root => {
+                        accepted_import(&emulator, case, arn, &ca_certificate_for(&csr), None)
+                            .await;
+                    }
+                    Kind::Subordinate => {
+                        accepted_import(
+                            &emulator,
+                            case,
+                            arn,
+                            &signer.certificate_for(&csr),
+                            Some(&signer.chain()),
+                        )
+                        .await;
+                    }
+                }
+            }
+            None => accepted_import(&emulator, case, arn, &certificate, chain.as_deref()).await,
+        }
+    }
+}
+
+/// Where the certificate being imported sits in the chain a row presents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Placement {
+    /// The chain is that certificate and nothing else.
+    Alone,
+    /// The certificate first, then the authority that signed it.
+    First,
+    /// The authority that signed it first, then the certificate.
+    Last,
+}
+
+/// The chain presented beside a CA certificate is the path ABOVE it, so a chain carrying the
+/// certificate being imported is refused — wherever in the chain it sits.
+#[tokio::test]
+async fn a_chain_must_not_carry_the_certificate_being_imported() {
+    let emulator = Emulator::new();
+
+    let signer = Authority::new("carried-signer");
+
+    // (the case, the kind of CA, whether the certificate is one the authority signed, where
+    // the certificate itself sits in the chain presented)
+    let rows: Vec<(&'static str, Kind, bool, Placement)> = vec![
+        (
+            "a root CA presented its own certificate as its chain",
+            Kind::Root,
+            false,
+            Placement::Alone,
+        ),
+        (
+            "a subordinate CA presented its certificate below the signer",
+            Kind::Subordinate,
+            true,
+            Placement::First,
+        ),
+        (
+            "a subordinate CA presented its certificate above the signer",
+            Kind::Subordinate,
+            true,
+            Placement::Last,
+        ),
+    ];
+
+    let mut authorities: Vec<String> = Vec::with_capacity(rows.len());
+    for (index, (case, kind, _, _)) in rows.iter().enumerate() {
+        authorities
+            .push(create_ca(&emulator, case, &format!("chain-carries-{index}"), *kind).await);
+    }
+    for ((case, _, _, _), arn) in rows.iter().zip(&authorities) {
+        poll_for_status(&emulator, case, arn, "PENDING_CERTIFICATE").await;
+    }
+
+    for ((case, kind, signed, placement), arn) in rows.iter().zip(&authorities) {
+        let csr = published_csr(&emulator, case, arn).await;
+        let certificate = if *signed {
+            signer.certificate_for(&csr)
+        } else {
+            ca_certificate_for(&csr)
+        };
+        let above = signer.chain();
+        let chain = match placement {
+            Placement::Alone => certificate.clone(),
+            Placement::First => format!("{certificate}{above}"),
+            Placement::Last => format!("{above}{certificate}"),
+        };
+        refused_import(
+            &emulator,
+            case,
+            arn,
+            &certificate,
+            Some(&chain),
+            "CertificateMismatchException",
+            CHAIN_CARRIES_THE_CERTIFICATE_MESSAGE,
+        )
+        .await;
+
+        // The same certificate, presented with the path above it alone, is taken.
+        match kind {
+            Kind::Root => accepted_import(&emulator, case, arn, &certificate, None).await,
+            Kind::Subordinate => {
+                accepted_import(&emulator, case, arn, &certificate, Some(&above)).await;
+            }
+        }
+    }
+}
+
+/// An extension marked critical in an imported CA certificate is rejected unless it is one of
+/// the extensions allowed to be marked critical; the same extension left non-critical is
+/// taken.
+#[tokio::test]
+async fn only_the_listed_extensions_may_be_marked_critical_in_the_certificate() {
+    let emulator = Emulator::new();
+
+    // (the case, the extension's identifier, whether it is marked critical, the sentence the
+    // import is refused with — none for a row that is taken)
+    let rows: Vec<(&'static str, &'static str, bool, Option<&'static str>)> = vec![
+        ("critical basic constraints", BASIC_CONSTRAINTS, true, None),
+        ("critical key usage", KEY_USAGE, true, None),
+        ("critical name constraints", NAME_CONSTRAINTS, true, None),
+        (
+            "critical subject information access",
+            SUBJECT_INFORMATION_ACCESS,
+            true,
+            None,
+        ),
+        (
+            "critical authority information access",
+            AUTHORITY_INFORMATION_ACCESS,
+            true,
+            Some(MALFORMED_CERTIFICATE_MESSAGE),
+        ),
+        (
+            "critical CRL distribution points",
+            CRL_DISTRIBUTION_POINTS,
+            true,
+            Some(MALFORMED_CERTIFICATE_MESSAGE),
+        ),
+        (
+            "critical freshest CRL",
+            FRESHEST_CRL,
+            true,
+            Some(MALFORMED_CERTIFICATE_MESSAGE),
+        ),
+        (
+            "critical policy constraints",
+            POLICY_CONSTRAINTS,
+            true,
+            Some(MALFORMED_CERTIFICATE_MESSAGE),
+        ),
+        (
+            "an extension of no list at all, marked critical",
+            OUTSIDE_EVERY_LIST,
+            true,
+            Some(MALFORMED_CERTIFICATE_MESSAGE),
+        ),
+        (
+            "CRL distribution points left non-critical",
+            CRL_DISTRIBUTION_POINTS,
+            false,
+            None,
+        ),
+        (
+            "an extension of no list at all, left non-critical",
+            OUTSIDE_EVERY_LIST,
+            false,
+            None,
+        ),
+    ];
+
+    let mut authorities: Vec<String> = Vec::with_capacity(rows.len());
+    for (index, (case, _, _, _)) in rows.iter().enumerate() {
+        authorities
+            .push(create_ca(&emulator, case, &format!("critical-{index}"), Kind::Root).await);
+    }
+    for ((case, _, _, _), arn) in rows.iter().zip(&authorities) {
+        poll_for_status(&emulator, case, arn, "PENDING_CERTIFICATE").await;
+    }
+
+    for ((case, oid, critical, refusal), arn) in rows.iter().zip(&authorities) {
+        let csr = published_csr(&emulator, case, arn).await;
+        let certificate = self_signed_carrying(&csr, Some(extension(oid, *critical)));
+        match refusal {
+            Some(message) => {
+                refused_import(
+                    &emulator,
+                    case,
+                    arn,
+                    &certificate,
+                    None,
+                    "MalformedCertificateException",
+                    message,
+                )
+                .await;
+                // The same extension, left non-critical, the same CA takes: what the rule is
+                // about is the critical mark.
+                accepted_import(
+                    &emulator,
+                    case,
+                    arn,
+                    &self_signed_carrying(&csr, Some(extension(oid, false))),
+                    None,
+                )
+                .await;
+            }
+            None => accepted_import(&emulator, case, arn, &certificate, None).await,
+        }
+    }
+}
+
+/// The same rule over the CHAIN: a certificate of the chain that marks a disallowed extension
+/// critical is rejected, although the certificate being imported marks none.
+#[tokio::test]
+async fn only_the_listed_extensions_may_be_marked_critical_in_the_chain() {
+    let emulator = Emulator::new();
+
+    // A path of two whose INTERMEDIATE marks a disallowed extension critical, and the same
+    // path whose intermediate leaves that extension non-critical.
+    let root = Authority::new("chain-critical-root");
+    let rejected = Authority::issued_by_carrying(
+        &root,
+        "chain-critical-intermediate",
+        Some(extension(CRL_DISTRIBUTION_POINTS, true)),
+    );
+    let allowed = Authority::issued_by_carrying(
+        &root,
+        "chain-allowed-intermediate",
+        Some(extension(CRL_DISTRIBUTION_POINTS, false)),
+    );
+
+    let case = "a chain whose intermediate marks CRL distribution points critical";
+    let arn = create_ca(&emulator, case, "chain-critical", Kind::Subordinate).await;
+    poll_for_status(&emulator, case, &arn, "PENDING_CERTIFICATE").await;
+    let csr = published_csr(&emulator, case, &arn).await;
+    refused_import(
+        &emulator,
+        case,
+        &arn,
+        &rejected.certificate_for(&csr),
+        Some(&format!("{}{}", rejected.chain(), root.chain())),
+        "MalformedCertificateException",
+        MALFORMED_CERTIFICATE_MESSAGE,
+    )
+    .await;
+
+    // The same path, whose intermediate leaves that extension non-critical, activates the CA.
+    accepted_import(
+        &emulator,
+        case,
+        &arn,
+        &allowed.certificate_for(&csr),
+        Some(&format!("{}{}", allowed.chain(), root.chain())),
+    )
+    .await;
 }

@@ -35,10 +35,11 @@ use service_com_amazonaws_acmpca_acmprivateca::state::{
 use x509_cert::der::DecodePem;
 use x509_cert::Certificate;
 
+use crate::ca_certificate_chain_import::Authority;
 use crate::delete_certificate_authority::force_status;
 use crate::private_ca_lifecycle::{
-    active_ca, blob, own_ca_certificate, root_ca_request, serial_in, string, wait_for_the_clock,
-    Emulator, ACCOUNT, REGION,
+    active_ca, blob, root_ca_request, serial_in, string, subordinate_ca_request,
+    wait_for_the_clock, Emulator, ACCOUNT, REGION,
 };
 use crate::resource_policy::error_message;
 
@@ -796,17 +797,28 @@ async fn a_root_cas_own_self_signed_certificate_is_never_revoked() {
     let imported_serial = serial_of(&imported_certificate, case);
 
     // A subordinate CA's certificate is signed by its parent, which is the CA that can
-    // revoke it; the subordinate itself never issued it.
+    // revoke it; the subordinate itself never issued it. Its parent here is an authority
+    // outside this emulator, because a subordinate CA takes no self-signed certificate at
+    // all (`crate::ca_certificate_chain_import`).
     let case = "a subordinate CA";
-    let mut body = root_ca_request("subordinate-authority");
-    body["CertificateAuthorityType"] = json!("SUBORDINATE");
+    let parent = Authority::new("subordinate-parent");
     let created = emulator
-        .ok(case, "CreateCertificateAuthority", &body)
+        .ok(
+            case,
+            "CreateCertificateAuthority",
+            &subordinate_ca_request("subordinate-authority"),
+        )
         .await;
     let subordinate = string(&created, "CertificateAuthorityArn", case);
     wait_for_the_clock();
-    let subordinate_certificate =
-        own_ca_certificate(&emulator, case, &subordinate).await;
+    let published = emulator
+        .ok(
+            case,
+            "GetCertificateAuthorityCsr",
+            &json!({"CertificateAuthorityArn": subordinate}),
+        )
+        .await;
+    let subordinate_certificate = parent.certificate_for(&string(&published, "Csr", case));
     emulator
         .ok(
             case,
@@ -814,6 +826,7 @@ async fn a_root_cas_own_self_signed_certificate_is_never_revoked() {
             &json!({
                 "CertificateAuthorityArn": subordinate,
                 "Certificate": blob(&subordinate_certificate),
+                "CertificateChain": blob(&parent.chain()),
             }),
         )
         .await;
