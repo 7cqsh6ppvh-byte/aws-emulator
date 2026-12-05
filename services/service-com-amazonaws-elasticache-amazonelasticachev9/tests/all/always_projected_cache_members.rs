@@ -62,6 +62,9 @@ const CLUSTER_ALWAYS_PROJECTED: &[&str] = &[
     "NetworkType",
     "IpDiscovery",
     "ARN",
+    // The member the published model does not declare, carried from the overlay beside the
+    // snapshot (`smithy-model/LOCAL-ADDITIONS.md`).
+    "DeleteProtection",
 ];
 
 /// The `ReplicationGroup` members every projection of a group carries
@@ -89,6 +92,8 @@ const GROUP_ALWAYS_PROJECTED: &[&str] = &[
     "NetworkType",
     "IpDiscovery",
     "ARN",
+    // See [`CLUSTER_ALWAYS_PROJECTED`].
+    "DeleteProtection",
 ];
 
 /// Assert `reply` carries every element in `required`, whatever each one holds.
@@ -205,12 +210,14 @@ const CLUSTER_ROWS: &[ClusterRow] = &[
 ];
 
 /// The page `CacheCluster$ClientDownloadLandingPage` names: "the web page where you can
-/// download the latest ElastiCache client library", which is the ElastiCache console's own
-/// client-download page. Written out here rather than read from the service's own constant,
-/// so the VALUE is what this suite pins and not merely that the response echoes whatever
-/// the implementation holds.
-const CLIENT_DOWNLOAD_LANDING_PAGE: &str =
-    "https://console.aws.amazon.com/elasticache/home#client-download:";
+/// download the latest ElastiCache client library", served on the endpoint this emulator is
+/// reached at rather than on a host of AWS's own — a URL a client FETCHES has to lead back
+/// to the emulator. These suites drive the service IN PROCESS, where it is served on no port
+/// at all, so the page is named on the loopback address the core binds its listeners on.
+/// Written out here rather than read from the service's own helper, so the VALUE is what
+/// this suite pins and not merely that the response echoes whatever the implementation
+/// holds.
+const CLIENT_DOWNLOAD_LANDING_PAGE: &str = "https://127.0.0.1/elasticache/home#client-download:";
 
 /// What `NetworkType` and `IpDiscovery` resolve to for a cache created without either: the
 /// IPv4 value of the modelled `NetworkType` / `IpDiscovery` enums
@@ -261,6 +268,9 @@ fn cluster_expectations(row: &ClusterRow) -> Vec<(&'static str, String)> {
         ),
         ("CacheCluster/TransitEncryptionEnabled", false.to_string()),
         ("CacheCluster/AtRestEncryptionEnabled", false.to_string()),
+        // A cluster is created UNPROTECTED: no request this service models asks for delete
+        // protection, so the flag every projection reports is the service's own default.
+        ("CacheCluster/DeleteProtection", false.to_string()),
     ];
     for (element, value) in row.stated {
         let stated = expected
@@ -461,6 +471,8 @@ fn group_expectations(row: &GroupRow) -> Vec<(&'static str, String)> {
             "ReplicationGroup/ClusterEnabled",
             row.cluster_enabled.to_string(),
         ),
+        // A group is created UNPROTECTED, by the same reading as a cluster's own.
+        ("ReplicationGroup/DeleteProtection", false.to_string()),
     ];
     for (element, value) in row.stated {
         let stated = expected

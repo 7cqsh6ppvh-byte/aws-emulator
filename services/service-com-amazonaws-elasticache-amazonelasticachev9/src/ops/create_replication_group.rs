@@ -1453,6 +1453,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             effective_durability,
             tags,
             now,
+            // Where this group's own endpoint names lead back to: the endpoint
+            // this create was reached on; see
+            // `crate::state::CacheClusterRecord::announced_base`.
+            announced_base: ctx.endpoint().as_str().to_string(),
         };
 
         // The DATA SET the group starts with: the keyspace the snapshot

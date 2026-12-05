@@ -74,8 +74,9 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
         }
     }
 
-    /// Mint the DNS label a new cluster's endpoints carry: six lowercase
-    /// hex digits, the shape of the label in `ConfigurationEndpoint`'s example.
+    /// Mint the DNS label a serverless cache's endpoint names carry: six
+    /// lowercase hex digits, the shape of the label in
+    /// `ConfigurationEndpoint`'s example.
     pub fn mint_dns_token(&mut self) -> String {
         self.dns_token_seq = self.dns_token_seq.wrapping_add(1);
         format!("{:06x}", self.dns_token_seq & 0xff_ffff)
@@ -178,11 +179,10 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
     /// Takes the already-validated values so the one place a cluster is created
     /// is also the one place its endpoints, ARN and nodes are derived from them.
     pub fn insert_cluster(&mut self, new: NewCluster) -> &CacheClusterRecord {
-        let dns_token = self.mint_dns_token();
         let endpoint_address = CacheClusterRecord::configuration_endpoint_address(
             &new.cache_cluster_id,
-            &dns_token,
             &new.region,
+            &new.announced_base,
         );
         let mut record = CacheClusterRecord {
             arn: cluster_arn(&new.region, &new.cache_cluster_id),
@@ -203,7 +203,7 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
             // configured topic is owed once the clock owes it `available`.
             pending_event: Some(EVENT_CACHE_CLUSTER_PROVISIONING_COMPLETE),
             created_at: new.now,
-            dns_token,
+            announced_base: new.announced_base,
             endpoint_address,
             endpoint_port: new.port,
             // The port the ENGINE accepts connections on, which the socket's own port never
@@ -225,6 +225,11 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
             replication_group_log_delivery_enabled: Some(
                 new.replication_group_log_delivery_enabled.unwrap_or(false),
             ),
+            // A created cluster is UNPROTECTED: no request this service's model
+            // declares asks for delete protection, so the flag every projection
+            // reports takes the service's own default; see
+            // [`CacheClusterRecord::delete_protection`].
+            delete_protection: false,
             cache_parameter_group_name: new.cache_parameter_group_name,
             snapshot_retention_limit: new.snapshot_retention_limit,
             snapshot_window: new.snapshot_window,
@@ -1172,6 +1177,9 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
                 replication_group_log_delivery_enabled: Some(
                     !template.log_delivery_configurations.is_empty(),
                 ),
+                // A member minted into an existing group publishes its names
+                // where the group publishes its own.
+                announced_base: template.announced_base.clone(),
             });
         }
 
@@ -1552,7 +1560,6 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
     /// joined to the group — so `DescribeCacheClusters` reports exactly the
     /// clusters the group is made of.
     pub fn insert_replication_group(&mut self, new: NewReplicationGroup) {
-        let dns_token = self.mint_dns_token();
         let log_delivery_enabled = !new.log_delivery_configurations.is_empty();
         let mut node_groups = Vec::with_capacity(new.shards.len());
         for shard in &new.shards {
@@ -1607,6 +1614,9 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
                         now: new.now,
                         replication_group_id: Some(new.replication_group_id.clone()),
                         replication_group_log_delivery_enabled: Some(log_delivery_enabled),
+                        // A member cluster publishes its names where the group
+                        // that minted it publishes its own.
+                        announced_base: new.announced_base.clone(),
                     });
                 }
                 members.push(NodeGroupMemberRecord {
@@ -1642,7 +1652,7 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
             // Nothing has asked to delete a group that is only being created.
             pending_removal: None,
             created_at: new.now,
-            dns_token,
+            announced_base: new.announced_base,
             port: new.port,
             cluster_enabled: new.cluster_enabled,
             cluster_mode: new.cluster_mode,
@@ -1695,6 +1705,9 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
             ),
             user_group_ids: new.user_group_ids,
             log_delivery_configurations: new.log_delivery_configurations,
+            // A created group is UNPROTECTED, by the same reading as a member
+            // cluster's own ([`CacheClusterRecord::delete_protection`]).
+            delete_protection: false,
             durability: new.durability,
             effective_durability: new.effective_durability,
             tags: new.tags,
@@ -1710,7 +1723,7 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
             // Nothing has tested failover on a shard of a group this new.
             test_failovers_in_flight: BTreeMap::new(),
             // Nothing has asked to reshard a group that is only being created.
-            reshard_admissions: 0,
+            reshard_admissions: ::std::sync::Arc::new(::std::sync::atomic::AtomicUsize::new(0)),
             // A created group belongs to no Global datastore: the Global
             // datastore operations are what make a group a member, and
             // `CreateReplicationGroup` does not create the secondary of one.

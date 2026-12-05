@@ -1055,6 +1055,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // group it created.
             replication_group_id: None,
             replication_group_log_delivery_enabled: None,
+            // Where this cluster's own names and URLs lead back to: the endpoint
+            // this create was reached on; see
+            // `crate::state::CacheClusterRecord::announced_base`.
+            announced_base: ctx.endpoint().as_str().to_string(),
         };
 
         // A created cluster is NOT ready: it answers `creating`, and the clock

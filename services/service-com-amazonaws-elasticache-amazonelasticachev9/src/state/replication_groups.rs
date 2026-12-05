@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
 use super::*;
 
 /// The cache engines a replication group may run, from
@@ -582,8 +585,9 @@ impl NodeGroupRecord {
     /// It is the address of the member currently holding the primary role: where this
     /// emulator serves that member's data plane, the socket it answers on
     /// ([`CacheClusterRecord::served_endpoint`]), because a published endpoint has to be
-    /// one a client can reach. A group this emulator serves no data plane for keeps the
-    /// `master.` name ElastiCache's own zone would carry.
+    /// one a client can reach. A group this emulator serves no data plane for is published
+    /// at the address of its own the `master.` name ElastiCache gives that endpoint derives
+    /// to ([`ReplicationGroupRecord::primary_endpoint_address`]).
     pub(super) fn primary_endpoint(
         &self,
         group: &ReplicationGroupRecord,
@@ -602,8 +606,8 @@ impl NodeGroupRecord {
     /// The endpoint a READER of this shard connects to: one of its replicas' sockets, by
     /// the same reading as [`Self::primary_endpoint`]. A shard with no replica reads at the
     /// member holding the PRIMARY role, which is where its reads are served from; where this
-    /// emulator serves no socket for the member a reader would reach, the endpoint keeps the
-    /// `replica.` name ElastiCache's own zone carries for a reader rather than the writer's.
+    /// emulator serves no socket for the member a reader would reach, the endpoint is the
+    /// address the `replica.` name derives to, which is not the writer's.
     pub(super) fn reader_endpoint(
         &self,
         group: &ReplicationGroupRecord,
@@ -727,9 +731,15 @@ pub struct ReplicationGroupRecord {
     /// `None` for a group nothing has asked to delete.
     pub pending_removal: Option<SystemTime>,
     pub created_at: SystemTime,
-    /// The DNS label every endpoint of this group carries, minted once and
-    /// stored, so an endpoint is stable across reads.
-    pub dns_token: String,
+    /// The base URL this emulator was reached at when the group was created,
+    /// which is the address its endpoints are published at where this emulator
+    /// has opened no socket for them; see
+    /// [`CacheClusterRecord::announced_base`].
+    pub announced_base: String,
+    /// Whether this group is protected from deletion, which every projection of
+    /// a group reports as `DeleteProtection`; see
+    /// [`CacheClusterRecord::delete_protection`].
+    pub delete_protection: bool,
     pub port: i32,
     /// `ClusterEnabled` — "whether its data can be partitioned across multiple
     /// shards (API/CLI: node groups)".
@@ -814,7 +824,13 @@ pub struct ReplicationGroupRecord {
     /// [`ReplicationGroupRecord::reshard_admission_in_flight`]). `ReplicationGroup`
     /// models no member for it, so it is state only, and it is back to zero as soon
     /// as the call that raised it answers.
-    pub reshard_admissions: usize,
+    ///
+    /// An ATOMIC counter behind a handle rather than a plain number, because the
+    /// guard that gives an admission back ([`ReshardAdmission`]) is dropped by a
+    /// call that may still be holding the store's own lock: ending the admission
+    /// through this handle takes no lock at all, where re-entering the store's
+    /// would wedge the process.
+    pub reshard_admissions: Arc<AtomicUsize>,
     /// The Global datastore this group is a member of, and its role in it,
     /// which is what `ReplicationGroup$GlobalReplicationGroupInfo` reports.
     /// `CreateGlobalReplicationGroup` writes them for the primary it builds a
@@ -827,34 +843,48 @@ pub struct ReplicationGroupRecord {
 }
 
 impl ReplicationGroupRecord {
-    /// The primary endpoint address of a cluster mode disabled group: the
-    /// `master.` name a writer connects to.
-    pub(super) fn primary_endpoint_address(&self) -> String {
-        format!(
-            "master.{}.{}.{}.cache.amazonaws.com",
-            self.replication_group_id, self.dns_token, self.region
-        )
-    }
-
-    /// The reader endpoint address of a cluster mode disabled group: the
-    /// `replica.` name a reader connects to.
-    pub(super) fn reader_endpoint_address(&self) -> String {
-        format!(
-            "replica.{}.{}.{}.cache.amazonaws.com",
-            self.replication_group_id, self.dns_token, self.region
-        )
-    }
-
-    /// The configuration endpoint address of a cluster mode enabled group.
+    /// The address the WRITER endpoint of a cluster mode disabled group is
+    /// published at, where this emulator has opened no socket for the member
+    /// holding the primary role.
     ///
-    /// `CacheCluster$ConfigurationEndpoint` documents the shape of the name —
-    /// "The configuration endpoint will always have `.cfg` in it" — which the
-    /// `clustercfg` label a sharded group's endpoint carries satisfies.
+    /// The `master.` name ElastiCache gives that endpoint is composed here, and
+    /// what is published is the address of the emulator's own it derives to — one
+    /// per role, so the writer, the reader and a sharded group's configuration
+    /// endpoint are told apart, for the reason
+    /// [`CacheClusterRecord::configuration_endpoint_address`] gives.
+    pub(super) fn primary_endpoint_address(&self) -> String {
+        self.role_endpoint_address(&format!(
+            "master.{}.{}",
+            self.replication_group_id, self.region
+        ))
+    }
+
+    /// The address the READER endpoint of a cluster mode disabled group is
+    /// published at, from the `replica.` name ElastiCache gives it; see
+    /// [`Self::primary_endpoint_address`].
+    pub(super) fn reader_endpoint_address(&self) -> String {
+        self.role_endpoint_address(&format!(
+            "replica.{}.{}",
+            self.replication_group_id, self.region
+        ))
+    }
+
+    /// The address the CONFIGURATION endpoint of a cluster mode enabled group is
+    /// published at, from the `clustercfg` name ElastiCache gives it — which is
+    /// the `.cfg` the model documents for a configuration endpoint; see
+    /// [`Self::primary_endpoint_address`].
     pub(super) fn configuration_endpoint_address(&self) -> String {
-        format!(
-            "{}.{}.clustercfg.{}.cache.amazonaws.com",
-            self.replication_group_id, self.dns_token, self.region
-        )
+        self.role_endpoint_address(&format!(
+            "{}.clustercfg.{}",
+            self.replication_group_id, self.region
+        ))
+    }
+
+    /// The address the endpoint ElastiCache names `endpoint_name` is published at,
+    /// for this group's own announced endpoint
+    /// ([`announced_endpoint_address`]).
+    fn role_endpoint_address(&self, endpoint_name: &str) -> String {
+        announced_endpoint_address(&self.announced_base, endpoint_name)
     }
 
     /// What `StorageEncryptionType` reports: the kind of key the group's
@@ -921,14 +951,26 @@ impl ReplicationGroupRecord {
     /// ([`RESHARD_COLLISION_MESSAGE`]) rather than reporting the status the
     /// winner has not published to anybody yet.
     pub fn reshard_admission_in_flight(&self) -> bool {
-        self.reshard_admissions > 0
+        self.reshard_admissions.load(Ordering::Relaxed) > 0
+    }
+
+    /// The counter a shard reconfiguration of this group raises while it is
+    /// admitted, as the handle its guard gives it back through
+    /// ([`ReshardAdmission`]).
+    ///
+    /// Handed out rather than written through the record, so the guard needs
+    /// neither the store's lock nor a second read of this group to end the
+    /// admission: it is an atomic counter of its own, shared with the record it
+    /// came from.
+    pub fn reshard_admission_counter(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.reshard_admissions)
     }
 
     /// Record that a shard reconfiguration of this group has been admitted, and
     /// has not answered yet; see
     /// [`ReplicationGroupRecord::reshard_admission_in_flight`].
     pub fn begin_reshard_admission(&mut self) {
-        self.reshard_admissions = self.reshard_admissions.saturating_add(1);
+        self.reshard_admissions.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Record that an admitted shard reconfiguration of this group is answering,
@@ -936,7 +978,7 @@ impl ReplicationGroupRecord {
     /// published; the other half of
     /// [`ReplicationGroupRecord::begin_reshard_admission`].
     pub fn end_reshard_admission(&mut self) {
-        self.reshard_admissions = self.reshard_admissions.saturating_sub(1);
+        end_reshard_admission(&self.reshard_admissions);
     }
 
     /// Record that a test of automatic failover on the shard `node_group_id` is
@@ -1146,6 +1188,10 @@ impl ReplicationGroupRecord {
             engine: Some(self.engine.clone()),
             durability: Some(self.durability.clone()),
             effective_durability: Some(self.effective_durability.clone()),
+            // This group's own delete-protection flag, which every projection
+            // of a group carries; see
+            // [`ReplicationGroupRecord::delete_protection`].
+            delete_protection: Some(self.delete_protection),
         }
     }
 }
@@ -1211,4 +1257,6 @@ pub struct NewReplicationGroup {
     pub effective_durability: String,
     pub tags: Vec<(String, String)>,
     pub now: SystemTime,
+    /// See [`ReplicationGroupRecord::announced_base`].
+    pub announced_base: String,
 }

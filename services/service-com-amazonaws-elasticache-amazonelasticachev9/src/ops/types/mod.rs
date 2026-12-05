@@ -84,6 +84,7 @@ pub mod prepare_migration_types;
 pub mod purchase_reserved_cache_nodes_offering_types;
 pub mod rebalance_slots_in_global_replication_group_types;
 pub mod reboot_cache_cluster_types;
+pub mod recorded_members_types;
 pub mod remove_tags_from_resource_types;
 pub mod reset_cache_parameter_group_types;
 pub mod revoke_cache_security_group_ingress_types;
@@ -233,6 +234,8 @@ pub use purchase_reserved_cache_nodes_offering_types::*;
 pub use rebalance_slots_in_global_replication_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use reboot_cache_cluster_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use recorded_members_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use remove_tags_from_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

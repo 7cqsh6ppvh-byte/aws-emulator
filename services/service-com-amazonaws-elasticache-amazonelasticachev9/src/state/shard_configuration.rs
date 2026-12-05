@@ -20,6 +20,9 @@
 //! drops clusters when a shard's replica count changes; this slice is its shard-count
 //! counterpart.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
 use super::*;
 
 /// How long a shard reconfiguration of a replication group stays under way
@@ -68,42 +71,61 @@ pub const RESHARD_COLLISION_MESSAGE: &str =
 /// of calls so that the admission cannot outlive its call: a handler whose future
 /// is dropped part-way — a caller that went away — gives it back here, instead of
 /// leaving the group answering the collision sentence for good.
+///
+/// What it holds is the group's own admission COUNTER
+/// ([`ReplicationGroupRecord::reshard_admissions`]), not a handle on the store:
+/// the guard is raised by a call that is still holding the store's lock and may be
+/// dropped while that lock is still held, and re-entering a lock a thread already
+/// owns wedges it for every later request. An atomic counter needs no lock on
+/// either side.
 pub struct ReshardAdmission {
-    state: ::engine::ServiceState<ComAmazonawsElasticacheAmazonelasticachev9State>,
-    replication_group_id: String,
+    admissions: Arc<AtomicUsize>,
 }
 
 impl ReshardAdmission {
     /// Raise the admission on the stored group `replication_group_id`, through the
     /// store the caller already holds, and hand back the guard that gives it back.
     ///
-    /// `state` is the handle the guard reaches the store through when it is
-    /// dropped, which is why it is taken beside the `store` the caller holds: the
-    /// store's guard cannot be locked a second time from here.
+    /// A group this store does not hold raises nothing, and the guard it hands back
+    /// gives nothing back: the admission is the group's own counter, and there is
+    /// no group to admit a reshard on.
     pub fn raise(
-        state: &::engine::ServiceState<ComAmazonawsElasticacheAmazonelasticachev9State>,
         store: &mut ComAmazonawsElasticacheAmazonelasticachev9State,
         replication_group_id: &str,
     ) -> Self {
-        if let Some(group) = store.replication_groups.get_mut(replication_group_id) {
-            group.begin_reshard_admission();
-        }
+        let Some(group) = store.replication_groups.get_mut(replication_group_id) else {
+            return Self {
+                admissions: Arc::new(AtomicUsize::new(0)),
+            };
+        };
+        group.begin_reshard_admission();
         Self {
-            state: state.clone(),
-            replication_group_id: replication_group_id.to_string(),
+            admissions: group.reshard_admission_counter(),
         }
     }
 }
 
 impl Drop for ReshardAdmission {
     fn drop(&mut self) {
-        if let Some(group) = self
-            .state
-            .lock()
-            .replication_groups
-            .get_mut(&self.replication_group_id)
-        {
-            group.end_reshard_admission();
+        end_reshard_admission(&self.admissions);
+    }
+}
+
+/// Give one admission back on the counter `admissions`, never below zero — the one
+/// decrement of it, shared by the guard above and
+/// [`ReplicationGroupRecord::end_reshard_admission`], so an admission cannot be
+/// given back twice over.
+pub fn end_reshard_admission(admissions: &AtomicUsize) {
+    let mut held = admissions.load(Ordering::Relaxed);
+    while held > 0 {
+        match admissions.compare_exchange_weak(
+            held,
+            held - 1,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return,
+            Err(current) => held = current,
         }
     }
 }
@@ -284,6 +306,9 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
                     replication_group_log_delivery_enabled: Some(
                         !template.log_delivery_configurations.is_empty(),
                     ),
+                    // A member minted into an existing group publishes its names
+                    // where the group publishes its own.
+                    announced_base: template.announced_base.clone(),
                 });
                 members.push(NodeGroupMemberRecord {
                     cache_cluster_id,

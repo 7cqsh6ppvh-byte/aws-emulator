@@ -243,7 +243,12 @@ async fn a_reshard_states_the_collision_sentence_only_while_a_reshard_call_is_un
                 .replication_groups
                 .get_mut("collision-group")
                 .expect("the group this test created must be stored");
-            group.reshard_admissions = *outstanding;
+            // The admissions outstanding on the group, set through the counter the
+            // record holds (an atomic, so the guard that gives one back needs no
+            // lock of the store's).
+            group
+                .reshard_admissions
+                .store(*outstanding, ::std::sync::atomic::Ordering::Relaxed);
         });
 
         let refused = emulator

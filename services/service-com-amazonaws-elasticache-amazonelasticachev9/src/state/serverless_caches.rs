@@ -807,9 +807,16 @@ impl ServerlessCacheRecord {
     ///
     /// A serverless cache is reached through one DNS name per role rather than
     /// per node, so the name is the cache, this cache's stored DNS token, the
-    /// `serverless` label, the Region and the service's DNS suffix — the same
-    /// suffix [`CacheClusterRecord::configuration_endpoint_address`] builds. The
+    /// `serverless` label, the Region and the service's DNS suffix. The
     /// reader endpoint is the same name with the `-ro` (read-only) suffix.
+    ///
+    /// Only a cache this emulator opens no sockets for keeps these names, and
+    /// WHICH address such a cache publishes is the subject of its own open issue
+    /// (`issues/things-that-do-not-work/20261123T180239Z-elasticache-serverless-cache-publishes-per-run-listener-ports.md`),
+    /// together with the ports: the two endpoints of one cache, and the
+    /// endpoints of two caches of the account, have to stay distinct, which the
+    /// address a cluster publishes ([`CacheClusterRecord::configuration_endpoint_address`])
+    /// does not provide on its own.
     pub(super) fn endpoint_addresses(name: &str, dns_token: &str, region: &str) -> (String, String) {
         (
             format!("{name}-{dns_token}.serverless.{region}.cache.amazonaws.com"),

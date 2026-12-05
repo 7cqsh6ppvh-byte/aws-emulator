@@ -23,7 +23,7 @@ use service_common::dialable_data_planes::DialablePlanes;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::harness::{params, poll_until, Emulator, Reply, REGION};
+use crate::harness::{is_own_host, params, poll_until, Emulator, Reply, REGION};
 
 /// A byte stream a RESP session runs on: a plaintext socket, or the TLS stream over one.
 ///
@@ -452,10 +452,15 @@ async fn a_cache_is_reached_at_the_address_it_publishes() {
 }
 
 #[tokio::test]
-async fn a_memcached_cluster_publishes_the_name_its_own_clients_resolve() {
+async fn a_memcached_cluster_publishes_an_address_of_its_own_per_endpoint() {
     // The counter-case to the rule: this emulator serves no Memcached wire, so a Memcached
-    // cluster keeps the name ElastiCache's own zone would carry rather than publishing a
-    // port that would answer the wrong protocol.
+    // cluster gets no socket of its own and no port that would answer the wrong protocol —
+    // what it publishes is an address of its own in the loopback block, one per endpoint
+    // ElastiCache names (the cluster's `.cfg` configuration endpoint and each of its nodes),
+    // carrying the port the cluster's engine accepts connections on. A name in ElastiCache's
+    // own zone, and a name of this service's composed onto a zone of this emulator's, are
+    // both names nothing on this machine resolves, so neither is an endpoint a client could
+    // dial.
     let emulator = Emulator::new();
     let (address, port) = cluster_endpoint(
         &emulator,
@@ -464,12 +469,46 @@ async fn a_memcached_cluster_publishes_the_name_its_own_clients_resolve() {
     )
     .await;
     assert!(
-        address.ends_with(&format!("{REGION}.cache.amazonaws.com")),
-        "a Memcached cluster keeps its zone name, got {address:?}"
+        is_own_host(&address),
+        "a Memcached node is published at an address this emulator answers at, got {address:?}"
     );
     assert_eq!(
         port, "11211",
         "a Memcached cluster keeps its engine's port, got {port:?}"
+    );
+    let described = emulator
+        .call(
+            "DescribeCacheClusters",
+            &params(&[
+                ("CacheClusterId", "memcached-cluster"),
+                ("ShowCacheNodeInfo", "true"),
+            ]),
+        )
+        .await;
+    let configuration = described
+        .text("ConfigurationEndpoint/Address")
+        .unwrap_or_else(|| panic!("the cluster must publish a configuration endpoint"));
+    assert!(
+        is_own_host(configuration),
+        "the configuration endpoint must be an address this emulator answers at, got \
+         {configuration:?}"
+    );
+    // Each endpoint of the cluster is one of its own: the configuration endpoint and the two
+    // nodes are three addresses, not one wearing three names.
+    let mut published = vec![configuration.to_string()];
+    published.extend(
+        described
+            .all("CacheNodes/CacheNode/Endpoint/Address")
+            .into_iter()
+            .map(str::to_string),
+    );
+    let mut distinct = published.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        published.len(),
+        "every endpoint of the cluster is published at an address of its own, got {published:?}"
     );
 }
 

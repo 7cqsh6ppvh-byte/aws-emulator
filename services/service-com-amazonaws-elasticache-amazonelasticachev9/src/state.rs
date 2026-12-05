@@ -208,6 +208,7 @@ mod event_notifications;
 pub mod kms_key;
 pub mod log_delivery;
 pub mod s3_export;
+mod announced_addresses;
 mod store;
 mod parameters;
 mod reserved_nodes;
@@ -223,6 +224,7 @@ mod network_types;
 mod settle_wait;
 mod snapshots;
 mod service_updates;
+pub use announced_addresses::*;
 pub use service_updates::*;
 pub use network_types::*;
 pub use snapshots::*;
@@ -4089,7 +4091,7 @@ pub struct ComAmazonawsElasticacheAmazonelasticachev9State {
     /// order its `NextToken` indexes into. A snapshot outlives the cache it was
     /// taken of, so the records sit beside the caches rather than on them.
     pub serverless_cache_snapshots: BTreeMap<String, ServerlessCacheSnapshotRecord>,
-    /// The counter endpoint DNS labels are minted from.
+    /// The counter a serverless cache's endpoint DNS labels are minted from.
     pub dns_token_seq: u64,
     /// The reserved-cache-node offerings this service publishes, keyed for the
     /// same stable total order. Stocked from [`offering_catalog`] when the store
@@ -4219,6 +4221,8 @@ pub struct NewCluster {
     pub replication_group_id: Option<String>,
     /// See [`CacheClusterRecord::replication_group_log_delivery_enabled`].
     pub replication_group_log_delivery_enabled: Option<bool>,
+    /// See [`CacheClusterRecord::announced_base`].
+    pub announced_base: String,
 }
 
 /// Why every operation on the legacy cache-security-group surface is refused.

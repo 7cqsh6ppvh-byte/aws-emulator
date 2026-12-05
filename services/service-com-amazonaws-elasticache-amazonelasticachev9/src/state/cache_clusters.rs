@@ -59,15 +59,6 @@ impl CacheNodeRecord {
     }
 }
 
-/// `CacheCluster$ClientDownloadLandingPage`: "The URL of the web page where you
-/// can download the latest ElastiCache client library".
-///
-/// The console's own client-download page, which is where the library
-/// ElastiCache itself ships is downloaded from — so it is a constant of the
-/// service rather than per-cluster state.
-pub const CLIENT_DOWNLOAD_LANDING_PAGE: &str =
-    "https://console.aws.amazon.com/elasticache/home#client-download:";
-
 /// What `AutoMinorVersionUpgrade` is resolved to for a cache created without
 /// one.
 ///
@@ -177,10 +168,13 @@ pub struct CacheClusterRecord {
     /// the call that began it named it; see [`SettledClusterTransition`].
     pub pending_event: Option<&'static str>,
     pub created_at: SystemTime,
-    /// The DNS label every endpoint of this cluster carries, minted once by
-    /// [`ComAmazonawsElasticacheAmazonelasticachev9State::mint_dns_token`] and
-    /// stored, so an endpoint is stable across reads.
-    pub dns_token: String,
+    /// The base URL this emulator was reached at when the cluster was created
+    /// (`OperationContext::endpoint`), which is what the addresses and URLs this
+    /// cluster publishes lead back to: the address its endpoints are published at
+    /// ([`announced_endpoint_address`]) and the host serving the page
+    /// [`CacheClusterRecord::client_download_landing_page`] reports. Read once
+    /// and stored, so every later read of this cluster reports the same address.
+    pub announced_base: String,
     pub endpoint_address: String,
     pub endpoint_port: i32,
     /// The port the cluster's cache ENGINE accepts connections on: the `Port` the
@@ -227,6 +221,18 @@ pub struct CacheClusterRecord {
     /// `DescribeCacheClusters$ShowCacheClustersNotInReplicationGroups` filters
     /// on, so that filter reads stored state rather than a constant.
     pub replication_group_id: Option<String>,
+    /// Whether this cluster is protected from deletion, which every projection
+    /// of a cluster reports as `DeleteProtection`.
+    ///
+    /// Resolved when the cluster is created, like the other flags ElastiCache
+    /// populates for every cluster: a cluster is created UNPROTECTED, and this
+    /// checkout's model declares no member on any request that asks for
+    /// protection — the member lives in the overlay beside the model snapshot
+    /// (`smithy-model/LOCAL-ADDITIONS.md`) because only the RESPONSES carry it.
+    /// Held on the record rather than answered as a constant, so the one
+    /// projection every operation reports a cluster through reads this cluster's
+    /// own flag.
+    pub delete_protection: bool,
     /// `CacheCluster$ReplicationGroupLogDeliveryEnabled` — whether log delivery
     /// is enabled for the replication group this cluster belongs to. Resolved
     /// when the cluster is created (`false` for a standalone cluster, which
@@ -278,34 +284,53 @@ pub struct CacheClusterRecord {
 }
 
 impl CacheClusterRecord {
-    /// The configuration endpoint address of this cluster.
+    /// The configuration endpoint address of this cluster, for a cluster this
+    /// emulator has opened no socket of its own for yet.
     ///
-    /// `ConfigurationEndpoint` documents the shape of the name — "The
-    /// configuration endpoint will always have `.cfg` in it. Example:
-    /// `mem-3.9dvc4r.cfg.usw2.cache.amazonaws.com:11211`" — so the emulator
-    /// builds the cluster id, this cluster's stored DNS token, `cfg`, the region
-    /// and the service's DNS suffix.
-    pub(super) fn configuration_endpoint_address(cache_cluster_id: &str, dns_token: &str, region: &str) -> String {
-        format!("{cache_cluster_id}.{dns_token}.cfg.{region}.cache.amazonaws.com")
+    /// `ConfigurationEndpoint` is an address an application DIALS — "a Memcached
+    /// cluster endpoint which can be used by an application to connect to any
+    /// node in the cluster", whose name "will always have `.cfg` in it. Example:
+    /// `mem-3.9dvc4r.cfg.usw2.cache.amazonaws.com:11211`". That NAME is composed
+    /// here — the cluster's id, `cfg` and the Region — and what is PUBLISHED is
+    /// the address of the emulator's own that the name derives to
+    /// ([`announced_endpoint_address`]), because a name in ElastiCache's zone
+    /// resolves to nothing on the machine this emulator runs on and a name of
+    /// this service's own composing resolves nowhere either, while the address
+    /// keeps this endpoint's identity: no other endpoint of the account is
+    /// published at it. See [`crate::state::announced_addresses`].
+    pub(super) fn configuration_endpoint_address(
+        cache_cluster_id: &str,
+        region: &str,
+        announced_base: &str,
+    ) -> String {
+        announced_endpoint_address(announced_base, &format!("{cache_cluster_id}.cfg.{region}"))
     }
 
-    /// The endpoint address of one node, which names the node rather than the
-    /// cluster's configuration endpoint.
+    /// The URL `CacheCluster$ClientDownloadLandingPage` reports for this
+    /// cluster: the client-download page on the endpoint this emulator is
+    /// reached at ([`client_download_landing_page`]), which is where a client
+    /// following it stays inside the emulated environment.
+    pub(super) fn client_download_landing_page(&self) -> String {
+        client_download_landing_page(&self.announced_base)
+    }
+
+    /// The endpoint address of one node of this cluster.
     ///
     /// The ADDRESS of a cluster this emulator serves a data plane for is the one
-    /// its own socket answers on ([`CacheClusterRecord::served_endpoint`]): an
-    /// endpoint a service advertises is an address the service answers on, and a
-    /// name under ElastiCache's own DNS zone is not one on the machine this
-    /// emulator runs on. The zone name is what a cluster this emulator serves no
-    /// data plane for keeps.
+    /// its own socket answers on ([`CacheClusterRecord::served_endpoint`]). A
+    /// cluster it serves none for — a Memcached cluster, whose clients speak a
+    /// protocol this emulator has nothing to answer with — publishes each node at
+    /// an address of its own, derived from that NODE's own name (the cluster, the
+    /// node's 4-digit id and the Region), the way ElastiCache gives each node an
+    /// endpoint of its own; see [`Self::configuration_endpoint_address`].
     pub(super) fn node_endpoint_address(&self, cache_node_id: &str) -> String {
-        if let Some(served) = &self.served_endpoint {
-            return served.host.clone();
+        match &self.served_endpoint {
+            Some(served) => served.host.clone(),
+            None => announced_endpoint_address(
+                &self.announced_base,
+                &format!("{}-{cache_node_id}.{}", self.cache_cluster_id, self.region),
+            ),
         }
-        format!(
-            "{}-{cache_node_id}.{}.{}.cache.amazonaws.com",
-            self.cache_cluster_id, self.dns_token, self.region
-        )
     }
 
     /// Publish `served` as the address this cluster is reached at: its
@@ -579,10 +604,10 @@ impl CacheClusterRecord {
                 port: Some(self.endpoint_port),
             }),
             // "The URL of the web page where you can download the latest
-            // ElastiCache client library": the one page ElastiCache publishes its
-            // own client library at, which is a constant of the service rather
-            // than per-cluster state, so every cluster carries it.
-            client_download_landing_page: Some(CLIENT_DOWNLOAD_LANDING_PAGE.to_string()),
+            // ElastiCache client library": the page this emulator serves it at,
+            // so a client that follows the URL stays inside the emulator rather
+            // than being sent to a host it does not own.
+            client_download_landing_page: Some(self.client_download_landing_page()),
             cache_node_type: self.cache_node_type.clone(),
             engine: Some(self.engine.clone()),
             // "The version of the cache engine that is used in this cluster":
@@ -673,6 +698,10 @@ impl CacheClusterRecord {
             // created; `CreateCacheCluster` has no member for it, so a
             // standalone cluster carries none.
             transit_encryption_mode: self.transit_encryption_mode.clone(),
+            // This cluster's own delete-protection flag, which every projection
+            // of a cluster carries; see
+            // [`CacheClusterRecord::delete_protection`].
+            delete_protection: Some(self.delete_protection),
         }
     }
 }

@@ -1,0 +1,306 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.elasticache#CacheCluster": {
+      "type": "structure",
+      "members": {
+        "CacheClusterId": { "target": "com.amazonaws.elasticache#String" },
+        "ConfigurationEndpoint": { "target": "com.amazonaws.elasticache#Endpoint" },
+        "ClientDownloadLandingPage": { "target": "com.amazonaws.elasticache#String" },
+        "CacheNodeType": { "target": "com.amazonaws.elasticache#String" },
+        "Engine": { "target": "com.amazonaws.elasticache#String" },
+        "EngineVersion": { "target": "com.amazonaws.elasticache#String" },
+        "CacheClusterStatus": { "target": "com.amazonaws.elasticache#String" },
+        "NumCacheNodes": { "target": "com.amazonaws.elasticache#IntegerOptional" },
+        "PreferredAvailabilityZone": { "target": "com.amazonaws.elasticache#String" },
+        "PreferredOutpostArn": { "target": "com.amazonaws.elasticache#String" },
+        "CacheClusterCreateTime": { "target": "com.amazonaws.elasticache#TStamp" },
+        "PreferredMaintenanceWindow": { "target": "com.amazonaws.elasticache#String" },
+        "PendingModifiedValues": { "target": "com.amazonaws.elasticache#PendingModifiedValues" },
+        "NotificationConfiguration": {
+          "target": "com.amazonaws.elasticache#NotificationConfiguration"
+        },
+        "CacheSecurityGroups": {
+          "target": "com.amazonaws.elasticache#CacheSecurityGroupMembershipList"
+        },
+        "CacheParameterGroup": {
+          "target": "com.amazonaws.elasticache#CacheParameterGroupStatus"
+        },
+        "CacheSubnetGroupName": { "target": "com.amazonaws.elasticache#String" },
+        "CacheNodes": { "target": "com.amazonaws.elasticache#CacheNodeList" },
+        "AutoMinorVersionUpgrade": { "target": "com.amazonaws.elasticache#Boolean" },
+        "SecurityGroups": { "target": "com.amazonaws.elasticache#SecurityGroupMembershipList" },
+        "ReplicationGroupId": { "target": "com.amazonaws.elasticache#String" },
+        "SnapshotRetentionLimit": { "target": "com.amazonaws.elasticache#IntegerOptional" },
+        "SnapshotWindow": { "target": "com.amazonaws.elasticache#String" },
+        "AuthTokenEnabled": { "target": "com.amazonaws.elasticache#BooleanOptional" },
+        "AuthTokenLastModifiedDate": { "target": "com.amazonaws.elasticache#TStamp" },
+        "TransitEncryptionEnabled": { "target": "com.amazonaws.elasticache#BooleanOptional" },
+        "AtRestEncryptionEnabled": { "target": "com.amazonaws.elasticache#BooleanOptional" },
+        "ARN": { "target": "com.amazonaws.elasticache#String" },
+        "ReplicationGroupLogDeliveryEnabled": { "target": "com.amazonaws.elasticache#Boolean" },
+        "LogDeliveryConfigurations": {
+          "target": "com.amazonaws.elasticache#LogDeliveryConfigurationList"
+        },
+        "NetworkType": { "target": "com.amazonaws.elasticache#NetworkType" },
+        "IpDiscovery": { "target": "com.amazonaws.elasticache#IpDiscovery" },
+        "TransitEncryptionMode": { "target": "com.amazonaws.elasticache#TransitEncryptionMode" },
+        "DeleteProtection": { "target": "com.amazonaws.elasticache#BooleanOptional" }
+      }
+    },
+    "com.amazonaws.elasticache#ReplicationGroup": {
+      "type": "structure",
+      "members": {
+        "ReplicationGroupId": { "target": "com.amazonaws.elasticache#String" },
+        "Description": { "target": "com.amazonaws.elasticache#String" },
+        "GlobalReplicationGroupInfo": {
+          "target": "com.amazonaws.elasticache#GlobalReplicationGroupInfo"
+        },
+        "Status": { "target": "com.amazonaws.elasticache#String" },
+        "PendingModifiedValues": {
+          "target": "com.amazonaws.elasticache#ReplicationGroupPendingModifiedValues"
+        },
+        "MemberClusters": { "target": "com.amazonaws.elasticache#ClusterIdList" },
+        "NodeGroups": { "target": "com.amazonaws.elasticache#NodeGroupList" },
+        "SnapshottingClusterId": { "target": "com.amazonaws.elasticache#String" },
+        "AutomaticFailover": { "target": "com.amazonaws.elasticache#AutomaticFailoverStatus" },
+        "MultiAZ": { "target": "com.amazonaws.elasticache#MultiAZStatus" },
+        "ConfigurationEndpoint": { "target": "com.amazonaws.elasticache#Endpoint" },
+        "SnapshotRetentionLimit": { "target": "com.amazonaws.elasticache#IntegerOptional" },
+        "SnapshotWindow": { "target": "com.amazonaws.elasticache#String" },
+        "ClusterEnabled": { "target": "com.amazonaws.elasticache#BooleanOptional" },
+        "CacheNodeType": { "target": "com.amazonaws.elasticache#String" },
+        "AuthTokenEnabled": { "target": "com.amazonaws.elasticache#BooleanOptional" },
+        "AuthTokenLastModifiedDate": { "target": "com.amazonaws.elasticache#TStamp" },
+        "TransitEncryptionEnabled": { "target": "com.amazonaws.elasticache#BooleanOptional" },
+        "AtRestEncryptionEnabled": { "target": "com.amazonaws.elasticache#BooleanOptional" },
+        "MemberClustersOutpostArns": {
+          "target": "com.amazonaws.elasticache#ReplicationGroupOutpostArnList"
+        },
+        "KmsKeyId": { "target": "com.amazonaws.elasticache#String" },
+        "StorageEncryptionType": { "target": "com.amazonaws.elasticache#StorageEncryptionType" },
+        "ARN": { "target": "com.amazonaws.elasticache#String" },
+        "UserGroupIds": { "target": "com.amazonaws.elasticache#UserGroupIdList" },
+        "LogDeliveryConfigurations": {
+          "target": "com.amazonaws.elasticache#LogDeliveryConfigurationList"
+        },
+        "ReplicationGroupCreateTime": { "target": "com.amazonaws.elasticache#TStamp" },
+        "DataTiering": { "target": "com.amazonaws.elasticache#DataTieringStatus" },
+        "AutoMinorVersionUpgrade": { "target": "com.amazonaws.elasticache#Boolean" },
+        "NetworkType": { "target": "com.amazonaws.elasticache#NetworkType" },
+        "IpDiscovery": { "target": "com.amazonaws.elasticache#IpDiscovery" },
+        "TransitEncryptionMode": { "target": "com.amazonaws.elasticache#TransitEncryptionMode" },
+        "ClusterMode": { "target": "com.amazonaws.elasticache#ClusterMode" },
+        "Engine": { "target": "com.amazonaws.elasticache#String" },
+        "Durability": { "target": "com.amazonaws.elasticache#Durability" },
+        "EffectiveDurability": { "target": "com.amazonaws.elasticache#EffectiveDurability" },
+        "DeleteProtection": { "target": "com.amazonaws.elasticache#BooleanOptional" }
+      }
+    },
+    "com.amazonaws.elasticache#String": { "type": "string" },
+    "com.amazonaws.elasticache#Boolean": { "type": "boolean" },
+    "com.amazonaws.elasticache#BooleanOptional": { "type": "boolean" },
+    "com.amazonaws.elasticache#IntegerOptional": { "type": "integer" },
+    "com.amazonaws.elasticache#TStamp": { "type": "timestamp" },
+    "com.amazonaws.elasticache#UserGroupId": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1 },
+        "smithy.api#pattern": "^[a-zA-Z][a-zA-Z0-9\\-]*$"
+      }
+    },
+    "com.amazonaws.elasticache#NetworkType": {
+      "type": "enum",
+      "members": {
+        "IPV4": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ipv4" } },
+        "IPV6": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ipv6" } },
+        "DUAL_STACK": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "dual_stack" }
+        }
+      }
+    },
+    "com.amazonaws.elasticache#IpDiscovery": {
+      "type": "enum",
+      "members": {
+        "IPV4": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ipv4" } },
+        "IPV6": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ipv6" } }
+      }
+    },
+    "com.amazonaws.elasticache#TransitEncryptionMode": {
+      "type": "enum",
+      "members": {
+        "PREFERRED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "preferred" }
+        },
+        "REQUIRED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "required" }
+        }
+      }
+    },
+    "com.amazonaws.elasticache#AutomaticFailoverStatus": {
+      "type": "enum",
+      "members": {
+        "ENABLED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "enabled" } },
+        "DISABLED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "disabled" }
+        },
+        "ENABLING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "enabling" }
+        },
+        "DISABLING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "disabling" }
+        }
+      }
+    },
+    "com.amazonaws.elasticache#MultiAZStatus": {
+      "type": "enum",
+      "members": {
+        "ENABLED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "enabled" } },
+        "DISABLED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "disabled" }
+        }
+      }
+    },
+    "com.amazonaws.elasticache#StorageEncryptionType": {
+      "type": "enum",
+      "members": {
+        "NONE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "none" } },
+        "SSE_ELASTICACHE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "sse-elasticache" }
+        },
+        "SSE_KMS": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "sse-kms" } }
+      }
+    },
+    "com.amazonaws.elasticache#DataTieringStatus": {
+      "type": "enum",
+      "members": {
+        "ENABLED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "enabled" } },
+        "DISABLED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "disabled" }
+        }
+      }
+    },
+    "com.amazonaws.elasticache#ClusterMode": {
+      "type": "enum",
+      "members": {
+        "ENABLED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "enabled" } },
+        "DISABLED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "disabled" }
+        },
+        "COMPATIBLE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "compatible" }
+        }
+      }
+    },
+    "com.amazonaws.elasticache#Durability": {
+      "type": "enum",
+      "members": {
+        "DEFAULT": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "default" } },
+        "ASYNC": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "async" } },
+        "SYNC": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "sync" } },
+        "DISABLED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "disabled" }
+        }
+      }
+    },
+    "com.amazonaws.elasticache#EffectiveDurability": {
+      "type": "enum",
+      "members": {
+        "ASYNC": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "async" } },
+        "SYNC": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "sync" } },
+        "DISABLED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "disabled" }
+        }
+      }
+    },
+    "com.amazonaws.elasticache#CacheSecurityGroupMembershipList": {
+      "type": "list",
+      "member": {
+        "target": "com.amazonaws.elasticache#CacheSecurityGroupMembership",
+        "traits": { "smithy.api#xmlName": "CacheSecurityGroup" }
+      }
+    },
+    "com.amazonaws.elasticache#CacheNodeList": {
+      "type": "list",
+      "member": {
+        "target": "com.amazonaws.elasticache#CacheNode",
+        "traits": { "smithy.api#xmlName": "CacheNode" }
+      }
+    },
+    "com.amazonaws.elasticache#SecurityGroupMembershipList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.elasticache#SecurityGroupMembership" }
+    },
+    "com.amazonaws.elasticache#LogDeliveryConfigurationList": {
+      "type": "list",
+      "member": {
+        "target": "com.amazonaws.elasticache#LogDeliveryConfiguration",
+        "traits": { "smithy.api#xmlName": "LogDeliveryConfiguration" }
+      }
+    },
+    "com.amazonaws.elasticache#ClusterIdList": {
+      "type": "list",
+      "member": {
+        "target": "com.amazonaws.elasticache#String",
+        "traits": { "smithy.api#xmlName": "ClusterId" }
+      }
+    },
+    "com.amazonaws.elasticache#NodeGroupList": {
+      "type": "list",
+      "member": {
+        "target": "com.amazonaws.elasticache#NodeGroup",
+        "traits": { "smithy.api#xmlName": "NodeGroup" }
+      }
+    },
+    "com.amazonaws.elasticache#ReplicationGroupOutpostArnList": {
+      "type": "list",
+      "member": {
+        "target": "com.amazonaws.elasticache#String",
+        "traits": { "smithy.api#xmlName": "ReplicationGroupOutpostArn" }
+      }
+    },
+    "com.amazonaws.elasticache#UserGroupIdList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.elasticache#UserGroupId" }
+    },
+    "com.amazonaws.elasticache#Endpoint": { "type": "structure", "members": {} },
+    "com.amazonaws.elasticache#PendingModifiedValues": { "type": "structure", "members": {} },
+    "com.amazonaws.elasticache#NotificationConfiguration": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.elasticache#CacheParameterGroupStatus": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.elasticache#CacheSecurityGroupMembership": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.elasticache#CacheNode": { "type": "structure", "members": {} },
+    "com.amazonaws.elasticache#SecurityGroupMembership": { "type": "structure", "members": {} },
+    "com.amazonaws.elasticache#LogDeliveryConfiguration": { "type": "structure", "members": {} },
+    "com.amazonaws.elasticache#GlobalReplicationGroupInfo": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.elasticache#ReplicationGroupPendingModifiedValues": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.elasticache#NodeGroup": { "type": "structure", "members": {} }
+  }
+}

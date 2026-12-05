@@ -485,7 +485,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this call answers it. The admission is a GUARD, so a call whose future
         // is dropped part-way gives it back rather than leaving the group
         // answering the collision sentence for good.
-        let admission = crate::state::ReshardAdmission::raise(&state, &mut store, &group_id);
+        let admission = crate::state::ReshardAdmission::raise(&mut store, &group_id);
         (replication_group, admission)
         };
         // A member a new shard brought with it is served exactly as the ones the

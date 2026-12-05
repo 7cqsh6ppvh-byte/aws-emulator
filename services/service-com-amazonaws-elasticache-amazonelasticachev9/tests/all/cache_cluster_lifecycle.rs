@@ -402,15 +402,17 @@ async fn a_created_cluster_is_read_back_from_persisted_state() {
                 described.text("ConfigurationEndpoint/Address")
             );
         } else {
+            // A cache this emulator serves no wire for publishes an address of its own in
+            // the loopback block, derived from the `.cfg` name ElastiCache gives its
+            // configuration endpoint: a name in ElastiCache's zone, and a name of this
+            // service's composed onto a zone of this emulator's, are both names nothing on
+            // this machine resolves. (That the address is the ENDPOINT's own, and not one
+            // address wearing every endpoint's name, is `delete_protection.rs`'s row.)
+            let published = described.text("ConfigurationEndpoint/Address");
             assert!(
-                described
-                    .text("ConfigurationEndpoint/Address")
-                    .is_some_and(|address| address.starts_with(&format!("{}.", case.stored_id))
-                        && address.contains(".cfg.")
-                        && address.ends_with(&format!("{REGION}.cache.amazonaws.com"))),
-                "case {case:?}: the configuration endpoint must name the cluster and carry .cfg, \
-                 got {:?}",
-                described.text("ConfigurationEndpoint/Address")
+                published.is_some_and(is_own_host),
+                "case {case:?}: the configuration endpoint must be an address this emulator \
+                 answers at, got {published:?}"
             );
         }
 
