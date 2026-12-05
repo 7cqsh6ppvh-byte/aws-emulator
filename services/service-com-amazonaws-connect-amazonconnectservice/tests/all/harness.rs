@@ -140,6 +140,28 @@ impl Connect {
         )
     }
 
+    /// The identifier and ARN of the queue a new instance is born with — the queue every
+    /// metric report of that instance narrows by and counts its contacts under — read off
+    /// `ListQueues` rather than minted here.
+    pub(crate) async fn born_queue(&self, instance_id: &str) -> (String, String) {
+        let listed = self
+            .send_answer("GET", &format!("/queues-summary/{instance_id}"), None)
+            .await;
+        assert_eq!(
+            listed.status, 200,
+            "ListQueues: got {} {}",
+            listed.status, listed.body
+        );
+        let summary = &listed.body["QueueSummaryList"][0];
+        let member = |key: &str| {
+            summary[key]
+                .as_str()
+                .unwrap_or_else(|| panic!("a new instance holds a queue, got {}", listed.body))
+                .to_string()
+        };
+        (member("Id"), member("Arn"))
+    }
+
     /// `ListTagsForResource`: `GET /tags/{resourceArn}`.
     pub(crate) async fn list_tags_for_resource(&self, resource_arn: &str) -> Answer {
         self.send_answer("GET", &format!("/tags/{}", label(resource_arn)), None)

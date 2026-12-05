@@ -9,12 +9,14 @@
 //! [`super::metric_requests`], shared with the real-time endpoint; what is here belongs to the
 //! historical report alone.
 //!
-//! Four rules make it up:
+//! Five rules make it up:
 //!
 //! * THE WINDOW ([`metric_window`]). Both bounds fall on a five-minute interval, the end is
-//!   after the start, the range between them is under 24 hours, and the start is no earlier
-//!   than 24 hours before the call — each of them a sentence the operation's own input members
-//!   publish.
+//!   after the start, the range between them is no longer than 24 hours, and the start is no
+//!   earlier than 24 hours before the call — each of them a clause the operation's own input
+//!   members publish, and each refused in the sentence this endpoint states for THAT clause
+//!   ([`METRIC_TIME_INTERVAL_MESSAGE`], [`METRIC_TIME_RANGE_MESSAGE`],
+//!   [`TIME_RANGE_EXCEEDS_MESSAGE`], [`START_TIME_WITHIN_24_HOURS_MESSAGE`]).
 //! * THE DIMENSIONS ([`InstanceRecord::historical_metric_page`]). One result per combination of
 //!   dimension values the CONTACTS of the window carry for the request's groupings, narrowed by
 //!   the request's filter: a result stands for metric DATA rather than for a resource, so a
@@ -22,11 +24,22 @@
 //!   result of zeroes per resource, and the report is bounded by the contacts the instance
 //!   holds rather than by the resources the request names. With no grouping there is the one
 //!   summary result of the whole scope the operation documents, carrying no dimensions.
+//!
+//!   The queue a contact is counted under is NARROWED to one per instance: this service records
+//!   no routing decision on a contact, so every contact of an instance is reported in that
+//!   instance's default queue ([`super::InstanceRecord::default_queue`]) — the queue AWS
+//!   provisions a new instance with and its sample inbound flow transfers a contact to. An
+//!   instance holding several queues still reports every contact under that one; recording the
+//!   queue on the contact, once an operation of this service resolves a flow's routing, is what
+//!   would widen it.
 //! * THE VALUES ([`MetricBasis`]). What this service records about a contact is that it arrived
 //!   and that it was disconnected, so the metrics counting arrivals and disconnections carry
 //!   those counts and their waiting time; every metric that measures what an AGENT did with a
 //!   contact has no record to count, because no operation of this service hands a contact to an
 //!   agent, and is reported as zero.
+//! * THE METRICS ([`metric_definition_refusal`]). Each metric is reported in the one unit and
+//!   statistic its own catalog entry publishes, so a request asking for another is refused
+//!   rather than answered in the unit it asked for.
 //! * THE PAGE TOKEN ([`issue_metric_page_token`], [`metric_page_cursor`]). It carries when it
 //!   was issued and a digest of the request that issued it, which are the two rules its own
 //!   output member publishes: it expires five minutes after it is created, and a request
@@ -42,7 +55,7 @@ use sha2::{Digest, Sha256};
 
 use crate::ops::types::{
     Dimensions, Filters, HistoricalMetric, HistoricalMetricData, HistoricalMetricResult,
-    InvalidParameterException, InvalidRequestException,
+    InvalidParameterException, InvalidRequestException, QueueReference,
 };
 
 use super::{ChatContactRecord, InstanceRecord};
@@ -57,12 +70,87 @@ pub const METRIC_WINDOW_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// members: "The time range between the start and end time must be less than 24 hours" and
 /// "The start time cannot be earlier than 24 hours before the time of the request. Historical
 /// metrics are available only for 24 hours."
+///
+/// It bounds both the range and the reach from above INCLUSIVELY: a window of exactly this
+/// length, and a start exactly this far back, are windows Amazon Connect reports over — which
+/// is the span a caller asking for "the last 24 hours" sends — so only a longer range and an
+/// older start are refused.
 pub const METRIC_WINDOW_MAXIMUM: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The member names a window refusal names, as the model spells them.
-pub const START_TIME_PARAMETER: &str = "StartTime";
-/// See [`START_TIME_PARAMETER`].
-pub const END_TIME_PARAMETER: &str = "EndTime";
+/// The sentence Amazon Connect states for a window bound that does not fall on the five-minute
+/// interval its own member publishes.
+///
+/// Entirely fixed text, with no variable part: it names both bounds the rule holds and the
+/// multiple they fall on, and quotes neither instant the request sent. Each of the window's
+/// four rules — the interval, the order of the bounds, the length of the range and how far back
+/// it reaches — has its own sentence, so which one a window broke is read off the words it is
+/// refused in.
+pub const METRIC_TIME_INTERVAL_MESSAGE: &str =
+    "Time not valid. Values for StartTime and EndTime must be a multiple of 5, such 10:05 or \
+     10:10.";
+
+/// Connect's refusal for a window bound off the five-minute interval: the modelled
+/// `InvalidParameterException` (HTTP 400) carrying [`METRIC_TIME_INTERVAL_MESSAGE`].
+#[must_use]
+pub fn metric_time_not_on_interval() -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(METRIC_TIME_INTERVAL_MESSAGE.to_string()),
+    }
+}
+
+/// The sentence Amazon Connect states for a window whose end does not follow its start ("must
+/// be later than the start time timestamp").
+///
+/// Entirely fixed text: it states the rule the two bounds broke together and quotes neither of
+/// them. See [`METRIC_TIME_INTERVAL_MESSAGE`] for the other three sentences of the window.
+pub const METRIC_TIME_RANGE_MESSAGE: &str =
+    "Time range not valid. The EndTime must be after the StartTime and use a multiple of 5 \
+     minutes.";
+
+/// Connect's refusal for a window whose end does not follow its start: the modelled
+/// `InvalidParameterException` (HTTP 400) carrying [`METRIC_TIME_RANGE_MESSAGE`].
+#[must_use]
+pub fn metric_time_range_not_valid() -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(METRIC_TIME_RANGE_MESSAGE.to_string()),
+    }
+}
+
+/// The sentence Amazon Connect states for a window longer than the range its own rule admits
+/// ("The time range between the start and end time must be less than 24 hours").
+///
+/// Entirely fixed text, with no variable part: it states the span the rule allows (`24Hours`,
+/// as the service spells that span) and quotes neither bound the request sent nor the length it
+/// asked for.
+pub const TIME_RANGE_EXCEEDS_MESSAGE: &str = "The time range specified exceeds 24Hours hours.";
+
+/// Connect's refusal for a window longer than its range admits: the modelled
+/// `InvalidParameterException` (HTTP 400) carrying [`TIME_RANGE_EXCEEDS_MESSAGE`].
+#[must_use]
+pub fn time_range_exceeds_maximum() -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(TIME_RANGE_EXCEEDS_MESSAGE.to_string()),
+    }
+}
+
+/// The sentence Amazon Connect states for a window that reaches further back than the start's
+/// own rule admits ("The start time cannot be earlier than 24 hours before the time of the
+/// request. Historical metrics are available only for 24 hours.").
+///
+/// Also entirely fixed text: it names the member whose rule the window broke and the span that
+/// rule allows, and quotes neither the instant the request sent nor the one the call was made
+/// at.
+pub const START_TIME_WITHIN_24_HOURS_MESSAGE: &str =
+    "StartTime must be within 24Hours of the current time";
+
+/// Connect's refusal for a window reaching further back than the start admits: the modelled
+/// `InvalidParameterException` (HTTP 400) carrying [`START_TIME_WITHIN_24_HOURS_MESSAGE`].
+#[must_use]
+pub fn start_time_outside_24_hours() -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(START_TIME_WITHIN_24_HOURS_MESSAGE.to_string()),
+    }
+}
 
 /// How long after it was issued a page token may still be resumed from, from
 /// `GetMetricDataResponse$NextToken`: "The token expires after 5 minutes from the time it is
@@ -93,17 +181,160 @@ pub const HISTORICAL_METRICS_PARAMETER: &str = "HistoricalMetrics";
 /// (`smithy_query(query="doc",shape="GetMetricDataRequest",member="HistoricalMetrics")`).
 pub const HISTORICAL_METRICS_PER_REQUEST_MAXIMUM: usize = 100;
 
-/// How this endpoint judges the metric list a request carries, or `None` for a list it counts.
+/// How this endpoint judges the metric list a request carries, or `None` for a list it reports.
 ///
-/// The refusal is the modelled `InvalidParameterException` (HTTP 400) naming that member
-/// (`super::invalid_parameter`), so neither the list's length nor any metric in it is quoted
-/// back.
+/// Three rules, in this order, each answered under the modelled 400 its own class is
+/// (`super::MetricRequestRefusal`): a list that arrived empty carries no metric to report, so
+/// it is the invalid request the member it left unfilled makes
+/// (`super::missing_required_parameter`); then the list's length against the bound this
+/// emulator counts up to, refused as the parameter it is by naming that member
+/// (`super::invalid_parameter`) so neither the length nor any metric in it is quoted back; and
+/// then each entry against what its own metric publishes ([`metric_definition_refusal`]).
 #[must_use]
 pub fn historical_metrics_refusal(
     metrics: &[HistoricalMetric],
-) -> Option<InvalidParameterException> {
-    (metrics.len() > HISTORICAL_METRICS_PER_REQUEST_MAXIMUM)
-        .then(|| super::invalid_parameter(HISTORICAL_METRICS_PARAMETER))
+) -> Option<super::MetricRequestRefusal> {
+    if metrics.is_empty() {
+        return Some(super::MetricRequestRefusal::Request(
+            super::missing_required_parameter(HISTORICAL_METRICS_PARAMETER),
+        ));
+    }
+    if metrics.len() > HISTORICAL_METRICS_PER_REQUEST_MAXIMUM {
+        return Some(super::MetricRequestRefusal::Parameter(
+            super::invalid_parameter(HISTORICAL_METRICS_PARAMETER),
+        ));
+    }
+    metrics
+        .iter()
+        .find_map(metric_definition_refusal)
+        .map(super::MetricRequestRefusal::Parameter)
+}
+
+/// What each `HistoricalMetricName` publishes as the unit and the statistic it is reported in:
+/// `(name, unit, statistic)`, from the operation's own catalog of them
+/// (`smithy_query(query="doc",shape="GetMetricDataRequest",member="HistoricalMetrics")`, which
+/// states a `Unit:` and a `Statistic:` line per metric). `HOLD_TIME` is the name the model's
+/// enum carries for the catalog's `AVG_HOLD_TIME` entry.
+///
+/// Every value of `com.amazonaws.connect#HistoricalMetricName` is here
+/// (`smithy_query(query="shape",shape="HistoricalMetricName")` -> 25 values), so the catalog
+/// answers for every metric the request boundary admits.
+const HISTORICAL_METRIC_DEFINITIONS: [(&str, &str, &str); 25] = [
+    ("ABANDON_TIME", "SECONDS", "AVG"),
+    ("AFTER_CONTACT_WORK_TIME", "SECONDS", "AVG"),
+    ("API_CONTACTS_HANDLED", "COUNT", "SUM"),
+    ("CALLBACK_CONTACTS_HANDLED", "COUNT", "SUM"),
+    ("CONTACTS_ABANDONED", "COUNT", "SUM"),
+    ("CONTACTS_AGENT_HUNG_UP_FIRST", "COUNT", "SUM"),
+    ("CONTACTS_CONSULTED", "COUNT", "SUM"),
+    ("CONTACTS_HANDLED", "COUNT", "SUM"),
+    ("CONTACTS_HANDLED_INCOMING", "COUNT", "SUM"),
+    ("CONTACTS_HANDLED_OUTBOUND", "COUNT", "SUM"),
+    ("CONTACTS_HOLD_ABANDONS", "COUNT", "SUM"),
+    ("CONTACTS_MISSED", "COUNT", "SUM"),
+    ("CONTACTS_QUEUED", "COUNT", "SUM"),
+    ("CONTACTS_TRANSFERRED_IN", "COUNT", "SUM"),
+    ("CONTACTS_TRANSFERRED_IN_FROM_QUEUE", "COUNT", "SUM"),
+    ("CONTACTS_TRANSFERRED_OUT", "COUNT", "SUM"),
+    ("CONTACTS_TRANSFERRED_OUT_FROM_QUEUE", "COUNT", "SUM"),
+    ("HANDLE_TIME", "SECONDS", "AVG"),
+    ("HOLD_TIME", "SECONDS", "AVG"),
+    ("INTERACTION_AND_HOLD_TIME", "SECONDS", "AVG"),
+    ("INTERACTION_TIME", "SECONDS", "AVG"),
+    ("OCCUPANCY", "PERCENT", "AVG"),
+    ("QUEUE_ANSWER_TIME", "SECONDS", "AVG"),
+    ("QUEUED_TIME", "SECONDS", "MAX"),
+    ("SERVICE_LEVEL", "PERCENT", "AVG"),
+];
+
+/// The unit and statistic the metric `name` publishes, or `None` for a name the catalog above
+/// does not carry — which the request boundary has already refused, since the catalog covers
+/// the whole of that member's enum.
+#[must_use]
+fn historical_metric_definition(name: &str) -> Option<(&'static str, &'static str)> {
+    HISTORICAL_METRIC_DEFINITIONS
+        .iter()
+        .find(|(metric, _, _)| *metric == name)
+        .map(|(_, unit, statistic)| (*unit, *statistic))
+}
+
+/// Connect's refusal for a metric asked for in a unit other than the one it is reported in:
+/// the modelled `InvalidParameterException` (HTTP 400) carrying `The Unit specified for the
+/// metric does not match. The Unit for the metric <name> should be <unit>.`
+///
+/// Fixed text with two variable parts — the metric the request named, and the unit that metric
+/// publishes ([`HISTORICAL_METRIC_DEFINITIONS`]) — so the sentence tells the caller which entry
+/// to correct and what to; the rejected unit itself is not quoted back.
+#[must_use]
+pub fn metric_unit_mismatch(name: &str, unit: &str) -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(format!(
+            "The Unit specified for the metric does not match. The Unit for the metric {name} \
+             should be {unit}."
+        )),
+    }
+}
+
+/// Connect's refusal for a metric asked for with a statistic other than the one it is reported
+/// in, in the same sentence shape as [`metric_unit_mismatch`]: `The Statistic specified for the
+/// metric does not match. The Statistic for the metric <name> should be <statistic>.`
+#[must_use]
+pub fn metric_statistic_mismatch(name: &str, statistic: &str) -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(format!(
+            "The Statistic specified for the metric does not match. The Statistic for the \
+             metric {name} should be {statistic}."
+        )),
+    }
+}
+
+/// The metric whose own documentation states a threshold rule, and the words this endpoint
+/// states that rule in.
+///
+/// `SERVICE_LEVEL` is the one metric of the catalog whose entry publishes a `Threshold:` line
+/// ("For `ThresholdValue`, enter any whole number from 1 to 604800 (inclusive), in seconds. For
+/// `Comparison`, you must enter `LT`"), so it is the one metric a request cannot ask for
+/// without one. The sentence is fixed text naming that metric.
+pub const SERVICE_LEVEL_METRIC: &str = "SERVICE_LEVEL";
+/// See [`SERVICE_LEVEL_METRIC`].
+pub const SERVICE_LEVEL_THRESHOLD_MESSAGE: &str =
+    "You must specify a Threshold when you retrieve SERVICE_LEVEL metrics.";
+
+/// Connect's refusal for a `SERVICE_LEVEL` metric asked for without a threshold: the modelled
+/// `InvalidParameterException` (HTTP 400) carrying [`SERVICE_LEVEL_THRESHOLD_MESSAGE`].
+#[must_use]
+pub fn service_level_threshold_required() -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(SERVICE_LEVEL_THRESHOLD_MESSAGE.to_string()),
+    }
+}
+
+/// How this endpoint judges ONE entry of the metric list, or `None` for one it reports.
+///
+/// Each metric is reported in exactly the unit and statistic it publishes, so a request asking
+/// for one in another is refused rather than answered in the unit it asked for: the unit first,
+/// then the statistic, each in its own sentence. A member the request left out asks for no
+/// other unit or statistic, so it is not a mismatch. Last comes the threshold the one metric
+/// that publishes a threshold rule cannot be retrieved without
+/// ([`service_level_threshold_required`]).
+#[must_use]
+pub fn metric_definition_refusal(metric: &HistoricalMetric) -> Option<InvalidParameterException> {
+    let name = metric.name.as_deref()?;
+    let (unit, statistic) = historical_metric_definition(name)?;
+    if metric.unit.as_deref().is_some_and(|asked| asked != unit) {
+        return Some(metric_unit_mismatch(name, unit));
+    }
+    if metric
+        .statistic
+        .as_deref()
+        .is_some_and(|asked| asked != statistic)
+    {
+        return Some(metric_statistic_mismatch(name, statistic));
+    }
+    if name == SERVICE_LEVEL_METRIC && metric.threshold.is_none() {
+        return Some(service_level_threshold_required());
+    }
+    None
 }
 
 /// The channels a historical metric request is served for, from its `Filters` member: "VOICE,
@@ -125,8 +356,10 @@ pub const CONTACT_SUBTYPE_SEGMENT_ATTRIBUTE: &str = "connect:Subtype";
 /// The `Grouping` values a contact of this service can fill a dimension for, from the model's
 /// own enum (`smithy_query(query="shape",shape="Grouping")`). A grouping outside this set names
 /// a dimension no record of this service carries.
+const GROUPING_QUEUE: &str = "QUEUE";
+/// See [`GROUPING_QUEUE`].
 const GROUPING_CHANNEL: &str = "CHANNEL";
-/// See [`GROUPING_CHANNEL`].
+/// See [`GROUPING_QUEUE`].
 const GROUPING_SUBTYPE: &str = "SUBTYPE";
 
 /// The window a historical metric request asks about: the start is inside it and the end is
@@ -145,14 +378,16 @@ impl MetricWindow {
     }
 }
 
-/// The window `start` and `end` ask about, or the parameter whose own published rule the
-/// request broke.
+/// The window `start` and `end` ask about, or the refusal of a window this endpoint cannot
+/// report over.
 ///
 /// The rules are applied in the order the members state them — each bound's own interval
 /// first, then the end against the start, then the range's length, then how far back the start
-/// reaches — so a request breaking more than one is told about the bound it broke first. Every
-/// refusal names the member and nothing else (`super::invalid_parameter`), so neither instant
-/// is quoted back.
+/// reaches — and each is refused in the sentence this endpoint states for THAT rule: the
+/// interval ([`metric_time_not_on_interval`]), the order of the bounds
+/// ([`metric_time_range_not_valid`]), the length of the range
+/// ([`time_range_exceeds_maximum`]) and its reach ([`start_time_outside_24_hours`]). None of
+/// them quotes an instant the request sent back.
 ///
 /// A window wholly AHEAD of the call breaks none of them and is served: the members publish how
 /// far BACK a window may reach and how long it may be, and neither they nor the operation state
@@ -167,19 +402,19 @@ pub fn metric_window(
     end: &::aws_smithy_types::DateTime,
     now: SystemTime,
 ) -> Result<MetricWindow, InvalidParameterException> {
-    let start_at = on_interval(start).ok_or_else(|| super::invalid_parameter(START_TIME_PARAMETER))?;
-    let end_at = on_interval(end).ok_or_else(|| super::invalid_parameter(END_TIME_PARAMETER))?;
+    let start_at = on_interval(start).ok_or_else(metric_time_not_on_interval)?;
+    let end_at = on_interval(end).ok_or_else(metric_time_not_on_interval)?;
     if end_at <= start_at {
-        return Err(super::invalid_parameter(END_TIME_PARAMETER));
+        return Err(metric_time_range_not_valid());
     }
-    if end_at.duration_since(start_at).unwrap_or_default() >= METRIC_WINDOW_MAXIMUM {
-        return Err(super::invalid_parameter(END_TIME_PARAMETER));
+    if end_at.duration_since(start_at).unwrap_or_default() > METRIC_WINDOW_MAXIMUM {
+        return Err(time_range_exceeds_maximum());
     }
     if start_at
         .checked_add(METRIC_WINDOW_MAXIMUM)
         .is_none_or(|horizon| horizon < now)
     {
-        return Err(super::invalid_parameter(START_TIME_PARAMETER));
+        return Err(start_time_outside_24_hours());
     }
     Ok(MetricWindow {
         start: start_at,
@@ -345,23 +580,47 @@ pub fn metric_page_cursor(
 
 /// What one contact of an instance carries that a historical metric is counted off.
 ///
-/// It is the contact as this service RECORDS it: the channel it was started on, the channel
-/// subtype its segment attributes name, when it arrived and when its own window closed. No
-/// member of it is a queue, a routing profile or an agent, because no operation of this service
-/// puts a contact in one.
+/// It is the contact as this service RECORDS it: the queue it is waiting in, the channel it was
+/// started on, the channel subtype its segment attributes name, when it arrived and when its
+/// own window closed. A routing profile and an agent are no member of it, because no operation
+/// of this service hands a contact to one.
 #[derive(Debug, Clone)]
 struct ContactFacts {
+    /// The queue this contact is waiting in, or `None` for an instance holding no queue it
+    /// could be waiting in (`super::InstanceRecord::default_queue`).
+    queue: Option<QueueFacts>,
     channel: &'static str,
     subtype: Option<String>,
     arrived_at: SystemTime,
     disconnected_at: SystemTime,
 }
 
+/// The queue a report counts a contact under, as both the filter and the dimension name it:
+/// `Filters$Queues` admits "both queue IDs and queue ARNs in the same request" and the modelled
+/// `QueueReference` a dimension carries holds both.
+#[derive(Debug, Clone)]
+struct QueueFacts {
+    id: String,
+    arn: String,
+}
+
+impl QueueFacts {
+    /// Whether `named` names this queue, in either of the two forms a filter may name it in.
+    fn is_named(&self, named: &str) -> bool {
+        named == self.id || named == self.arn
+    }
+}
+
 impl ContactFacts {
     /// The facts of one chat contact: `StartChatContact` started it, so its channel is
-    /// [`CHAT_CHANNEL`], and its subtype is the one its segment attributes name.
-    fn of_chat(record: &ChatContactRecord) -> Self {
+    /// [`CHAT_CHANNEL`], its subtype is the one its segment attributes name, and `queue` is the
+    /// queue of its own instance it is waiting in.
+    fn of_chat(record: &ChatContactRecord, queue: Option<&super::QueueRecord>) -> Self {
         Self {
+            queue: queue.map(|queue| QueueFacts {
+                id: queue.id.clone(),
+                arn: queue.arn.clone(),
+            }),
             channel: CHAT_CHANNEL,
             subtype: record
                 .segment_attributes
@@ -395,13 +654,14 @@ impl ContactFacts {
 /// One dimension value a result is reported under: a value a CONTACT of this service carries,
 /// because a result stands for the contacts it accounts for.
 ///
-/// The two such values a record here holds: the channel a contact was started on and the channel
-/// subtype its segment attributes name. A queue, a routing profile, an agent status, a routing
-/// step expression and a validation test type are dimensions no contact of this service carries
-/// — nothing here routes a contact into a queue or hands it to an agent — so no record can fill
-/// a result dimensioned by one.
+/// The three such values a record here holds: the queue a contact is waiting in, the channel it
+/// was started on and the channel subtype its segment attributes name. A routing profile, an
+/// agent status, a routing step expression and a validation test type are dimensions no contact
+/// of this service carries — nothing here hands a contact to an agent or routes it by an
+/// expression — so no record can fill a result dimensioned by one.
 #[derive(Debug, Clone)]
 enum DimensionValue {
+    Queue(QueueFacts),
     Channel(String),
     Subtype(String),
 }
@@ -410,6 +670,7 @@ impl DimensionValue {
     /// The value's own part of the result's page key.
     fn key(&self) -> &str {
         match self {
+            Self::Queue(queue) => &queue.id,
             Self::Channel(channel) => channel,
             Self::Subtype(subtype) => subtype,
         }
@@ -418,16 +679,23 @@ impl DimensionValue {
     /// Report this value under the modelled `Dimensions` member it belongs to.
     fn report(&self, dimensions: &mut Dimensions) {
         match self {
+            Self::Queue(queue) => {
+                dimensions.queue = Some(QueueReference {
+                    id: Some(queue.id.clone()),
+                    arn: Some(queue.arn.clone()),
+                });
+            }
             Self::Channel(channel) => dimensions.channel = Some(channel.clone()),
             Self::Subtype(subtype) => dimensions.subtype = Some(subtype.clone()),
         }
     }
 
     /// The value `contact` carries for `grouping`, or `None` when it carries none — which is
-    /// every dimension this service keeps no member of, and a subtype on a contact started
-    /// without one.
+    /// every dimension this service keeps no member of, a subtype on a contact started without
+    /// one, and a queue on a contact whose instance holds none.
     fn of(contact: &ContactFacts, grouping: &str) -> Option<Self> {
         match grouping {
+            GROUPING_QUEUE => contact.queue.clone().map(Self::Queue),
             GROUPING_CHANNEL => Some(Self::Channel(contact.channel.to_string())),
             GROUPING_SUBTYPE => contact.subtype.clone().map(Self::Subtype),
             _ => None,
@@ -672,26 +940,37 @@ impl InstanceRecord {
     ///
     /// A filter list the request carries narrows the report to the resources it names ("Metric
     /// data is retrieved only for the resources associated with the queues or channels included
-    /// in the filter"), so a contact has to be one of them for every list the request carried.
-    /// A list naming resources no contact of this service carries — queues, routing profiles,
-    /// agent statuses, routing step expressions, validation test types — admits none of them.
+    /// in the filter"), so a contact has to be one of them for every list the request carried:
+    /// the queue it is waiting in has to be one the queue list names, in either of the two forms
+    /// that list admits, and its channel and subtype likewise. A list naming resources no
+    /// contact of this service carries — routing profiles, agent statuses, routing step
+    /// expressions, validation test types — admits none of them.
     ///
     /// A contact of a channel this endpoint does not serve is out of its scope whatever the
     /// filter says, because the endpoint publishes the channels it serves
     /// ([`SUPPORTED_METRIC_CHANNELS`]).
     fn contacts_in_filter(&self, filters: &Filters) -> Vec<ContactFacts> {
-        if named(filters.queues.as_ref())
-            || named(filters.routing_profiles.as_ref())
+        if named(filters.routing_profiles.as_ref())
             || named(filters.routing_step_expressions.as_ref())
             || named(filters.agent_statuses.as_ref())
             || named(filters.validation_test_types.as_ref())
         {
             return Vec::new();
         }
+        let queue = self.default_queue();
         self.chat_contacts
             .values()
-            .map(ContactFacts::of_chat)
+            .map(|record| ContactFacts::of_chat(record, queue))
             .filter(|contact| SUPPORTED_METRIC_CHANNELS.contains(&contact.channel))
+            .filter(|contact| {
+                filters.queues.as_ref().is_none_or(|queues| {
+                    queues.is_empty()
+                        || contact
+                            .queue
+                            .as_ref()
+                            .is_some_and(|queue| queues.iter().any(|named| queue.is_named(named)))
+                })
+            })
             .filter(|contact| {
                 filters.channels.as_ref().is_none_or(|channels| {
                     channels.is_empty() || channels.iter().any(|named| named == contact.channel)
@@ -717,6 +996,28 @@ fn named(values: Option<&Vec<String>>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The catalog answers for EVERY metric the request boundary admits: a metric whose entry
+    /// this file does not carry would be judged by no rule at all, so the catalog is checked
+    /// against the set the model generates (`HISTORICAL_METRIC_NAME_VALUES`) rather than only
+    /// against the entries a case names.
+    #[test]
+    fn the_catalog_carries_every_metric_the_model_declares() {
+        for name in crate::ops::types::HISTORICAL_METRIC_NAME_VALUES {
+            let definition = historical_metric_definition(name);
+            assert!(
+                definition.is_some(),
+                "metric {name:?}: expected a published unit and statistic, got {definition:?}"
+            );
+        }
+        assert_eq!(
+            HISTORICAL_METRIC_DEFINITIONS.len(),
+            crate::ops::types::HISTORICAL_METRIC_NAME_VALUES.len(),
+            "the catalog carries one entry per metric the model declares, got {} against {}",
+            HISTORICAL_METRIC_DEFINITIONS.len(),
+            crate::ops::types::HISTORICAL_METRIC_NAME_VALUES.len()
+        );
+    }
 
     /// An instant on the five-minute interval, as a modelled timestamp.
     fn aligned(seconds: u64) -> ::aws_smithy_types::DateTime {
@@ -745,8 +1046,9 @@ mod tests {
     const CALLED_AT: u64 = 1_699_999_800;
 
     /// RULE: both bounds fall on the five-minute interval, the end follows the start, the range
-    /// is under 24 hours and the start is no earlier than 24 hours before the call — each
-    /// refusal naming the member that broke its own rule.
+    /// is no longer than 24 hours and the start is no earlier than 24 hours before the call —
+    /// every one of them refused in the sentence this endpoint states for the rule it broke:
+    /// the shape of the range in one, how far back it reaches in the other.
     #[test]
     fn the_window_rules_span_both_bounds() {
         let interval = METRIC_WINDOW_INTERVAL.as_secs();
@@ -761,7 +1063,8 @@ mod tests {
             "case an aligned window: the start is inside it and the end is not"
         );
 
-        // (case, start, end, the member the refusal names)
+        // (case, start, end, the sentence it is refused in): every way the window's own clauses
+        // can be broken.
         let rows: Vec<(&str, ::aws_smithy_types::DateTime, ::aws_smithy_types::DateTime, &str)> = vec![
             (
                 "a start off the interval",
@@ -769,7 +1072,7 @@ mod tests {
                     i64::try_from(CALLED_AT - interval + 1).expect("an instant after the epoch"),
                 ),
                 aligned_now,
-                START_TIME_PARAMETER,
+                METRIC_TIME_INTERVAL_MESSAGE,
             ),
             (
                 "an end off the interval",
@@ -777,26 +1080,28 @@ mod tests {
                 ::aws_smithy_types::DateTime::from_secs(
                     i64::try_from(CALLED_AT - 1).expect("an instant after the epoch"),
                 ),
-                END_TIME_PARAMETER,
+                METRIC_TIME_INTERVAL_MESSAGE,
             ),
-            ("an end at the start", start, start, END_TIME_PARAMETER),
+            ("an end at the start", start, start, METRIC_TIME_RANGE_MESSAGE),
             (
                 "an end before the start",
                 aligned_now,
                 start,
-                END_TIME_PARAMETER,
+                METRIC_TIME_RANGE_MESSAGE,
             ),
             (
-                "a range of exactly 24 hours",
-                aligned(CALLED_AT - day),
-                aligned_now,
-                END_TIME_PARAMETER,
+                // A range past the bound whose start is itself still inside the reach the start
+                // admits: the range's own length is what it broke.
+                "a range one interval past 24 hours",
+                aligned(CALLED_AT - interval),
+                aligned(CALLED_AT + day),
+                TIME_RANGE_EXCEEDS_MESSAGE,
             ),
             (
                 "a start one interval past 24 hours before the call",
                 aligned(CALLED_AT - day - interval),
                 aligned(CALLED_AT - day),
-                START_TIME_PARAMETER,
+                START_TIME_WITHIN_24_HOURS_MESSAGE,
             ),
             (
                 // The largest multiple of the interval an i64 of seconds can carry, less one
@@ -805,23 +1110,23 @@ mod tests {
                 "a start whose 24-hour horizon the clock cannot represent",
                 ::aws_smithy_types::DateTime::from_secs(clock_ceiling() - 300),
                 ::aws_smithy_types::DateTime::from_secs(clock_ceiling()),
-                START_TIME_PARAMETER,
+                START_TIME_WITHIN_24_HOURS_MESSAGE,
             ),
         ];
-        for (case, start, end, member) in rows {
+        for (case, start, end, expected) in rows {
             let refusal = metric_window(&start, &end, now)
                 .err()
                 .unwrap_or_else(|| panic!("case {case:?}: expected a refusal"));
             assert_eq!(
                 refusal.message.as_deref(),
-                Some(format!("Invalid parameter: {member}").as_str()),
-                "case {case:?}: expected the refusal to name {member}, got {:?}",
+                Some(expected),
+                "case {case:?}: expected {expected:?}, got {:?}",
                 refusal.message
             );
         }
 
         // The far ends of the same two bounds: a window that starts exactly 24 hours before the
-        // call, and one just under 24 hours long, are both served.
+        // call, one of exactly 24 hours, and the shortest range there is, are all served.
         for (case, start, end) in [
             (
                 "the oldest start admitted",
@@ -831,7 +1136,12 @@ mod tests {
             (
                 "the longest range admitted",
                 aligned(CALLED_AT - day),
+                aligned_now,
+            ),
+            (
+                "the shortest range there is",
                 aligned(CALLED_AT - interval),
+                aligned_now,
             ),
         ] {
             assert!(
@@ -914,6 +1224,7 @@ mod tests {
             end: instant(CALLED_AT),
         };
         let contact = ContactFacts {
+            queue: None,
             channel: CHAT_CHANNEL,
             subtype: None,
             arrived_at: instant(CALLED_AT - 200),

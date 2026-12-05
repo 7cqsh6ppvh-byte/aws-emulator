@@ -36,8 +36,10 @@ use serde_json::{json, Value};
 use service_com_amazonaws_connect_amazonconnectservice::ops::types::SegmentAttributeValue;
 use service_com_amazonaws_connect_amazonconnectservice::state::{
     self as connect_state, ChatContactRecord, CHAT_CHANNEL, CONTACT_SUBTYPE_SEGMENT_ATTRIBUTE,
-    HISTORICAL_METRICS_PARAMETER, HISTORICAL_METRICS_PER_REQUEST_MAXIMUM, METRIC_WINDOW_INTERVAL,
-    METRIC_WINDOW_MAXIMUM, NEXT_TOKEN_NOT_ISSUED_MESSAGE,
+    HISTORICAL_METRICS_PARAMETER, HISTORICAL_METRICS_PER_REQUEST_MAXIMUM,
+    METRIC_TIME_INTERVAL_MESSAGE, METRIC_TIME_RANGE_MESSAGE, METRIC_WINDOW_INTERVAL,
+    METRIC_WINDOW_MAXIMUM, NEXT_TOKEN_NOT_ISSUED_MESSAGE, START_TIME_WITHIN_24_HOURS_MESSAGE,
+    TIME_RANGE_EXCEEDS_MESSAGE,
 };
 
 use super::harness::{connect_managed, Answer, Connect, ABSENT_ID, FLOW_CONTENT};
@@ -170,20 +172,10 @@ impl Connect {
             .to_string()
     }
 
-    /// The identifier of a queue of `instance_id`: the one every new instance is born with.
+    /// The identifier alone of the queue the instance was born with
+    /// (`super::harness::Connect::born_queue`).
     async fn a_queue_id(&self, instance_id: &str) -> String {
-        let listed = self
-            .send_answer("GET", &format!("/queues-summary/{instance_id}"), None)
-            .await;
-        assert_eq!(
-            listed.status, 200,
-            "ListQueues: got {} {}",
-            listed.status, listed.body
-        );
-        listed.body["QueueSummaryList"][0]["Id"]
-            .as_str()
-            .unwrap_or_else(|| panic!("a new instance holds a queue, got {}", listed.body))
-            .to_string()
+        self.born_queue(instance_id).await.0
     }
 
     /// Put `contacts` in `instance_id`'s store, replacing whatever it held.
@@ -271,18 +263,19 @@ fn results(answer: &Answer) -> Vec<Value> {
 }
 
 /// RULE: the window's two bounds are held to the rules their own members publish, and a request
-/// that breaks one is refused 400 `InvalidParameterException` naming that member — while a
-/// window inside every one of them is served.
+/// that breaks one is refused 400 `InvalidParameterException` in the sentence this endpoint
+/// states for the rule it broke — while a window inside every one of them is served.
 #[tokio::test]
 async fn the_window_is_held_to_the_rules_its_own_members_publish() {
     let connect = Connect::new();
     let (instance_id, _) = connect.create_instance(connect_managed("metric-window")).await;
+    let queue_id = connect.a_queue_id(&instance_id).await;
     let anchor = anchor();
     let interval = METRIC_WINDOW_INTERVAL.as_secs();
     let day = METRIC_WINDOW_MAXIMUM.as_secs();
-    let filters = json!({ "Channels": [CHAT_CHANNEL] });
+    let filters = json!({ "Queues": [queue_id], "Channels": [CHAT_CHANNEL] });
 
-    // (case, start, end, the member the refusal names). The rows span both bounds and every
+    // (case, start, end, the sentence the refusal states). The rows span both bounds and every
     // rule each publishes: the interval they fall on, their order, the length of the range and
     // how far back it reaches.
     let rows: Vec<(&str, u64, u64, &str)> = vec![
@@ -290,36 +283,41 @@ async fn the_window_is_held_to_the_rules_its_own_members_publish() {
             "a start one second off the interval",
             anchor - interval + 1,
             anchor,
-            "StartTime",
+            METRIC_TIME_INTERVAL_MESSAGE,
         ),
         (
             "an end one second off the interval",
             anchor - interval,
             anchor - 1,
-            "EndTime",
+            METRIC_TIME_INTERVAL_MESSAGE,
         ),
-        ("an end at the start", anchor, anchor, "EndTime"),
+        (
+            "an end at the start",
+            anchor,
+            anchor,
+            METRIC_TIME_RANGE_MESSAGE,
+        ),
         (
             "an end one interval before the start",
             anchor,
             anchor - interval,
-            "EndTime",
+            METRIC_TIME_RANGE_MESSAGE,
         ),
         (
-            "a range of exactly 24 hours",
-            anchor - day,
-            anchor,
-            "EndTime",
+            "a range one interval past 24 hours",
+            anchor - interval,
+            anchor + day,
+            TIME_RANGE_EXCEEDS_MESSAGE,
         ),
         (
             "a start one interval past 24 hours ago",
             anchor - day - interval,
             anchor - day,
-            "StartTime",
+            START_TIME_WITHIN_24_HOURS_MESSAGE,
         ),
     ];
 
-    for (case, start, end, member) in rows {
+    for (case, start, end, expected) in rows {
         let answer = connect
             .metric_data(
                 &instance_id,
@@ -335,14 +333,15 @@ async fn the_window_is_held_to_the_rules_its_own_members_publish() {
         );
         assert_eq!(
             answer.body["Message"].as_str(),
-            Some(format!("Invalid parameter: {member}").as_str()),
-            "case {case:?}: expected the refusal to name {member}, got {}",
+            Some(expected),
+            "case {case:?}: expected {expected:?}, got {}",
             answer.body
         );
     }
 
     // (case, start, end): windows inside every rule, including each published bound — the
-    // shortest range there is, and the oldest start and the longest range the rules admit.
+    // shortest range there is, the oldest start the rules admit, and a range of exactly the
+    // 24 hours a caller asking for "the last day" sends.
     let served: Vec<(&str, u64, u64)> = vec![
         ("one interval ending now", anchor - interval, anchor),
         (
@@ -351,9 +350,9 @@ async fn the_window_is_held_to_the_rules_its_own_members_publish() {
             anchor - day + 2 * interval,
         ),
         (
-            "the longest range admitted",
+            "a range of exactly 24 hours",
             anchor - day + interval,
-            anchor,
+            anchor + interval,
         ),
         ("a window ending in the future", anchor, anchor + interval),
     ];
@@ -371,8 +370,8 @@ async fn the_window_is_held_to_the_rules_its_own_members_publish() {
         );
     }
 
-    // The metrics belong to an instance, so a request naming one the store does not hold
-    // reports no metrics at all.
+    // The metrics belong to an instance this account holds, so a request naming one it does
+    // not reports no metrics at all — and says so by naming the account and that identifier.
     let missing = connect
         .metric_data(
             ABSENT_ID,
@@ -386,6 +385,16 @@ async fn the_window_is_held_to_the_rules_its_own_members_publish() {
         missing.status,
         missing.body
     );
+    let expected = format!(
+        "AWS account: {} doesn't own instance {ABSENT_ID}",
+        engine::emulator_account_id()
+    );
+    assert_eq!(
+        missing.body["Message"].as_str(),
+        Some(expected.as_str()),
+        "case an instance the store does not hold: expected {expected:?}, got {}",
+        missing.body
+    );
 }
 
 /// RULE: a result stands for metric DATA — one per dimension combination the window holds a
@@ -397,7 +406,7 @@ async fn a_result_is_reported_for_a_dimension_the_window_holds_contacts_for() {
     let (instance_id, _) = connect
         .create_instance(connect_managed("metric-dimensions"))
         .await;
-    let queue_id = connect.a_queue_id(&instance_id).await;
+    let (queue_id, queue_arn) = connect.born_queue(&instance_id).await;
     let anchor = anchor();
     let interval = METRIC_WINDOW_INTERVAL.as_secs();
     let (start, end) = (anchor - 2 * interval, anchor);
@@ -414,36 +423,42 @@ async fn a_result_is_reported_for_a_dimension_the_window_holds_contacts_for() {
     );
 
     // One row per way of grouping and filtering, with the report that must answer it. The rows
-    // span the groupings this service holds a dimension for, the ones it holds none for, and a
-    // filter that narrows the scope to nothing.
+    // span the groupings this service holds a dimension for, the ones it holds none for, both
+    // forms a queue may be named in, and filters that narrow the scope to nothing.
     let rows: Vec<DimensionCase> = vec![
         DimensionCase {
             case: "no grouping: the one summary of the whole scope",
-            filters: json!({ "Channels": [CHAT_CHANNEL] }),
+            filters: json!({ "Queues": [queue_id.clone()], "Channels": [CHAT_CHANNEL] }),
+            groupings: json!([]),
+            expected: vec![(Value::Null, 2.0)],
+        },
+        DimensionCase {
+            case: "the queue named by its ARN rather than its id",
+            filters: json!({ "Queues": [queue_arn.clone()] }),
             groupings: json!([]),
             expected: vec![(Value::Null, 2.0)],
         },
         DimensionCase {
             case: "grouped by channel, filtered to two channels",
-            filters: json!({ "Channels": [CHAT_CHANNEL, "VOICE"] }),
+            filters: json!({ "Queues": [queue_id.clone()], "Channels": [CHAT_CHANNEL, "VOICE"] }),
             groupings: json!(["CHANNEL"]),
             expected: vec![(json!({ "Channel": CHAT_CHANNEL }), 2.0)],
         },
         DimensionCase {
             case: "grouped by channel with no channel filter",
-            filters: json!({ "Channels": [] }),
+            filters: json!({ "Queues": [queue_id.clone()], "Channels": [] }),
             groupings: json!(["CHANNEL"]),
             expected: vec![(json!({ "Channel": CHAT_CHANNEL }), 2.0)],
         },
         DimensionCase {
             case: "grouped by the subtype its contacts carry",
-            filters: json!({ "Channels": [CHAT_CHANNEL] }),
+            filters: json!({ "Queues": [queue_id.clone()], "Channels": [CHAT_CHANNEL] }),
             groupings: json!(["SUBTYPE"]),
             expected: vec![(json!({ "Subtype": "connect:Guide" }), 1.0)],
         },
         DimensionCase {
             case: "grouped by channel and subtype together",
-            filters: json!({ "Channels": [CHAT_CHANNEL] }),
+            filters: json!({ "Queues": [queue_id.clone()], "Channels": [CHAT_CHANNEL] }),
             groupings: json!(["CHANNEL", "SUBTYPE"]),
             expected: vec![(
                 json!({ "Channel": CHAT_CHANNEL, "Subtype": "connect:Guide" }),
@@ -451,26 +466,39 @@ async fn a_result_is_reported_for_a_dimension_the_window_holds_contacts_for() {
             )],
         },
         DimensionCase {
-            case: "grouped by queue, which no contact of this service is in",
+            case: "grouped by the queue its contacts are waiting in",
             filters: json!({ "Queues": [queue_id.clone()] }),
+            groupings: json!(["QUEUE"]),
+            expected: vec![(
+                json!({ "Queue": { "Id": queue_id.clone(), "Arn": queue_arn.clone() } }),
+                2.0,
+            )],
+        },
+        DimensionCase {
+            case: "filtered to a queue its contacts are not waiting in",
+            filters: json!({ "Queues": [ABSENT_ID] }),
             groupings: json!(["QUEUE"]),
             expected: Vec::new(),
         },
         DimensionCase {
             case: "grouped by a dimension no record carries",
-            filters: json!({ "Channels": [CHAT_CHANNEL] }),
+            filters: json!({ "Queues": [queue_id.clone()], "Channels": [CHAT_CHANNEL] }),
             groupings: json!(["AGENT_STATUS"]),
             expected: Vec::new(),
         },
         DimensionCase {
             case: "filtered to a channel no contact was started on",
-            filters: json!({ "Channels": ["TASK"] }),
+            filters: json!({ "Queues": [queue_id.clone()], "Channels": ["TASK"] }),
             groupings: json!(["CHANNEL"]),
             expected: Vec::new(),
         },
         DimensionCase {
             case: "filtered to a subtype no contact carries",
-            filters: json!({ "Channels": [CHAT_CHANNEL], "Subtypes": ["connect:SMS"] }),
+            filters: json!({
+                "Queues": [queue_id.clone()],
+                "Channels": [CHAT_CHANNEL],
+                "Subtypes": ["connect:SMS"],
+            }),
             groupings: json!(["SUBTYPE"]),
             expected: Vec::new(),
         },
@@ -531,7 +559,7 @@ async fn a_result_is_reported_for_a_dimension_the_window_holds_contacts_for() {
             Connect::metric_body(
                 anchor - 6 * interval,
                 anchor - 5 * interval,
-                json!({ "Channels": [CHAT_CHANNEL] }),
+                json!({ "Queues": [queue_id], "Channels": [CHAT_CHANNEL] }),
                 json!([]),
             ),
         )
@@ -553,6 +581,7 @@ async fn a_metric_carries_the_value_the_contacts_of_its_row_account_for() {
     let (instance_id, _) = connect
         .create_instance(connect_managed("metric-values"))
         .await;
+    let queue_id = connect.a_queue_id(&instance_id).await;
     let anchor = anchor();
     let interval = METRIC_WINDOW_INTERVAL.as_secs();
     let (start, end) = (anchor - 2 * interval, anchor);
@@ -627,7 +656,7 @@ async fn a_metric_carries_the_value_the_contacts_of_its_row_account_for() {
                 Connect::metric_body(
                     start,
                     end,
-                    json!({ "Channels": [CHAT_CHANNEL] }),
+                    json!({ "Queues": [queue_id.clone()], "Channels": [CHAT_CHANNEL] }),
                     json!([]),
                 ),
             )
@@ -675,6 +704,7 @@ async fn a_metric_carries_the_value_the_contacts_of_its_row_account_for() {
 async fn pages_are_cut_by_max_results_and_resumed_only_from_this_reports_token() {
     let connect = Connect::new();
     let (instance_id, _) = connect.create_instance(connect_managed("metric-pages")).await;
+    let queue_id = connect.a_queue_id(&instance_id).await;
     let anchor = anchor();
     let interval = METRIC_WINDOW_INTERVAL.as_secs();
     let (start, end) = (anchor - 2 * interval, anchor);
@@ -693,7 +723,7 @@ async fn pages_are_cut_by_max_results_and_resumed_only_from_this_reports_token()
         let mut body = Connect::metric_body(
             start,
             end,
-            json!({ "Channels": [CHAT_CHANNEL] }),
+            json!({ "Queues": [queue_id.clone()], "Channels": [CHAT_CHANNEL] }),
             json!(["SUBTYPE"]),
         );
         if let Some(max_results) = max_results {
@@ -851,9 +881,10 @@ async fn a_chat_this_service_started_is_counted_by_the_report() {
         .create_instance(connect_managed("metric-round-trip"))
         .await;
     let flow_id = connect.flow_id(&instance_id, "greeting").await;
+    let queue_id = connect.a_queue_id(&instance_id).await;
     let anchor = anchor();
     let interval = METRIC_WINDOW_INTERVAL.as_secs();
-    let filters = json!({ "Channels": [CHAT_CHANNEL] });
+    let filters = json!({ "Queues": [queue_id], "Channels": [CHAT_CHANNEL] });
 
     // The window the chat is started inside: the interval that is running now.
     let (start, end) = (anchor, anchor + interval);
@@ -927,6 +958,7 @@ async fn the_metric_list_is_bounded_and_a_list_past_the_bound_is_refused() {
     let (instance_id, _) = connect
         .create_instance(connect_managed("metric-list-bound"))
         .await;
+    let queue_id = connect.a_queue_id(&instance_id).await;
     let anchor = anchor();
     let interval = METRIC_WINDOW_INTERVAL.as_secs();
     connect.seed_contacts(&instance_id, &[(anchor - 300, anchor - 240, None)]);
@@ -943,7 +975,7 @@ async fn the_metric_list_is_bounded_and_a_list_past_the_bound_is_refused() {
         let mut body = Connect::metric_body(
             anchor - 2 * interval,
             anchor,
-            json!({ "Channels": [CHAT_CHANNEL] }),
+            json!({ "Queues": [queue_id.clone()], "Channels": [CHAT_CHANNEL] }),
             json!([]),
         );
         body["HistoricalMetrics"] = metric_list(count);

@@ -22,9 +22,11 @@
 //!   is the one place that choice is made); plus the two sentences the operations whose
 //!   failures carry the lowercase wire member state — the error shape's own documented
 //!   sentence ([`specified_resource_not_found`]) and, for an operation that reports WHICH
-//!   kind of resource it could not resolve, [`resource_not_found_of_type`]; and, for a
+//!   kind of resource it could not resolve, [`resource_not_found_of_type`]; for a
 //!   resource of ANOTHER service a request referenced by its ARN and that service does not
-//!   hold, [`referenced_resource_not_found`];
+//!   hold, [`referenced_resource_not_found`]; and, for the metric REPORT endpoints, whose
+//!   refusal reports OWNERSHIP of the identifier they addressed rather than the kind of
+//!   resource that was missing, [`instance_not_owned`];
 //! * a value a member-level constraint refuses, stated in the validation envelope
 //!   ([`constraint_violation`] with [`enum_value_set_rule`] / [`at_least_rule`]), which
 //!   names the member path and the rule and never the rejected value, and the page-size
@@ -82,6 +84,26 @@ pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource not found";
 pub fn resource_not_found() -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: Some(RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+    }
+}
+
+/// Connect's refusal, on a METRIC REPORT endpoint, for an `InstanceId` the calling account
+/// does not hold: the modelled `ResourceNotFoundException` (HTTP 404) carrying
+/// `AWS account: <accountId> doesn't own instance <instanceId>`.
+///
+/// Fixed text (`AWS account: `, ` doesn't own instance `) plus two variable parts — the
+/// account the call was signed for, which this emulator presents exactly one of
+/// ([`::engine::emulator_account_id`]), and the `InstanceId` the REQUEST carried. The metric
+/// report endpoints address an instance and report OWNERSHIP of the identifier rather than
+/// the kind of resource that was missing, so one sentence answers every identifier this
+/// account does not hold — one it was never given and one a delete retired alike, since
+/// neither is owned any more — which is what tells this class from the instance plane's own
+/// reads ([`resource_not_found`], [`instance_not_found`]).
+pub fn instance_not_owned(account_id: &str, instance_id: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(format!(
+            "AWS account: {account_id} doesn't own instance {instance_id}"
+        )),
     }
 }
 
@@ -255,6 +277,23 @@ pub fn addressed_instance_not_found() -> ResourceNotFoundException {
 
 /// See [`addressed_instance_not_found`].
 pub const INSTANCE_NOT_FOUND_MESSAGE: &str = "Instance not found.";
+
+/// Connect's refusal for a request that carried a parameter the operation requires but nothing
+/// in it: `Missing required parameter <member>`, under the modelled `InvalidRequestException`
+/// (HTTP 400).
+///
+/// Fixed text plus one variable part — the member's own name as the model spells it. It is a
+/// DIFFERENT sentence from [`missing_mandatory_parameter`], which the operations that state
+/// THAT wording answer for a parameter they were not given; both are the same modelled error,
+/// and which sentence an operation states follows the operation. This is what the metric report
+/// endpoints state for a member that arrived carrying no value they can act on — an empty list
+/// where the report needs at least one entry.
+pub fn missing_required_parameter(member: &str) -> InvalidRequestException {
+    InvalidRequestException {
+        message: Some(format!("Missing required parameter {member}")),
+        reason: None,
+    }
+}
 
 /// Connect's refusal for a request that did not carry a parameter the operation requires:
 /// `Missing mandatory parameter <member>`.

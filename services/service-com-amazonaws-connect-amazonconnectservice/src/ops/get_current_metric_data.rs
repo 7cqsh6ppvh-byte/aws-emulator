@@ -232,6 +232,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             None => {}
         }
+        // The filter a metric request narrows by has to name a queue — the rule this endpoint's
+        // own `Filters$Queues` documentation states ("The GetCurrentMetricsData API in
+        // particular requires a queue when you include a Filter in your request"), applied from
+        // the one place the historical endpoint beside it applies it from.
+        if let Some(refusal) = crate::state::queue_filter_refusal(&input.filters) {
+            return Err(
+                GetCurrentMetricDataErrorModeled::InvalidParameterException(refusal).into(),
+            );
+        }
         // Implement `GetCurrentMetricData` here, then delete the SCAFFOLDED marker at the top of
         // this file. Return modeled failures as
         // `Err(GetCurrentMetricDataErrorModeled::Variant(..).into())` — the `From` impl above lifts it.

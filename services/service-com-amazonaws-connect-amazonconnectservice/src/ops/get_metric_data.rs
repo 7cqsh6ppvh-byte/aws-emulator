@@ -5,15 +5,19 @@
 //! RULE: this operation reports the historical metrics of ONE instance over the window the
 //! request asks about, counted off the contacts that instance holds.
 //!
-//! Its four halves each live where the rule they apply does:
+//! Its parts each live where the rule they apply does:
 //!
 //! * its own `Groupings` member is judged ahead of anything it reads, because the limit on how
 //!   many dimensions one metric request may aggregate by is one Amazon Connect states in its
 //!   own published sentence (`crate::state::metric_requests`), shared with the real-time
 //!   endpoint beside it;
 //! * the window's two bounds are held to the rules their own members publish — a five-minute
-//!   interval, an end after the start, a range under 24 hours and a start no earlier than 24
-//!   hours before the call (`crate::state::metric_window`);
+//!   interval, an end after the start, a range of at most 24 hours and a start no earlier than
+//!   24 hours before the call — and a window outside one of them is refused in the sentence
+//!   this endpoint states for THAT rule (`crate::state::metric_window`);
+//! * the filter it narrows by has to name a queue, the rule `Filters$Queues` publishes, which
+//!   is judged with the other members ahead of the state read
+//!   (`crate::state::queue_filter_refusal`);
 //! * the results are the dimension rows this instance's own resources and contacts fill, with
 //!   each requested metric's value counted off those contacts
 //!   (`crate::state::historical_metrics`); and
@@ -222,12 +226,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => {}
         }
 
-        // How many metrics one report counts is this service's own bound on the answer a single
-        // request can drive (`crate::state::historical_metrics_refusal`): the list's own member
-        // declares no maximum, and every result of a page reports every metric asked for.
-        if let Some(refusal) = crate::state::historical_metrics_refusal(&input.historical_metrics)
-        {
-            return Err(GetMetricDataErrorModeled::InvalidParameterException(refusal).into());
+        // How many metrics one report counts, what each of them publishes, and whether the list
+        // carries any at all are judged here (`crate::state::historical_metrics_refusal`): the
+        // list's own member declares no maximum, every result of a page reports every metric
+        // asked for, and each metric is reported in the one unit and statistic its own catalog
+        // entry publishes.
+        match crate::state::historical_metrics_refusal(&input.historical_metrics) {
+            Some(crate::state::MetricRequestRefusal::Request(refusal)) => {
+                return Err(GetMetricDataErrorModeled::InvalidRequestException(refusal).into())
+            }
+            Some(crate::state::MetricRequestRefusal::Parameter(refusal)) => {
+                return Err(GetMetricDataErrorModeled::InvalidParameterException(refusal).into())
+            }
+            None => {}
         }
 
         // The window the request asks about, held to the rules its own two members publish,
@@ -235,6 +246,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // parameter whatever the store holds.
         let window = crate::state::metric_window(&input.start_time, &input.end_time, now)
             .map_err(GetMetricDataErrorModeled::InvalidParameterException)?;
+
+        // The filter a metric request narrows by has to name a queue, which is this service's
+        // own sentence for the rule `Filters$Queues` publishes
+        // (`crate::state::queue_filter_refusal`, shared with the real-time endpoint beside it).
+        // It is judged with the other members, ahead of the state read: a filter the endpoint
+        // cannot narrow by is a malformed request whichever instance it addressed.
+        if let Some(refusal) = crate::state::queue_filter_refusal(&input.filters) {
+            return Err(GetMetricDataErrorModeled::InvalidParameterException(refusal).into());
+        }
 
         // A `NextToken` names a position in the report THESE parameters produce, for the five
         // minutes its own member publishes, so the digest of the request is what a resuming
@@ -265,13 +285,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let store = state.lock();
-        // The metrics belong to an instance, so there is nothing to report until that instance
-        // exists — including an identifier that named one until a delete retired it, which is
-        // reported in its own words.
+        // The metrics belong to an instance, so there is nothing to report until this account
+        // holds that instance: a report refuses an identifier it does not own by naming the
+        // account the call was signed for and the identifier the request addressed, whether
+        // this account was never given it or a delete retired it.
         let instance = store.instances.get(&input.instance_id).ok_or_else(|| {
-            GetMetricDataErrorModeled::ResourceNotFoundException(store.missing_instance_refusal(
+            GetMetricDataErrorModeled::ResourceNotFoundException(crate::state::instance_not_owned(
+                ::engine::emulator_account_id(),
                 &input.instance_id,
-                crate::state::RetiredInstanceSentence::IdentifierBeforeWords,
             ))
         })?;
 

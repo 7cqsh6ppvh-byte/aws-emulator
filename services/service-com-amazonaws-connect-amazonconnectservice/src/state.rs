@@ -127,12 +127,12 @@ mod refusals;
 pub use refusals::{
     addressed_instance_not_found, at_least_rule, at_most_rule, constraint_violation,
     element_member_path, enum_value_set_rule, instance_id_is_not_valid, instance_label_refusal,
-    instance_not_found, invalid_enum_value, invalid_parameter, invalid_request,
+    instance_not_found, instance_not_owned, invalid_enum_value, invalid_parameter, invalid_request,
     invalid_request_body, length_at_least_rule, mandatory_parameter_values,
     max_results_above_maximum,
-    max_results_below_minimum, missing_mandatory_parameter, next_token_not_issued, not_null_rule,
-    page_size_below_minimum, referenced_resource_not_found, resource_not_found,
-    resource_not_found_of_type,
+    max_results_below_minimum, missing_mandatory_parameter, missing_required_parameter,
+    next_token_not_issued, not_null_rule, page_size_below_minimum,
+    referenced_resource_not_found, resource_not_found, resource_not_found_of_type,
     specified_resource_not_found, value_above_maximum_length, value_below_minimum_length,
     RetiredInstanceSentence,
     INSTANCE_ID_MAX_LENGTH, INSTANCE_ID_NOT_VALID_MESSAGE, INSTANCE_NOT_FOUND_MESSAGE,
@@ -149,9 +149,10 @@ pub use refusals::{
 mod metric_requests;
 pub use metric_requests::{
     duplicate_filter, duplicate_filter_key, filters_refusal, groupings_refusal,
-    groupings_v2_refusal, invalid_filter_list, too_many_groupings, too_many_groupings_v2,
-    MetricRequestRefusal, FILTERS_V2_MAXIMUM, FILTERS_V2_MINIMUM, GROUPINGS_MAXIMUM,
-    GROUPINGS_V2_MAXIMUM, INVALID_FILTER_LIST_MESSAGE, TOO_MANY_GROUPINGS_V2_MESSAGE,
+    groupings_v2_refusal, invalid_filter_list, queue_filter_refusal, queue_required,
+    too_many_groupings, too_many_groupings_v2, MetricRequestRefusal, FILTERS_V2_MAXIMUM,
+    FILTERS_V2_MINIMUM, GROUPINGS_MAXIMUM, GROUPINGS_V2_MAXIMUM, INVALID_FILTER_LIST_MESSAGE,
+    QUEUE_REQUIRED_MESSAGE, TOO_MANY_GROUPINGS_V2_MESSAGE,
 };
 
 /// What the historical metric endpoint reports — the window a request may ask about, the
@@ -160,12 +161,17 @@ pub use metric_requests::{
 /// handler reaches it through `crate::state` like everything else here.
 mod historical_metrics;
 pub use historical_metrics::{
-    historical_metrics_refusal, issue_metric_page_token, metric_page_cursor, metric_request_digest,
-    metric_window, MetricReportPage, MetricReportRequest, MetricWindow, CHAT_CHANNEL,
-    CONTACT_SUBTYPE_SEGMENT_ATTRIBUTE, END_TIME_PARAMETER, GET_METRIC_DATA_DEFAULT_PAGE_SIZE,
+    historical_metrics_refusal, issue_metric_page_token, metric_definition_refusal,
+    metric_page_cursor, metric_request_digest, metric_statistic_mismatch,
+    metric_time_not_on_interval, metric_time_range_not_valid, metric_unit_mismatch, metric_window,
+    service_level_threshold_required, start_time_outside_24_hours, time_range_exceeds_maximum,
+    MetricReportPage, MetricReportRequest, MetricWindow, CHAT_CHANNEL,
+    CONTACT_SUBTYPE_SEGMENT_ATTRIBUTE, GET_METRIC_DATA_DEFAULT_PAGE_SIZE,
     HISTORICAL_METRICS_PARAMETER, HISTORICAL_METRICS_PER_REQUEST_MAXIMUM, METRIC_PAGE_TOKEN_TTL,
-    METRIC_WINDOW_INTERVAL, METRIC_WINDOW_MAXIMUM, NEXT_TOKEN_PARAMETER, START_TIME_PARAMETER,
-    SUPPORTED_METRIC_CHANNELS,
+    METRIC_TIME_INTERVAL_MESSAGE, METRIC_TIME_RANGE_MESSAGE, METRIC_WINDOW_INTERVAL,
+    METRIC_WINDOW_MAXIMUM, NEXT_TOKEN_PARAMETER, SERVICE_LEVEL_METRIC,
+    SERVICE_LEVEL_THRESHOLD_MESSAGE, START_TIME_WITHIN_24_HOURS_MESSAGE, SUPPORTED_METRIC_CHANNELS,
+    TIME_RANGE_EXCEEDS_MESSAGE,
 };
 
 /// The test-case executions an instance holds, the filters a listing of them applies and the
@@ -1261,6 +1267,21 @@ impl InstanceRecord {
             .values()
             .find(|queue| queue.name == name)
             .map(|queue| queue.id.as_str())
+    }
+
+    /// The queue of this instance a contact no routing decision of its own moved waits in:
+    /// the default queue every new instance is provisioned with ([`DEFAULT_QUEUE_NAMES`]),
+    /// or `None` once a delete has removed it.
+    ///
+    /// AWS provisions a new instance with that queue AND with the sample inbound flow that
+    /// transfers the contact it is reached through to it, so a contact this service started
+    /// — which it records as having arrived and as waiting for an agent to take it — is
+    /// waiting in that queue. It is read off the instance's own records rather than kept on
+    /// the contact, so a queue a delete has removed is one no contact is reported in.
+    pub fn default_queue(&self) -> Option<&QueueRecord> {
+        DEFAULT_QUEUE_NAMES
+            .iter()
+            .find_map(|name| self.queues.values().find(|queue| queue.name == *name))
     }
 
     /// The id of this instance's flow called `name`, if it has one. Flow names are

@@ -11,7 +11,10 @@
 //!
 //! * the number of dimensions a metric request may aggregate by ([`groupings_refusal`],
 //!   [`groupings_v2_refusal`]), which the service answers with the sentence it publishes for
-//!   that endpoint's limit; and
+//!   that endpoint's limit;
+//! * the queue a v1 metric request's filter has to name ([`queue_filter_refusal`]), a rule
+//!   `Filters$Queues` states in prose and the service answers in its own whole-sentence
+//!   wording; and
 //! * the filter list a metric request narrows by ([`filters_refusal`]) — a list that names the
 //!   same key twice is refused by NAMING that key, a rule the model states only in prose and one
 //!   the service checks ahead of the list's own modelled bound, so a caller repeating a key is
@@ -24,7 +27,7 @@
 use std::collections::BTreeSet;
 
 use crate::ops::types::{
-    FilterV2, InvalidParameterException, InvalidRequestException, GROUPING_VALUES,
+    FilterV2, Filters, InvalidParameterException, InvalidRequestException, GROUPING_VALUES,
 };
 
 use super::invalid_request_body;
@@ -108,6 +111,47 @@ pub const TOO_MANY_GROUPINGS_V2_MESSAGE: &str = "You exceeded the maximum of gro
 pub fn groupings_v2_refusal(groupings: Option<&[String]>) -> Option<InvalidParameterException> {
     let groupings = groupings?;
     (groupings.len() > GROUPINGS_V2_MAXIMUM).then(too_many_groupings_v2)
+}
+
+/// The `Message` Amazon Connect's v1 metric endpoints state for a `Filters` that names no
+/// queue.
+///
+/// Entirely fixed text, with no variable part: it names the member the request has to add and
+/// quotes nothing it carried. The rule is the one `Filters$Queues` publishes — "You should
+/// specify at least one queue, and can specify up to 100 queues per request. The
+/// `GetCurrentMetricsData` API in particular requires a queue when you include a `Filter` in
+/// your request." (`smithy_query(query="shape",shape="Filters")`) — and `Filters` is a member
+/// both v1 endpoints require, so a request of theirs always includes a filter and always has
+/// to name a queue in it.
+pub const QUEUE_REQUIRED_MESSAGE: &str =
+    "You must include at least one QueueId when you include a Filter in your request.";
+
+/// Connect's refusal for a v1 metric request whose filter names no queue: the modelled
+/// `InvalidParameterException` (HTTP 400) carrying [`QUEUE_REQUIRED_MESSAGE`].
+///
+/// The queue list is the parameter the caller has to correct, so the refusal is the parameter
+/// class these endpoints answer for a member they cannot act on rather than the invalid
+/// REQUEST one, which they reserve for a body they could not read at all.
+#[must_use]
+pub fn queue_required() -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(QUEUE_REQUIRED_MESSAGE.to_string()),
+    }
+}
+
+/// How a v1 metric operation judges the queues its request's `Filters` names, or `None` for a
+/// filter that names at least one.
+///
+/// A filter holding an empty queue list names no queue either — the list's own modelled
+/// `@length` minimum refuses that at the request boundary, so this is the same rule stated
+/// once for every way the filter can reach the handler without a queue.
+#[must_use]
+pub fn queue_filter_refusal(filters: &Filters) -> Option<InvalidParameterException> {
+    filters
+        .queues
+        .as_ref()
+        .is_none_or(|queues| queues.is_empty())
+        .then(queue_required)
 }
 
 /// The modelled `@length` bounds of `com.amazonaws.connect#FiltersV2List`/// (`smithy_query(query="shape",shape="FiltersV2List")` -> length min 1 max 5), which the
