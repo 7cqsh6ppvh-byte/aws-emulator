@@ -329,6 +329,11 @@ async fn a_resource_owner_condition_decides_the_send() {
     for (index, (case, statements, expected)) in rows().into_iter().enumerate() {
         let emulator = Emulator::new();
         let organization = emulator.organization_id(case).await;
+        assert!(
+            organization.starts_with("o-"),
+            "case {case:?}: the account's organization id must be one Organizations \
+             publishes, got {organization:?}"
+        );
         assert_ne!(
             organization, ANOTHER_ORGANIZATION,
             "case {case:?}: the row about another organization needs an id the account is \
