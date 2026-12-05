@@ -20,14 +20,29 @@
 //! make, and the PTP hardware clock, the trusted platform module and the ENA Express transport
 //! sit on its Nitro card whether or not a hypervisor sits under the guest.
 //!
-//! The figures come from the family's own instance-type specification page (vCPUs, memory,
-//! network performance), the "Amazon EBS optimized instance types" table — whose recorded
-//! `large` row is the one this family's ladder is read from: the sustained 760 Mbps and 3,040
-//! IOPS of that row per `large` of width, the 12,000 Mbps and 48,000 IOPS every size below the
-//! dedicated one bursts to, and the 72,000 Mbps and 288,000 IOPS this hardware generation's
-//! whole host carries, which the widest sizes of its sibling family publish and which caps the
-//! ladder rather than letting it scale on past the host — "Instance volume limits" (whether the
-//! volume limit is the volumes' own) and "Connection tracking timeouts".
+//! The EBS figures come from the family's own instance-type specification page and the "Amazon
+//! EBS optimized instance types" table — whose recorded `large` row is the one this family's
+//! ladder is read from: the sustained 760 Mbps and 3,040 IOPS of that row per `large` of width,
+//! the 12,000 Mbps and 48,000 IOPS every size below the dedicated one bursts to, and the 72,000
+//! Mbps and 288,000 IOPS this hardware generation's whole host carries, which caps the ladder
+//! rather than letting it scale on past the host.
+//!
+//! The family is the HARDWARE of its sibling with local NVMe devices
+//! ([`super::newest_generation_graviton_storage_compute_rows`]) without those devices, so the
+//! figures of that host it publishes are the same at every size: the EBS volumes each size
+//! holds, the interfaces it takes and the addresses each of them carries from the published "IP
+//! addresses per network interface per instance type" table, and the network ladder — a
+//! "Network performance" column that reads `Up to` its ceiling below the host's dedicated share
+//! and the figure the size sustains from that share up, which is its own share of the host's
+//! [`NEWEST_GENERATION_GRAVITON_HOST_GBPS`] Gigabit.
+//!
+//! The ENA queue figures are that host's adapter's: an interface is given its own vCPUs' worth
+//! of queues by default up to the sixteen the adapter hands a size that SHARES the host, and the
+//! [`NEWEST_GENERATION_GRAVITON_ENA_QUEUES`] of the whole adapter on the sizes that hold the
+//! host; one card holds the queues its published interfaces are given together; and one
+//! interface may be given up to the published ceiling of the size — the power of two its vCPUs
+//! reach, up to the [`WHOLE_HOST_ENA_QUEUES_PER_INTERFACE`] of a whole host — out of the queues
+//! the card's other interfaces give up.
 
 use super::*;
 
@@ -41,79 +56,179 @@ pub(super) static NEWEST_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
     // reach and cannot pass.
     PublishedInstanceTypeFacts::of("c9g.medium")
         .ebs(380, 1_520, 12_000, 48_000)
-        .dedicated_attachment_limit()
+        .dedicated_ebs_attachments(32)
+        .network("Up to 15 Gigabit")
+        .network_bandwidth(0.5, 15.0)
+        .interfaces(2)
+        .ipv4_per_interface(4)
+        // Two interfaces of the two queues a one-vCPU guest's adapter hands each of them: the
+        // adapter presents a queue pair however few vCPUs the instance has.
+        .ena_queues(2)
+        .ena_queue_limits(4, 2)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .processor("AWS", NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ)
+        .ena_srd(false)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .traffic_mirroring(false)
         .secondary_network(false)
-        .ipv4_per_secondary_interface(0),
+        .ipv4_per_secondary_interface(0)
+        .host_features(false, true),
     PublishedInstanceTypeFacts::of("c9g.large")
         .ebs(760, 3_040, 12_000, 48_000)
-        .dedicated_attachment_limit()
+        .dedicated_ebs_attachments(32)
+        .network("Up to 15 Gigabit")
+        .network_bandwidth(1.0, 15.0)
+        .ipv4_per_interface(20)
+        .ena_queues(2)
+        .ena_queue_limits(6, 2)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .processor("AWS", NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ)
+        .ena_srd(false)
+        .nitro_enclaves(true)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .traffic_mirroring(false)
         .secondary_network(false)
-        .ipv4_per_secondary_interface(0),
+        .ipv4_per_secondary_interface(0)
+        .host_features(false, true),
     PublishedInstanceTypeFacts::of("c9g.xlarge")
         .ebs(1_520, 6_080, 12_000, 48_000)
-        .dedicated_attachment_limit()
+        .dedicated_ebs_attachments(32)
+        .network("Up to 15 Gigabit")
+        .network_bandwidth(2.0, 15.0)
+        .ipv4_per_interface(30)
+        .ena_queues(4)
+        .ena_queue_limits(16, 4)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .processor("AWS", NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ)
+        .ena_srd(false)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .traffic_mirroring(false)
         .secondary_network(false)
-        .ipv4_per_secondary_interface(0),
+        .ipv4_per_secondary_interface(0)
+        .host_features(false, true),
     PublishedInstanceTypeFacts::of("c9g.2xlarge")
         .ebs(3_040, 12_160, 12_000, 48_000)
-        .dedicated_attachment_limit()
+        .dedicated_ebs_attachments(32)
+        .network("Up to 20 Gigabit")
+        .network_bandwidth(4.0, 20.0)
+        .ipv4_per_interface(30)
+        .ena_queues(8)
+        .ena_queue_limits(32, 8)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .processor("AWS", NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ)
+        .ena_srd(false)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .traffic_mirroring(false)
         .secondary_network(false)
-        .ipv4_per_secondary_interface(0),
+        .ipv4_per_secondary_interface(0)
+        .host_features(false, true),
     PublishedInstanceTypeFacts::of("c9g.4xlarge")
         .ebs(6_080, 24_320, 12_000, 48_000)
-        .dedicated_attachment_limit()
+        .dedicated_ebs_attachments(32)
+        .network("Up to 20 Gigabit")
+        .network_bandwidth(8.0, 20.0)
+        .ipv4_per_interface(50)
+        .ena_queues(16)
+        .ena_queue_limits(128, 16)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .processor("AWS", NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ)
+        .ena_srd(false)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .traffic_mirroring(false)
         .secondary_network(false)
-        .ipv4_per_secondary_interface(0),
+        .ipv4_per_secondary_interface(0)
+        .host_features(false, true),
     PublishedInstanceTypeFacts::of("c9g.8xlarge")
         .ebs(12_160, 48_640, 12_160, 48_640)
-        .dedicated_attachment_limit()
+        .dedicated_ebs_attachments(32)
+        .network("Up to 25 Gigabit")
+        .network_bandwidth(16.0, 25.0)
+        .ipv4_per_interface(50)
+        .ena_queues(16)
+        .ena_queue_limits(128, 32)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .processor("AWS", NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .traffic_mirroring(false)
         .secondary_network(false)
-        .ipv4_per_secondary_interface(0),
+        .ipv4_per_secondary_interface(0)
+        .host_features(false, true),
     PublishedInstanceTypeFacts::of("c9g.12xlarge")
         .ebs(18_240, 72_960, 18_240, 72_960)
-        .dedicated_attachment_limit()
+        .dedicated_ebs_attachments(32)
+        .network("25 Gigabit")
+        .network_bandwidth(25.0, 25.0)
+        .interfaces(12)
+        .ipv4_per_interface(50)
+        .ena_queues(16)
+        .ena_queue_limits(192, 64)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .processor("AWS", NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .traffic_mirroring(false)
         .secondary_network(false)
-        .ipv4_per_secondary_interface(0),
+        .ipv4_per_secondary_interface(0)
+        .host_features(false, true),
     PublishedInstanceTypeFacts::of("c9g.16xlarge")
         .ebs(24_320, 97_280, 24_320, 97_280)
-        .dedicated_attachment_limit()
+        .dedicated_ebs_attachments(48)
+        .network("33.33 Gigabit")
+        .network_bandwidth(33.33, 33.33)
+        .interfaces(16)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
+        .ena_queues(16)
+        .ena_queue_limits(256, 64)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .processor("AWS", NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ)
+        // The size takes its cores ALL at once, so the one count it publishes is its default.
+        .cores_all_at_once()
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .traffic_mirroring(false)
         .secondary_network(false)
-        .ipv4_per_secondary_interface(0),
+        .ipv4_per_secondary_interface(0)
+        .host_features(false, true),
     PublishedInstanceTypeFacts::of("c9g.24xlarge")
         .ebs(36_480, 145_920, 36_480, 145_920)
-        .dedicated_attachment_limit()
+        .dedicated_ebs_attachments(64)
+        .network("50 Gigabit")
+        .network_bandwidth(50.0, 50.0)
+        .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
+        .ena_queues(16)
+        .ena_queue_limits(384, 128)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .processor("AWS", NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .traffic_mirroring(false)
         .secondary_network(false)
-        .ipv4_per_secondary_interface(0),
+        .ipv4_per_secondary_interface(0)
+        .host_features(false, true),
     PublishedInstanceTypeFacts::of("c9g.48xlarge")
         .ebs(72_000, 288_000, 72_000, 288_000)
-        .dedicated_attachment_limit()
+        .dedicated_ebs_attachments(128)
+        .cores_all_at_once()
+        .network_bandwidth(
+            NEWEST_GENERATION_GRAVITON_HOST_GBPS,
+            NEWEST_GENERATION_GRAVITON_HOST_GBPS,
+        )
+        .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
+        .ena_queues(NEWEST_GENERATION_GRAVITON_ENA_QUEUES)
+        .ena_queue_limits(
+            WHOLE_HOST_ENA_QUEUES_PER_CARD,
+            WHOLE_HOST_ENA_QUEUES_PER_INTERFACE,
+        )
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .processor("AWS", NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .traffic_mirroring(false)
@@ -122,6 +237,26 @@ pub(super) static NEWEST_GENERATION_GRAVITON_INSTANCE_TYPE_FACTS: &[PublishedIns
         .efa(NEWEST_GENERATION_EFA_INTERFACES),
     PublishedInstanceTypeFacts::of("c9g.metal-48xl")
         .ebs(72_000, 288_000, 72_000, 288_000)
+        // The attachment pool of a whole host of this generation, shared between the instance's
+        // EBS volumes and its interfaces: the pool its sibling family's bare metal row
+        // publishes plus the three local devices that row counts against it, this family
+        // carrying none ("Instance store volumes and attached network interfaces count toward
+        // this limit").
+        .shared_ebs_attachments(82)
+        .network_bandwidth(
+            NEWEST_GENERATION_GRAVITON_HOST_GBPS,
+            NEWEST_GENERATION_GRAVITON_HOST_GBPS,
+        )
+        .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
+        .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
+        .ena_queues(NEWEST_GENERATION_GRAVITON_ENA_QUEUES)
+        .ena_queue_limits(
+            WHOLE_HOST_ENA_QUEUES_PER_CARD,
+            WHOLE_HOST_ENA_QUEUES_PER_INTERFACE,
+        )
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .flexible_ena_queues(true)
+        .processor("AWS", NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .traffic_mirroring(false)

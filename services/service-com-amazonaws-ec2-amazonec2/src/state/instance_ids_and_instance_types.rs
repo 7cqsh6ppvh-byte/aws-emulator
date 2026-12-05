@@ -3399,11 +3399,19 @@ pub(super) fn network_cards(
         }
         (None, _) => (derived_baseline_gbps, derived_peak_gbps),
     };
-    // And the text of the figures that card just reported: the published column's own text
-    // where the card carries the published figure, else the text of the share it carries.
-    let per_card_performance = match published_performance {
-        Some(performance) if cards <= 1 || published_bandwidth.is_some() => performance.to_string(),
-        _ => network_performance(per_card_baseline, per_card_peak),
+    // And the text of the figures that card just reported: the column the type publishes for
+    // ONE CARD where it publishes one of its own — a card's column names what that card's
+    // hardware reaches rather than restating the instance's — else the published column of the
+    // instance where the card carries the published figure, and else the text of the share it
+    // carries.
+    let per_card_performance = match facts.and_then(|facts| facts.network_card_performance) {
+        Some(performance) => performance.to_string(),
+        None => match published_performance {
+            Some(performance) if cards <= 1 || published_bandwidth.is_some() => {
+                performance.to_string()
+            }
+            _ => network_performance(per_card_baseline, per_card_peak),
+        },
     };
     let mut interface_types = vec![INTERFACE_TYPE_INTERFACE.to_string()];
     if efa_interfaces > 0 {
