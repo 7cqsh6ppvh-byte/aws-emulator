@@ -349,6 +349,11 @@ pub struct AttachmentsSource {
     pub name: Option<String>,
 }
 
+/// The model's own narrower declaration of this shape, kept here as the derive writes it.
+/// Every read of an SSM document answers with [`super::document_description_wire`]'s
+/// declaration instead — the same member list plus the identifier Systems Manager assigns a
+/// document when it creates it, which the on-disk model does not declare — and that one is
+/// what `types` exports under this name.
 #[smithy_macros::smithy(shape = "com.amazonaws.ssm#DocumentDescription")]
 #[derive(Debug, Clone, Default)]
 pub struct DocumentDescription {

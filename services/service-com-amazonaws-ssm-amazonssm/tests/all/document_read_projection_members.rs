@@ -124,9 +124,8 @@ struct Projected<'a> {
 }
 
 /// RULE: `SchemaVersion` is the schema version the content declares and the empty one for
-/// content that declares none, and `PlatformTypes` is what the content's steps declare — or,
-/// for content with no step, what the document's TYPE leaves it compatible with: every
-/// modelled platform for a type Systems Manager runs, and none for a type that runs nothing.
+/// content that declares none, and `PlatformTypes` is what the content's steps declare — an
+/// EMPTY list for content that declares no step, whatever the document's type.
 ///
 /// The rows differ along what the rule generalises over: the document type (one of each kind
 /// — a command document, a runbook, a session document, an AppConfig configuration and its
@@ -191,7 +190,7 @@ async fn the_schema_version_and_platforms_are_read_off_the_content_and_the_type(
             content: r#"{"schemaVersion":"1.0","description":"session",
                 "sessionType":"Standard_Stream"}"#,
             schema_version: "1.0",
-            platforms: PLATFORM_TYPES,
+            platforms: &[],
         },
         Projected {
             case: "an AppConfig configuration, whose content declares no schema version",
@@ -265,10 +264,11 @@ async fn the_schema_version_and_platforms_are_read_off_the_content_and_the_type(
                 row.platforms
             );
             if row.platforms.is_empty() {
-                assert!(
-                    reported["PlatformTypes"].is_null(),
-                    "case {case:?}: {read} must carry no PlatformTypes member at all, got \
-                     {reported}"
+                assert_eq!(
+                    reported["PlatformTypes"],
+                    json!([]),
+                    "case {case:?}: {read} must carry an empty PlatformTypes list rather than \
+                     no member at all, got {reported}"
                 );
             }
         }

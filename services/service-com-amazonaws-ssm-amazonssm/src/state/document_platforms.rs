@@ -23,12 +23,16 @@
 //! node — is compatible with every platform the model lists, which is what Systems Manager
 //! reports for one.
 //!
-//! A document whose content declares no step at all has nothing to read a platform off, so
-//! its compatibility is decided by its TYPE ([`type_platform_types`]): the types Systems
-//! Manager runs are compatible with every platform the model lists, and the types whose
-//! content is not something that runs — a configuration, its schema, a calendar, a
-//! template, an approval policy — are compatible with NONE, which is reported as no
-//! `PlatformTypes` member at all rather than as the whole enum.
+//! A document whose content declares no step at all, and one whose steps can run nowhere,
+//! declares no platform: there is nothing in the content that runs, so the document is
+//! reported with no `PlatformTypes` member at all rather than with the whole enum. RECORDED
+//! BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+//! `create-document-requires-name-grammar`): a document whose body declares no step is
+//! created and described with no platform listed.
+//!
+//! The one place a document's TYPE decides its platforms is the catalogue Systems Manager
+//! publishes ([`type_platform_types`]), whose stand-in bodies are this crate's rather than
+//! Amazon's and so declare no step for the reader to read a platform off.
 
 use super::{mapping_get, scalar_string, DOCUMENT_PLATFORM_TYPES};
 
@@ -60,10 +64,16 @@ pub const DOCUMENT_TYPES_WITHOUT_PLATFORMS: &[&str] = &[
     "QuickSetup",
 ];
 
-/// The platforms a document of `document_type` whose content declares NO step is
-/// compatible with: none for a type that runs nothing ([`DOCUMENT_TYPES_WITHOUT_PLATFORMS`]),
-/// and every platform the model lists for one Systems Manager runs, whose steps simply
-/// restrict it to no platform in particular.
+/// The platforms a PUBLISHED document of `document_type` is reported compatible with when
+/// the catalogue's stand-in body for it declares no step: none for a type that runs nothing
+/// ([`DOCUMENT_TYPES_WITHOUT_PLATFORMS`]), and every platform the model lists for one
+/// Systems Manager runs.
+///
+/// A fact of the catalogue, read only where the catalogue is projected
+/// ([`super::documents::PUBLISHED_PROJECTIONS`]): Amazon's own body for such a document
+/// declares the steps this crate's stand-in cannot, so its platforms cannot be read off the
+/// stand-in. What a document a CALLER created is compatible with is read off that caller's
+/// content alone ([`declared_platform_types`]).
 pub fn type_platform_types(document_type: &str) -> &'static [&'static str] {
     if DOCUMENT_TYPES_WITHOUT_PLATFORMS.contains(&document_type) {
         return &[];
@@ -102,10 +112,7 @@ pub fn plugin_platform_types(action: &str) -> Option<&'static [&'static str]> {
 /// order the modelled `PlatformType` enum lists them
 /// ([`DOCUMENT_PLATFORM_TYPES`]) — so two reads of one document agree and a
 /// caller reading `PlatformTypes[0]` reads the platform the service names first.
-pub fn declared_platform_types(
-    map: &::yaml_rust2::yaml::Hash,
-    document_type: &str,
-) -> Vec<String> {
+pub fn declared_platform_types(map: &::yaml_rust2::yaml::Hash) -> Vec<String> {
     let mut compatible: Vec<&str> = Vec::new();
     let mut saw_step = false;
     for (action, precondition) in declared_steps(map) {
@@ -119,14 +126,10 @@ pub fn declared_platform_types(
         }
     }
     // Content that declares no step at all, and content whose steps contradict themselves
-    // (a precondition naming no platform its own action runs on), reads no platform off the
-    // content: what the document is then compatible with is decided by its type
-    // ([`type_platform_types`]).
+    // (a precondition naming no platform its own action runs on), declares no platform: the
+    // document runs nothing anywhere, so no platform is reported for it.
     if !saw_step || compatible.is_empty() {
-        return type_platform_types(document_type)
-            .iter()
-            .map(|platform| (*platform).to_string())
-            .collect();
+        return Vec::new();
     }
     DOCUMENT_PLATFORM_TYPES
         .iter()
@@ -216,92 +219,88 @@ fn precondition_platform_types(step: &::yaml_rust2::yaml::Hash) -> Vec<String> {
 mod tests {
     use super::*;
 
-    /// The platforms the content of a `document_type` document declares, read through the
-    /// one content reader a create reads it with.
-    fn platforms(content: &str, document_type: &str) -> Vec<String> {
+    /// The platforms the content of a document declares, read through the one content reader
+    /// a create reads it with.
+    fn platforms(content: &str) -> Vec<String> {
         let document = super::super::load_single_document(content).expect("content parses");
         let map = document.as_hash().expect("content is a mapping").clone();
-        declared_platform_types(&map, document_type)
+        declared_platform_types(&map)
     }
 
     /// RULE: a step runs where its plugin AND its precondition both allow it, and the
-    /// document is compatible with the union over its steps, in the modelled enum's order.
+    /// document is compatible with the union over its steps, in the modelled enum's order —
+    /// which is EMPTY for content that declares no step, and for content whose steps can run
+    /// nowhere.
     #[test]
     fn the_platforms_are_the_union_over_the_steps() {
-        // (case, document type, content, expected platforms)
-        let rows: &[(&str, &str, &str, &[&str])] = &[
+        // (case, content, expected platforms)
+        let rows: &[(&str, &str, &[&str])] = &[
             (
                 "a shell step with no precondition",
-                "Command",
                 r#"{"schemaVersion":"2.2","mainSteps":[{"name":"s","action":"aws:runShellScript"}]}"#,
                 &["Linux", "MacOS"],
             ),
             (
                 "a PowerShell step with no precondition",
-                "Command",
                 r#"{"schemaVersion":"2.2","mainSteps":[{"name":"s","action":"aws:runPowerShellScript"}]}"#,
                 &["Windows"],
             ),
             (
                 "a shell step narrowed to MacOS",
-                "Command",
                 r#"{"schemaVersion":"2.2","mainSteps":[{"name":"s","action":"aws:runShellScript",
                    "precondition":{"StringEquals":["platformType","MacOS"]}}]}"#,
                 &["MacOS"],
             ),
             (
                 "a shell step and a PowerShell step",
-                "Command",
                 r#"{"schemaVersion":"2.2","mainSteps":[{"name":"a","action":"aws:runPowerShellScript"},
                    {"name":"b","action":"aws:runShellScript"}]}"#,
                 &["Windows", "Linux", "MacOS"],
             ),
             (
-                "a step whose precondition contradicts its plugin",
-                "Command",
+                "a step whose precondition contradicts its plugin, which runs nowhere",
                 r#"{"schemaVersion":"2.2","mainSteps":[{"name":"s","action":"aws:runShellScript",
                    "precondition":{"StringEquals":["platformType","Windows"]}}]}"#,
-                &["Windows", "Linux", "MacOS"],
+                &[],
             ),
             (
                 "an Automation action, which restricts nothing",
-                "Automation",
                 r#"{"schemaVersion":"0.3","mainSteps":[{"name":"s","action":"aws:executeAwsApi"}]}"#,
                 &["Windows", "Linux", "MacOS"],
             ),
             (
                 "no step at all, of a type Systems Manager runs",
-                "Session",
                 r#"{"schemaVersion":"1.0","description":"no steps"}"#,
-                &["Windows", "Linux", "MacOS"],
+                &[],
+            ),
+            (
+                "an empty step list, which declares nothing to run",
+                r#"{"schemaVersion":"2.2","mainSteps":[]}"#,
+                &[],
             ),
             (
                 "no step at all, of a type that runs nothing",
-                "ApplicationConfigurationSchema",
                 r#"{"description":"a configuration schema"}"#,
                 &[],
             ),
             (
                 "a conformance-pack template, which runs nothing",
-                "ConformancePackTemplate",
                 r#"{"schemaVersion":"1.0","description":"a template"}"#,
                 &[],
             ),
             (
                 "a schema 1.2 runtimeConfig plugin",
-                "Command",
                 r#"{"schemaVersion":"1.2","runtimeConfig":{"aws:runShellScript":{"properties":[]}}}"#,
                 &["Linux", "MacOS"],
             ),
             (
                 "a schema 1.2 Windows-only plugin",
-                "Command",
                 r#"{"schemaVersion":"1.2","runtimeConfig":{"aws:psModule":{"properties":[]}}}"#,
                 &["Windows"],
             ),
         ];
-        for (case, document_type, content, expected) in rows {
-            let reported = platforms(content, document_type);
+        for (case, content, expected) in rows {
+            let reported = platforms(content);
             assert_eq!(
                 reported, *expected,
                 "case {case:?}: expected PlatformTypes {expected:?}, got {reported:?}"
@@ -309,8 +308,8 @@ mod tests {
         }
     }
 
-    /// RULE: every document type the model declares either runs something — and so reads a
-    /// platform off its content — or runs nothing, and the listing of the second kind
+    /// RULE: a PUBLISHED document whose stand-in body declares no step is reported for the
+    /// platforms its TYPE runs on, and the listing of the types that run nothing
     /// ([`DOCUMENT_TYPES_WITHOUT_PLATFORMS`]) may name only types the model declares.
     #[test]
     fn the_types_without_platforms_are_modelled_types() {

@@ -24,9 +24,12 @@
 //! the closed enum its key names, is `InvalidFilterValue`. A `tag:<key>` filter compares
 //! the whole tag value whichever of its options it names, so `BeginsWith` on one narrows
 //! exactly as `Equals` does ([`crate::state::describe_parameter_matches`]). The deprecated
-//! `Filters` member is the same comparison under the key it names
-//! ([`crate::state::LEGACY_PARAMETERS_FILTER_KEYS`]), and a request carrying both is
-//! served the parameters satisfying all of them — at most
+//! `Filters` member narrows on the attribute the key it names names, under the comparison
+//! that key fixes for it ([`crate::state::legacy_parameters_filter_option`]): the member
+//! carries no `Option`, so a `Name` entry selects every parameter whose name BEGINS WITH a
+//! value it carries — a name is a hierarchy, and this member is how a caller narrows to one
+//! — while a `Type` or `KeyId` entry compares the whole held value. A request carrying both
+//! members is served the parameters satisfying all of them — at most
 //! [`crate::state::MAX_DESCRIBE_PARAMETERS_FILTERS`] of them between the two members.
 //! That last bound is this emulator's own, not the model's: neither filter list carries
 //! a modelled length, and every filter in one is compared against every parameter the
@@ -247,9 +250,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             describe_parameters_default_filter_option, describe_parameters_filter_options,
             describe_parameters_page_size, filter_enum_values, invalid_filter_key_message,
             invalid_filter_option_message, invalid_filter_value_message,
-            invalid_next_token_message, is_describe_parameters_filter_key, parameter_path,
-            request_region, tag_filter_key, DESCRIBE_PARAMETERS_FILTER_KEYS, FILTER_KEY_PATH,
-            FILTER_OPTION_EQUALS, LEGACY_PARAMETERS_FILTER_KEYS,
+            invalid_next_token_message, is_describe_parameters_filter_key,
+            legacy_parameters_filter_option, parameter_path, request_region, tag_filter_key,
+            DESCRIBE_PARAMETERS_FILTER_KEYS, FILTER_KEY_PATH, LEGACY_PARAMETERS_FILTER_KEYS,
             MAX_DESCRIBE_PARAMETERS_FILTERS,
         };
 
@@ -291,7 +294,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut filters: Vec<(&str, &str, &[String])> = Vec::new();
 
         // "This data type is deprecated. Instead, use `ParameterStringFilter`": the
-        // legacy filter carries no option, so it compares whole values. Its `Key` is a
+        // legacy filter carries no option, so the comparison is the one its key fixes
+        // ([`crate::state::legacy_parameters_filter_option`]). Its `Key` is a
         // modelled enum and its `Values` a required 1..50 list, so the boundary walk has
         // already refused anything outside those — these two arms are backstops.
         for filter in input.filters.as_deref().unwrap_or_default() {
@@ -310,7 +314,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             filters.push((
                 filter.key.as_str(),
-                FILTER_OPTION_EQUALS,
+                // The deprecated member carries no `Option`, so the comparison is the one
+                // its key fixes ([`crate::state::legacy_parameters_filter_option`]): a
+                // `Name` entry selects by name PREFIX, the other two keys by whole value.
+                legacy_parameters_filter_option(&filter.key),
                 filter.values.as_slice(),
             ));
         }

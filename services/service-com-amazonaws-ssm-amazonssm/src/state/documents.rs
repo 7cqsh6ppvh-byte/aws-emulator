@@ -552,7 +552,7 @@ pub fn parse_document_content(
         description: mapping_get(map, "description").and_then(scalar_string),
         parameters,
         parameter_constraints,
-        platform_types: document_platforms::declared_platform_types(map, document_type),
+        platform_types: document_platforms::declared_platform_types(map),
         step_names: declared_step_names(map),
         steps_member: [DOCUMENT_MAIN_STEPS, DOCUMENT_RUNTIME_CONFIG]
             .into_iter()
@@ -1147,6 +1147,18 @@ pub(super) static PUBLISHED_PROJECTIONS: ::std::sync::LazyLock<
             if !declared.is_empty() {
                 parsed.platform_types =
                     declared.iter().map(|platform| (*platform).to_string()).collect();
+            } else if parsed.platform_types.is_empty() {
+                // A stand-in body declares no step, so there is nothing in it to read a
+                // platform off even where the document Amazon publishes runs on some: what
+                // such an entry is reported compatible with is decided by its TYPE
+                // ([`document_platforms::type_platform_types`]), which is the catalogue's own
+                // fact the way its publication date is. A body that DOES declare steps
+                // decides its own platforms, as a caller's content does.
+                parsed.platform_types =
+                    document_platforms::type_platform_types(published.document_type)
+                        .iter()
+                        .map(|platform| (*platform).to_string())
+                        .collect();
             }
             (parsed, document_content_hash(published.content), format)
         })
@@ -1423,9 +1435,10 @@ pub struct DocumentRecord {
     /// the request is in it, and it is not the key the document is reached by — a document is
     /// addressed by name.
     ///
-    /// Not on the wire: no shape of the model declares a `DocumentId` member, so no read
-    /// reports it. It stays the document's stored identity, which is what keeps a published
-    /// document's id stable across reads
+    /// Reported as `DocumentId` by every read that carries the document's description
+    /// ([`DocumentRecord::description_of`]), which is the member
+    /// [`crate::ops::types::document_description_wire`] declares beyond the on-disk model.
+    /// It is also what keeps a published document's id stable across reads
     /// ([`ComAmazonawsSsmAmazonssmState::published_document_ids`]).
     pub document_id: String,
     /// The name the create supplied, which is what a read reports and part of the
@@ -1622,6 +1635,10 @@ impl DocumentRecord {
     /// and default version.
     pub fn description_of(&self, version: &DocumentVersionRecord) -> DocumentDescription {
         DocumentDescription {
+            // "The identifier Systems Manager assigned the SSM document when it was
+            // created", read off the stored record rather than minted here, so every read of
+            // one document reports the id its create assigned ([`Self::document_id`]).
+            document_id: Some(self.document_id.clone()),
             // "Sha1 hashes have been deprecated", so the system hash is the Sha256 in
             // `Hash` and the deprecated member is left unset.
             sha1: None,
@@ -1644,8 +1661,16 @@ impl DocumentRecord {
             description: version.parsed.description.clone(),
             parameters: (!version.parsed.parameters.is_empty())
                 .then(|| version.parsed.parameters.clone()),
-            platform_types: (!version.parsed.platform_types.is_empty())
-                .then(|| version.parsed.platform_types.clone()),
+            // "The list of operating system (OS) platforms compatible with this SSM
+            // document" (`DocumentDescription$PlatformTypes`), which is always reported: the
+            // platforms the content's steps declare ([`super::document_platforms`]), as an
+            // EMPTY list for content that declares none, so a caller iterating
+            // `PlatformTypes` never has to tell a missing member from an empty one — the way
+            // this read reports an untagged document's `Tags`. RECORDED BEHAVIOUR (corpus
+            // `simparity-wire-aws-v1`, fixture `create-document-requires-name-grammar` step
+            // `task#7`): a document whose body declares no step is created with
+            // `PlatformTypes` present and empty.
+            platform_types: Some(version.parsed.platform_types.clone()),
             document_type: Some(self.document_type.clone()),
             // "The schema version", which is always reported: content declaring none is
             // reported with the EMPTY schema version

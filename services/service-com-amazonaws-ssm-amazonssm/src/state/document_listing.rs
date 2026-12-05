@@ -335,8 +335,12 @@ pub fn document_identifier(
         display_name: version.display_name.clone(),
         owner: Some(record.owner.clone()),
         version_name: version.version_name.clone(),
-        platform_types: (!version.parsed.platform_types.is_empty())
-            .then(|| version.parsed.platform_types.clone()),
+        // "The list of operating system (OS) platforms compatible with this SSM document"
+        // (`DocumentIdentifier$PlatformTypes`), which is always reported: the platforms the
+        // content's steps declare, as an EMPTY list for content that declares none — the
+        // same way [`DocumentRecord::description_of`] reports it, so the two reads of one
+        // document cannot disagree.
+        platform_types: Some(version.parsed.platform_types.clone()),
         document_version: Some(version.version.to_string()),
         document_type: Some(record.document_type.clone()),
         // "The schema version", which is always reported: content declaring none is

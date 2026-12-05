@@ -268,7 +268,8 @@ async fn create_then_describe_reports_what_was_persisted() {
             schema_version: Some("1.0"),
             description: Some("Start an interactive shell"),
             parameters: &[],
-            platforms: PLATFORM_TYPES,
+            // A session document declares no step, so it declares no platform.
+            platforms: &[],
         },        RoundTrip {
             case: "two platform preconditions",
             name: "RunOnTwoPlatforms",
@@ -307,8 +308,8 @@ async fn create_then_describe_reports_what_was_persisted() {
             schema_version: Some(""),
             description: Some("An AppConfig configuration schema"),
             parameters: &[],
-            // Nothing runs a configuration schema on a node, so it is compatible with no
-            // platform and the member is absent.
+            // Nothing runs a configuration schema on a node, and its content declares no
+            // step either, so it is compatible with no platform — reported as an empty list.
             platforms: &[],
         },
     ];
@@ -370,11 +371,7 @@ async fn create_then_describe_reports_what_was_persisted() {
         );
         assert_eq!(
             created["PlatformTypes"],
-            if row.platforms.is_empty() {
-                Value::Null
-            } else {
-                json!(row.platforms)
-            },
+            json!(row.platforms),
             "case {case}: expected PlatformTypes {:?}, got {created}",
             row.platforms
         );

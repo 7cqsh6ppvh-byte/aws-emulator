@@ -81,6 +81,7 @@ pub mod describe_patch_groups_types;
 pub mod describe_patch_properties_types;
 pub mod describe_sessions_types;
 pub mod disassociate_ops_item_related_item_types;
+pub mod document_description_wire;
 pub mod get_access_token_types;
 pub mod get_automation_execution_types;
 pub mod get_calendar_state_types;
@@ -490,6 +491,13 @@ pub use validate_cloud_connector_types::*;
 // explicit import takes precedence over a glob one, which leaves the model's own narrower
 // declaration in `shared_types` reachable by its own path and exported by neither.
 pub use command_wire::{Command, COMMAND_SCHEMA};
+
+// The `DocumentDescription` every read of an SSM document answers with is this crate's own
+// hand-written declaration (`document_description_wire`), which carries the member Systems
+// Manager reports that the on-disk model does not declare. Stated explicitly for the same
+// reason as `Command` above, so it is the `DocumentDescription` every module reaching these
+// types resolves.
+pub use document_description_wire::{DocumentDescription, DOCUMENT_DESCRIPTION_SCHEMA};
 
 // `ValidationException` is this crate's own hand-written declaration
 // (`validation_exception_wire`) for the same reason: the model spells its text member

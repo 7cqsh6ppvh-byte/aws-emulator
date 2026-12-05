@@ -195,6 +195,30 @@ pub const DESCRIBE_PARAMETERS_FILTER_KEYS: &[&str] = &[
 pub const LEGACY_PARAMETERS_FILTER_KEYS: &[&str] =
     &[FILTER_KEY_NAME, FILTER_KEY_TYPE, FILTER_KEY_KEY_ID];
 
+/// The comparison a deprecated `Filters` entry on `key` performs.
+///
+/// The deprecated member carries no `Option` of its own ([`LEGACY_PARAMETERS_FILTER_KEYS`]
+/// is its whole vocabulary), so the comparison is fixed per key: a `Name` entry selects
+/// every parameter whose name BEGINS WITH a value it carries, and an entry on the two
+/// remaining keys compares the whole held value. A name is hierarchical, so the value a
+/// caller filters it by is the head of the names it wants, which is what makes this member
+/// usable at all for a tree of parameters; a parameter's `Type` and the KMS key it names
+/// are single attribute values rather than hierarchies, and a value that merely begins with
+/// one of them (`String` against a `StringList` parameter) names a different attribute
+/// value, not a narrower one.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-describe-parameters-filters-maxresults-and-pagination`): a describe whose deprecated
+/// `Filters` carries one `Name` entry is served every parameter under the hierarchy that
+/// entry's value names, rather than the one parameter named exactly by it.
+pub fn legacy_parameters_filter_option(key: &str) -> &'static str {
+    if key == FILTER_KEY_NAME {
+        FILTER_OPTION_BEGINS_WITH
+    } else {
+        FILTER_OPTION_EQUALS
+    }
+}
+
 /// The comparison options a parameter describe's filters accept: "For all filters used
 /// with `DescribeParameters`, valid options include `Equals` and `BeginsWith`" (the
 /// `ParameterStringFilter$Option` doc).

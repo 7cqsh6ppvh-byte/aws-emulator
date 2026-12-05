@@ -6,13 +6,13 @@
 //!
 //! 1. `PlatformTypes` is derived from the document's own steps: a step runs where its
 //!    plugin AND its `platformType` precondition both allow it, the document is compatible
-//!    with the union over its steps, and content whose steps restrict nothing is
-//!    compatible with every platform the model lists — reported in the order the modelled
-//!    `PlatformType` enum declares them.
+//!    with the union over its steps, and content that declares no step declares no
+//!    platform — reported in the order the modelled `PlatformType` enum declares them, and
+//!    as an EMPTY list rather than a missing member.
 //! 2. Every document reports its tag set as a list that is EMPTY rather than absent when
-//!    it carries no tag, and NO read reports a `DocumentId`: no shape of this service's
-//!    model declares that member, so a client reads a document's identity off the name it
-//!    is addressed by and the version members beside it. A describe additionally reports the
+//!    it carries no tag, and every read reports the `DocumentId` Systems Manager assigned
+//!    the document when it created it: one id per document, the same for every read of it
+//!    and unmoved by an update that appends a version. A describe additionally reports the
 //!    classification members as empty lists for a document nothing classified.
 //! 3. `DeleteDocument` removes what a create persisted: the document (or the one version
 //!    the call named) and the associations that applied it, so every later read of that
@@ -124,11 +124,14 @@ fn string_list(value: &Value, member: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Whether a report carries a `DocumentId` at all: no shape this service's model declares
-/// has that member (`smithy_query(query="shape", shape="DocumentDescription")`), so every
-/// read answers without one.
-fn reports_a_document_id(description: &Value) -> bool {
-    description.get("DocumentId").is_some()
+/// The `DocumentId` a report carries, or `None` for a report that carries none: the
+/// identifier Systems Manager assigned the document when it created it, which every read of
+/// a document reports.
+fn reported_document_id(description: &Value) -> Option<String> {
+    description
+        .get("DocumentId")
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 /// The names a listing of this Region's documents reports, walked page by page.
@@ -209,8 +212,8 @@ struct Platforms<'a> {
 }
 
 /// RULE: a step runs where its plugin AND its `platformType` precondition both allow it,
-/// the document is compatible with the union over its steps, and content that restricts
-/// nothing is compatible with every modelled platform — reported in the enum's order.
+/// the document is compatible with the union over its steps, and content that declares no
+/// step at all declares no platform — reported in the enum's order.
 #[tokio::test]
 async fn the_platforms_a_document_reports_are_derived_from_its_steps() {
     let router = router();
@@ -305,7 +308,7 @@ mainSteps:
             format: "JSON",
             content: r#"{ "schemaVersion": "1.0", "description": "a session", "sessionType": "Standard_Stream" }"#
                 .to_string(),
-            expected: PLATFORM_TYPES,
+            expected: &[],
         },
     ];
     // Every modelled platform has to be the first one some row reports, so the ORDER the
@@ -332,6 +335,12 @@ mainSteps:
         )
         .await;
         let expected: Vec<String> = row.expected.iter().map(|p| (*p).to_string()).collect();
+        // Reported as an EMPTY list rather than a missing member, so a caller iterating
+        // `PlatformTypes` never has to tell the two apart.
+        assert!(
+            created["PlatformTypes"].is_array(),
+            "case {case}: the create must report a PlatformTypes list, got {created}"
+        );
         assert_eq!(
             string_list(&created, "PlatformTypes"),
             expected,
@@ -339,6 +348,10 @@ mainSteps:
             row.expected
         );
         let read = describe_ok(&router, case, row.name).await;
+        assert!(
+            read["PlatformTypes"].is_array(),
+            "case {case}: the describe must report a PlatformTypes list, got {read}"
+        );
         assert_eq!(
             string_list(&read, "PlatformTypes"),
             expected,
@@ -364,10 +377,11 @@ mainSteps:
 }
 
 /// RULE: every document reports its tag set as a list that is empty rather than absent when
-/// it carries no tag, and no read reports a `DocumentId` — no shape of the model declares
-/// one — whichever read answers and however many versions the document holds.
+/// it carries no tag, and every read reports the `DocumentId` Systems Manager assigned the
+/// document when it created it — one id per document, the same for every read of it,
+/// unmoved by an update that appends a version, and shared with no other document.
 #[tokio::test]
-async fn every_document_carries_a_tag_list_and_no_document_id() {
+async fn every_document_carries_a_tag_list_and_its_document_id() {
     let router = router();
     let content = command_with_step("aws:runShellScript", None);
     // (case, name, the tags the create submits, the tag list every read must report)
@@ -396,17 +410,22 @@ async fn every_document_carries_a_tag_list_and_no_document_id() {
     ];
 
     let mut seen: Vec<String> = Vec::new();
+    // Every id this suite has seen, so no two documents share one.
+    let mut ids: Vec<String> = Vec::new();
     for (case, name, submitted, expected_tags) in &rows {
         let mut body = json!({ "Name": name, "Content": content });
         if !submitted.is_null() {
             body["Tags"] = submitted.clone();
         }
         let created = create_ok(&router, case, &body).await;
+        let created_id = reported_document_id(&created).unwrap_or_else(|| {
+            panic!("case {case}: the create must report the document's DocumentId, got {created}")
+        });
         assert!(
-            !reports_a_document_id(&created),
-            "case {case}: no member of the created document's report is a DocumentId, got \
-             {created}"
+            !ids.contains(&created_id),
+            "case {case}: {created_id} is already another document's id, got {ids:?}"
         );
+        ids.push(created_id.clone());
         seen.push((*name).to_string());
         assert_eq!(
             created["Tags"], *expected_tags,
@@ -430,9 +449,10 @@ async fn every_document_carries_a_tag_list_and_no_document_id() {
                 Some(*name),
                 "case {case} {round}: a read must report the document the create named, got {read}"
             );
-            assert!(
-                !reports_a_document_id(&read),
-                "case {case} {round}: no member of a read is a DocumentId, got {read}"
+            assert_eq!(
+                reported_document_id(&read).as_deref(),
+                Some(created_id.as_str()),
+                "case {case} {round}: a read must report the id the create assigned, got {read}"
             );
             assert_eq!(
                 read["Tags"], *expected_tags,
@@ -463,6 +483,12 @@ async fn every_document_carries_a_tag_list_and_no_document_id() {
         );
         let updated = response["DocumentDescription"].clone();
         assert_eq!(
+            reported_document_id(&updated).as_deref(),
+            Some(created_id.as_str()),
+            "case {case}: an appended version belongs to the same document, so the id does \
+             not move, got {updated}"
+        );
+        assert_eq!(
             (updated["Name"].clone(), updated["LatestVersion"].clone()),
             (json!(name), json!("2")),
             "case {case}: an appended version belongs to the same document, got {updated}"
@@ -470,7 +496,7 @@ async fn every_document_carries_a_tag_list_and_no_document_id() {
     }
 
     // A document Systems Manager publishes is read the same way: two reads report the one
-    // document under the name it is addressed by, and neither carries a DocumentId.
+    // document under the name it is addressed by, each carrying the id of that document.
     let first = describe_ok(&router, "the published document", PUBLISHED_SHELL_DOCUMENT).await;
     let second = describe_ok(&router, "the published document again", PUBLISHED_SHELL_DOCUMENT).await;
     assert_eq!(
@@ -482,9 +508,12 @@ async fn every_document_carries_a_tag_list_and_no_document_id() {
         first, second,
         "case the published document: two reads report one document, got {second}"
     );
+    let published_id = reported_document_id(&first).unwrap_or_else(|| {
+        panic!("case the published document: it must report a DocumentId, got {first}")
+    });
     assert!(
-        !reports_a_document_id(&first),
-        "case the published document: no member of its report is a DocumentId, got {first}"
+        !ids.contains(&published_id),
+        "case the published document: its id must differ from every created one, got {ids:?}"
     );
     assert!(
         !seen.contains(&PUBLISHED_SHELL_DOCUMENT.to_string()),
