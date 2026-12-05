@@ -20,7 +20,13 @@
 //! * `deletionProtection` (DeletionProtection, one of: DISABLED | ENABLED)
 //! * `encryptionSettings` (EncryptionSettings) — `kmsEncryptionSettings` (a
 //!   customer-managed KMS `key`, with an optional `encryptionContext`) or
-//!   `default` (an AWS owned key); absent means `default`.
+//!   `default` (an AWS owned key); absent means `default`. The `key` may be given
+//!   as a key ARN, an alias or a key id, and "it will be mapped to the full KMS
+//!   key ARN after policy store creation"
+//!   (`smithy_query(query="doc", shape="KmsEncryptionSettings", member="key")`), so
+//!   what the store HOLDS is the key that identifier names
+//!   ([`crate::state::kms_key::mapped_kms_key_arn`]) rather than the spelling the
+//!   request used.
 //! * `tags` (TagMap, len ..200) — the tag set the new store STARTS OUT holding,
 //!   so it is admitted only if a resource may hold it: a map carrying more than
 //!   [`crate::state::MAX_TAGS_PER_RESOURCE`] tags is refused and no store is
@@ -148,6 +154,41 @@ fn canonical_encryption_settings(settings: Option<&EncryptionSettings>) -> Optio
     })
 }
 
+/// How a store created by this request is ENCRYPTED: the arm its `encryptionSettings`
+/// selected, or the service's own default — an Amazon Web Services owned key — for a
+/// request that named no arm at all.
+///
+/// The customer-managed arm carries a key identifier, and
+/// `KmsEncryptionSettings$key` documents that "users can provide the full KMS key ARN,
+/// a KMS key alias, or a KMS key ID, but it will be mapped to the full KMS key ARN
+/// after policy store creation" — so the identifier is mapped to the key it names
+/// here, once, where the record is built
+/// ([`crate::state::kms_key::mapped_kms_key_arn`]). A store therefore holds one key
+/// identity whichever spelling created it, and `GetPolicyStore` reports that.
+///
+/// `request_region` is the Region the request was signed for, which is where a key
+/// named by an id or an alias — an identifier carrying no Region of its own — lives.
+fn persisted_encryption<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    request_region: &str,
+    settings: Option<&EncryptionSettings>,
+) -> crate::state::StoreEncryption {
+    match settings {
+        Some(EncryptionSettings::KmsEncryptionSettings(kms)) => {
+            crate::state::StoreEncryption::CustomerManagedKey {
+                key: crate::state::kms_key::mapped_kms_key_arn(engine, request_region, &kms.key),
+                encryption_context: kms
+                    .encryption_context
+                    .clone()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect(),
+            }
+        }
+        Some(EncryptionSettings::Default) | None => crate::state::StoreEncryption::default(),
+    }
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for CreatePolicyStore<Eng>
 {
@@ -174,6 +215,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }),
             )
         })?;
+        // Which KEY the request's `encryptionSettings` names is the key service's
+        // answer, so it is asked for BEFORE this service's own guard is taken: the
+        // question is a read of that service and holding one lock at a time is what
+        // keeps the two orders from ever meeting. The answer is only used by the
+        // record built below, so a request that is then refused or replayed records
+        // nothing of it.
+        let encryption = persisted_encryption(
+            &*self.engine,
+            &crate::state::request_region(ctx.parts()),
+            input.encryption_settings.as_ref(),
+        );
         let mut state = state.lock();
 
         // `@idempotencyToken` replay: the same token answers with the store the
@@ -268,26 +320,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Set from the service's own default: no request member of any
             // modelled operation carries a Cedar version.
             cedar_version: crate::state::DEFAULT_CEDAR_VERSION.to_string(),
-            // How the store is encrypted is what `encryptionSettings` selects,
-            // so the request's arm is what is persisted; the service's own
-            // default — an AWS owned key — stands in only for a request that
-            // named no arm. `GetPolicyStore` reports whichever arm is here.
-            encryption: match input.encryption_settings.as_ref() {
-                Some(EncryptionSettings::KmsEncryptionSettings(kms)) => {
-                    crate::state::StoreEncryption::CustomerManagedKey {
-                        key: kms.key.clone(),
-                        encryption_context: kms
-                            .encryption_context
-                            .clone()
-                            .unwrap_or_default()
-                            .into_iter()
-                            .collect(),
-                    }
-                }
-                Some(EncryptionSettings::Default) | None => {
-                    crate::state::StoreEncryption::default()
-                }
-            },
+            // How the store is encrypted is what `encryptionSettings` selects, so
+            // the request's arm is what is persisted — with its key mapped to the
+            // key it names ([`persisted_encryption`]); the service's own default —
+            // an AWS owned key — stands in only for a request that named no arm.
+            // `GetPolicyStore` reports whichever arm is here.
+            encryption,
             tags: input
                 .tags
                 .clone()

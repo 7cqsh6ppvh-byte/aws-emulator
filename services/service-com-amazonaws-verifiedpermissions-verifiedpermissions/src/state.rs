@@ -10,9 +10,11 @@
 //! implementation rather than re-deriving the policy language, and the reading of
 //! an identity token an authorization call presents lives in [`token`]. Which issuer a
 //! user-pool identity source REPORTS — the one the pool it points at publishes — lives in
-//! [`user_pool_issuer`].
+//! [`user_pool_issuer`], and which KMS key a store's `encryptionSettings` names in
+//! [`kms_key`].
 
 pub mod cedar;
+pub mod kms_key;
 pub mod token;
 pub mod user_pool_issuer;
 
@@ -441,7 +443,11 @@ pub enum StoreEncryption {
     /// `EncryptionState$kmsEncryptionState`: the store is encrypted with a
     /// customer-managed KMS key, under a user-defined encryption context.
     CustomerManagedKey {
-        /// `KmsEncryptionState$key` — the key being used for encryption.
+        /// `KmsEncryptionState$key` — the key being used for encryption, as the full
+        /// KMS key ARN the create mapped the identifier it was given to
+        /// ([`kms_key::mapped_kms_key_arn`]). The request may name its key by an
+        /// ARN, an alias or an id, and all of those name ONE key, so what is held
+        /// here is that key's own identity rather than the spelling it arrived in.
         key: String,
         /// `KmsEncryptionState$encryptionContext` — the user-defined context
         /// added during encryption processes.

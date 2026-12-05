@@ -20,8 +20,9 @@ use smithy_server_runtime::MultiServiceRouter;
 /// than repeating a literal that could drift.
 pub const SIGNING_REGION: &str = "us-east-1";
 
-/// A router serving this service — and the Amazon Cognito user-pool service it
-/// resolves pool references against — over a fresh shared engine.
+/// A router serving this service — the Amazon Cognito user-pool service it resolves
+/// pool references against, and the KMS service it resolves key references against —
+/// over a fresh shared engine.
 pub fn router() -> MultiServiceRouter {
     router_with_engine().0
 }
@@ -30,12 +31,14 @@ pub fn router() -> MultiServiceRouter {
 /// read or seed state no served request can reach. `router()` delegates here so
 /// there is ONE place that decides how the harness is wired.
 ///
-/// It serves this service AND the Amazon Cognito user-pool service, over one shared
-/// engine, which is how the emulator's own binary wires them: an identity source
-/// references a user pool, so this service RESOLVES that reference against the
-/// user-pool service's state, and an authorization call that takes its principal from
-/// a token that pool issued verifies the token against the key set the pool publishes.
-/// Mounting both here is what lets a suite reference a pool that really exists, with
+/// It serves this service, the Amazon Cognito user-pool service AND the KMS service,
+/// over one shared engine, which is how the emulator's own binary wires them: an
+/// identity source references a user pool, so this service RESOLVES that reference
+/// against the user-pool service's state, and an authorization call that takes its
+/// principal from a token that pool issued verifies the token against the key set the
+/// pool publishes. A policy store's `encryptionSettings` likewise references a KMS key,
+/// which only the service that owns keys can resolve to the key's own ARN. Mounting all
+/// three here is what lets a suite reference a pool and a key that really exist, with
 /// really signed tokens.
 pub fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -51,6 +54,9 @@ pub fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>)
             Arc::clone(&engine),
         ),
     );
+    router.register_service(service_com_amazonaws_kms_trentservice::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
     (router, engine)
 }
 
@@ -205,6 +211,47 @@ pub async fn cognito_in(
     let status = response.status().as_u16();
     let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
     assert_eq!(status, 200, "{operation} failed: {parsed}");
+    parsed
+}
+
+/// Call one KMS operation, requiring success, and return the parsed body. KMS speaks
+/// awsJson1_1 under its own target prefix and is reached over the SAME router, so a key
+/// or an alias a suite creates here is the key this service's policy stores reference.
+pub async fn kms(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
+    kms_in(router, SIGNING_REGION, operation, body).await
+}
+
+/// The same call at `region`'s KMS endpoint: a KMS key is a REGIONAL resource, so which
+/// key an identifier names is asked of the Region that holds it, and a suite that is
+/// about the Region a key reference is resolved in seeds each key where it belongs.
+pub async fn kms_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    operation: &str,
+    body: &Value,
+) -> Value {
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("kms.{region}.amazonaws.com"))
+        .header("content-type", "application/x-amz-json-1.1")
+        .header("x-amz-target", format!("TrentService.{operation}"))
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 \
+                 Credential=AKIAEXAMPLE/20260101/{region}/kms/aws4_request, \
+                 SignedHeaders=host;x-amz-target, Signature=0"
+            ),
+        )
+        .body(bytes::Bytes::from(
+            serde_json::to_vec(body).expect("a test request body always serializes"),
+        ))
+        .expect("a valid test request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    assert_eq!(status, 200, "KMS {operation} in {region} failed: {parsed}");
     parsed
 }
 

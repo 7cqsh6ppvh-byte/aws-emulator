@@ -39,6 +39,12 @@ service-common = { path = "../common" }
 # that key set, so it is read from the service that owns it — this emulator fetches
 # nothing from outside itself. Only the pool's PUBLIC key parameters are read.
 service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice = { workspace = true }
+# `KmsEncryptionSettings$key` is documented as mapped to the full KMS key ARN after the
+# policy store is created, and an alias names a key only the service that owns KMS keys
+# can resolve, so a store's key identifier is resolved against that service's own state
+# in this same shared engine (`src/state/kms_key.rs`). Only which key an identifier names
+# is read, and nothing is written there.
+service-com-amazonaws-kms-trentservice = { workspace = true }
 # Hex codec for the opaque ListPolicies pagination cursor.
 hex = { workspace = true }
 # The Cedar policy language itself: parses the Cedar policy text this service
