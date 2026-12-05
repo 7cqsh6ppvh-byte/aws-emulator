@@ -116,7 +116,7 @@ async fn published_image_id(router: &MultiServiceRouter, case: &str, region: &st
 /// A body that is not an envelope, or an envelope whose `Message` is not a document, is
 /// answered as it arrived, so a malformed delivery reaches the assertion instead of being
 /// silently dropped.
-async fn drain(
+pub(crate) async fn drain(
     router: &MultiServiceRouter,
     case: &str,
     region: &str,
@@ -158,7 +158,7 @@ async fn drain(
 }
 
 /// Drain until `wanted` messages carrying `event` have arrived, or `deadline` passes.
-async fn drain_until(
+pub(crate) async fn drain_until(
     router: &MultiServiceRouter,
     case: &str,
     region: &str,
@@ -215,7 +215,12 @@ async fn given_subnet(router: &MultiServiceRouter, case: &str, region: &str) -> 
 }
 
 /// The launch template the groups below launch from, created in `region`.
-async fn given_launch_template(router: &MultiServiceRouter, case: &str, region: &str, name: &str) {
+pub(crate) async fn given_launch_template(
+    router: &MultiServiceRouter,
+    case: &str,
+    region: &str,
+    name: &str,
+) {
     let image = published_image_id(router, case, region).await;
     ec2(
         router,
@@ -232,7 +237,7 @@ async fn given_launch_template(router: &MultiServiceRouter, case: &str, region: 
 }
 
 /// The (topic, type) pairs the group `name` is configured with, as a client reads them back.
-async fn configured_pairs(
+pub(crate) async fn configured_pairs(
     router: &MultiServiceRouter,
     case: &str,
     region: &str,
@@ -288,7 +293,7 @@ async fn group_instances_in(
 
 /// Poll the group until it reports exactly `wanted` instances in `state`, or the deadline
 /// passes.
-async fn await_instances_in(
+pub(crate) async fn await_instances_in(
     router: &MultiServiceRouter,
     case: &str,
     region: &str,
