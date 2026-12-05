@@ -1,0 +1,100 @@
+Issue-Source: trace-sweep-divergence
+Issue-Trace: rds-automated-backups-replication-errors
+Issue-Step: task#2
+Issue-Severity: HIGH
+Issue-Corpus: simparity-wire-aws-v1
+Issue-Corpus-Kind: wire
+Issue-Trace-Ids: rds-automated-backups-replication-errors rds-read-replica-and-instance-promotion rds-catalog-describe-orderable-db-instance-options-db-c6gd-12xlarge-db-r5d-4xlarge rds-catalog-describe-orderable-db-instance-options-db-r5d-8xlarge-db-x2iedn-xlarge rds-db-parameter-group-lifecycle-and-engine-defaults
+Issue-Shape-Id: com.amazonaws.rds#AmazonRDSv19
+Issue-Key: rds|StopDBInstanceAutomatedBackupsReplication|4xx->4xx|$.ErrorResponse.Error.Code
+Issue-Key: rds|StopDBInstanceAutomatedBackupsReplication|4xx->4xx|$.ErrorResponse.Error.Message
+Issue-Key: rds|StopDBInstanceAutomatedBackupsReplication|4xx->4xx|status
+Issue-Key: rds|DescribeOrderableDBInstanceOptions|2xx->2xx|$.DescribeOrderableDBInstanceOptionsResponse.DescribeOrderableDBInstanceOptionsResult.OrderableDBInstanceOptions
+Issue-Key: rds|DescribeEngineDefaultClusterParameters|2xx->2xx|$.DescribeEngineDefaultClusterParametersResponse.DescribeEngineDefaultClusterParametersResult.EngineDefaults.Parameters.Parameter[*].AllowedValues
+Issue-Key: rds|DescribeEngineDefaultClusterParameters|2xx->2xx|$.DescribeEngineDefaultClusterParametersResponse.DescribeEngineDefaultClusterParametersResult.EngineDefaults.Parameters.Parameter[*].ApplyType
+Issue-Key: rds|DescribeEngineDefaultClusterParameters|2xx->2xx|$.DescribeEngineDefaultClusterParametersResponse.DescribeEngineDefaultClusterParametersResult.EngineDefaults.Parameters.Parameter[*].DataType
+Issue-Key: rds|DescribeEngineDefaultClusterParameters|2xx->2xx|$.DescribeEngineDefaultClusterParametersResponse.DescribeEngineDefaultClusterParametersResult.EngineDefaults.Parameters.Parameter[*].Description
+Issue-Key: rds|DescribeEngineDefaultClusterParameters|2xx->2xx|$.DescribeEngineDefaultClusterParametersResponse.DescribeEngineDefaultClusterParametersResult.EngineDefaults.Parameters.Parameter[*].MinimumEngineVersion
+Issue-Related: 20261201T231231Z-rds-static-reference-catalog-reads-serve-emulator-authored.md
+Issue-Related: 20261202T090000Z-rds-the-major-version-support-calendars-and-three-catalog-columns-still-need.md
+Issue-Commit: 43ef65f94d27c4529a809fb5ae9571d4ae45a0aa
+
+# rds: 3 net-new causes — orderable-option rows are not served, the Aurora engine-default parameter table is emulator-authored, and the backup-replication not-found refusal is the wrong error
+
+> _Note: this issue was identified against the code base at commit `43ef65f94d27c4529a809fb5ae9571d4ae45a0aa`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+StopDBInstanceAutomatedBackupsReplication
+
+## Description
+Three net-new RDS wire divergences from the simparity-wire-aws-v1 replay. They share a root shape: a read or a refusal is answered from the emulator's own locally-authored table/guard instead of from the resolution AWS performs, so the response is well-formed but carries content AWS never serves. 3 causes in this bundle.
+
+Cause 1 of 3: StopDBInstanceAutomatedBackupsReplication reports a source DB instance that does not exist as a replication-STATE problem (400 InvalidDBInstanceState) instead of resolving the instance first and refusing 404 DBInstanceNotFound.
+AWS: Smithy StopDBInstanceAutomatedBackupsReplication takes the required SourceDBInstanceArn (String) and models exactly two errors — DBInstanceNotFoundFault (awsQueryError code 'DBInstanceNotFound', httpResponseCode 404, doc 'DBInstanceIdentifier doesn't refer to an existing DB instance.') and InvalidDBInstanceStateFault (code 'InvalidDBInstanceState', httpResponseCode 400, doc 'The DB instance isn't in a valid state.'). The recording shows AWS resolving the source instance BEFORE evaluating any replication-state guard: when the identifier carried in SourceDBInstanceArn names no DB instance in the ARN's region, AWS answers HTTP 404 with Error.Code 'DBInstanceNotFound' and Error.Message 'Requested DB Instance <dbInstanceIdentifier> not found in source region <region>'. The message's fixed text is 'Requested DB Instance ' + ' not found in source region '; its variable parts are the DB instance identifier parsed out of the request's SourceDBInstanceArn and the region component of that same ARN. The exact message wording is recorded behavior only — the model carries only the doc sentence above.
+Emulator: answers HTTP 400 with Error.Code 'InvalidDBInstanceState' and Error.Message 'DB Instance <sourceDBInstanceArn> is not replicating to the current region.' — i.e. it skips existence resolution entirely and falls through to the replication-state guard. Its message also reproduces the whole ARN rather than the instance identifier, and names no source region at all.
+Why: callers branch on these two codes in opposite directions. 404/DBInstanceNotFound means 'there is nothing to stop' — a teardown or idempotent-stop path treats it as success. 400/InvalidDBInstanceState means 'the instance exists but is busy' — the same path retries. With the two swapped, a teardown against an already-deleted or mistyped instance retries a 400 until it exhausts its budget instead of completing, and an operator debugging a cross-region ARN is told the instance is not replicating when in fact the instance does not exist.
+Fix: validation ordering in the StopDBInstanceAutomatedBackupsReplication handler — resolve SourceDBInstanceArn to a DB instance (and its source region) and raise DBInstanceNotFoundFault before evaluating the 'is not replicating to the current region' guard — plus the DBInstanceNotFound message template in that handler.
+Traces: rds-automated-backups-replication-errors#task#2 (representative; the cluster also covers rds-read-replica-and-instance-promotion#task#8).
+
+Cause 2 of 3: DescribeOrderableDBInstanceOptions answers 200 but serves no OrderableDBInstanceOption rows — the OrderableDBInstanceOptions container itself does not match the recorded list-bearing structure.
+AWS: Smithy DescribeOrderableDBInstanceOptions takes the required Engine plus EngineVersion, DBInstanceClass, LicenseModel, AvailabilityZoneGroup, Vpc, Filters, MaxRecords, Marker; it returns OrderableDBInstanceOptions (OrderableDBInstanceOptionsList) and Marker, is @paginated (inputToken/outputToken Marker, items OrderableDBInstanceOptions, pageSize MaxRecords), and models NO errors. The recorded content of that list is recorded behavior only: for a supported engine the recording shows OrderableDBInstanceOptions carrying one OrderableDBInstanceOption element per orderable (DBInstanceClass, EngineVersion, LicenseModel, StorageType) combination, each element projecting that combination's capabilities — AvailabilityZones, MultiAZCapable, ReadReplicaCapable, Vpc, StorageType, MinStorageSize/MaxStorageSize, SupportsIops, SupportsStorageThroughput, SupportsStorageEncryption, SupportsIAMDatabaseAuthentication, SupportsPerformanceInsights, SupportedNetworkTypes and so on. The requirement is that projection, not any one recording's class names or engine versions, which depend on the request.
+Emulator: answers 200, but the replay reports the container node $.DescribeOrderableDBInstanceOptionsResponse.DescribeOrderableDBInstanceOptionsResult.OrderableDBInstanceOptions as a type_mismatch against the recorded {'OrderableDBInstanceOption': [ ... ]} structure, on 152 steps of the fixture (task#7, task#11, task#19, task#41, task#43, task#48-task#67 and the rest) — i.e. for every one of these engine/class/version queries the response carries no option rows the comparator can line up at all. Hypothesis: the handler serializes an empty OrderableDBInstanceOptions element (a scalar/empty node) when its local catalog has no row for the requested engine/class, instead of a list of option structures.
+Why: this read is the only way a client discovers which (instance class, engine version, storage type, availability zone, network type) combinations may be ordered before it calls CreateDBInstance or CreateDBCluster. An empty container tells a client that nothing is orderable for the engine, so provisioning either refuses outright or guesses a class that the subsequent create then rejects; a paginating client sees an empty first page, gets no Marker to follow and stops, never discovering any option.
+Fix: the DescribeOrderableDBInstanceOptions handler's orderable-option catalog lookup and the OrderableDBInstanceOptionsList serializer in the rds service crate (an engine/class query with no matching row must still serialize the list, and the catalog must cover the engine/class/version combinations the API accepts).
+Related: open issue 20261201T231231Z-rds-static-reference-catalog-reads-serve-emulator-authored.md reports the per-ELEMENT member gap (missing OutpostCapable, SupportsGlobalDatabases, SupportsClusters, ...) on task#1 of this same fixture. The replay reports THIS container-level divergence as unowned (owned_by empty), so it is filed here rather than assumed covered.
+Traces: rds-catalog-describe-orderable-db-instance-options-db-c6gd-12xlarge-db-r5d-4xlarge#task#7 (representative of a 152-step cluster across that fixture).
+
+Cause 3 of 3: DescribeEngineDefaultClusterParameters serves an emulator-authored Aurora cluster parameter table — wrong parameters at the recorded positions, paraphrased Descriptions, wrong ApplyType/DataType, and Source reported as 'engine-default' where AWS reports 'system'.
+AWS: Smithy DescribeEngineDefaultClusterParameters takes the required DBParameterGroupFamily (plus Filters, MaxRecords, Marker) and returns EngineDefaults; it is @paginated with outputToken EngineDefaults.Marker over items EngineDefaults.Parameters. Each com.amazonaws.rds#Parameter models ParameterName, ParameterValue, Description ('Provides a description of the parameter'), Source ('The source of the parameter value'), ApplyType, DataType, AllowedValues, IsModifiable, MinimumEngineVersion, ApplyMethod and SupportedEngineModes. The content of a family's default set is recorded behavior only; the recording shows AWS serving, for the Aurora cluster family, its own parameters in its own order with its own Description sentences — e.g. the forwarded-replica connection-timeout parameter described as 'The number of seconds the server waits for activity on a forwarded Replica connection before closing it.' and the forwarded-connection ceiling as 'The percentage of max_connections that can be used for connections forwarded from Replicas.', both with Source 'system'; and at the next position a string-typed, dynamically-applied parameter described as 'IAM role ARN used to load data from AWS S3'. The requirement is AWS's parameter set, ordering, per-parameter column values and the 'system' Source token — not any one recording's parameter list verbatim.
+Emulator: answers 200 with a different table. Source is 'engine-default' where AWS reports 'system' (Parameter[6].Source, Parameter[7].Source). Descriptions are emulator-authored paraphrases: 'Number of seconds the writer waits for activity on a connection forwarded from a secondary cluster before closing it.' instead of AWS's sentence above, and 'Upper limit, as a percentage of max_connections, on the connections the writer uses for queries forwarded from secondary clusters.' instead of AWS's. At Parameter[8] it reports an entirely different parameter — ApplyType 'static' (AWS: 'dynamic'), DataType 'boolean' (AWS: 'string'), Description 'Enable Aurora lab mode.' (AWS: 'IAM role ARN used to load data from AWS S3') and a different ParameterName. Divergence continues through Parameter[9]-Parameter[19] across ParameterName, ParameterValue, Description, ApplyType, DataType, AllowedValues, MinimumEngineVersion and SupportedEngineModes.member.
+Why: this read is how a client discovers what an Aurora cluster parameter group may legally be set to before calling ModifyDBClusterParameterGroup. A parameter that does not exist in the family, a wrong DataType/ApplyType and a wrong AllowedValues all lead a client to send a modification AWS would refuse (or to skip one AWS would accept), and a client that classifies a value's provenance by Source cannot tell an engine default apart at all when the token is 'engine-default' rather than 'system' — a configuration-drift check keyed on Source misclassifies every default parameter.
+Fix: the DescribeEngineDefaultClusterParameters handler's engine-default parameter table for the Aurora cluster families — the parameter names and ordering, the Description/ApplyType/DataType/AllowedValues/MinimumEngineVersion columns, and the Source column, which must emit 'system' for an engine-supplied default.
+Related: open issue 20261201T231231Z-rds-static-reference-catalog-reads-serve-emulator-authored.md reports Parameter[4]-Parameter[5] (ParameterValue/Source/SupportedEngineModes) and the Marker on this same step; the replay reports this Parameter[6]-Parameter[19] cluster as unowned (owned_by empty), so it is filed here.
+Traces: rds-db-parameter-group-lifecycle-and-engine-defaults#task#11.
+
+## Evidence
+Replay of trace set simparity-wire-aws-v1 against the emulator built from this checkout (emulator_up=true, bootstrap_signal=false, 112 fixtures / 1155 steps replayed, 866 passed, score 75.0%, 40 divergence clusters). 37 clusters are already owned by open issues; the 3 below are reported with owned_by empty and stub_path empty.
+
+Cause 1 — StopDBInstanceAutomatedBackupsReplication, fixture rds-automated-backups-replication-errors, step task#2. verdict mismatch; 2 affected steps.
+- status: expected 404, got 400
+- $.ErrorResponse.Error.Code: expected 'DBInstanceNotFound', got 'InvalidDBInstanceState'
+- $.ErrorResponse.Error.Message: expected 'Requested DB Instance nonexistent-db-probe-x9z not found in source region us-east-1', got 'DB Instance arn:aws:rds:us-east-1:000000000000:db:nonexistent-db-probe-x9z is not replicating to the current region.'
+  Fixed text of AWS's message: 'Requested DB Instance ' ... ' not found in source region '. Variable parts: the DB instance identifier taken from the request's SourceDBInstanceArn ('nonexistent-db-probe-x9z' in this run) and the region taken from that ARN ('us-east-1' in this run). Those two values are request-derived and are NOT themselves the requirement.
+- divergence_key: service=rds|StopDBInstanceAutomatedBackupsReplication|status=404->400|keys=$.ErrorResponse.Error.Code,$.ErrorResponse.Error.Message,status
+- affected: rds-automated-backups-replication-errors#task#2, rds-read-replica-and-instance-promotion#task#8
+
+Cause 2 — DescribeOrderableDBInstanceOptions, fixture rds-catalog-describe-orderable-db-instance-options-db-c6gd-12xlarge-db-r5d-4xlarge, step task#7. expected 200 / actual 200, verdict mismatch; affected_count 152.
+- $.DescribeOrderableDBInstanceOptionsResponse.DescribeOrderableDBInstanceOptionsResult.OrderableDBInstanceOptions: type_mismatch. Expected the structure {'OrderableDBInstanceOption': [ {OutpostCapable, AvailabilityZones{AvailabilityZone[...]}, SupportsStorageThroughput, SupportsAdditionalStorageVolumes, SupportsGlobalDatabases, SupportsClusters, Engine, SupportsHttpEndpoint, SupportedActivityStreamModes, SupportsOptimizedReads, SupportsEnhancedMonitoring, EngineVersion, ReadReplicaCapable, Vpc, DBInstanceClass, SupportsOptimizedWrites, SupportsStorageEncryption, SupportsKerberosAuthentication, SupportsStorageAutoscaling, SupportedNetworkTypes, AvailableProcessorFeatures, SupportsPerformanceInsights, LicenseModel, MultiAZCapable, RequiresCustomProcessorFeatures, MaxStorageSize, SupportsDedicatedLogVolume, StorageType, SupportsIops, SupportsIAMDatabaseAuthentication, MinStorageSize}, ... ] } — i.e. one element per orderable combination. The emulator's node is reported as a different TYPE at the container level, not as element-level member gaps.
+- divergence_key: service=rds|DescribeOrderableDBInstanceOptions|status=200->200|keys=$.DescribeOrderableDBInstanceOptionsResponse.DescribeOrderableDBInstanceOptionsResult.OrderableDBInstanceOptions
+- affected (first 25 of 152): task#7, task#11, task#19, task#41, task#43, task#48 through task#67 of that fixture.
+
+Cause 3 — DescribeEngineDefaultClusterParameters, fixture rds-db-parameter-group-lifecycle-and-engine-defaults, step task#11. expected 200 / actual 200, verdict mismatch; 1 affected step.
+- Parameter[6].Description: expected 'The number of seconds the server waits for activity on a forwarded Replica connection before closing it.', got 'Number of seconds the writer waits for activity on a connection forwarded from a secondary cluster before closing it.'
+- Parameter[6].Source: expected 'system', got 'engine-default'
+- Parameter[7].Description: expected 'The percentage of max_connections that can be used for connections forwarded from Replicas.', got 'Upper limit, as a percentage of max_connections, on the connections the writer uses for queries forwarded from secondary clusters.'
+- Parameter[7].Source: expected 'system', got 'engine-default'
+- Parameter[8].ApplyType: expected 'dynamic', got 'static'
+- Parameter[8].DataType: expected 'string', got 'boolean'
+- Parameter[8].Description: expected 'IAM role ARN used to load data from AWS S3', got 'Enable Aurora lab mode.'
+- Parameter[8].ParameterName: value_mismatch (a different parameter at that position)
+- divergence_key additionally lists Parameter[9]-Parameter[19] keys: AllowedValues, ApplyType, DataType, Description, MinimumEngineVersion, ParameterName, ParameterValue, SupportedEngineModes.member.
+
+Model grounding used: smithy_query query=operation on StopDBInstanceAutomatedBackupsReplication, DescribeOrderableDBInstanceOptions, DescribeEngineDefaultClusterParameters and query=shape on DBInstanceNotFoundFault, InvalidDBInstanceStateFault, Parameter (services/service-com-amazonaws-rds-amazonrdsv19/smithy-model/com-amazonaws-rds-amazonrdsv19.json).
+
+## Steps to Reproduce
+Prerequisite: clone the repo and boot the emulator built from it, then replay the simparity-wire-aws-v1 wire corpus.
+
+Cause 1:
+1. Replay fixture rds-automated-backups-replication-errors, step task#2 — StopDBInstanceAutomatedBackupsReplication with a SourceDBInstanceArn whose DB instance identifier names no existing instance in the ARN's region.
+2. Observe HTTP 400 with ErrorResponse.Error.Code 'InvalidDBInstanceState' and the message 'DB Instance <arn> is not replicating to the current region.' AWS answers HTTP 404 with Code 'DBInstanceNotFound' and 'Requested DB Instance <identifier> not found in source region <region>'.
+3. Same divergence on fixture rds-read-replica-and-instance-promotion, step task#8.
+
+Cause 2:
+1. Replay fixture rds-catalog-describe-orderable-db-instance-options-db-c6gd-12xlarge-db-r5d-4xlarge, step task#7 — DescribeOrderableDBInstanceOptions for the engine/class/version the step names.
+2. Inspect DescribeOrderableDBInstanceOptionsResult.OrderableDBInstanceOptions: it does not carry a list of OrderableDBInstanceOption elements as the recording does, so the comparator reports a type mismatch on the container rather than on members.
+3. Repeat on task#11, task#19, task#41, task#43 and task#48-task#67 of the same fixture (152 steps in the cluster): every one of these engine/class queries returns no option rows.
+
+Cause 3:
+1. Replay fixture rds-db-parameter-group-lifecycle-and-engine-defaults, step task#11 — DescribeEngineDefaultClusterParameters for the Aurora cluster DBParameterGroupFamily the step names.
+2. Walk EngineDefaults.Parameters position by position against the recording: at index 6 and 7 the Descriptions are paraphrases and Source is 'engine-default' instead of 'system'; at index 8 the parameter is a different parameter with ApplyType 'static'/DataType 'boolean' where AWS has 'dynamic'/'string'; the divergence continues to index 19.
+3. Check Source on every returned Parameter: none reports the 'system' token AWS uses for an engine-supplied default.
