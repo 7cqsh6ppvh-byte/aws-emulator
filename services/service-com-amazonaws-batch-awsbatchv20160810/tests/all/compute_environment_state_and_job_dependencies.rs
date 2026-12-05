@@ -68,14 +68,14 @@ use crate::fargate_job_execution_role_and_task_tags::{
 /// The `CEState` values a compute environment holds, which is also the `jobQueue` state every
 /// queue below is created in and the `assignPublicIp` the tasks are given. Source:
 /// `smithy_query(query="shape",shape="CEState,JQState,AssignPublicIp")`.
-const ENABLED: &str = "ENABLED";
-const DISABLED: &str = "DISABLED";
+pub(crate) const ENABLED: &str = "ENABLED";
+pub(crate) const DISABLED: &str = "DISABLED";
 
 /// The `JobStatus` values read below that the sibling suite does not already name. Source:
 /// `smithy_query(query="shape",shape="JobStatus")`.
 const SUBMITTED: &str = "SUBMITTED";
 const PENDING: &str = "PENDING";
-const RUNNABLE: &str = "RUNNABLE";
+pub(crate) const RUNNABLE: &str = "RUNNABLE";
 
 /// The `statusReason` AWS Batch gives a job its dependency failed. Spelled out here rather than
 /// imported from the implementation, so a wrong constant in the implementation cannot make this
@@ -90,13 +90,13 @@ const PARENT_WORK_SECONDS: u32 = 3;
 /// The subnet and security group a Fargate compute environment's tasks are placed in, built
 /// through Amazon EC2's own API — with a way off the VPC, because the fetch of the image the
 /// containers run has to reach the registry that serves it.
-struct Network {
-    subnet: String,
-    security_group: String,
+pub(crate) struct Network {
+    pub(crate) subnet: String,
+    pub(crate) security_group: String,
 }
 
 /// Stand that network up, with the security group named after `prefix`.
-async fn network(router: &MultiServiceRouter, prefix: &str) -> Network {
+pub(crate) async fn network(router: &MultiServiceRouter, prefix: &str) -> Network {
     let vpc = element(
         &ec2(router, "CreateVpc", &[("CidrBlock", VPC_CIDR)]).await,
         "vpcId",
@@ -172,7 +172,7 @@ async fn network(router: &MultiServiceRouter, prefix: &str) -> Network {
 /// A `MANAGED` Fargate compute environment named `<prefix>-ce` in `ce_state` — stated on the
 /// create when `ce_state` is `Some` — and an `ENABLED` queue over it, both polled to `VALID`.
 /// Answers the two names.
-async fn environment_and_queue(
+pub(crate) async fn environment_and_queue(
     router: &MultiServiceRouter,
     prefix: &str,
     network: &Network,
@@ -229,7 +229,7 @@ async fn environment_and_queue(
 /// Look again until `environment` reports `VALID` with the `state` the caller expects, and answer
 /// its detail: `state` and `status` are independent members, so a `DISABLED` environment is
 /// waited for in exactly the same `VALID` status an `ENABLED` one comes to rest in.
-async fn until_environment(
+pub(crate) async fn until_environment(
     router: &MultiServiceRouter,
     case: &str,
     environment: &str,
@@ -258,7 +258,12 @@ async fn until_environment(
 }
 
 /// Register a Fargate container job definition called `name` running `command` as `role`.
-async fn job_definition(router: &MultiServiceRouter, name: &str, role: &str, command: Value) {
+pub(crate) async fn job_definition(
+    router: &MultiServiceRouter,
+    name: &str,
+    role: &str,
+    command: Value,
+) {
     batch(
         router,
         "/v1/registerjobdefinition",
@@ -288,7 +293,7 @@ async fn job_definition(router: &MultiServiceRouter, name: &str, role: &str, com
 }
 
 /// Submit one job and answer the id the service minted for it.
-async fn submit(
+pub(crate) async fn submit(
     router: &MultiServiceRouter,
     name: &str,
     queue: &str,
@@ -316,13 +321,18 @@ async fn submit(
 }
 
 /// The `JobDetail` of one job.
-async fn describe(router: &MultiServiceRouter, job_id: &str) -> Value {
+pub(crate) async fn describe(router: &MultiServiceRouter, job_id: &str) -> Value {
     let body = batch(router, "/v1/describejobs", json!({"jobs": [job_id]})).await;
     body["jobs"][0].clone()
 }
 
 /// Look again until `job_id`'s detail satisfies `settled`, and answer that detail.
-async fn until_job<F>(router: &MultiServiceRouter, case: &str, job_id: &str, settled: F) -> Value
+pub(crate) async fn until_job<F>(
+    router: &MultiServiceRouter,
+    case: &str,
+    job_id: &str,
+    settled: F,
+) -> Value
 where
     F: Fn(&Value) -> bool,
 {
@@ -341,13 +351,13 @@ where
 }
 
 /// Whether a detail reports one of the two terminal `JobStatus` values.
-fn is_terminal(detail: &Value) -> bool {
+pub(crate) fn is_terminal(detail: &Value) -> bool {
     matches!(detail["status"].as_str(), Some(SUCCEEDED) | Some(FAILED))
 }
 
 /// Assert that `detail` reports NOTHING of a run: no attempt, no `startedAt`, no `stoppedAt`, no
 /// task and no exit code — which is what a job no placement ever took looks like.
-fn assert_nothing_ran(case: &str, detail: &Value) {
+pub(crate) fn assert_nothing_ran(case: &str, detail: &Value) {
     assert_eq!(
         detail["attempts"].as_array().map(Vec::len),
         Some(0),
