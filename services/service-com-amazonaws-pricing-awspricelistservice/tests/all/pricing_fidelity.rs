@@ -900,6 +900,262 @@ async fn a_currency_the_api_does_not_publish_is_an_authorization_refusal() {
     }
 }
 
+/// The members every price dimension of an `aws_v1` offer document states, in whatever
+/// term type, product family or unit it is published: the rate code it is keyed by, the
+/// unit it charges per, the range of that unit it prices, the sentence stating what it
+/// prices, what the rate applies to and the rate itself.
+const PUBLISHED_DIMENSION_MEMBERS: &[&str] = &[
+    "appliesTo",
+    "beginRange",
+    "description",
+    "endRange",
+    "pricePerUnit",
+    "rateCode",
+    "unit",
+];
+
+/// A `TERM_MATCH` filter per `(field, value)` pair: the comparison the `FilterType`
+/// member documents for an exact value.
+fn term_match_filters(pairs: &[(&str, &str)]) -> Value {
+    Value::Array(
+        pairs
+            .iter()
+            .map(|(field, value)| json!({ "Type": "TERM_MATCH", "Field": field, "Value": value }))
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn every_price_dimension_of_a_published_offer_document_states_the_range_it_prices() {
+    let router = router();
+
+    // The rule under test: a price dimension is a rate for a RANGE of its unit, so every
+    // dimension of a published offer document states that range beside its unit, rate
+    // code, sentence and rate — a usage rate and a one-off fee alike.
+    //
+    // The rows span what the rule generalises over: the service, the product family, the
+    // term types the product is offered under, the unit each of its dimensions charges
+    // per (by the hour, by the month, by the provisioned unit, by the request, and the
+    // one-off Quantity an upfront purchase option pays) and the Region it is priced in.
+    let cases: &[(&str, &str, Value)] = &[
+        (
+            "a compute instance hour in use",
+            "AmazonEC2",
+            term_match_filters(&[
+                ("instanceType", "t3.nano"),
+                ("operatingSystem", "Linux"),
+                ("tenancy", "Shared"),
+                ("capacitystatus", "Used"),
+                ("preInstalledSw", "NA"),
+                ("location", "US East (N. Virginia)"),
+            ]),
+        ),
+        (
+            "a dedicated Windows hour held unused by a capacity reservation",
+            "AmazonEC2",
+            term_match_filters(&[
+                ("instanceType", "m5.large"),
+                ("operatingSystem", "Windows"),
+                ("tenancy", "Dedicated"),
+                ("capacitystatus", "UnusedCapacityReservation"),
+                ("regionCode", "eu-west-1"),
+            ]),
+        ),
+        (
+            "a dedicated host, priced per instance family",
+            "AmazonEC2",
+            term_match_filters(&[
+                ("productFamily", "Dedicated Host"),
+                ("instanceType", "m5"),
+                ("regionCode", "us-west-2"),
+            ]),
+        ),
+        (
+            "an EBS volume's storage, priced per GB-month",
+            "AmazonEC2",
+            term_match_filters(&[
+                ("productFamily", "Storage"),
+                ("volumeApiName", "gp3"),
+                ("regionCode", "ap-northeast-1"),
+            ]),
+        ),
+        (
+            "the IOPS an EBS volume provisions",
+            "AmazonEC2",
+            term_match_filters(&[
+                ("productFamily", "System Operation"),
+                ("regionCode", "us-east-1"),
+            ]),
+        ),
+        (
+            "an S3 storage class",
+            "AmazonS3",
+            term_match_filters(&[
+                ("storageClass", "General Purpose"),
+                ("regionCode", "us-east-1"),
+            ]),
+        ),
+        (
+            "a service priced per request",
+            "AWSLambda",
+            term_match_filters(&[("regionCode", "us-east-1")]),
+        ),
+        (
+            "a service priced per month",
+            "AWSShield",
+            term_match_filters(&[("regionCode", "us-east-1")]),
+        ),
+    ];
+
+    let mut units: BTreeSet<String> = BTreeSet::new();
+    let mut term_types: BTreeSet<String> = BTreeSet::new();
+    let mut documents = 0usize;
+
+    for (case, service_code, filters) in cases {
+        let response = ok(
+            &router,
+            "GetProducts",
+            &json!({
+                "ServiceCode": service_code,
+                "Filters": filters,
+                "MaxResults": 4,
+            }),
+        )
+        .await;
+        let offers = offer_documents(&response);
+        assert!(
+            !offers.is_empty(),
+            "case {case}: expected at least one offer document, got {response}"
+        );
+
+        for document in &offers {
+            documents += 1;
+            let sku = document
+                .pointer("/product/sku")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let terms = document
+                .get("terms")
+                .and_then(Value::as_object)
+                .unwrap_or_else(|| panic!("case {case}/{sku}: expected a terms block"));
+            assert!(
+                !terms.is_empty(),
+                "case {case}/{sku}: a published offer document prices its product under \
+                 at least one term type, got {document}"
+            );
+
+            for (term_type, by_term_code) in terms {
+                term_types.insert(term_type.clone());
+                let by_term_code = by_term_code.as_object().unwrap_or_else(|| {
+                    panic!("case {case}/{sku}/{term_type}: expected terms by offer term code")
+                });
+                for (term_code, term) in by_term_code {
+                    let dimensions =
+                        term.pointer("/priceDimensions")
+                            .and_then(Value::as_object)
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "case {case}/{sku}/{term_type}/{term_code}: expected \
+                                     price dimensions"
+                                )
+                            });
+                    assert!(
+                        !dimensions.is_empty(),
+                        "case {case}/{sku}/{term_type}/{term_code}: a term prices at least \
+                         one dimension, got {term}"
+                    );
+                    for (rate_code, dimension) in dimensions {
+                        let row = format!("{case}/{sku}/{term_type}/{term_code}/{rate_code}");
+                        let members: Vec<&str> = dimension
+                            .as_object()
+                            .map(|members| members.keys().map(String::as_str).collect())
+                            .unwrap_or_default();
+                        for member in PUBLISHED_DIMENSION_MEMBERS {
+                            assert!(
+                                members.contains(member),
+                                "case {row}: a published price dimension states {member}, \
+                                 got {members:?}"
+                            );
+                        }
+                        assert_eq!(
+                            dimension.get("beginRange").and_then(Value::as_str),
+                            Some("0"),
+                            "case {row}: expected the published begin of the priced range, \
+                             got {dimension}"
+                        );
+                        assert_eq!(
+                            dimension.get("endRange").and_then(Value::as_str),
+                            Some("Inf"),
+                            "case {row}: expected the published end of the priced range, \
+                             got {dimension}"
+                        );
+                        assert_eq!(
+                            dimension.get("rateCode").and_then(Value::as_str),
+                            Some(rate_code.as_str()),
+                            "case {row}: a dimension states the rate code it is keyed by, \
+                             got {dimension}"
+                        );
+                        assert_eq!(
+                            dimension.get("appliesTo").and_then(Value::as_array),
+                            Some(&Vec::new()),
+                            "case {row}: expected the published appliesTo list, got \
+                             {dimension}"
+                        );
+                        let unit = dimension
+                            .get("unit")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+                        assert!(
+                            !unit.is_empty(),
+                            "case {row}: a dimension states the unit it charges per, got \
+                             {dimension}"
+                        );
+                        units.insert(unit);
+                        assert!(
+                            dimension
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .is_some_and(|text| !text.is_empty()),
+                            "case {row}: a dimension states what it prices, got {dimension}"
+                        );
+                        assert!(
+                            dimension
+                                .pointer("/pricePerUnit/USD")
+                                .and_then(Value::as_str)
+                                .is_some_and(|rate| rate.parse::<f64>().is_ok()),
+                            "case {row}: a dimension states its rate, got {dimension}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // The table must genuinely span the rule rather than restate one row of it: both
+    // term types a product can be offered under, the one-off fee an upfront purchase
+    // option pays beside the usage units, and several usage units.
+    assert!(
+        documents >= cases.len(),
+        "the table must cover every row's offer document, got {documents} for {} rows",
+        cases.len()
+    );
+    assert!(
+        term_types.contains("OnDemand") && term_types.contains("Reserved"),
+        "the table must cover both term types, got {term_types:?}"
+    );
+    assert!(
+        units.contains("Quantity"),
+        "the table must cover the one-off fee dimension of an upfront purchase option, \
+         got {units:?}"
+    );
+    assert!(
+        units.len() >= 4,
+        "the table must cover several units, got {units:?}"
+    );
+}
+
 #[tokio::test]
 async fn an_unissued_next_token_is_refused_with_the_api_message() {
     let router = router();

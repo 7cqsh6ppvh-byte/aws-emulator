@@ -1580,6 +1580,39 @@ fn usage_of(draft: &ProductDraft) -> &str {
         .map_or(draft.sku.as_str(), String::as_str)
 }
 
+/// The range an `aws_v1` price dimension states the usage it prices over, as the
+/// published documents state it on EVERY dimension: from no usage to unbounded.
+///
+/// A price dimension is a rate for a RANGE of its unit — that is what lets a product be
+/// priced in tiers — so the format carries the range on every dimension, a usage rate and
+/// a one-off fee alike. This catalog publishes exactly one dimension per rate, so each
+/// covers the whole range.
+const DIMENSION_BEGIN_RANGE: &str = "0";
+const DIMENSION_END_RANGE: &str = "Inf";
+
+/// ONE price dimension of a term: the rate it charges, the unit it charges per, the range
+/// of that unit it prices, the sentence stating what it prices, and the rate code it is
+/// keyed by.
+///
+/// Every dimension an offer document carries is built here, so no kind of dimension can
+/// omit a member the published format states on all of them.
+fn price_dimension(
+    rate_code: &str,
+    unit: &str,
+    rate: &str,
+    description: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "rateCode": rate_code,
+        "unit": unit,
+        "beginRange": DIMENSION_BEGIN_RANGE,
+        "endRange": DIMENSION_END_RANGE,
+        "appliesTo": [],
+        "description": description,
+        "pricePerUnit": { "USD": rate },
+    })
+}
+
 /// The per-unit price dimension of one term, keyed by the rate code AWS derives from
 /// the term's key.
 fn price_dimensions(
@@ -1592,31 +1625,23 @@ fn price_dimensions(
     let mut dimensions = serde_json::Map::new();
     dimensions.insert(
         rate_code.clone(),
-        serde_json::json!({
-            "rateCode": rate_code,
-            "unit": unit,
-            "beginRange": "0",
-            "endRange": "Inf",
-            "appliesTo": [],
-            "description": description,
-            "pricePerUnit": { "USD": rate },
-        }),
+        price_dimension(&rate_code, unit, rate, description),
     );
     dimensions
 }
 
 /// The one-off fee dimension of a reserved term bought with an upfront payment, as
-/// `(rate code, dimension)`. It prices a quantity rather than usage, so it carries no
-/// range: the fee is paid once for the whole lease.
+/// `(rate code, dimension)`. It prices a quantity rather than usage, which is the unit
+/// and the sentence it states; like every other dimension of a published offer document
+/// it states the range of that unit it prices.
 fn upfront_fee_dimension(term_key: &str, fee_e10: u64) -> (String, serde_json::Value) {
     let rate_code = format!("{term_key}.{UPFRONT_FEE_RATE_CODE}");
-    let dimension = serde_json::json!({
-        "rateCode": rate_code,
-        "unit": UPFRONT_FEE_UNIT,
-        "appliesTo": [],
-        "description": UPFRONT_FEE_DESCRIPTION,
-        "pricePerUnit": { "USD": rate_text(fee_e10) },
-    });
+    let dimension = price_dimension(
+        &rate_code,
+        UPFRONT_FEE_UNIT,
+        &rate_text(fee_e10),
+        UPFRONT_FEE_DESCRIPTION,
+    );
     (rate_code, dimension)
 }
 
