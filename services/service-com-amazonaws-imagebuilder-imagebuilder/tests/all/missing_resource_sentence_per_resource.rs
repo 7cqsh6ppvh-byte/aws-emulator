@@ -14,7 +14,7 @@
 //! one `message` member), every resource of this service is reported as the required resource
 //! it is, naming the kind its ARN identifies — "The following required resource '<Kind>'
 //! cannot be found: '<arn>'." — on the routes that resolve it as something their request
-//! required; a CONFIGURATION's own read, and the INFRASTRUCTURE configuration's delete, are the
+//! required; the INFRASTRUCTURE configuration's own read and its own delete are the
 //! recorded exception, quoting the ARN by
 //! itself: "The resource ARN '<arn>' was not found."
 //!
@@ -46,8 +46,8 @@ const ACCOUNT: &str = "000000000000";
 enum Sentence {
     /// The kind-naming sentence every resource of this service is reported in.
     Kind,
-    /// The ARN-only sentence a configuration's own read carries, and the INFRASTRUCTURE
-    /// configuration's delete.
+    /// The ARN-only sentence the INFRASTRUCTURE configuration's own read carries, and its own
+    /// delete.
     Arn,
 }
 
@@ -264,7 +264,7 @@ fn routes_of(kind: &str, region: &str, arn: &str) -> Vec<Route> {
                 method: "GET",
                 uri: format!("/GetDistributionConfiguration?distributionConfigurationArn={arn}"),
                 body: None,
-                sentence: Sentence::Arn,
+                sentence: Sentence::Kind,
             },
             Route {
                 operation: "DeleteDistributionConfiguration",
@@ -490,7 +490,8 @@ async fn create_infrastructure(router: &MultiServiceRouter, region: &str, name: 
 /// RULE applied to the two CONFIGURATION families side by side, over the whole lifecycle of
 /// one configuration of each: while it is stored its read answers it, and once it is gone — or
 /// asked for through another Region's endpoint — every route reports it missing in the sentence
-/// that route carries, each family's READ quoting the ARN alone.
+/// that route carries, the INFRASTRUCTURE family's read and delete quoting the ARN alone and
+/// every route of the DISTRIBUTION family naming its kind.
 #[tokio::test]
 async fn the_two_configuration_families_keep_their_own_sentence_through_their_lifecycle() {
     // (the kind, how one is created, how one is read, how one is deleted)

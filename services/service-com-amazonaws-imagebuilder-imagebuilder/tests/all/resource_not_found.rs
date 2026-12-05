@@ -13,11 +13,12 @@
 //! (`ResourceNotFoundException`, HTTP 404), and WHICH SENTENCE it carries follows the
 //! ROUTE that looked the resource up:
 //!
-//! * a CONFIGURATION's read — the route whose whole subject is that
-//!   configuration's own ARN, on either family — and the infrastructure configuration's
+//! * the INFRASTRUCTURE configuration's read — the route whose whole subject is that
+//!   configuration's own ARN — and its own
 //!   delete report the ARN the request carried, quoted: "The
 //!   resource ARN '<arn>' was not found.", which names no kind.
-//! * everywhere else — the components, recipes, pipelines, images, workflows, and a
+//! * everywhere else — the components, recipes, pipelines, images, workflows, every route of
+//!   the distribution configuration (its read among them), and a
 //!   configuration a request only referenced or mutated (a delete, an
 //!   update, a policy write, a tagging write or a reference) — the required resource it is:
 //!   "The following required resource '<Kind>' cannot be found: '<arn>'.", naming the kind
@@ -169,8 +170,8 @@ fn assert_reported_missing(
     );
 }
 
-/// Assert `status` and the answer are the not-found report the rule requires for a
-/// CONFIGURATION's own read, and for the INFRASTRUCTURE configuration's delete: HTTP 404, the
+/// Assert `status` and the answer are the not-found report the rule requires for the
+/// INFRASTRUCTURE configuration's own read and its own delete: HTTP 404, the
 /// same modelled error type, and the message that quotes `arn` and names no kind.
 fn assert_arn_not_found(case: &str, status: u16, body: &Value, arn: &str) {
     assert_not_found_shape(case, status, body);
@@ -506,16 +507,15 @@ fn lookups_of(case: &str, region: &'static str, resource_type: &'static str, arn
             );
         }
         "DistributionConfiguration" => {
-            // A configuration's own READ is addressed by that ARN and resolves nothing else,
-            // so it quotes the ARN alone, exactly as the sibling infrastructure
-            // configuration's read does; the routes that MUTATE one name the kind its ARN
-            // identifies.
+            // Every route of this family reports a configuration it cannot resolve as the
+            // required resource it is, naming the kind its ARN identifies — its own read
+            // included, unlike the sibling infrastructure configuration's read.
             push(
                 "GetDistributionConfiguration",
                 "GET",
                 format!("/GetDistributionConfiguration?distributionConfigurationArn={arn}"),
                 None,
-                MissingReport::ConfigurationArn,
+                MissingReport::RequiredResource,
             );
             push(
                 "DeleteDistributionConfiguration",

@@ -12,8 +12,8 @@
 //! (`ResourceNotFoundException`, HTTP 404; `smithy_query(query="shape",shape="ResourceNotFoundException")`
 //! gives the shape and no message text) and reports it as the required resource it is, naming
 //! the KIND that ARN identifies: "The following required resource '<Kind>' cannot be found:
-//! '<arn>'." — whichever route performed the lookup. A CONFIGURATION's own read, and the
-//! INFRASTRUCTURE configuration's delete, are the recorded exception: they
+//! '<arn>'." — whichever route performed the lookup. The INFRASTRUCTURE configuration's own read
+//! and its own delete are the recorded exception: they
 //! quote the ARN alone, "The resource ARN '<arn>' was not found.", naming no kind.
 //!
 //! The rows span what the rule generalises over: the kind the ARN names (every kind of the
@@ -45,7 +45,8 @@ fn kind_sentence(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }
 
-/// The sentence a CONFIGURATION's own read route carries: the ARN alone.
+/// The sentence the INFRASTRUCTURE configuration's own read and delete routes carry: the ARN
+/// alone.
 fn arn_sentence(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
@@ -174,8 +175,8 @@ fn arn(region: &str, resource: &str) -> String {
 }
 
 /// RULE: the read of an ARN this Region holds nothing under names the KIND that ARN identifies,
-/// for every kind this service mints one for — a CONFIGURATION's own read being the recorded
-/// exception, which quotes the ARN alone.
+/// for every kind this service mints one for — the INFRASTRUCTURE configuration's own read being
+/// the recorded exception, which quotes the ARN alone.
 #[tokio::test]
 async fn a_read_of_an_absent_arn_names_the_kind_the_arn_identifies() {
     let router = emulator();
@@ -196,7 +197,7 @@ async fn a_read_of_an_absent_arn_names_the_kind_the_arn_identifies() {
         (
             "a distribution configuration nothing created",
             format!("/GetDistributionConfiguration?distributionConfigurationArn={distribution}"),
-            arn_sentence(&distribution),
+            kind_sentence("DistributionConfiguration", &distribution),
         ),
         (
             "a component build version nothing created",
@@ -278,8 +279,8 @@ async fn create_distribution(
 }
 
 /// RULE applied to the whole lifecycle of a distribution configuration: while it is stored
-/// every read answers it, and once it is gone every route that looks it up reports it missing —
-/// its own read quoting the ARN, every route that mutates it naming the kind that ARN
+/// every read answers it, and once it is gone every route that looks it up — its own read, its
+/// delete, its update and a tagging write on it — reports it missing, naming the kind that ARN
 /// identifies.
 #[tokio::test]
 async fn every_lookup_of_a_gone_distribution_configuration_reports_it_missing() {
@@ -354,7 +355,7 @@ async fn every_lookup_of_a_gone_distribution_configuration_reports_it_missing() 
                 "GET",
                 read.clone(),
                 None,
-                arn_sentence(&stored),
+                kind.clone(),
             ),
             (
                 "DeleteDistributionConfiguration",

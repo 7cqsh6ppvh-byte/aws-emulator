@@ -186,15 +186,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 GetDistributionConfigurationErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        // A configuration's OWN read is addressed by that ARN and resolves
-                        // nothing else, so an ARN this Region holds no distribution
-                        // configuration under is reported by quoting the ARN alone
-                        // (`crate::state::resource_arn_not_found_message`) — the same
-                        // sentence the infrastructure configuration's own read carries. A
-                        // lookup that resolves a REFERENCE another request carried, or
-                        // mutates a configuration, names the KIND instead
-                        // (`crate::state::required_resource_not_found_message`).
-                        message: Some(crate::state::resource_arn_not_found_message(
+                        // An ARN this Region holds no distribution configuration under is
+                        // reported the way every route of this family reports one — the
+                        // update, the delete and a reference another request carried among
+                        // them: by naming the KIND the ARN identifies beside the ARN
+                        // (`crate::state::required_resource_not_found_message`). The
+                        // ARN-only sentence (`crate::state::resource_arn_not_found_message`)
+                        // belongs to the two routes recorded carrying it, the
+                        // INFRASTRUCTURE configuration's own read and delete.
+                        message: Some(crate::state::required_resource_not_found_message(
                             &input.distribution_configuration_arn,
                         )),
                     },
