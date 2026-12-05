@@ -11,6 +11,13 @@
 //! embedded engine has, so each is computed here, over the values the engine hands the call —
 //! nothing is read out of the statement's text.
 //!
+//! A function the embedded engine happens to have under the SAME NAME but with OTHER semantics
+//! belongs here too, and is registered over it: `TIMEDIFF(<expr1>, <expr2>)` is MySQL's
+//! difference of two temporal values "expressed as a time value", which the manual renders as a
+//! `TIME` (`46:58:57.999999`), while the embedded engine's own two-argument `timediff()` answers
+//! a signed calendar interval (`+0000-00-00 05:00:00.000`). What a client of this endpoint reads
+//! is the MySQL function, because the engine a session runs on is a MySQL server.
+//!
 //! A function belongs to a DIALECT: `DATE_FORMAT` is the MySQL family's and no PostgreSQL
 //! server defines it, so a PostgreSQL session that calls it is answered as the undefined
 //! function it is ([`super::dialect::dialect_refusal`], which reads
@@ -29,8 +36,15 @@ const IF_FUNCTION: &str = "if";
 /// MySQL's date formatter: `DATE_FORMAT(<date>, <format>)`.
 const DATE_FORMAT_FUNCTION: &str = "date_format";
 
+/// MySQL's difference of two temporal values: `TIMEDIFF(<expr1>, <expr2>)`.
+const TIMEDIFF_FUNCTION: &str = "timediff";
+
 /// The functions this module registers, each with how many arguments it takes.
-const FUNCTIONS: [(&str, i32); 2] = [(IF_FUNCTION, 3), (DATE_FORMAT_FUNCTION, 2)];
+const FUNCTIONS: [(&str, i32); 3] = [
+    (IF_FUNCTION, 3),
+    (DATE_FORMAT_FUNCTION, 2),
+    (TIMEDIFF_FUNCTION, 2),
+];
 
 /// The ones only the MySQL family defines, which is what a session on the other wire has not
 /// got.
@@ -38,7 +52,7 @@ const FUNCTIONS: [(&str, i32); 2] = [(IF_FUNCTION, 3), (DATE_FORMAT_FUNCTION, 2)
 /// `IF` is absent: it is a KEYWORD of both families' grammars (`DROP TABLE IF EXISTS`, and
 /// PostgreSQL's procedural `IF … THEN`), so the word followed by a parenthesis is not by
 /// itself a call of the MySQL function, and a session is never refused for writing it.
-const MYSQL_ONLY_FUNCTIONS: [&str; 1] = [DATE_FORMAT_FUNCTION];
+const MYSQL_ONLY_FUNCTIONS: [&str; 2] = [DATE_FORMAT_FUNCTION, TIMEDIFF_FUNCTION];
 
 /// Whether `function` is one of the functions registered here, which is what admits it on the
 /// engine's connection ([`super::sql_engine`]'s authorizer).
@@ -55,6 +69,20 @@ pub fn is_mysql_only_function(function: &str) -> bool {
     MYSQL_ONLY_FUNCTIONS
         .iter()
         .any(|known| known.eq_ignore_ascii_case(function))
+}
+
+/// The TYPE the value of one of these functions has, which is the type the wire reports for a
+/// column produced by calling it ([`super::sql_engine`]'s column reading) — what lets a client
+/// decode the value with its own decoder for that type.
+///
+/// `TIMEDIFF` "returns expr1 − expr2 expressed as a time value", so a column of it is a `TIME`.
+/// `None` for a name that is not one of these functions and for one whose value takes the type
+/// of the operand it chose, which is what `IF` answers with.
+#[must_use]
+pub fn function_result_type(function: &str) -> Option<&'static str> {
+    function
+        .eq_ignore_ascii_case(TIMEDIFF_FUNCTION)
+        .then_some("time")
 }
 
 /// How many bytes of FORMAT one call may carry.
@@ -86,6 +114,17 @@ pub fn register_mysql_functions(conn: &Connection) -> Result<(), EngineError> {
         2,
         FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
         |context| Ok(formatted_date(context)),
+    )
+    .map_err(unavailable)?;
+
+    // `TIMEDIFF(expr1, expr2)` — "returns expr1 − expr2 expressed as a time value". Registered
+    // over the embedded engine's own two-argument function of that name, whose value is a
+    // calendar interval rather than a MySQL `TIME` (see this module's notes).
+    conn.create_scalar_function(
+        TIMEDIFF_FUNCTION,
+        2,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |context| Ok(time_difference(context)),
     )
     .map_err(unavailable)?;
     Ok(())
@@ -145,6 +184,213 @@ fn formatted_date(context: &Context<'_>) -> Option<String> {
     }
     let at = read_date_and_time(&value)?;
     Some(rendered(&at, &format))
+}
+
+/// A TEMPORAL value one argument of [`time_difference`] names: MySQL converts the two
+/// arguments of `TIMEDIFF` "to TIME or DATETIME expressions", and "these must be of the same
+/// type" — so which of the two a value became is carried beside it, and a call mixing them
+/// answers NULL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Temporal {
+    /// A date and time, as microseconds from the calendar's own epoch.
+    DateTime(i64),
+    /// A time of day or a duration, as microseconds; negative where the value is written so.
+    Time(i64),
+}
+
+/// How many bytes of one temporal ARGUMENT a call reads; the same kind of bound as
+/// [`MAX_FORMAT_BYTES`], far above any date, time or duration a client writes.
+const MAX_TEMPORAL_BYTES: usize = 128;
+
+/// The widest fractional-seconds precision a MySQL temporal value carries: "the fractional
+/// part … up to microseconds (6 digits) precision".
+const MAX_FRACTIONAL_DIGITS: usize = 6;
+
+/// The seconds of the largest `TIME` MySQL holds — `838:59:59`, the end of the range "TIME
+/// values may range from '-838:59:59' to '838:59:59'" — which is what a difference beyond the
+/// range is reported as, since "the result returned by TIMEDIFF() is limited to the range
+/// allowed for TIME values".
+const MAX_TIME_SECONDS: i64 = 838 * 3_600 + 59 * 60 + 59;
+
+/// `TIMEDIFF(<expr1>, <expr2>)`: the first value less the second, "expressed as a time value",
+/// or NULL where either argument is NULL, where either names no temporal value at all, or
+/// where the two are not of the same type.
+///
+/// The precision of the answer is the wider of the two arguments' own, which is what MySQL
+/// renders a difference of two values carrying fractional seconds with
+/// (`TIMEDIFF('2008-12-31 23:59:59.000001', '2008-12-30 01:01:01.000002')` is
+/// `46:58:57.999999`).
+fn time_difference(context: &Context<'_>) -> Option<String> {
+    let (left, left_digits) = temporal_argument(context.get_raw(0))?;
+    let (right, right_digits) = temporal_argument(context.get_raw(1))?;
+    let difference = match (left, right) {
+        (Temporal::DateTime(left), Temporal::DateTime(right))
+        | (Temporal::Time(left), Temporal::Time(right)) => left.checked_sub(right)?,
+        // "These must be of the same type": a date and time against a time of day is a
+        // difference MySQL does not take.
+        _ => return None,
+    };
+    Some(rendered_time(difference, left_digits.max(right_digits)))
+}
+
+/// The temporal value one argument names, with the fractional-seconds digits it was written
+/// with; `None` for NULL and for a value that names no date, time or duration.
+///
+/// A NUMBER is read as the text of that number, which is how a client writes a temporal value
+/// in a statement. The COMPACT numeric forms of a date and time MySQL also converts
+/// (`20240506140000`, `20240506`) are NOT read as dates here: a run of digits is read as the
+/// `TIME` its own `HHMMSS` form denotes, because the two readings are told apart only by how
+/// many digits the run has and reading six of them as a date would take `121212` — a `TIME`
+/// MySQL's own documentation writes — for the year 1212.
+fn temporal_argument(value: ValueRef<'_>) -> Option<(Temporal, usize)> {
+    let written = match value {
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+            String::from_utf8_lossy(bytes).into_owned()
+        }
+        ValueRef::Integer(number) => number.to_string(),
+        ValueRef::Real(number) => number.to_string(),
+        ValueRef::Null => return None,
+    };
+    let written = written.trim();
+    if written.len() > MAX_TEMPORAL_BYTES {
+        return None;
+    }
+    let digits = fractional_digits(written);
+    // A DATE or DATETIME first — a date on its own is midnight of that day, which is how
+    // MySQL converts one — and a time of day or duration otherwise.
+    if let Some(at) = read_date_and_time(written) {
+        return Some((
+            Temporal::DateTime(at.and_utc().timestamp_micros()),
+            digits,
+        ));
+    }
+    read_time_of_day(written).map(|micros| (Temporal::Time(micros), digits))
+}
+
+/// How many FRACTIONAL-SECONDS digits `written` carries, capped at the precision MySQL holds
+/// ([`MAX_FRACTIONAL_DIGITS`]); zero for a value written with no fractional part.
+///
+/// Read off the SECONDS field — what follows the last `:` of the value, which is the only field
+/// a fractional part belongs to — so a `.` anywhere else in the text is no precision of the
+/// value's.
+fn fractional_digits(written: &str) -> usize {
+    written
+        .rsplit_once(':')
+        .map_or(written, |(_, seconds)| seconds)
+        .split_once('.')
+        .map(|(_, fraction)| {
+            fraction
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .count()
+                .min(MAX_FRACTIONAL_DIGITS)
+        })
+        .unwrap_or_default()
+}
+
+/// The MICROSECONDS the time of day or duration `written` names, or `None` for text that names
+/// none.
+///
+/// The forms MySQL reads a `TIME` in: `[-]HH:MM:SS[.fraction]`, `[-]HH:MM`, and the same value
+/// written without colons, which is read from the right as `[[HH]MM]SS` ("a 'HHMMSS' format
+/// … is understood"). The hours field takes more than two digits, because a `TIME` "may be
+/// used … to represent elapsed time" of up to 838 hours.
+///
+/// Not the same reading as the PostgreSQL INTERVAL literal's time field
+/// ([`super::pg_expressions::interval`]'s own `time_of_day`), and deliberately not shared with
+/// it: that grammar is the other engine's — it requires the minutes field, has no `HHMMSS`
+/// form, admits no value outside a day as a field of its own, and counts in floating-point
+/// seconds — while a MySQL `TIME` is an exact signed count of microseconds whose fields this
+/// engine refuses outside their own range. One reader for both would have to drop a rule of
+/// one of the two dialects.
+fn read_time_of_day(written: &str) -> Option<i64> {
+    let (negative, rest) = match written.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, written.strip_prefix('+').unwrap_or(written)),
+    };
+    let rest = rest.trim();
+    let (fields, fraction) = rest.split_once('.').unwrap_or((rest, ""));
+    if fields.is_empty() || !fraction.chars().all(|character| character.is_ascii_digit()) {
+        return None;
+    }
+    let written_fields: Vec<&str> = fields.split(':').collect();
+    if written_fields
+        .iter()
+        .any(|field| field.is_empty() || !field.chars().all(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
+    let read = |field: &str| field.parse::<i64>().ok();
+    let (hours, minutes, seconds) = match written_fields.as_slice() {
+        [hours, minutes, seconds] => (read(hours)?, read(minutes)?, read(seconds)?),
+        [hours, minutes] => (read(hours)?, read(minutes)?, 0),
+        // No colon at all: the digits are read from the right, two at a time.
+        [digits] => {
+            let split = |from: usize, to: usize| -> i64 {
+                let length = digits.len();
+                let begin = length.saturating_sub(to);
+                let end = length.saturating_sub(from);
+                digits
+                    .get(begin..end)
+                    .and_then(|field| field.parse::<i64>().ok())
+                    .unwrap_or_default()
+            };
+            (split(4, digits.len()), split(2, 4), split(0, 2))
+        }
+        _ => return None,
+    };
+    // A field past what it counts is no time at all, which is what MySQL answers NULL for.
+    if minutes > 59 || seconds > 59 {
+        return None;
+    }
+    let whole = hours
+        .checked_mul(3_600)?
+        .checked_add(minutes.checked_mul(60)?)?
+        .checked_add(seconds)?;
+    let micros = whole
+        .checked_mul(1_000_000)?
+        .checked_add(fractional_micros(fraction))?;
+    Some(if negative { -micros } else { micros })
+}
+
+/// The MICROSECONDS the fractional-seconds digits `fraction` name: the digits read as a
+/// fraction of a second, so `5` is half a second and `000001` one microsecond.
+fn fractional_micros(fraction: &str) -> i64 {
+    let mut digits: String = fraction
+        .chars()
+        .take(MAX_FRACTIONAL_DIGITS)
+        .collect();
+    while digits.len() < MAX_FRACTIONAL_DIGITS {
+        digits.push('0');
+    }
+    digits.parse().unwrap_or_default()
+}
+
+/// `micros` rendered as MySQL renders a `TIME`: the sign, the hours in at least two digits,
+/// the minutes and the seconds, and `digits` fractional-seconds digits after them where the
+/// arguments carried any.
+///
+/// A magnitude past the range a `TIME` holds is reported at the end of that range
+/// ([`MAX_TIME_SECONDS`]), which is what MySQL answers for a difference beyond it.
+fn rendered_time(micros: i64, digits: usize) -> String {
+    let sign = if micros < 0 { "-" } else { "" };
+    let magnitude = micros
+        .unsigned_abs()
+        .min(MAX_TIME_SECONDS.unsigned_abs().saturating_mul(1_000_000));
+    let seconds = magnitude / 1_000_000;
+    let fraction = magnitude % 1_000_000;
+    let mut rendered = format!(
+        "{sign}{:02}:{:02}:{:02}",
+        seconds / 3_600,
+        (seconds / 60) % 60,
+        seconds % 60
+    );
+    if digits > 0 {
+        let written = format!("{fraction:06}");
+        rendered.push('.');
+        rendered.push_str(written.get(..digits.min(MAX_FRACTIONAL_DIGITS)).unwrap_or(&written));
+    }
+    rendered
 }
 
 /// The calendar value `written` names, or `None` where it is no date at all.
@@ -321,6 +567,151 @@ mod tests {
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected}, got {actual}"
+            );
+        }
+    }
+
+    /// RULE: `TIMEDIFF` answers the first argument less the second "expressed as a time
+    /// value" — a MySQL `TIME`, rendered `[-]HH:MM:SS[.fraction]` at the wider of the two
+    /// arguments' own precision — and NULL where the two are not of one type.
+    ///
+    /// The rows span what the rule generalises over: which type the arguments converted to
+    /// (date and time, date alone, time of day), the sign of the difference, the precision it
+    /// carries, a magnitude past the range a `TIME` holds, and the values that answer NULL.
+    /// The two rows naming fractional seconds are the Reference Manual's own `TIMEDIFF()`
+    /// examples, with its date delimiter written as the hyphen it also admits.
+    #[test]
+    fn a_time_difference_is_the_two_values_apart_as_a_time() {
+        // (case, expr1, expr2, the value the call answers with)
+        let rows: &[(&str, ValueRef<'_>, ValueRef<'_>, Option<&str>)] = &[
+            (
+                "two instants a whole number of hours apart",
+                ValueRef::Text(b"2024-05-06 14:00:00"),
+                ValueRef::Text(b"2024-05-06 09:00:00"),
+                Some("05:00:00"),
+            ),
+            (
+                "the same pair the other way round, which is negative",
+                ValueRef::Text(b"2024-05-06 09:00:00"),
+                ValueRef::Text(b"2024-05-06 14:00:00"),
+                Some("-05:00:00"),
+            ),
+            (
+                "an offset that is not a whole number of hours",
+                ValueRef::Text(b"2024-05-06 14:45:00"),
+                ValueRef::Text(b"2024-05-06 09:00:00"),
+                Some("05:45:00"),
+            ),
+            (
+                "the manual's example carrying microseconds",
+                ValueRef::Text(b"2008-12-31 23:59:59.000001"),
+                ValueRef::Text(b"2008-12-30 01:01:01.000002"),
+                Some("46:58:57.999999"),
+            ),
+            (
+                "the manual's example of a one-microsecond difference",
+                ValueRef::Text(b"2000-01-01 00:00:00"),
+                ValueRef::Text(b"2000-01-01 00:00:00.000001"),
+                Some("-00:00:00.000001"),
+            ),
+            (
+                "two dates, which are midnight of each day",
+                ValueRef::Text(b"2024-05-07"),
+                ValueRef::Text(b"2024-05-06"),
+                Some("24:00:00"),
+            ),
+            (
+                "two times of day",
+                ValueRef::Text(b"23:59:59"),
+                ValueRef::Text(b"01:00:00"),
+                Some("22:59:59"),
+            ),
+            (
+                "two times of day, the later one second",
+                ValueRef::Text(b"10:00:00"),
+                ValueRef::Text(b"12:00:00"),
+                Some("-02:00:00"),
+            ),
+            (
+                "a difference past the range a TIME holds",
+                ValueRef::Text(b"3000-01-01 00:00:00"),
+                ValueRef::Text(b"2000-01-01 00:00:00"),
+                Some("838:59:59"),
+            ),
+            (
+                // The compact run of digits is a TIME's own `HHMMSS` form; see
+                // [`temporal_argument`] for why a run of digits is not read as a date.
+                "numbers, which are the compact form of a time",
+                ValueRef::Integer(121_212),
+                ValueRef::Integer(0),
+                Some("12:12:12"),
+            ),
+            (
+                "a time of day against a date and time, which are not of one type",
+                ValueRef::Text(b"2024-05-06 14:00:00"),
+                ValueRef::Text(b"09:00:00"),
+                None,
+            ),
+            (
+                "a NULL argument",
+                ValueRef::Null,
+                ValueRef::Text(b"09:00:00"),
+                None,
+            ),
+            (
+                "a value naming no temporal value at all",
+                ValueRef::Text(b"not a time"),
+                ValueRef::Text(b"09:00:00"),
+                None,
+            ),
+        ];
+        let conn = Connection::open_in_memory().expect("the engine starts");
+        register_mysql_functions(&conn).expect("the functions are registered");
+        for (case, left, right, expected) in rows {
+            let actual: Option<String> = conn
+                .query_row(
+                    "SELECT TIMEDIFF(?1, ?2)",
+                    ::rusqlite::params![owned(*left), owned(*right)],
+                    |row| row.get(0),
+                )
+                .unwrap_or_else(|error| panic!("case {case:?}: the call must run, got {error}"));
+            assert_eq!(
+                actual.as_deref(),
+                *expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a value no `TIME` form admits — malformed, truncated, empty, or longer than one a
+    /// client writes — names no temporal value, so the call answers NULL rather than reading
+    /// something out of text that is not one.
+    #[test]
+    fn a_value_no_time_form_admits_answers_null() {
+        let conn = Connection::open_in_memory().expect("the engine starts");
+        register_mysql_functions(&conn).expect("the functions are registered");
+        let oversized = format!("{}:00:00", "1".repeat(MAX_TEMPORAL_BYTES));
+        let rows: &[(&str, &str)] = &[
+            ("a field past what it counts", "10:70:00"),
+            ("a truncated time", "12:"),
+            ("a truncated date and time", "2024-05-"),
+            ("an empty value", ""),
+            ("separators with no digits at all", "::"),
+            ("a fractional part that is not digits", "01:00:00.xy"),
+            ("more fields than a time has", "1:2:3:4"),
+            ("a value longer than any a client writes", oversized.as_str()),
+        ];
+        for (case, value) in rows {
+            let actual: Option<String> = conn
+                .query_row(
+                    "SELECT TIMEDIFF(?1, ?2)",
+                    ::rusqlite::params![*value, "01:00:00"],
+                    |row| row.get(0),
+                )
+                .unwrap_or_else(|error| panic!("case {case:?}: the call must run, got {error}"));
+            assert!(
+                actual.is_none(),
+                "case {case:?}: expected NULL, got {actual:?}"
             );
         }
     }

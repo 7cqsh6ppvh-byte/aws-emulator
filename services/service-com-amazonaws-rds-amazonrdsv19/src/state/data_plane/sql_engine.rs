@@ -2728,6 +2728,16 @@ fn named_column(name: &str, declared: Option<&str>) -> ColumnInfo {
                     declared_type: Some(result.to_string()),
                 };
             }
+            // The MySQL functions this server defines whose value has a type of its own
+            // ([`super::mysql_functions::function_result_type`]), reported under the name the
+            // client's own expression carries: a MySQL server names a column of a computed
+            // value after the expression that computed it.
+            if let Some(result) = super::mysql_functions::function_result_type(function) {
+                return ColumnInfo {
+                    name: name.to_string(),
+                    declared_type: Some(result.to_string()),
+                };
+            }
         }
     }
     ColumnInfo {
