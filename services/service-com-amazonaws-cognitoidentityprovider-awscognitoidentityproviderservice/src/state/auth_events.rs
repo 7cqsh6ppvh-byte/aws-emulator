@@ -403,21 +403,26 @@ pub struct Logged<'a> {
 }
 
 /// The challenge session an answered attempt is left WAITING ON: the session the
-/// response HANDED OUT (`handed_out`), or — where it left a further challenge
-/// outstanding and handed none out — the value it was answered on
-/// (`answered_session`), which is the continuation the caller still holds.
+/// response HANDED OUT (`handed_out`), or — for a challenge whose continuation
+/// is its own parameters rather than a session — the `SECRET_BLOCK` that
+/// continuation travels in (`served_secret_block`), or, where the response left
+/// a further challenge outstanding and served neither, the value it was answered
+/// on (`answered_session`), which is the continuation the caller still holds.
 ///
 /// The ONE rule both challenge-response operations log a continued attempt by, so
 /// neither can leave an attempt waiting on a session the other would not: a
 /// chain that runs over one session finishes its own event rather than opening a
-/// second one ([`Logged::answered_session`]).
+/// second one ([`Logged::answered_session`]), and a chain that runs over a served
+/// block is followed by the response that echoes that block.
 #[must_use]
 pub fn continuation_of(
     handed_out: Option<&str>,
+    served_secret_block: Option<&str>,
     answered_session: Option<&str>,
     challenge_outstanding: bool,
 ) -> Option<String> {
     handed_out
+        .or(served_secret_block)
         .or_else(|| answered_session.filter(|_| challenge_outstanding))
         .map(str::to_string)
 }

@@ -14,7 +14,7 @@
 
 use super::{
     DEVICE_PASSWORD_VERIFIER_CHALLENGE, DEVICE_SRP_AUTH_CHALLENGE, MFA_SETUP_CHALLENGE,
-    SELECT_MFA_TYPE_CHALLENGE,
+    PASSWORD_VERIFIER_CHALLENGE, SELECT_MFA_TYPE_CHALLENGE,
 };
 
 /// The message a `DEVICE_SRP_AUTH` response owes a sign-in that has not
@@ -86,6 +86,31 @@ impl ChallengeNameRefusal {
     pub fn spends_the_session(self) -> bool {
         !matches!(self, Self::InvalidChallengeState)
     }
+}
+
+/// Whether the challenge `named` is one this service serves with its
+/// continuation in the `SECRET_BLOCK` of its own `ChallengeParameters` instead
+/// of in a `Session`, so a response answering it carries the continuation
+/// itself and presents no session token.
+///
+/// `Session` is optional on both challenge-response operations (`SessionType`
+/// in this service's model), and it is the challenge that was SERVED which
+/// decides whether the answer needs one: the two legs that ask for a password
+/// claim — the user's own secure-remote-password verifier and the remembered
+/// device's — are served with `SRP_B`, `SALT` and `SECRET_BLOCK` alone, and the
+/// response echoes that block in `PASSWORD_CLAIM_SECRET_BLOCK` and signs its
+/// claim over it ("respond with `PASSWORD_CLAIM_SIGNATURE`,
+/// `PASSWORD_CLAIM_SECRET_BLOCK`, and `TIMESTAMP`", `ChallengeResponses` in
+/// this service's model). So the block names the exchange the claim answers,
+/// and asking such a response for a session would ask for a value the challenge
+/// never handed out. Every other challenge of this service is handed out with a
+/// session, which is what its answer presents.
+///
+/// Both challenge-response operations read the rule here, so neither can demand
+/// a session the other does not.
+#[must_use]
+pub fn challenge_continues_in_secret_block(named: &str) -> bool {
+    named == PASSWORD_VERIFIER_CHALLENGE || named == DEVICE_PASSWORD_VERIFIER_CHALLENGE
 }
 
 /// Which refusal a response naming the challenge `named` earns, where the

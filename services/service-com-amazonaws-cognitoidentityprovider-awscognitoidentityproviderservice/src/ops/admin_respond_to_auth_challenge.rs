@@ -20,10 +20,13 @@
 //! exchange the client-side challenge response serves: `DEVICE_SRP_AUTH` starts it and
 //! `DEVICE_PASSWORD_VERIFIER` carries the claim the credentials `ConfirmDevice` registered
 //! check ([`crate::state::device_auth`]). That second leg is served with its challenge
-//! parameters alone and no `Session` of its own, so the device answers it on the session
-//! the sign-in minted: the stored session ADVANCES to it
+//! parameters alone and no `Session` of its own, so its continuation is the `SECRET_BLOCK`
+//! in them: the device answers with no session token, and the block it echoes names the
+//! exchange and with it the session the sign-in has been on since it was minted
+//! ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::device_auth_continuation`]),
+//! which that challenge ADVANCED to this leg
 //! ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::continue_session`])
-//! and is spent only once a response has completed the sign-in on it.
+//! and which is spent only once a response has completed the sign-in on it.
 //!
 //! A sign-in that named the secure-remote-password flow is answered here as well: the
 //! `PASSWORD_VERIFIER` response carries the claim the exchange that sign-in served
@@ -400,6 +403,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let outstanding_session = answered.as_ref().ok().and_then(|output| {
             crate::state::auth_events::continuation_of(
                 output.session.as_deref(),
+                output
+                    .challenge_parameters
+                    .as_ref()
+                    .and_then(|parameters| {
+                        parameters.get(crate::state::SECRET_BLOCK_PARAMETER)
+                    })
+                    .map(String::as_str),
                 answered_session.as_deref(),
                 output.challenge_name.is_some(),
             )
@@ -470,14 +480,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
         let now = ::std::time::SystemTime::now();
         // `Session` is "the session identifier that maintains the state of
         // authentication requests and challenge responses": without it there is
-        // no outstanding challenge to answer — EXCEPT the `PASSWORD_VERIFIER`
-        // challenge of the secure-remote-password sign-in, whose continuation is
-        // carried by the challenge parameters it served, so its response
-        // resolves the exchange it answers out of what the response itself
-        // carries and presents no session.
+        // no outstanding challenge to answer — EXCEPT a challenge this service
+        // served with its continuation in its own `ChallengeParameters`, whose
+        // response carries that continuation itself and presents no session at
+        // all, by the one rule both response operations ask
+        // ([`crate::state::challenge_continues_in_secret_block`]).
         let srp_continuation = input.challenge_name == crate::state::PASSWORD_VERIFIER_CHALLENGE;
         let presented_session = input.session.clone();
-        if presented_session.is_none() && !srp_continuation {
+        if presented_session.is_none()
+            && !crate::state::challenge_continues_in_secret_block(&input.challenge_name)
+        {
             return Err(missing_parameter("Session"));
         }
         let responses = input.challenge_responses.clone().unwrap_or_default();
@@ -639,9 +651,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
             }
 
             // Every other challenge of this service is carried by a stored
-            // session.
-            let session_token =
-                presented_session.ok_or_else(|| missing_parameter("Session"))?;
+            // session — except the device's own password claim, which is served
+            // with its challenge parameters alone: the continuation that leg hands
+            // out is the `SECRET_BLOCK` in them, so a response that presents no
+            // session names the exchange, and with it the session its sign-in has
+            // been on all along, by the block it echoes
+            // ([`crate::state::device_auth_continuation`]). A response carrying no
+            // block at all answers no such exchange, and one echoing a block this
+            // service holds no exchange for proves nothing — the refusal a device
+            // claim that does not check out earns.
+            let session_token = match presented_session {
+                Some(presented) => presented,
+                None => {
+                    let echoed = responses
+                        .get(crate::state::PASSWORD_CLAIM_SECRET_BLOCK_RESPONSE)
+                        .filter(|block| !block.is_empty())
+                        .ok_or_else(|| {
+                            device_auth_refused(crate::state::DeviceAuthRefusal::MissingResponse(
+                                crate::state::PASSWORD_CLAIM_SECRET_BLOCK_RESPONSE,
+                            ))
+                        })?;
+                    guard.device_auth_continuation(echoed).ok_or_else(|| {
+                        device_auth_refused(crate::state::DeviceAuthRefusal::ClaimNotVerified)
+                    })?
+                }
+            };
             // The STORED session says which challenge is outstanding and for whom,
             // and WHICH refusal the presented value earns is decided by the one
             // rule both response operations resolve a session by
@@ -879,7 +913,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                 // the challenge that asks for it is served with its
                 // `ChallengeParameters` alone — no `Session` of its own — so the
                 // sign-in stays on the value it was minted with: the stored
-                // session advances to that challenge and remains outstanding.
+                // session advances to that challenge and remains outstanding,
+                // and the `SECRET_BLOCK` those parameters carry is what the
+                // device's response names it by
+                // ([`crate::state::device_auth_continuation`]).
                 guard
                     .continue_session(
                         &session_token,
@@ -898,8 +935,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                         challenge_name: Some(
                             crate::state::DEVICE_PASSWORD_VERIFIER_CHALLENGE.to_string(),
                         ),
-                        // The continuation is the session the caller already
-                        // holds, so this challenge hands out none.
+                        // The continuation is the `SECRET_BLOCK` these challenge
+                        // parameters carry, so this challenge hands out no
+                        // session of its own.
                         session: None,
                         challenge_parameters: Some(served.challenge_parameters),
                         authentication_result: None,

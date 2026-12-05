@@ -147,10 +147,21 @@ pub struct DeviceSrpExchange {
     half: SrpServerHalf,
 }
 
+impl DeviceSrpExchange {
+    /// The `SECRET_BLOCK` the `DEVICE_PASSWORD_VERIFIER` challenge this exchange
+    /// was served with carried, which is the continuation that challenge handed
+    /// the device: the response echoes it in `PASSWORD_CLAIM_SECRET_BLOCK`, so it
+    /// is also what names this exchange
+    /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::device_auth_continuation`]).
+    #[must_use]
+    pub fn secret_block(&self) -> String {
+        self.half.served_secret_block()
+    }
+}
+
 /// Stated rather than derived: the private exponent and the secret block of one
 /// exchange are secrets of the sign-in it belongs to, so nothing renders them.
-impl ::std::fmt::Debug for DeviceSrpExchange {
-    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+impl ::std::fmt::Debug for DeviceSrpExchange {    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         formatter
             .debug_struct("DeviceSrpExchange")
             .field("device_key", &self.device_key)
@@ -313,6 +324,28 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// service holds none for it.
     fn device_auth_exchange(&self, session: &str) -> Option<&DeviceSrpExchange> {
         self.device_auth_exchanges.get(session)
+    }
+
+    /// The session carrying the `DEVICE_PASSWORD_VERIFIER` challenge whose
+    /// exchange served `secret_block`, or `None` when this service is holding no
+    /// such exchange.
+    ///
+    /// That challenge is served with its `ChallengeParameters` alone, so the
+    /// continuation it hands the device is the block it served
+    /// ([`super::challenge_continues_in_secret_block`]): a response echoes that
+    /// block, and this is what reads the sign-in it belongs to back out of it —
+    /// the session the sign-in has been on since it was minted, which the
+    /// challenge ADVANCED to this leg
+    /// ([`Self::continue_session`]). A block naming no exchange this service
+    /// holds names no sign-in, so nothing is resolved for it.
+    ///
+    /// A PURE read: it moves no stored session and no exchange.
+    #[must_use]
+    pub fn device_auth_continuation(&self, secret_block: &str) -> Option<String> {
+        self.device_auth_exchanges
+            .iter()
+            .find(|(_, exchange)| exchange.secret_block() == secret_block)
+            .map(|(session, _)| session.clone())
     }
 
     /// Issue the token triple of a sign-in a DEVICE authenticated: identical to
