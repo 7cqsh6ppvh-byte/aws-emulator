@@ -1052,6 +1052,19 @@ pub const MAX_LATITUDE: f64 = 90.0;
 /// and is `len 2..2` (refused at the request boundary), but puts no `range` on its
 /// members, so the coordinate domain is the service's own check and belongs here.
 pub fn wgs84_position(position: &[f64]) -> Result<[f64; 2], String> {
+    wgs84_position_worded(position, DomainWording::MustBeBetween)
+}
+
+/// The same check, stating an out-of-domain coordinate in the wording the CALLING
+/// operation uses.
+///
+/// The domain itself is one service-wide fact, but the sentence that states it is
+/// not: an operation words its own refusal (see [`DomainWording`]), so the operation
+/// picks the wording and the domain stays in one place.
+pub fn wgs84_position_worded(
+    position: &[f64],
+    wording: DomainWording,
+) -> Result<[f64; 2], String> {
     let [longitude, latitude] = match position {
         [longitude, latitude] => [*longitude, *latitude],
         other => {
@@ -1062,12 +1075,54 @@ pub fn wgs84_position(position: &[f64]) -> Result<[f64; 2], String> {
         }
     };
     if !(-MAX_LONGITUDE..=MAX_LONGITUDE).contains(&longitude) {
-        return Err(outside_wgs84_domain(LONGITUDE_AXIS, MAX_LONGITUDE));
+        return Err(wording.outside_domain(LONGITUDE_AXIS, MAX_LONGITUDE));
     }
     if !(-MAX_LATITUDE..=MAX_LATITUDE).contains(&latitude) {
-        return Err(outside_wgs84_domain(LATITUDE_AXIS, MAX_LATITUDE));
+        return Err(wording.outside_domain(LATITUDE_AXIS, MAX_LATITUDE));
     }
     Ok([longitude, latitude])
+}
+
+/// How an operation words its refusal of a coordinate outside the WGS 84 domain.
+///
+/// The domain is the same everywhere, but the sentence stating it is per-operation:
+/// `Position` carries no `@range` on its members, so neither the domain nor its
+/// wording is modelled, and the wording an operation emits is its own observed
+/// behaviour. Each variant names the fixed text it states; the only substituted
+/// parts are the axis name and that axis's two bounds, both of which are constants
+/// of the domain, so no value read from a request ever reaches the sentence
+/// (`Position` is `@sensitive`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DomainWording {
+    /// "`<axis>` must be between `<lo>` and `<hi>` degrees" — the wording the
+    /// position-report, route and place planes of this service state, and the
+    /// wording a geofence geometry's own vertices are refused with.
+    MustBeBetween,
+    /// "`<axis>` range should be between `<lo>` and `<hi>` degrees" — the wording
+    /// geofence EVALUATION states for a reported position it cannot evaluate, which
+    /// is not the sentence the position-report plane uses for the same coordinate.
+    RangeShouldBeBetween,
+}
+
+impl DomainWording {
+    /// The sentence this wording states for a coordinate outside `axis`'s domain,
+    /// whose bounds are `-bound` and `bound` degrees.
+    ///
+    /// It names the axis and that axis's two bounds and nothing else: no model
+    /// member name, and never the submitted coordinate — `Position` is
+    /// `@sensitive`, so a value read from the request may not appear in an error
+    /// string. The bounds are the domain constants (`±180` for longitude, `±90` for
+    /// latitude), so the text a caller matches on is one sentence per axis per
+    /// wording, whatever coordinate was rejected.
+    fn outside_domain(self, axis: &str, bound: f64) -> String {
+        let low = -bound;
+        match self {
+            Self::MustBeBetween => format!("{axis} must be between {low} and {bound} degrees"),
+            Self::RangeShouldBeBetween => {
+                format!("{axis} range should be between {low} and {bound} degrees")
+            }
+        }
+    }
 }
 
 /// The axis name the coordinate-domain refusal states for a `Position`'s first
@@ -1076,18 +1131,6 @@ const LONGITUDE_AXIS: &str = "longitude";
 
 /// The axis name the same refusal states for a `Position`'s second value.
 const LATITUDE_AXIS: &str = "latitude";
-
-/// The sentence a coordinate outside its WGS 84 bound is refused with.
-///
-/// It names the axis and the two bounds of that axis's domain, and nothing else:
-/// no model member name, and never the submitted coordinate — `Position` is
-/// `@sensitive`, so a value read from the request may not appear in an error
-/// string. The only variable parts are the bounds, which are the domain constants
-/// (`±180` for longitude, `±90` for latitude), so the text a caller matches on is
-/// the same for every rejected coordinate of an axis.
-fn outside_wgs84_domain(axis: &str, bound: f64) -> String {
-    format!("{axis} must be between {} and {bound} degrees", -bound)
-}
 
 /// The `BatchItemError$Code` a per-entry input failure carries: the
 /// `BatchItemErrorCode` enum's "Input fails to satisfy the constraints specified by

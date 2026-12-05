@@ -211,8 +211,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for update in input.device_position_updates {
             // Bound first, then move out of `update`: matching the call directly
             // would hold the borrow of `update.position` across the arm that moves
-            // `update.device_id`.
-            let checked = crate::state::wgs84_position(&update.position);
+            // `update.device_id`. Geofence evaluation words an out-of-domain
+            // coordinate its own way — "<axis> range should be between …" — which is
+            // not the sentence the position-report plane states for the same
+            // coordinate, so the wording is named here rather than taken from the
+            // domain check's default.
+            let checked = crate::state::wgs84_position_worded(
+                &update.position,
+                crate::state::DomainWording::RangeShouldBeBetween,
+            );
             match checked {
                 Ok(position) => observations.push(crate::state::DeviceObservation {
                     device_id: update.device_id,
