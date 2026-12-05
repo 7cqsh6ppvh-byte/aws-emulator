@@ -16,12 +16,15 @@
 //! plus one past it, pagination over the modelled `MaxResults` bounds plus one outside
 //! each, and "not in use" over every operation of the slice.
 //!
-//! Every case here starts from the store a freshly mounted control plane holds: an
-//! account that belongs to an organization ANOTHER account manages, and so manages none
-//! of its own. The create each case makes is what establishes the organization THIS
-//! account manages, and the standalone store — an account that belongs to no organization
-//! at all — is reached through [`standalone_router`]. Both defaults are asserted by the
-//! `default_organization_membership` suite.
+//! Every case here starts from the store a freshly mounted control plane holds, which is
+//! EMPTY: Organizations is opt-in per account, so the account belongs to no organization
+//! until a request says otherwise. The create each case makes is what establishes the
+//! organization THIS account manages. The membership in an organization another account
+//! manages — which no request of the single account this emulator presents can establish,
+//! since only the OTHER organization's management account could invite it — is written
+//! into the store directly by [`member_router`]. What a mount records is asserted by the
+//! `mount_records_no_membership` suite, and what each topology answers by the
+//! `default_organization_membership` one.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -55,10 +58,9 @@ pub(crate) fn account_id() -> &'static str {
 
 /// A router carrying only this service, over one shared engine — what
 /// `core/router/src/lib.rs` builds, narrowed to the service under test, over the store
-/// mounting it records: one in which this account belongs to an organization another
-/// account manages. Request authentication is off so the suite needs no signing keys;
-/// routing still goes through the SigV4 credential scope on the `authorization` header
-/// below.
+/// mounting it records: an EMPTY one, in which the account belongs to no organization at
+/// all. Request authentication is off so the suite needs no signing keys; routing still
+/// goes through the SigV4 credential scope on the `authorization` header below.
 ///
 /// `pub(crate)` so a sibling suite drives the booted emulator through this harness.
 pub(crate) fn mounted_router() -> MultiServiceRouter {
@@ -76,22 +78,43 @@ fn router() -> MultiServiceRouter {
 /// another account's organization is recorded.
 ///
 /// That is the state every organization-scoped read answers
-/// `AWSOrganizationsNotInUseException` in, and the state in which an account may create an
-/// organization of its own. It is reached by removing the membership a mount records,
-/// written into the same store the handlers answer from.
+/// `AWSOrganizationsNotInUseException` in, the state in which an account may create an
+/// organization of its own — and, because Organizations is opt-in per account, exactly
+/// what mounting the control plane leaves behind: [`mounted_router`] under the name the
+/// state goes by.
 ///
 /// `pub(crate)` so a sibling suite asserts that arm over the same wire path.
 pub(crate) fn standalone_router() -> MultiServiceRouter {
+    mounted_router()
+}
+
+/// A router over the store of an account that belongs to an organization ANOTHER account
+/// manages, so the management account it reports is never the caller's own.
+///
+/// The membership is written into the same store the handlers answer from, because no
+/// request this emulator can be sent establishes it: an account joins an organization it
+/// did not create by accepting an invitation, and only that organization's own management
+/// account can issue one, while the emulator presents a single account
+/// (`engine::emulator_account_id`). Mounting the service records nothing, so this is the
+/// one way a suite reaches the topology every management-account-only refusal is served
+/// in.
+///
+/// `pub(crate)` so a sibling suite asserts that topology over the same wire path.
+pub(crate) fn member_router() -> MultiServiceRouter {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_over(Arc::clone(&engine));
     let state = engine.state::<service_com_amazonaws_organizations_awsorganizationsv20161128::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State>();
-    state.lock().clear_membership();
+    state.lock().join_member_organization(
+        service_com_amazonaws_organizations_awsorganizationsv20161128::state::DEFAULT_FEATURE_SET,
+    );
     router
 }
 
 /// This service mounted on a router over `engine`, the way `core/router/src/lib.rs`
 /// mounts it.
-fn router_over(engine: Arc<engine::InMemoryEngine>) -> MultiServiceRouter {
+///
+/// `pub(crate)` so a sibling suite mounts the same service over a store of its own.
+pub(crate) fn router_over(engine: Arc<engine::InMemoryEngine>) -> MultiServiceRouter {
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false).register_service(
         service_com_amazonaws_organizations_awsorganizationsv20161128::EmulatedService::new(engine),

@@ -218,9 +218,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // An account belongs to at most one organization, so a second create while one
-        // exists is refused rather than replacing it.
-        if store.organization.is_some() {
+        // An account belongs to at most one organization — whichever way it came to
+        // belong to it, one it created or one it joined — so a create made while it
+        // already belongs to one is refused rather than replacing it. The membership is
+        // read through the store's single accessor for it, so this refusal and every
+        // organization-scoped read agree about which accounts are in an organization.
+        if store.caller_organization().is_some() {
             return Err(
                 CreateOrganizationErrorModeled::AlreadyInOrganizationException(
                     AlreadyInOrganizationException {

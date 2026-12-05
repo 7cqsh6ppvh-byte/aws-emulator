@@ -64,8 +64,9 @@ fn authorization(service: &str, region: &str) -> String {
 }
 
 /// Firewall Manager and Organizations mounted on ONE engine, as `core/router/src/lib.rs`
-/// mounts them: the account this emulator presents, with the organization membership a
-/// mount records — one another account manages.
+/// mounts them: the account this emulator presents, belonging to no organization at all —
+/// Organizations is opt-in per account, so mounting its control plane records no
+/// membership.
 fn build_router() -> MultiServiceRouter {
     build_router_with_engine().0
 }
@@ -85,6 +86,44 @@ pub(crate) fn build_router_with_engine() -> (MultiServiceRouter, Arc<engine::InM
         ),
     );
     (router, engine)
+}
+
+/// [`build_router_with_engine`], with the caller made a MEMBER of an organization another
+/// account manages — the topology every management-account-only refusal is served in.
+///
+/// `pub(crate)` so the sibling suites of this test target reach that topology through this
+/// harness rather than keeping a second copy of it.
+pub(crate) fn build_member_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    let (router, engine) = build_router_with_engine();
+    join_an_organization_managed_by_another_account(&engine);
+    (router, engine)
+}
+
+/// Make the caller a MEMBER of an organization another account manages, through the store
+/// of the service that OWNS that fact: membership is Organizations' per-account state, and
+/// an account belongs to at most one organization, so the membership it holds is replaced
+/// rather than added to.
+///
+/// Written into that store rather than sent as a request, because no request this emulator
+/// can be sent establishes it: an account joins an organization it did not create by
+/// accepting an invitation, and only that organization's own management account can issue
+/// one, while the emulator presents a single account (`engine::emulator_account_id`).
+pub(crate) fn join_an_organization_managed_by_another_account(
+    engine: &Arc<engine::InMemoryEngine>,
+) {
+    use service_com_amazonaws_organizations_awsorganizationsv20161128::state;
+    let handle = state::service_state(&**engine).expect("the AWS Organizations store");
+    let mut store = handle.lock();
+    store.clear_membership();
+    store.join_member_organization(state::DEFAULT_FEATURE_SET);
+}
+
+/// Record that the caller belongs to NO organization, so the organization it manages can be
+/// created over the Organizations wire again.
+pub(crate) fn leave_every_organization(engine: &Arc<engine::InMemoryEngine>) {
+    use service_com_amazonaws_organizations_awsorganizationsv20161128::state;
+    let handle = state::service_state(&**engine).expect("the AWS Organizations store");
+    handle.lock().clear_membership();
 }
 
 /// One awsJson1_1 call, returning `(http status, parsed body)`.
@@ -202,8 +241,8 @@ pub(crate) fn caller() -> &'static str {
 /// names and whichever Region it is signed for.
 #[tokio::test]
 async fn reading_another_accounts_admin_scope_is_refused_for_a_member_account() {
-    let router = build_router();
-    let management = reported_management_account(&router, "the mounted membership").await;
+    let (router, _engine) = build_member_router();
+    let management = reported_management_account(&router, "a member of another organization").await;
     assert_ne!(
         management,
         caller(),
@@ -262,8 +301,8 @@ async fn reading_another_accounts_admin_scope_is_refused_for_a_member_account() 
 /// Firewall Manager administrator.
 #[tokio::test]
 async fn reading_its_own_admin_scope_is_answered_from_the_reads_own_lookup() {
-    let router = build_router();
-    let management = reported_management_account(&router, "the mounted membership").await;
+    let (router, _engine) = build_member_router();
+    let management = reported_management_account(&router, "a member of another organization").await;
 
     for region in REGIONS {
         for round in 1..=2 {
@@ -333,8 +372,8 @@ async fn the_management_account_reads_every_accounts_admin_scope_from_its_own_lo
 /// is not disclosed to it.
 #[tokio::test]
 async fn an_onboarded_organization_still_refuses_a_member_accounts_scope_read() {
-    let router = build_router();
-    let management = reported_management_account(&router, "the mounted membership").await;
+    let (router, _engine) = build_member_router();
+    let management = reported_management_account(&router, "a member of another organization").await;
     let expected = management_account_refusal(caller(), &management);
 
     let (status, body) = fms(

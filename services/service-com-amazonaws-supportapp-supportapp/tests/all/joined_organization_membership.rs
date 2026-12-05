@@ -26,8 +26,9 @@
 //!
 //! The tests are tables. Their rows differ along what the rule generalises over: HOW the
 //! account came to belong to its organization (joined, created, none at all — including
-//! the membership mounting the control plane leaves behind, with no state arranged by the
-//! test at all), the feature set that organization was created with, and the `teamId` form
+//! the router as mounted, with no state arranged by the
+//! test at all, which is an account in no organization because Organizations is opt-in per
+//! account), the feature set that organization was created with, and the `teamId` form
 //! and length (the spread [`crate::slack_workspace_configurations`] registers, covering
 //! both published `len 1..256` bounds). The recorded `T012ABCDEFG` case is one row.
 
@@ -91,11 +92,11 @@ async fn register(emulator: &Emulator, team_id: &str) -> Reply {
 ///
 /// Organizations reaches that state by invitation (`InviteAccountToOrganization` then
 /// `AcceptHandshake`), and both of those operations are still stubs in the Organizations
-/// emulator mounted here, so there is no wire path to it from an account that already
-/// manages an organization: the membership is recorded through that service's OWN state
-/// methods — the very state its handlers answer from, and the same pair its
-/// `EmulatedService::new` records the default membership with — and every row that does
-/// this reads the effect back over the wire with `DescribeOrganization`.
+/// emulator mounted here — and the invitation could only come from the OTHER
+/// organization's management account, which this single-account emulator never presents —
+/// so there is no wire path to it: the membership is recorded through that service's OWN
+/// state methods, the very state its handlers answer from, and every row that does this
+/// reads the effect back over the wire with `DescribeOrganization`.
 ///
 /// Returns the account that manages the joined organization, which is never the account
 /// the emulator presents.
@@ -402,24 +403,36 @@ async fn the_role_follows_the_organization_the_account_currently_belongs_to() {
 }
 
 #[tokio::test]
-async fn the_default_membership_of_the_mounted_router_is_an_organization() {
+async fn the_router_as_mounted_presents_an_account_in_no_organization() {
     // No state is arranged at all: both services are mounted on one fresh engine, exactly
-    // as the production router mounts them, and mounting the Organizations control plane
-    // is what records the membership the emulated account holds by default. Support App
-    // must read that membership, not a slot of the store it happens to be absent from.
+    // as the production router mounts them. Organizations is opt-in per account, so
+    // mounting its control plane records no membership, and Support App must read THAT
+    // through the same accessor — not a slot of the store it happens to find empty.
     let label = "the router as mounted";
     let emulator = Emulator::as_mounted();
 
-    let management = described_management_account(&emulator, label)
-        .await
-        .unwrap_or_else(|| {
-            panic!("case {label:?}: the mounted router must report the default membership")
-        });
+    assert_eq!(
+        described_management_account(&emulator, label).await,
+        None,
+        "case {label:?}: a mounted control plane records no membership, so the account \
+         belongs to no organization"
+    );
+    assert_refused_as_outside_an_organization(label, &register(&emulator, &team_ids()[0]).await);
+
+    // The membership the account HOLDS is what the answer follows: joined into an
+    // organization another account manages, the very same request is answered as a member
+    // account's instead of as one from outside an organization.
+    let management = join_an_organization(&emulator, organizations::DEFAULT_FEATURE_SET);
+    assert_eq!(
+        described_management_account(&emulator, label).await,
+        Some(management.clone()),
+        "case {label:?}: the joined organization must be the one reported"
+    );
     assert_eq!(
         expected_account_type(&management),
         ACCOUNT_TYPE_MEMBER,
-        "case {label:?}: the default membership is an organization another account \
-         manages, so the caller is a member of it; it reported {management}"
+        "case {label:?}: an organization another account manages makes the caller a member \
+         of it; it reported {management}"
     );
 
     // The workspace the console has authorized by default, and one it has not: neither is
@@ -436,7 +449,9 @@ async fn the_default_membership_of_the_mounted_router_is_an_organization() {
     assert_workspace_not_found(&row, UNAUTHORIZED_TEAM_ID, &refused);
 
     // Creating an organization makes the caller its management account, which is the
-    // other membership, and the same request is then served.
+    // other membership, and the same request is then served. An account belongs to at
+    // most one organization, so the one it joined is left first.
+    leave_every_organization(&emulator);
     emulator.ensure_organization().await;
     let management = described_management_account(&emulator, label)
         .await

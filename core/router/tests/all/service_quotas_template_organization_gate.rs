@@ -114,13 +114,10 @@ impl Emulator {
         );
         let emulator = Self { engine, router };
         match topology {
-            // An account that belongs to NO organization: neither one of its own nor the
-            // membership a mount records, which is removed here from the store the
-            // Organizations handlers answer from.
-            Topology::Standalone => {
-                let state = emulator.engine.state::<OrganizationsState>();
-                state.lock().clear_membership();
-            }
+            // An account that belongs to NO organization: neither one of its own nor one
+            // another account manages, which is what mounting the Organizations control
+            // plane leaves — the service is opt-in per account.
+            Topology::Standalone => {}
             Topology::CallerManages(feature_set) => {
                 let (status, created) = emulator
                     .organizations("CreateOrganization", &json!({ "FeatureSet": feature_set }))

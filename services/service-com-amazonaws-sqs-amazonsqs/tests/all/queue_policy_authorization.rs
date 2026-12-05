@@ -55,12 +55,11 @@ pub(super) const OWNER_KEY: &str = "AKIDEXAMPLEOWNER";
 pub(super) const SESSION_NAME: &str = "probe";
 
 /// The emulator the suite drives: Amazon SQS beside the IAM and STS services the principals
-/// and their credentials are made with, and AWS Organizations — whose mount is what records
-/// the organization the account belongs to, and therefore what the queue-policy gate answers
-/// `aws:PrincipalOrgID` from — all on one shared engine.
+/// and their credentials are made with, and AWS Organizations — whose `CreateOrganization`
+/// request is what records the organization the account belongs to, and therefore what the
+/// queue-policy gate answers `aws:PrincipalOrgID` from — all on one shared engine.
 pub(super) struct Emulator {
     router: MultiServiceRouter,
-    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -88,24 +87,42 @@ impl Emulator {
                 Arc::clone(&engine),
             ),
         );
-        Self { router, engine }
+        Self { router }
     }
 
     /// The id of the organization the account belongs to, as AWS Organizations reports it —
     /// the value the queue-policy gate answers `aws:PrincipalOrgID` with.
     ///
-    /// Read from that service's own store, which is where its `DescribeOrganization` reads
-    /// it: nothing is seeded here, the membership is the one mounting that service records.
-    pub(super) fn organization_id(&self) -> String {
-        let store = service_com_amazonaws_organizations_awsorganizationsv20161128::state::service_state(
-            &*self.engine,
-        )
-        .expect("this engine holds the organizations store");
-        let held = store.lock();
-        held.caller_organization()
-            .expect("the account belongs to an organization once that service is mounted")
-            .id
-            .clone()
+    /// Nothing is seeded here either: Organizations is opt-in per account, so mounting that
+    /// service records no membership, and the account comes to belong to an organization by
+    /// the `CreateOrganization` request this sends — which answers with the organization it
+    /// persisted, the same record that service's `DescribeOrganization` then reads.
+    pub(super) async fn organization_id(&self, case: &str) -> String {
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", format!("organizations.{REGION}.amazonaws.com"))
+            .header("content-type", "application/x-amz-json-1.1")
+            .header(
+                "x-amz-target",
+                "AWSOrganizationsV20161128.CreateOrganization",
+            )
+            .header("authorization", authorization(OWNER_KEY, "organizations"))
+            .body(Bytes::from("{}"))
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected CreateOrganization to succeed, got {status} with {parsed}"
+        );
+        parsed["Organization"]["Id"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the created organization's id, got {parsed}")
+            })
+            .to_owned()
     }
 
     /// One Amazon SQS call, presenting `access_key_id`.

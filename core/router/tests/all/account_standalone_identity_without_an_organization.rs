@@ -16,11 +16,12 @@
 //! `AccessDeniedException` and writes nothing, the caller's own account being reached by the
 //! standalone call that omits the member.
 //!
-//! The standalone store is the one this suite arranges ([`Emulator::standalone`]): the
-//! emulator presents an account that belongs to an organization another account manages, so
-//! being in no organization is a state of the Organizations store, reached by removing that
-//! membership from the store the handlers answer from. The REQUEST that moves an account
-//! between the two topologies is asserted by the sibling suite
+//! The standalone store is the one a mount leaves ([`Emulator::standalone`]): AWS
+//! Organizations is opt-in per account, so mounting its control plane records no membership
+//! and the account this emulator presents belongs to no organization until a request says
+//! otherwise. The member-account side of the probe is arranged in that service's own store
+//! ([`Emulator::member_account`]), the one component that owns the fact. The REQUEST that
+//! moves an account between the two topologies is asserted by the sibling suite
 //! `organization_membership_exit_reaches_the_standalone_account_plane`, which drives this
 //! same pair of control planes.
 //!
@@ -151,20 +152,38 @@ pub(crate) struct Emulator {
 
 impl Emulator {
     /// Both services mounted on one fresh engine, and nothing else: the account this
-    /// emulator presents, with the organization membership a mount records — one another
-    /// account manages.
+    /// emulator presents, belonging to no organization at all — AWS Organizations is opt-in
+    /// per account, so mounting its control plane records no membership.
     pub(crate) fn mounted() -> Self {
         Self::over(Arc::new(engine::InMemoryEngine::new()))
     }
 
     /// Both services on one engine whose Organizations store records NO membership for this
     /// account: it belongs to neither an organization of its own nor one another account
-    /// manages, which is the standalone account this suite is about.
+    /// manages, which is the standalone account this suite is about — and which is what a
+    /// mount leaves, under the name the state goes by.
     fn standalone() -> Self {
+        Self::mounted()
+    }
+
+    /// Both services on one engine whose Organizations store records a membership in an
+    /// organization ANOTHER account manages, so the management account the probe reports is
+    /// never the caller's own.
+    ///
+    /// Written into that service's store rather than sent as a request, because no request
+    /// this emulator can be sent establishes it: an account joins an organization it did not
+    /// create by accepting an invitation, and only that organization's own management account
+    /// can issue one, while the emulator presents a single account
+    /// (`engine::emulator_account_id`).
+    ///
+    /// `pub(crate)` so a sibling suite reaches the same topology through this harness.
+    pub(crate) fn member_account() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let emulator = Self::over(Arc::clone(&engine));
         let state = engine.state::<service_com_amazonaws_organizations_awsorganizationsv20161128::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State>();
-        state.lock().clear_membership();
+        state.lock().join_member_organization(
+            service_com_amazonaws_organizations_awsorganizationsv20161128::state::DEFAULT_FEATURE_SET,
+        );
         emulator
     }
 
@@ -578,15 +597,15 @@ async fn the_create_flips_the_membership_probe_while_the_self_target_gate_stands
     }
 }
 
-/// The other side of the probe, over the membership a mount records: the account this
-/// emulator presents belongs to an organization ANOTHER account manages, so the probe is
-/// SERVED and names a management account that is not the caller — and the self-target gate
-/// stands there too, because it is about which account a request names and not about the
-/// organization the caller is in.
+/// The other side of the probe, over a membership in another account's organization: the
+/// account this emulator presents belongs to an organization ANOTHER account manages, so the
+/// probe is SERVED and names a management account that is not the caller — and the
+/// self-target gate stands there too, because it is about which account a request names and
+/// not about the organization the caller is in.
 #[tokio::test]
 async fn the_probe_reports_the_organization_a_member_account_belongs_to() {
     for boot in 1..=BOOTS {
-        let emulator = Emulator::mounted();
+        let emulator = Emulator::member_account();
         let world = format!("on boot {boot} of an emulator in a member account");
         let own = emulator.own_account_id(&world).await;
 

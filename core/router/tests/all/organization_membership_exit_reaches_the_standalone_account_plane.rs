@@ -160,15 +160,15 @@ fn assert_left(case: &str, answer: &Answer) {
 #[tokio::test]
 async fn a_member_accounts_leave_reaches_the_standalone_account_plane() {
     for boot in 1..=BOOTS {
-        let emulator = Emulator::mounted();
+        let emulator = Emulator::member_account();
         let world = format!("the account left its organization on boot {boot}");
 
-        // The precondition: a mounted emulator presents a member account, so the probe is
-        // served and the standalone arm is NOT what it answers yet.
+        // The precondition: the account belongs to an organization another account manages,
+        // so the probe is served and the standalone arm is NOT what it answers yet.
         let before = emulator.organizations("DescribeOrganization", &json!({})).await;
         assert_eq!(
             before.status, 200,
-            "case {world:?}: a mounted emulator presents a member account, got {} with {}",
+            "case {world:?}: a member account's probe must be served, got {} with {}",
             before.status, before.body
         );
 
@@ -237,7 +237,7 @@ async fn the_management_accounts_delete_reaches_the_standalone_account_plane() {
 /// that names the caller's own account (which is itself refused).
 #[tokio::test]
 async fn the_standalone_account_reports_no_primary_email_update_after_the_wire_exit() {
-    let emulator = Emulator::mounted();
+    let emulator = Emulator::member_account();
     let left = emulator.organizations("LeaveOrganization", &json!({})).await;
     assert_left("the account left its organization", &left);
     let own = emulator

@@ -33,8 +33,6 @@
 //! * WHICH organization the caller belongs to: one another account manages (refused) and
 //!   one the caller created and therefore manages (served).
 
-use std::sync::Arc;
-
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -43,41 +41,20 @@ use smithy_server_runtime::MultiServiceRouter;
 // pins the read side of the same rule, so this suite drives the same services through it
 // rather than keeping a second copy.
 use crate::fms_admin_scope_is_the_management_accounts_read::{
-    build_router_with_engine, caller, error_code, error_message, fms, management_account_refusal,
-    organizations, reported_management_account, REGIONS,
+    build_member_router, build_router_with_engine, caller, error_code, error_message, fms,
+    join_an_organization_managed_by_another_account, leave_every_organization,
+    management_account_refusal, organizations, reported_management_account, REGIONS,
 };
 
 /// Delegated administrator accounts, spanning the forms the model's `AWSAccountId` admits
 /// (`^[0-9]+$`, length 1..1024): a 12-digit id and the shortest well-formed one.
 const DELEGATED_ACCOUNTS: [&str; 2] = ["222222222222", "7"];
 
-/// Make the caller a MEMBER of an organization another account manages, through the store
-/// of the service that OWNS that fact: membership is Organizations' per-account state, and
-/// an account belongs to at most one organization, so the membership it holds is replaced
-/// rather than added to.
-///
-/// `pub(crate)` here and below so the sibling suite pinning the WRITE side of the same rule
-/// moves the caller between organizations, and reads Firewall Manager's administration back,
-/// through these helpers rather than keeping a second copy of them.
-pub(crate) fn join_an_organization_managed_by_another_account(engine: &Arc<engine::InMemoryEngine>) {
-    use service_com_amazonaws_organizations_awsorganizationsv20161128::state;
-    let handle = state::service_state(&**engine).expect("the AWS Organizations store");
-    let mut store = handle.lock();
-    store.clear_membership();
-    store.join_member_organization(state::DEFAULT_FEATURE_SET);
-}
-
-/// Record that the caller belongs to NO organization, so the organization it manages can be
-/// created over the Organizations wire again.
-pub(crate) fn leave_every_organization(engine: &Arc<engine::InMemoryEngine>) {
-    use service_com_amazonaws_organizations_awsorganizationsv20161128::state;
-    let handle = state::service_state(&**engine).expect("the AWS Organizations store");
-    handle.lock().clear_membership();
-}
-
 /// Make the caller the management account of an organization of its own, over the
 /// Organizations wire: "the account whose user is calling the CreateOrganization operation
 /// automatically becomes the management account of the new organization".
+/// `pub(crate)` so the sibling suite pinning the WRITE side of the same rule moves the
+/// caller between organizations through this helper rather than keeping a second copy of it.
 pub(crate) async fn become_the_management_account(router: &MultiServiceRouter) -> String {
     let (status, body) = organizations(router, "CreateOrganization", &json!({})).await;
     assert_eq!(
@@ -187,7 +164,7 @@ pub(crate) async fn enumerated_administrators(
 #[tokio::test]
 async fn a_member_account_is_refused_every_management_account_only_call() {
     for administration in ["no administration at all", "a default administrator"] {
-        let (router, _engine) = build_router_with_engine();
+        let (router, _engine) = build_member_router();
         let management = reported_management_account(&router, administration).await;
         assert_ne!(
             management,

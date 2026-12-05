@@ -51,18 +51,15 @@ pub struct ComAmazonawsOrganizationsAwsorganizationsv20161128State {
     /// organization this account does not manage is state it could read.
     ///
     /// Written by
-    /// [`ComAmazonawsOrganizationsAwsorganizationsv20161128State::join_member_organization`]
-    /// — see `crate::service::EmulatedService::new` for the membership the emulated
-    /// account holds by default.
+    /// [`ComAmazonawsOrganizationsAwsorganizationsv20161128State::join_member_organization`],
+    /// and `None` on a freshly mounted control plane: Organizations is opt-in per account,
+    /// so mounting the service records no membership at all (`crate::service::EmulatedService::new`)
+    /// and an account holds one only once a request has written it.
     ///
-    /// A `CreateOrganization` request REPLACES this membership with the organization it
-    /// creates, in which the calling account is the management account: this emulator
-    /// presents ONE account, so that request is the only path to the management-account
-    /// topology, and refusing it for the default membership would leave that topology — the
-    /// one every management-account-only call of every organization-scoped service is
-    /// served in — unreachable over the wire. Past such a create this slot is no longer
-    /// what [`ComAmazonawsOrganizationsAwsorganizationsv20161128State::caller_organization`]
-    /// reports, because the account then belongs to the organization it manages.
+    /// While it is held, the account belongs to this organization, so a
+    /// `CreateOrganization` request from that account is refused — an account belongs to
+    /// at most one organization — and the way out of the membership is the member
+    /// account's own `LeaveOrganization`.
     pub member_organization: Option<OrganizationRecord>,
     /// The organization's roots. `CreateOrganization` creates exactly one; Organizations
     /// has no operation that creates a second, so this never grows past one entry.
@@ -907,8 +904,8 @@ pub const ORGANIZATION_NOT_EMPTY_MESSAGE: &str = "The organization isn't empty. 
 /// (`smithy_query(query="doc",shape="AccountNotFoundException")`).
 pub const ACCOUNT_NOT_FOUND_MESSAGE: &str = "We can't find an Amazon Web Services account with the AccountId that you specified, or the account whose credentials you used to make this request isn't a member of an organization.";
 
-/// The `AlreadyInOrganizationException` message `CreateOrganization` uses for a second
-/// create.
+/// The `AlreadyInOrganizationException` message `CreateOrganization` answers an account
+/// that already belongs to an organization with, whichever way it came to belong to it.
 pub const ALREADY_IN_ORGANIZATION_MESSAGE: &str =
     "This account is already a member of an organization. An account can belong to only one organization at a time.";
 

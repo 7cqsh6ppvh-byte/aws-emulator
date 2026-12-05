@@ -76,7 +76,7 @@ service-com-amazonaws-kms-trentservice = { workspace = true }
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 # The condition-key suite drives the organization the account belongs to through this
-# service's own mount, which is what records that membership.
+# service's own `CreateOrganization` request, which is what records that membership.
 service-com-amazonaws-organizations-awsorganizationsv20161128 = { workspace = true }
 
 [lints]

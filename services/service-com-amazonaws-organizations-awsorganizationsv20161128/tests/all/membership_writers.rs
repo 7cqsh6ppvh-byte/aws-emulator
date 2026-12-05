@@ -36,7 +36,7 @@ use service_com_amazonaws_organizations_awsorganizationsv20161128::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::organization_hierarchy_lifecycle::{
-    account_id, call, mounted_router, standalone_router, Answer,
+    account_id, call, member_router, standalone_router, Answer,
 };
 
 /// A 12-digit account id (inside `AccountId`'s `^\d{12}$`) that no organization in this
@@ -54,8 +54,7 @@ const BOOTS: usize = 2;
 enum Topology {
     /// The account belongs to no organization at all.
     Standalone,
-    /// The account belongs to an organization ANOTHER account manages — the membership a
-    /// mounted control plane records.
+    /// The account belongs to an organization ANOTHER account manages.
     Member,
     /// The account manages the organization it belongs to, having created it.
     Management,
@@ -66,7 +65,7 @@ impl Topology {
     async fn router(self) -> MultiServiceRouter {
         match self {
             Self::Standalone => standalone_router(),
-            Self::Member => mounted_router(),
+            Self::Member => member_router(),
             Self::Management => {
                 let router = standalone_router();
                 let created = call(
@@ -255,7 +254,7 @@ async fn a_member_account_leaves_and_may_not_change_the_organizations_roster() {
         let before = probe(&router).await;
         assert_eq!(
             before.status, 200,
-            "case {case}: a mounted control plane presents a member account, got {} with {:?}",
+            "case {case}: this topology is one the account belongs to, got {} with {:?}",
             before.status, before.body
         );
         assert_ne!(

@@ -13,13 +13,15 @@
 //! member of an organization") is the answer for an account that belongs to NEITHER, and
 //! for that account alone.
 //!
-//! The two states this suite asserts over:
+//! The three states this suite asserts over:
 //!
-//! * the membership a mounted control plane records — this account belongs to an
-//!   organization ANOTHER account manages, so the management account it reports is an
-//!   account other than the caller. That is the state in which every organization-scoped
-//!   service can be asked what it answers a member account, and in which the account the
-//!   emulator presents is never the management account;
+//! * what a freshly mounted control plane holds — no membership at all, because
+//!   Organizations is opt-in per account;
+//! * an account that belongs to an organization ANOTHER account manages, so the
+//!   management account it reports is an account other than the caller. That is the state
+//!   in which every organization-scoped service can be asked what it answers a member
+//!   account, and in which the account the emulator presents is never the management
+//!   account;
 //! * a GENUINELY STANDALONE account, which belongs to no organization at all: every
 //!   organization-scoped call of the implemented slice is refused, and the account may
 //!   create an organization of its own, which it then manages.
@@ -48,7 +50,7 @@ use service_com_amazonaws_organizations_awsorganizationsv20161128::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::organization_hierarchy_lifecycle::{
-    account_id, call, matches_id, mounted_router, standalone_router, Answer,
+    account_id, call, matches_id, member_router, standalone_router, Answer,
 };
 
 /// How many independent mounts of the control plane each rule is asserted over, so a
@@ -65,7 +67,9 @@ const WELL_FORMED_ROOT_ID: &str = "r-abcd";
 /// Every organization-scoped request of the implemented slice, with a well-formed body:
 /// each one needs the organization the calling account belongs to, so each one is refused
 /// while it belongs to none.
-fn organization_scoped_calls() -> Vec<(&'static str, Value)> {
+///
+/// `pub(crate)` so a sibling suite drives the same slice over the store a mount leaves.
+pub(crate) fn organization_scoped_calls() -> Vec<(&'static str, Value)> {
     vec![
         ("DescribeOrganization", json!({})),
         ("ListRoots", json!({})),
@@ -102,7 +106,10 @@ async fn described_organization(router: &MultiServiceRouter, case: &str) -> Valu
 /// Assert `answer` is the modelled refusal of a request made while the calling account
 /// belongs to no organization: HTTP 404, `AWSOrganizationsNotInUseException`, and that
 /// error's own fixed sentence.
-fn assert_not_in_use(case: &str, answer: &Answer) {
+///
+/// `pub(crate)` so a sibling suite asserts the same refusal rather than keeping a second
+/// copy of it.
+pub(crate) fn assert_not_in_use(case: &str, answer: &Answer) {
     assert_eq!(
         answer.status, 404,
         "case {case}: expected 404, got {} with {:?}",
@@ -184,14 +191,14 @@ fn assert_organization_managed_by(
     );
 }
 
-/// Every boot of the emulator presents an account that belongs to an organization ANOTHER
-/// account manages: the read is served, reports a management account that is a well-formed
-/// account id other than the caller's, and reports it identically twice — nothing about a
-/// read changes the membership it answered from.
+/// An account that belongs to an organization ANOTHER account manages reads that
+/// organization back: the read is served, reports a management account that is a
+/// well-formed account id other than the caller's, and reports it identically twice —
+/// nothing about a read changes the membership it answered from.
 #[tokio::test]
-async fn every_booted_emulator_presents_a_member_of_an_organization_it_does_not_manage() {
+async fn a_member_of_an_organization_it_does_not_manage_reads_that_organization_back() {
     for boot in 1..=BOOTS {
-        let router = mounted_router();
+        let router = member_router();
         let first = described_organization(&router, &format!("boot {boot}, read 1")).await;
         let management = first["MasterAccountId"]
             .as_str()
@@ -355,20 +362,21 @@ async fn a_create_establishes_the_organization_this_account_manages() {
     }
 }
 
-/// A create made from the account the mount presents establishes the organization THAT
-/// account manages, and the read then reports that organization instead of the membership
-/// the mount recorded: one account, one organization, and the one it belongs to is the one
-/// it manages once it manages one.
+/// A create made from an account that belongs to an organization ANOTHER account manages
+/// is refused: an account belongs to at most one organization, so the membership it holds
+/// is what `AlreadyInOrganizationException` is, and the refusal leaves that membership as
+/// it was.
 #[tokio::test]
-async fn a_create_makes_the_calling_account_the_management_account_it_reads_back() {
+async fn a_member_of_another_accounts_organization_may_not_create_one() {
     for requested in [None, Some(DEFAULT_FEATURE_SET)] {
-        let router = mounted_router();
+        let router = member_router();
         let case = format!("CreateOrganization(FeatureSet={requested:?})");
         let before = described_organization(&router, &format!("{case}, before the create")).await;
         assert_ne!(
             before["MasterAccountId"].as_str(),
             Some(account_id()),
-            "case {case}: before the create this account manages no organization, got {before:?}"
+            "case {case}: this account belongs to an organization it does not manage, \
+             got {before:?}"
         );
 
         let created = call(
@@ -381,27 +389,21 @@ async fn a_create_makes_the_calling_account_the_management_account_it_reads_back
         )
         .await;
         assert_eq!(
-            created.status, 200,
-            "case {case}: expected 200, got {} with {:?}",
+            created.status, 409,
+            "case {case}: expected 409, got {} with {:?}",
             created.status, created.body
         );
+        assert!(
+            created.is("AlreadyInOrganizationException"),
+            "case {case}: expected AlreadyInOrganizationException, got {:?} with {:?}",
+            created.error,
+            created.body
+        );
 
-        let after = described_organization(&router, &format!("{case}, after the create")).await;
+        let after = described_organization(&router, &format!("{case}, after the refusal")).await;
         assert_eq!(
-            after, created.body["Organization"],
-            "case {case}: the read must report the organization the create persisted, \
-             got {after:?}"
-        );
-        assert_organization_managed_by(
-            &case,
-            &after,
-            requested.unwrap_or(DEFAULT_FEATURE_SET),
-            account_id(),
-        );
-        assert_ne!(
-            after["Id"], before["Id"],
-            "case {case}: the created organization is not the one this account belonged to \
-             before it, got {after:?}"
+            before, after,
+            "case {case}: the refusal must change nothing, got {before:?} then {after:?}"
         );
     }
 }
