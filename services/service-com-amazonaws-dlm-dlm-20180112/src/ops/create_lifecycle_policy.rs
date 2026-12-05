@@ -569,7 +569,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // default policy of one kind alone manages — the record keeps the one
         // copy of it. The structure is still relieved of its own copy below, so
         // nothing can shadow it.
-        let configuration = crate::state::EitherPlaceConfiguration {
+        let mut configuration = crate::state::EitherPlaceConfiguration {
             resource_type: default_policy_kind,
             create_interval: input.create_interval,
             retain_interval: input.retain_interval,
@@ -584,8 +584,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(crate::state::EitherPlaceConfiguration::taken_from_policy_details)
             .unwrap_or_default());
 
+        // The resource type is the one member of that configuration this record
+        // does not receive from the method below: an update may not change it, so
+        // the method leaves it in place and it is written ONCE — here, by the
+        // create the model requires to state it. Taken OUT of the configuration,
+        // so the one copy of it is the record's.
+        let default_policy_type = configuration.resource_type.take();
+
         let policy_id = store.mint_policy_id();
-        let record = crate::state::LifecyclePolicyRecord {
+        let mut record = crate::state::LifecyclePolicyRecord {
             policy_arn: crate::state::policy_arn(&policy_id, &region),
             policy_id: policy_id.clone(),
             description: input.description,
@@ -601,20 +608,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             date_modified: now,
             policy_details,
             default_policy: is_default,
-            default_policy_type: configuration.resource_type,
-            create_interval: configuration.create_interval,
-            retain_interval: configuration.retain_interval,
-            copy_tags: configuration.copy_tags,
-            extend_deletion: configuration.extend_deletion,
-            cross_region_copy_targets: configuration.cross_region_copy_targets.unwrap_or_default(),
-            cross_region_copy_configuration: configuration.cross_region_copy_configuration,
-            exclusions: configuration.exclusions,
+            default_policy_type,
+            // The rest of that configuration starts at the defaults of a record
+            // holding none and is applied just below, through the ONE method
+            // that applies such a configuration onto a record
+            // ([`crate::state::LifecyclePolicyRecord::replace_either_place_configuration`],
+            // which the update write path calls too). WHICH member lands on
+            // which field, and how the destination list is normalised, is
+            // therefore stated once for both write paths, so a member the model
+            // adds to or removes from the set is wired for the create and the
+            // update together.
+            create_interval: None,
+            retain_interval: None,
+            copy_tags: None,
+            extend_deletion: None,
+            cross_region_copy_targets: Vec::new(),
+            cross_region_copy_configuration: None,
+            exclusions: None,
             // The class the request stated, stored as it stands: a policy's
             // class is what every read of it reports and what the
             // `policyClass` filter selects by, and no update can change it.
             policy_class: input.policy_class,
             tags: input.tags.unwrap_or_default().into_iter().collect(),
         };
+        record.replace_either_place_configuration(configuration);
         // The policy belongs to the region this request was signed for, so that
         // is the region's store it goes into: no request signed for another
         // region reaches it.

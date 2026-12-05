@@ -998,6 +998,13 @@ impl LifecyclePolicyRecord {
     /// Replace this policy's `[Default policies only]` configuration with
     /// `configuration`.
     ///
+    /// The ONE place that states which member of such a configuration lands on
+    /// which field of a record, and how the destination list is normalised, so
+    /// both write paths apply it the same way and a member the model adds to or
+    /// removes from the set is wired for both at once: the create applies onto
+    /// the record it mints the configuration its request stated, and the update
+    /// applies the replacement its request stated onto the record it holds.
+    ///
     /// WHOLESALE: every member `configuration` states takes effect and every
     /// member it omits goes back to the default its own documentation publishes,
     /// because the `PolicyDetails` structure a request states IS "the
