@@ -15,7 +15,7 @@
 //! The record below is what a write stores and a read projects, so the write's answer and
 //! every later read of the same connector report one configuration.
 
-use crate::ops::types::Termination;
+use crate::ops::types::{NotFoundException, Termination};
 
 /// The calls-per-second ceiling a stored configuration carries when the write named none.
 ///
@@ -47,6 +47,24 @@ pub struct TerminationRecord {
     pub calling_regions: Vec<String>,
     pub cidr_allowed_list: Vec<String>,
     pub disabled: bool,
+}
+
+/// `NotFoundException`'s payload for a READ of termination settings whose connector id names
+/// no stored connector.
+///
+/// This read resolves TWO things — the connector and the termination configuration held on it
+/// — and the wire reports a miss on either with ONE sentence naming both, which is NOT the
+/// sentence a top-level connector read is refused with
+/// ([`super::voice_connector_not_found`]): a not-found refusal of this service is worded for
+/// the RESOURCE PATH the request addressed, so each path's sentence is stated once here
+/// rather than one sentence being shared by every path. The fixed text below is the one
+/// recorded for this path in the `chime-sdk-voice-voice-connector-not-found-and-list` and
+/// `chime-sdk-voice-voice-connector-not-found-errors` traces of the `simparity-wire-aws-v1`
+/// corpus; the only variable part is the id the request's URI label carried.
+pub fn voice_connector_termination_not_found(voice_connector_id: &str) -> NotFoundException {
+    super::not_found(format!(
+        "Could not find VoiceConnector or Termination for voiceConnector '{voice_connector_id}'"
+    ))
 }
 
 impl TerminationRecord {

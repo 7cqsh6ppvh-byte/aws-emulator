@@ -600,8 +600,8 @@ async fn the_credential_set_belongs_to_the_connector_the_path_addresses() {
 }
 
 /// RULE 4: a well-formed connector id that names no stored connector is refused — on the write,
-/// the list and the delete alike — with the class the model declares for a lookup failure,
-/// naming the resource class it could not resolve and quoting the id the request gave.
+/// the list and the delete alike — with the class the model declares for a lookup failure, and
+/// a sentence naming the id the request gave.
 #[tokio::test]
 async fn an_id_naming_no_connector_is_a_lookup_failure() {
     let router = emulator();
@@ -616,16 +616,32 @@ async fn an_id_naming_no_connector_is_a_lookup_failure() {
     let written: Vec<RequestedCredential> = vec![(Some("absent-connector-user"), Some("Pass-Absent"))];
 
     for (label, id) in absent_ids {
-        let calls: Vec<(&str, String, Option<Value>)> = vec![
-            ("the write", put_path(id), Some(put_body(Some(&written)))),
-            ("the list", credentials_path(id), None),
+        // The SENTENCE is worded for the lookup each request made: the LIST read states the
+        // sentence this service words for the credentials path, while the write and the delete
+        // state the connector they could not resolve.
+        // `voice_connector_termination_not_found.rs` is the suite that pins the list read's
+        // sentence across the whole id catalog.
+        let calls: Vec<(&str, String, Option<Value>, String)> = vec![
+            (
+                "the write",
+                put_path(id),
+                Some(put_body(Some(&written))),
+                format!("Could not find VoiceConnector with Id '{id}'"),
+            ),
+            (
+                "the list",
+                credentials_path(id),
+                None,
+                format!("Could not find VoiceConnector for {id}"),
+            ),
             (
                 "the delete",
                 delete_path(id),
                 Some(json!({ "Usernames": ["absent-connector-user"] })),
+                format!("Could not find VoiceConnector with Id '{id}'"),
             ),
         ];
-        for (which, path, body) in calls {
+        for (which, path, body, expected) in calls {
             let method = if body.is_some() { "POST" } else { "GET" };
             let case = format!("{label} on {which}");
             let reply = call(&router, method, &path, body).await;
@@ -651,10 +667,9 @@ async fn an_id_naming_no_connector_is_a_lookup_failure() {
                 })
                 .to_string();
             assert_eq!(
-                message,
-                format!("Could not find VoiceConnector with Id '{id}'"),
-                "case {case:?}: expected the refusal to name the resource class and quote the id, \
-                 got {message:?}"
+                message, expected,
+                "case {case:?}: expected the refusal worded for this path, {expected:?}, got \
+                 {message:?}"
             );
         }
     }

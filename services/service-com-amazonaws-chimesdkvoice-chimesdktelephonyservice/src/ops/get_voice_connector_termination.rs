@@ -162,11 +162,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A read of a sub-resource resolves its connector first: the id's pattern is
         // modelled, so a malformed one never reaches here, and a well-formed id that names no
-        // stored connector is the 404.
+        // stored connector is the 404. The refusal is worded for the path this request
+        // addressed — the connector AND its termination settings — rather than for a
+        // top-level connector lookup, which the wire words differently.
         let store = state.lock();
         let Some(record) = store.voice_connectors.get(&input.voice_connector_id) else {
             return Err(GetVoiceConnectorTerminationErrorModeled::NotFoundException(
-                crate::state::voice_connector_not_found(&input.voice_connector_id),
+                crate::state::voice_connector_termination_not_found(&input.voice_connector_id),
             )
             .into());
         };

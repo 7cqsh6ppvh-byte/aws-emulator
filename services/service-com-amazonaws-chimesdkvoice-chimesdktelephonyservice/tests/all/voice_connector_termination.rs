@@ -456,8 +456,8 @@ async fn the_configuration_belongs_to_the_connector_the_path_addresses() {
 }
 
 /// RULE 3: a well-formed connector id that names no stored connector is refused — on the write
-/// and on the read alike — with the class the model declares for a lookup failure, naming the
-/// resource class it could not resolve and quoting the id the request gave.
+/// and on the read alike — with the class the model declares for a lookup failure, and a
+/// sentence naming the id the request gave.
 #[tokio::test]
 async fn an_id_naming_no_connector_is_a_lookup_failure() {
     let router = emulator();
@@ -473,9 +473,23 @@ async fn an_id_naming_no_connector_is_a_lookup_failure() {
 
     for (label, id) in absent_ids {
         let path = format!("/voice-connectors/{id}/termination");
-        for (method, body) in [
-            ("PUT", Some(written.request_body())),
-            ("GET", None),
+        // The SENTENCE is worded for the lookup the request made: the READ resolves the
+        // connector AND the termination configuration held on it, and states both, while the
+        // WRITE states the connector it could not resolve. `voice_connector_termination_not_found.rs`
+        // is the suite that pins the read's sentence across the whole id catalog.
+        for (method, body, expected) in [
+            (
+                "PUT",
+                Some(written.request_body()),
+                format!("Could not find VoiceConnector with Id '{id}'"),
+            ),
+            (
+                "GET",
+                None,
+                format!(
+                    "Could not find VoiceConnector or Termination for voiceConnector '{id}'"
+                ),
+            ),
         ] {
             let case = format!("{label} on {method}");
             let reply = call(&router, method, &path, body).await;
@@ -501,10 +515,9 @@ async fn an_id_naming_no_connector_is_a_lookup_failure() {
                 })
                 .to_string();
             assert_eq!(
-                message,
-                format!("Could not find VoiceConnector with Id '{id}'"),
-                "case {case:?}: expected the refusal to name the resource class and quote the \
-                 id, got {message:?}"
+                message, expected,
+                "case {case:?}: expected the refusal worded for this path, {expected:?}, got \
+                 {message:?}"
             );
         }
     }

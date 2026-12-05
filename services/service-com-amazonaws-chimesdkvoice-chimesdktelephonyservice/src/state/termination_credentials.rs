@@ -24,7 +24,25 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ops::types::Credential;
+use crate::ops::types::{Credential, NotFoundException};
+
+/// `NotFoundException`'s payload for a READ of a connector's termination credentials whose
+/// connector id names no stored connector.
+///
+/// A not-found refusal of this service is worded for the RESOURCE PATH the request addressed
+/// rather than for the service as a whole, so this path has its own sentence — it names the
+/// connector it could not resolve and carries the id UNQUOTED, which is neither the top-level
+/// connector read's sentence ([`super::voice_connector_not_found`]) nor the termination
+/// settings read's ([`super::voice_connector_termination_not_found`]). The fixed text below is
+/// the one recorded for this path in the `chime-sdk-voice-voice-connector-not-found-and-list`
+/// and `chime-sdk-voice-voice-connector-not-found-errors` traces of the
+/// `simparity-wire-aws-v1` corpus; the only variable part is the id the request's URI label
+/// carried.
+pub fn voice_connector_termination_credentials_not_found(
+    voice_connector_id: &str,
+) -> NotFoundException {
+    super::not_found(format!("Could not find VoiceConnector for {voice_connector_id}"))
+}
 
 /// One persisted SIP credential: the user name that identifies it, and the password that
 /// authenticates with it.

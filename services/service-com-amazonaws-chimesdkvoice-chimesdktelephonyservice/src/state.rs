@@ -51,13 +51,16 @@ pub use outbound_host::{announced_outbound_host, is_outbound_host};
 /// termination routes under a connector's own path write and report.
 mod termination;
 
-pub use termination::TerminationRecord;
+pub use termination::{voice_connector_termination_not_found, TerminationRecord};
 
 /// A Voice Connector's TERMINATION CREDENTIALS — the SIP credential set the routes under a
 /// connector's own termination path write, report and remove entries from.
 mod termination_credentials;
 
-pub use termination_credentials::{TerminationCredentialRecord, TerminationCredentialSet};
+pub use termination_credentials::{
+    voice_connector_termination_credentials_not_found, TerminationCredentialRecord,
+    TerminationCredentialSet,
+};
 
 /// The VOICE TONE ANALYSIS TASK — the asynchronous request started under a connector's own
 /// path, and the clock that moves it out of the queue.
