@@ -674,10 +674,8 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
         // answer, which is why the published value set names that spelling
         // first.
         "no",
-        // The published wording for this row has NOT been transcribed yet; see
-        // `client-query-buffer-limit` above.
-        "Whether the cluster stops accepting queries while at least one hash slot is not \
-         covered by a node",
+        // The published description of the parameter, verbatim.
+        "Whether cluster becomes unavailable if one or more slots are not covered",
         "string",
         "yes,no",
         true,
@@ -693,16 +691,27 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
         "16",
         "Set the number of databases.",
         "integer",
-        "1-",
-        false,
+        // The engine bounds the logical-database count at both ends, and the
+        // published row carries both bounds.
+        "1-10000",
+        // The published row is modifiable, and its change type says when a value
+        // a customer sets takes effect: at the next reboot of the nodes.
+        true,
         "2.6.13",
         CHANGE_TYPE_REQUIRES_REBOOT,
         false,
     ),
     ParameterRow(
         "hash-max-listpack-entries",
-        "128",
-        "The maximum number of hash entries in order for the dataset to be compressed",
+        // The rename carried the setting's published default with it: the row
+        // the lines below 7.0 publish under the ziplist spelling
+        // (`hash-max-ziplist-entries` below) has the same default, because it is
+        // the same setting of the same engine under its earlier name.
+        "512",
+        // The published description of the parameter, verbatim: the renamed row
+        // carries the sentence of the ziplist row below it, with the published
+        // stop of its own line.
+        "The maximum number of hash entries in order for the dataset to be compressed.",
         "integer",
         "0-",
         true,
@@ -713,7 +722,9 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "hash-max-listpack-value",
         "64",
-        "The threshold of biggest hash entries in order for the dataset to be compressed",
+        // The published description of the parameter, verbatim; see
+        // `hash-max-listpack-entries` above.
+        "The threshold of biggest hash entries in order for the dataset to be compressed.",
         "integer",
         "0-",
         true,
@@ -756,7 +767,11 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ),
     ParameterRow(
         "latency-tracking",
-        "yes",
+        // The engine's own default for the setting as this service publishes it:
+        // the published row's value, which is the OTHER spelling of its two.
+        "no",
+        // The published wording for this row has NOT been transcribed yet; see
+        // `client-query-buffer-limit` above.
         "Whether per-command latency percentiles are tracked.",
         "string",
         "yes,no",
@@ -858,6 +873,10 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "list-max-listpack-size",
         "128",
+        // The published wording for this row has NOT been transcribed yet, and
+        // neither is the wording of the row it was renamed from
+        // (`list-max-ziplist-size` below), so there is no published sentence to
+        // carry over; see `client-query-buffer-limit` above.
         "The largest list, in entries, kept in the memory-efficient listpack encoding.",
         "integer",
         "0-",
@@ -1116,6 +1135,10 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "set-max-listpack-entries",
         "128",
+        // The published wording for this row has NOT been transcribed yet; see
+        // `client-query-buffer-limit` above. A set has no earlier compact
+        // encoding to carry a sentence over from, unlike the hash and sorted-set
+        // rows the listpack generation renamed.
         "The largest set, in entries, kept in the memory-efficient listpack encoding.",
         "integer",
         "0-",
@@ -1127,6 +1150,7 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "set-max-listpack-value",
         "64",
+        // See `set-max-listpack-entries` above.
         "The largest set value, in bytes, kept in the memory-efficient listpack encoding.",
         "integer",
         "0-",
@@ -1218,8 +1242,11 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "zset-max-listpack-entries",
         "128",
-        "The largest sorted set, in entries, kept in the memory-efficient listpack \
-         encoding.",
+        // The published description of the parameter, verbatim: the rename
+        // carried the sentence of the row the lines below 7.0 publish under the
+        // ziplist spelling (`zset-max-ziplist-entries` below), the way
+        // `hash-max-listpack-entries` carries its own.
+        "The maximum number of sorted set entries in order for the dataset to be compressed.",
         "integer",
         "0-",
         true,
@@ -1230,8 +1257,10 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "zset-max-listpack-value",
         "64",
-        "The largest sorted set value, in bytes, kept in the memory-efficient listpack \
-         encoding.",
+        // The published description of the parameter, verbatim; see
+        // `zset-max-listpack-entries` above.
+        "The threshold of biggest sorted set entries in order for the dataset to be \
+         compressed.",
         "integer",
         "0-",
         true,
@@ -2099,15 +2128,18 @@ pub const MAX_PARAMETERS_PER_REQUEST: usize = 20;
 ///     under their `slave` spelling by the lines below it, which is why the
 ///     older lines publish those settings rather than nothing at all.
 /// * A setting the published table STOPS carrying, with nothing in its place.
-///   The script-busy threshold is one: Redis OSS 7.0 renamed it, and the catalog
-///   of a 7.x line carries no row at the name either spelling would be reported
-///   under, so the lines that spell it the old way are the ones that publish it.
-///   The rehashing flag is the other: the same 7.x catalog carries no row for it
-///   either, while the published tables of the older lines do, so it is withheld
-///   from the 7.x lines alone rather than from every family. The count of
-///   logical databases is the third, withheld from the same lines: the published
-///   table of a line from Redis OSS 7 on carries no row for it, while the tables
-///   of the lines below it do.
+///   The rehashing flag is one: the catalog of a 7.x line carries no row for it,
+///   while the published tables of the older lines do, so it is withheld from the
+///   7.x lines alone rather than from every family. The lazyfree flag for the
+///   keys a flush removes is the other, withheld from the same lines: the
+///   published table of a line from Redis OSS 7 on carries no row for it, while
+///   the table of the line that introduced it does.
+///
+/// A setting is listed here only where a published table really stops carrying
+/// it. A setting the engine still has is published by every line that has it, the
+/// newest included — the count of logical databases and the script-busy
+/// threshold are two: every Redis OSS-compatible line's table carries a row for
+/// each, so neither is withheld from any of them.
 pub const WITHDRAWN_PARAMETERS: &[(&str, &str)] = &[
     ("client-output-buffer-limit-slave-hard-limit", "5.0.0"),
     ("client-output-buffer-limit-slave-soft-limit", "5.0.0"),
@@ -2122,9 +2154,8 @@ pub const WITHDRAWN_PARAMETERS: &[(&str, &str)] = &[
     ("hash-max-ziplist-value", "7.0.0"),
     ("zset-max-ziplist-entries", "7.0.0"),
     ("zset-max-ziplist-value", "7.0.0"),
-    ("lua-time-limit", "7.0.0"),
     ("activerehashing", "7.0.0"),
-    ("databases", "7.0.0"),
+    ("lazyfree-lazy-user-flush", "7.0.0"),
 ];
 
 /// Whether a family on `line` still publishes the parameter `name`: it does

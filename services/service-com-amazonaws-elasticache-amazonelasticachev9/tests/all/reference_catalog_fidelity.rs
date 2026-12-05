@@ -115,7 +115,7 @@ const PARAMETER_ROWS: [ParameterFamilyRow; 8] = [
         &["redis5.0"],
     ),
     (
-        "lazyfree-lazy-user-flush",
+        "acl-pubsub-default",
         "6.2.6",
         &[("redis6.x", "6.2.6"), ("redis7", "7.0.0")],
         &["redis5.0"],

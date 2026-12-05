@@ -17,13 +17,14 @@
 //! are inspected, so a row that is not projected from the persisted catalog
 //! cannot pass. The tables range over what the rule generalises over — the
 //! SETTING (the cluster's slot-coverage flag, which the cluster-mode generation
-//! introduced, and the count of logical databases, which the published table of a
-//! later line stops carrying), the version line (lines that publish each setting
-//! and lines that do not, over both engine catalogs), the read that reports a
-//! catalog (`DescribeEngineDefaultParameters` and `DescribeCacheParameters` on a
-//! group of one's own) and, for the row's own columns, whether the value a write
-//! asks for is one the published set covers — so the one family and the one row a
-//! recorded call happens to name are each one row of many.
+//! introduced, and the count of logical databases, which every line of its own
+//! engine carries and no line of the other engine does), the version line (lines
+//! that publish each setting and lines that do not, over both engine catalogs), the
+//! read that reports a catalog (`DescribeEngineDefaultParameters` and
+//! `DescribeCacheParameters` on a group of one's own) and, for the row's own
+//! columns, whether the value a write asks for is one the published set covers —
+//! so the one family and the one row a recorded call happens to name are each one
+//! row of many.
 
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
@@ -37,13 +38,12 @@ use crate::modify_cache_parameter_group::{effective, modify, modify_ok, refused}
 ///
 /// Source: the published tables themselves — the cluster's slot-coverage flag is
 /// published by the lines whose engine has the cluster mode this service
-/// publishes, and the count of logical databases by the lines below Redis OSS 7,
-/// whose tables are the ones that carry it (`state::WITHDRAWN_PARAMETERS` is this
-/// crate's statement of where a table stops carrying a row); the Memcached
-/// catalog is another engine's and carries neither. Each setting is asserted on
-/// lines that publish it AND on lines that do not, including lines no recorded
-/// call names.
-const PUBLICATION_ROWS: [(&str, &str, bool); 10] = [
+/// publishes, and the count of logical databases by every Redis OSS-compatible
+/// line, whose tables all carry it (`state::WITHDRAWN_PARAMETERS` is this crate's
+/// statement of where a table stops carrying a row); the Memcached catalog is
+/// another engine's and carries neither. Each setting is asserted on lines that
+/// publish it AND on lines that do not, including lines no recorded call names.
+const PUBLICATION_ROWS: [(&str, &str, bool); 11] = [
     ("redis2.8", "cluster-require-full-coverage", false),
     ("redis3.2", "cluster-require-full-coverage", true),
     ("redis6.x", "cluster-require-full-coverage", true),
@@ -52,8 +52,9 @@ const PUBLICATION_ROWS: [(&str, &str, bool); 10] = [
     ("memcached1.6", "cluster-require-full-coverage", false),
     ("redis2.6", "databases", true),
     ("redis6.x", "databases", true),
-    ("redis7", "databases", false),
-    ("valkey9", "databases", false),
+    ("redis7", "databases", true),
+    ("valkey9", "databases", true),
+    ("memcached1.6", "databases", false),
 ];
 
 /// The published columns of the cluster's slot-coverage flag, as `(default

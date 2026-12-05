@@ -72,12 +72,12 @@ const WRITE_ROWS: [(&str, &[(&str, &str)]); 3] = [
 /// (`state::WITHDRAWN_PARAMETERS` is this crate's statement of it) — the pair
 /// that bounded a list's compact encoding by entry count and entry size became
 /// one entry-count setting in Redis OSS 3.2, which the listpack encoding renamed
-/// in Redis OSS 7.0, and the script-busy threshold and the rehashing flag, which
-/// a 7.x catalog carries no row for — plus the append-only and query-buffer rows
-/// the published catalog carries for every Redis OSS-compatible line. Each
-/// setting is asserted on the line that has it AND on a line that does not,
-/// including lines no recorded call names.
-const PUBLICATION_ROWS: [(&str, &str, bool); 21] = [
+/// in Redis OSS 7.0, and the rehashing flag and the flush lazyfree flag, which a
+/// 7.x catalog carries no row for — plus the append-only, query-buffer and
+/// script-busy rows the published catalog carries for every Redis OSS-compatible
+/// line. Each setting is asserted on the line that has it AND on a line that does
+/// not, including lines no recorded call names.
+const PUBLICATION_ROWS: [(&str, &str, bool); 24] = [
     // The AOF rows: published by every Redis OSS-compatible line.
     ("redis2.6", "appendonly", true),
     ("redis5.0", "appendonly", true),
@@ -96,14 +96,19 @@ const PUBLICATION_ROWS: [(&str, &str, bool); 21] = [
     ("redis7", "list-max-ziplist-size", false),
     ("redis7", "list-max-listpack-size", true),
     ("redis6.x", "list-max-listpack-size", false),
-    // The script-busy threshold and the rehashing flag: the lines a 7.x catalog
-    // carries no row for them on do not publish them.
+    // The script-busy threshold: published by every Redis OSS-compatible line,
+    // the newest included.
     ("redis6.x", "lua-time-limit", true),
-    ("redis7", "lua-time-limit", false),
+    ("redis7", "lua-time-limit", true),
+    ("valkey9", "lua-time-limit", true),
+    // The rehashing flag and the flush lazyfree flag: the lines a 7.x catalog
+    // carries no row for them on do not publish them.
     ("redis2.6", "activerehashing", true),
     ("redis6.x", "activerehashing", true),
     ("redis7", "activerehashing", false),
     ("valkey9", "activerehashing", false),
+    ("redis6.x", "lazyfree-lazy-user-flush", true),
+    ("redis7", "lazyfree-lazy-user-flush", false),
 ];
 
 /// The published metadata of the rows this fix transcribed or corrected, as
