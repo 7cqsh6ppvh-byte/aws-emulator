@@ -262,9 +262,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let action_arn = crate::state::mitigation_action_arn(&region, &input.action_name);
+        // The record's identity is minted by the store, so the id it carries is one no
+        // other mitigation action this account holds is using
+        // ([`crate::state::ComAmazonawsIotAwsiotserviceState::mint_mitigation_action_id`]) —
+        // the uniqueness `actionId` promises, established the way every other identifier
+        // this plane mints establishes it.
+        let action_id = store.mint_mitigation_action_id();
         let action = crate::state::RegisteredMitigationAction::new(
             input.action_name,
-            crate::state::fresh_uuid(),
+            action_id,
             action_arn,
             input.role_arn,
             input.action_params,

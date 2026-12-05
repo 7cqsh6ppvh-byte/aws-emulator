@@ -369,6 +369,34 @@ impl RegisteredMitigationAction {
     }
 }
 
+impl super::ComAmazonawsIotAwsiotserviceState {
+    /// Mint an `actionId` no mitigation action this account holds is using.
+    ///
+    /// `MitigationActionId` is a plain string in the model — no `@length` and no
+    /// `@pattern` (`smithy_query(query="shape",shape="MitigationActionId")`) — and
+    /// `CreateMitigationAction$actionId` is "A unique identifier for the new mitigation
+    /// action", so the form is this control plane's: the canonical lowercase hyphenated
+    /// version-4 UUID every other identifier it mints carries
+    /// ([`super::ComAmazonawsIotAwsiotserviceState::mint_thing_id`],
+    /// [`super::ComAmazonawsIotAwsiotserviceState::mint_thing_group_id`],
+    /// [`super::ComAmazonawsIotAwsiotserviceState::mint_billing_group_id`]). UNIQUENESS is
+    /// what the member promises, so it is established the way those mints establish it
+    /// rather than left to the draw: the loop re-mints on the (astronomically unlikely)
+    /// collision, so no two records of this plane can ever be handed the same id.
+    pub fn mint_mitigation_action_id(&self) -> String {
+        loop {
+            let candidate = super::fresh_uuid();
+            if !self
+                .mitigation_actions
+                .values()
+                .any(|action| action.action_id == candidate)
+            {
+                return candidate;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

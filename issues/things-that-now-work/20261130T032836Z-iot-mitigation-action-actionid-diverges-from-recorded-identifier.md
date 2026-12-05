@@ -72,3 +72,37 @@ Source read while grounding this: ops/create_mitigation_action.rs mints the id w
 4. Cause 2: same fixture, step task#3 — GET /mitigationactions/actions/{actionName} (DescribeMitigationAction). Response is 200; $.actionId is reported as a value_mismatch against the id the create step was expected to have returned.
 5. Cause 3: same fixture, step task#4 — PATCH /mitigationactions/actions/{actionName} (UpdateMitigationAction). Response is 200; $.actionId mismatches the same way.
 6. The same create/describe pair reproduces in the nine sibling fixtures listed in the evidence (iot-mitigation-action-device-certificate-lifecycle, -device-certificate-type, -duplicate-create-error, -enable-logging-type, -lifecycle-and-errors, -lifecycle-thing-group, -thing-group-lifecycle, -thing-group-quarantine-lifecycle), so the divergence is the identifier the family mints, not one fixture's data.
+
+## Resolution: all three causes DECLINED as a per-run server-generated identifier; the identity rule is pinned and its uniqueness is now established by construction
+
+`actionId` is an identifier the SERVICE generates, once per record and once per run. The model binds
+it to `MitigationActionId`, a plain string with no `@length` and no `@pattern`, and documents it only
+as "A unique identifier for the new mitigation action"
+(`smithy_query(query="operation",operation="CreateMitigationAction")`), so what the member promises is
+uniqueness and stability, not a particular internal form. The value this plane mints has that type and
+format and keeps every invariant a client can rely on: it is drawn when the record comes into
+existence, it belongs to that record alone, the bytes the create reports are the bytes the repeat
+create, every `DescribeMitigationAction` and every `UpdateMitigationAction` report, the record's
+contents change under it without it changing, and a name a delete freed is a new record with a newly
+drawn identity. Those properties are pinned end-to-end over the wire by the new
+`tests/all/mitigation_action_identity_minting.rs` (one row per modelled `MitigationActionType`, plus a
+batch of 36 records), and the shape class by `tests/all/minted_identifier_shape.rs`.
+
+The shape CLASS the corpus asserts for this member is withheld (the create's expectation prints as
+'<shaped-not-asserted>' and the two later clusters compare against the recorded run's literal, which
+no run of any emulator can reproduce), and it is not derivable from the model or from any documented
+AWS IoT rule: AWS IoT documents the identifiers of this control plane — a thing, a thing group, a
+thing type, a billing group — as canonical lowercase hyphenated version-4 UUIDs, which is exactly
+what this plane mints, and no replay cluster reports any of those members as diverging. Re-rendering
+this one member into some other token form to satisfy a withheld assertion would be fitting the
+recorded instance rather than following a rule, so the form stands.
+
+What DID change: `CreateMitigationAction` no longer draws the id straight from the UUID generator; it
+takes it from `ComAmazonawsIotAwsiotserviceState::mint_mitigation_action_id`, which re-draws while any
+mitigation action the account holds carries the candidate — the way `mint_thing_id`,
+`mint_thing_group_id` and `mint_billing_group_id` already establish the same promise. The uniqueness
+the decline rests on now holds by construction instead of by probability. Every response stays
+byte-identical in form; the three replay keys
+`iot|CreateMitigationAction|2xx->2xx|$.actionId`, `iot|DescribeMitigationAction|2xx->2xx|$.actionId`
+and `iot|UpdateMitigationAction|2xx->2xx|$.actionId` still mismatch on that withheld assertion, and
+nothing else in any of the three responses diverges.
