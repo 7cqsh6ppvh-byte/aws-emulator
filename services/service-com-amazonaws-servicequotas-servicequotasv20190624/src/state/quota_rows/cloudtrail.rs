@@ -56,6 +56,13 @@ fn api_throttle(code: &str, api_name: &str, per_second: f64) -> QuotaRow {
 /// `StartEventDataStoreIngestion` one (`L-EA524270`, likewise), so those rows are published
 /// under those codes; the throttles and the plane those bindings displaced are published
 /// under the codes they vacated and are marked where they are built.
+///
+/// It also states the API two further codes throttle and the rate each is published at: the
+/// `CreateTrail` throttle is published under `L-C9DC023A` at ONE transaction per second and
+/// the `CreateEventDataStore` one under `L-46286FE1`, likewise. The `GetResourcePolicy`
+/// throttle the first displaced is published under the code it vacated; the event-selector
+/// plane the second displaced is published under the code it vacated
+/// ([`cloudtrail_quotas`]).
 const API_THROTTLES: &[(&str, &str, f64)] = &[
     // UNSOURCED BINDING: no source names the API `L-08F66A51` throttles — the `AddTags`
     // throttle it had carried is published under `L-0DE8FCE1` — so it carries the throttle
@@ -65,7 +72,13 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     ("L-102075A9", "GetImport", 10.0),
     ("L-1433C85D", "CreateChannel", 10.0),
     ("L-203ED99D", "CreateDashboard", 10.0),
-    ("L-235E2A41", "CreateEventDataStore", 10.0),
+    // UNSOURCED BINDING: no source names the API `L-235E2A41` throttles — the
+    // `CreateEventDataStore` throttle it had carried is published under `L-46286FE1` — so
+    // the code carries the EVENT-SELECTOR plane that binding displaced rather than resolving
+    // to nothing; it is built beside the catalog's other planes below.
+    // The per-MINUTE throttle of the `GenerateQuery` API, which the recorded listing
+    // publishes under `L-CA6CC904` over a one-MINUTE window, is built beside the catalog's
+    // planes below rather than in this per-second class.
     ("L-2A4525B6", "PutEventSelectors", 1.0),
     ("L-2AAD1FD3", "DeleteChannel", 10.0),
     ("L-3044E773", "DeleteDashboard", 10.0),
@@ -75,6 +88,9 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     ("L-400AA82D", "DeleteTrail", 10.0),
     ("L-422D51DD", "DeregisterOrganizationDelegatedAdmin", 10.0),
     ("L-42572559", "DescribeQuery", 10.0),
+    // The event-data-store CREATION throttle, which the recorded listing publishes under
+    // this code at ONE transaction per second.
+    ("L-46286FE1", "CreateEventDataStore", 1.0),
     ("L-4964C79E", "DescribeTrails", 10.0),
     ("L-531B4597", "DisableFederation", 10.0),
     ("L-54F77C56", "EnableFederation", 10.0),
@@ -101,9 +117,10 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     ("L-961309DE", "PutAuditEvents", 10.0),
     ("L-98AA9EBA", "PutEventConfiguration", 10.0),
     // UNSOURCED BINDING: no source names the API `L-9B1A1B4A` throttles — the
-    // `PutEventSelectors` throttle it had carried is published under `L-2A4525B6` — so it
-    // carries the throttle that binding displaced rather than resolving to nothing.
-    ("L-9B1A1B4A", "CreateTrail", 10.0),
+    // `PutEventSelectors` throttle it had carried is published under `L-2A4525B6`, and the
+    // `CreateTrail` throttle that displaced onto it is published under `L-C9DC023A` — so it
+    // carries the throttle that second binding displaced rather than resolving to nothing.
+    ("L-9B1A1B4A", "GetResourcePolicy", 10.0),
     ("L-9F37432B", "PutInsightSelectors", 10.0),
     ("L-A4CD5068", "ListImportFailures", 10.0),
     ("L-A60E6D1D", "PutResourcePolicy", 10.0),
@@ -117,7 +134,9 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     // sourced binding displaced had in turn displaced.
     ("L-BEC68768", "LookupEvents", 2.0),
     ("L-C46BC83A", "StartImport", 10.0),
-    ("L-C9DC023A", "GetResourcePolicy", 10.0),
+    // The trail-CREATION throttle, which the recorded listing publishes under this code at
+    // ONE transaction per second.
+    ("L-C9DC023A", "CreateTrail", 1.0),
     ("L-D0872747", "StartQuery", 10.0),
     ("L-D08C1460", "StopEventDataStoreIngestion", 10.0),
     ("L-E2417ECC", "StopImport", 10.0),
@@ -177,8 +196,12 @@ pub(in crate::state) fn cloudtrail_quotas() -> Vec<QuotaRow> {
                 "The maximum size (in MB) of query results that can be summarized in a \
                  month",
             ),
+        // UNSOURCED BINDING: no source names the quota CloudTrail publishes under
+        // `L-235E2A41` — the `CreateEventDataStore` throttle it had carried is published
+        // under `L-46286FE1` — so the code carries the plane that binding displaced, the
+        // event selectors of one trail, rather than resolving to nothing.
         quota("Event selectors per trail", 5.0)
-            .code("L-46286FE1")
+            .code("L-235E2A41")
             .fixed()
             .describe("The maximum number of event selectors on one trail."),
         quota("Data resources per trail", 250.0)
@@ -228,11 +251,23 @@ pub(in crate::state) fn cloudtrail_quotas() -> Vec<QuotaRow> {
                  delivery notifications are sent by Amazon SNS after CloudTrail sends ZIP \
                  files to S3.",
             ),
-        quota("Query results retention period", 7.0)
-            .code("L-CA6CC904")
-            .unit("Days")
-            .fixed()
-            .describe("The number of days a query's results stay available for."),
+        // The per-MINUTE throttle of the `GenerateQuery` API, which the recorded listing
+        // publishes under THIS code over a one-MINUTE window — the one row of this service
+        // published as transactions per minute rather than per second, which is why it is
+        // built here rather than in [`API_THROTTLES`]. Its own published rate is not among
+        // the data available here, so the row carries the figure this service publishes its
+        // throttle CLASS at (ten transactions a window) and is replaced the moment its own
+        // is sourced. The query-results retention period this code had carried names no code
+        // any source available here states, so it is published under no row.
+        quota(
+            "Transactions per minute (TPM) for the GenerateQuery API",
+            10.0,
+        )
+        .code("L-CA6CC904")
+        .fixed()
+        .period(1, "MINUTE")
+        .metric(call_count_metric(CLOUDTRAIL_USAGE_SERVICE, "GenerateQuery"))
+        .describe(API_THROTTLE_DESCRIPTION),
     ];
     for (code, api_name, per_second) in API_THROTTLES {
         rows.push(api_throttle(code, api_name, *per_second));

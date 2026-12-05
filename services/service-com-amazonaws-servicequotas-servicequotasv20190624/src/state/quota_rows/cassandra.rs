@@ -76,6 +76,22 @@ fn throughput(
 /// sizes, depths and counts of the data model as adjustable, not only the throughput and
 /// resource planes — so a row is fixed here only where that listing shows the service
 /// publishes it as one that cannot be raised.
+///
+/// That listing also states the quota published under four codes this catalog had bound to
+/// other planes: the PARTITION-KEY size (`L-324B5396`, in bytes), the data one add-Region
+/// operation may restore (`L-7F2EAE05`, in terabytes), the concurrent imports from Amazon S3
+/// (`L-FDBA801F`, with the sentence it states for the plane) and the published NAME of the
+/// UDT-name length (`L-964C49BD`). Each of those rows is published under its own code with
+/// the members that listing states for it, and the published members it does not state are
+/// the code's own: a code's sourced `Unit` and adjustability hold whichever plane the row
+/// carries, which is why the partition-key size is published as NOT adjustable under
+/// `L-324B5396` where this catalog had published it as raisable.
+///
+/// The code the partition-key size vacated (`L-4C49F3DB`) carries the plane that binding
+/// displaced — the tables of a Region — at its OWN code's published adjustability; the
+/// nested-UDT depth and the partition-key column count the other two bindings displaced name
+/// no code any source available here states, so they are published under no row rather than
+/// under another quota's code.
 pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
     vec![
         quota("Max clustering key size", 850.0)
@@ -128,13 +144,14 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
                 "The maximum number of keyspaces that can be created per region in this \
                  account.",
             ),
-        quota("Max number of tables per AWS Region", 256.0)
+        // The PARTITION-KEY size, which the recorded listing publishes under THIS code, in
+        // bytes and as NOT adjustable — the adjustability is this code's own published
+        // member, which the row it carries does not change.
+        quota("Max partition key size", 2048.0)
             .code("L-324B5396")
+            .unit("Bytes")
             .fixed()
-            .describe(
-                "The maximum number of tables that can be created per region in this \
-                 account.",
-            ),
+            .describe("The maximum combined size of all partition key columns in a row."),
         // UNSOURCED BINDING: no source names the quota Keyspaces publishes under
         // `L-3D8ED127`, so the code carries the plane the sourced `L-66D0104D` binding
         // displaced — the resource TAG plane — rather than resolving to nothing. The
@@ -146,10 +163,17 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
         quota("Max number of tags per resource", 50.0)
             .code("L-3D8ED127")
             .describe("The maximum number of tags that a keyspace or table can have."),
-        quota("Max partition key size", 2048.0)
+        // UNSOURCED BINDING: no source names the quota Keyspaces publishes under
+        // `L-4C49F3DB` — the partition-key size it had carried is published under
+        // `L-324B5396` — so the code carries the plane that binding displaced, the tables of
+        // a Region, at the adjustability its OWN code is published with rather than
+        // resolving to nothing. It is replaced the moment this code's own quota is sourced.
+        quota("Max number of tables per AWS Region", 256.0)
             .code("L-4C49F3DB")
-            .unit("Bytes")
-            .describe("The maximum combined size of all partition key columns in a row."),
+            .describe(
+                "The maximum number of tables that can be created per region in this \
+                 account.",
+            ),
         quota("Max static data per logical partition", 1.0)
             .code("L-50DCCF0B")
             .unit("Megabytes")
@@ -196,12 +220,23 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
                 "The maximum number of UDTs that can be created per region across all \
                  keyspaces.",
             ),
-        quota("Max nested depth per UDT", 10.0)
+        // The data ONE add-Region operation may restore, which the recorded listing publishes
+        // under THIS code and measures in TERABYTES. Its published sentence is not among the
+        // data available here, so the row states the limit its name names in the service's
+        // plain voice and is replaced the moment that sentence is sourced. The nested-UDT
+        // depth this code had carried names no code any source available here states, so it
+        // is published under no row (see the module header).
+        quota("Max amount of data restored using add Region operations", 10.0)
             .code("L-7F2EAE05")
-            .describe("The maximum depth that a UDT can be nested to."),
+            .unit("Terabytes")
+            .describe(
+                "The maximum amount of data that can be restored using add Region \
+                 operations.",
+            ),
         // The UDT NAME length, which Keyspaces publishes under this code and counts in
-        // CHARACTERS, so the row states no unit of its own.
-        quota("Max length of a UDT name", 48.0)
+        // CHARACTERS, so the row states no unit of its own. The recorded listing states the
+        // name it is published under.
+        quota("Max UDT name length", 48.0)
             .code("L-964C49BD")
             .describe("The maximum number of characters in the UDT name."),
         quota("Max number of UDTs per table", 50.0)
@@ -238,8 +273,14 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
         quota("Max amount of direct child UDTs per UDT", 10.0)
             .code("L-F90953AC")
             .describe("The maximum number of child UDTs supported for a UDT."),
-        quota("Max number of columns per partition key", 10.0)
+        // The concurrent IMPORT plane, which the recorded listing publishes under THIS code
+        // with the sentence it states for the plane. The partition-key column count this
+        // code had carried names no code any source available here states, so it is
+        // published under no row (see the module header).
+        quota("Max concurrent imports from Amazon S3", 10.0)
             .code("L-FDBA801F")
-            .describe("The maximum number of columns supported in a partition key."),
+            .describe(
+                "The maximum number of concurrent import operations per account per region.",
+            ),
     ]
 }

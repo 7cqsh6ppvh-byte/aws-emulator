@@ -133,7 +133,7 @@ const PUBLISHED: &[Published] = &[
     Published {
         service_code: "cassandra",
         quota_code: "L-964C49BD",
-        quota_name: "Max length of a UDT name",
+        quota_name: "Max UDT name length",
         value: 48.0,
         unit: "None",
         adjustable: true,
@@ -489,7 +489,7 @@ const PUBLISHED: &[Published] = &[
         service_code: "codepipeline",
         quota_code: "L-F7192911",
         quota_name: "AWS CodeBuild action timeout",
-        value: 8.0,
+        value: 36.0,
         unit: "None",
         adjustable: false,
         period: None,
@@ -820,6 +820,12 @@ async fn every_row_carries_its_service_published_voice() {
     for quota in default_quotas(&caller, "codeartifact").await {
         let case = format!("codeartifact/{}", quota["QuotaCode"]);
         let name = quota["QuotaName"].as_str().unwrap_or_default();
+        // The authorization-token rate is published with the sentence that counts the
+        // tokens RETRIEVED rather than the calls made, which is the one the recorded
+        // listing states for its code, so the class's voice is not asserted over it.
+        if quota["QuotaCode"] == json!("L-0B362111") {
+            continue;
+        }
         let Some(api) = name.strip_suffix(" requests per second") else {
             continue;
         };
@@ -844,13 +850,23 @@ async fn every_row_carries_its_service_published_voice() {
              {described:?}"
         );
         // A span is published as a count too: the minutes or hours it allows are named by
-        // the quota's own text, so no row of that class states a measured unit.
+        // the quota's own text, so no row of that class states a measured unit. The one
+        // span this service MEASURES is the lifecycle-event completion timeout, which the
+        // recorded listing publishes in SECONDS.
         if name.starts_with("Minutes ") || name.starts_with("Hours ") {
             assert_eq!(
                 quota["Unit"],
                 json!("None"),
                 "case {case}: a span names its unit in its own text and publishes none of \
                  its own, got {quota}"
+            );
+        }
+        if name.starts_with("Seconds ") {
+            assert_eq!(
+                quota["Unit"],
+                json!("Seconds"),
+                "case {case}: the span this service measures publishes the unit it is \
+                 measured in, got {quota}"
             );
         }
     }
@@ -860,10 +876,14 @@ async fn every_row_carries_its_service_published_voice() {
         let described = quota["Description"].as_str().unwrap_or_default();
         let name = quota["QuotaName"].as_str().unwrap_or_default();
         // A timeout is published as a plain count: the span it allows is named in the row's
-        // own sentence, so no row of the class states a measured unit.
+        // own sentence — in whichever unit that action's timeout is counted in — so no row
+        // of the class states a measured unit.
         if name.contains("timeout") {
+            let names_its_span = ["hours", "minutes", "days"]
+                .iter()
+                .any(|span| described.contains(span));
             assert_eq!(
-                (quota["Unit"].clone(), described.contains("hours") || described.contains("minutes")),
+                (quota["Unit"].clone(), names_its_span),
                 (json!("None"), true),
                 "case {case}: a timeout names its span in its own sentence and publishes no \
                  measured unit, got {quota}"

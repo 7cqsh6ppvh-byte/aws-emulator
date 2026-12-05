@@ -27,11 +27,10 @@
 //! each of these service codes — AWS's published default-quota data for the code (what
 //! `aws service-quotas list-aws-default-service-quotas --service-code <code>` reports),
 //! which is the source the row tables in `src/state/quota_rows/` carry and whose per-row
-//! citations live in those modules' doc comments. Three expectations are CLASS-DERIVED
+//! citations live in those modules' doc comments. Two expectations are CLASS-DERIVED
 //! rather than recorded, and each says so where it is written: the value of
 //! `aoss/L-B0736F4C` and of `chime/L-1AB05505` (the figure the sourced sibling of each
-//! row's own plane publishes) and the sentence of `chime/L-AC1D2091` (the voice this
-//! service words its concurrency planes with). They move with the row tables the day their
+//! row's own plane publishes). They move with the row tables the day their
 //! own figure is sourced.
 //!
 //! The harness (`client`, `emulator`, `default_quotas`, `walk_pages`) is the one
@@ -185,7 +184,7 @@ const ROWS: &[Row] = &[
         service_name: "Amazon CloudWatch Application Signals",
         quota_code: "L-A755C830",
         quota_name: "Rate of BatchUpdateExclusionWindows requests",
-        value: 10.0,
+        value: 5.0,
         unit: "None",
         adjustable: true,
         description: "The maximum number of BatchUpdateExclusionWindows requests you can make \
@@ -302,8 +301,8 @@ const ROWS: &[Row] = &[
         period: None,
         metric: None,
     },
-    // CLASS-DERIVED: the sentence of this row is the voice this service words its
-    // concurrency planes with, not a recorded one.
+    // The sentence of this row is the one the recorded listing states for its code, which
+    // names the streams published BY ATTENDEES in a meeting.
     Row {
         service_code: "chime",
         service_name: "Amazon Chime",
@@ -312,8 +311,8 @@ const ROWS: &[Row] = &[
         value: 25.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of concurrent video streams that you can publish per \
-                      meeting in this account in the current Region.",
+        description: "The maximum number of concurrent video streams published by attendees in \
+                      a meeting.",
         period: None,
         metric: None,
     },

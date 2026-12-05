@@ -122,6 +122,30 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         description: "The maximum number of GetMetricStatistics requests that you can make, per \
                       second, in this account in the current region.",
     },
+    // CLASS-DERIVED: the ten of this row is the rate the sourced `ListDashboards` row of the
+    // same plane publishes, not a recorded figure of its own, and the one of the row below
+    // it is the sourced `DisableInsightRules` rate of the insight-rule plane (see
+    // `src/state/quota_rows/monitoring.rs`).
+    PublishedRow {
+        quota_code: "L-6753900D",
+        quota_name: "Rate of PutDashboard requests",
+        value: 10.0,
+        adjustable: true,
+        one_second_window: true,
+        throttled_api: Some("PutDashboard"),
+        description: "The maximum number of PutDashboard requests that you can make, per \
+                      second, in this account in the current region.",
+    },
+    PublishedRow {
+        quota_code: "L-9FFA42D2",
+        quota_name: "Rate of PutInsightRule requests",
+        value: 1.0,
+        adjustable: true,
+        one_second_window: true,
+        throttled_api: Some("PutInsightRule"),
+        description: "The maximum number of PutInsightRule requests that you can make, per \
+                      second, in this account in the current region.",
+    },
     PublishedRow {
         quota_code: "L-787E531D",
         quota_name: "Rate of StartMetricStreams requests",
@@ -185,6 +209,34 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         description: "The maximum number of times the ANOMALY_DETECTION_BAND function can be \
                       used in all GetMetricData requests, per second, in this account in the \
                       current region.",
+    },
+    // The two rows this catalog publishes for what ONE API's REQUEST may ask for rather
+    // than for how often it may be called: the Metrics Insights usage of `GetMetricData`
+    // and its datapoint rate for metrics older than three hours. Neither counts calls of an
+    // API, so neither publishes a `CallCount` series. CLASS-DERIVED: the thousand of the
+    // first is the sourced `ANOMALY_DETECTION_BAND` figure of the same plane (see
+    // `src/state/quota_rows/monitoring.rs`).
+    PublishedRow {
+        quota_code: "L-A4883EA4",
+        quota_name: "Rate of Metrics Insights usage in GetMetricData",
+        value: 1000.0,
+        adjustable: false,
+        one_second_window: true,
+        throttled_api: None,
+        description: "The maximum number of times Metrics Insights can be used in all \
+                      GetMetricData requests, per second, in this account in the current \
+                      region.",
+    },
+    PublishedRow {
+        quota_code: "L-C1B4557E",
+        quota_name: "Rate of GetMetricData datapoints for metrics older than three hours",
+        value: 90_000.0,
+        adjustable: true,
+        one_second_window: true,
+        throttled_api: None,
+        description: "The maximum number of GetMetricData datapoints for metrics that are \
+                      older than three hours that you can request, per second, in this \
+                      account in the current region.",
     },
     // The one row of this catalog that is NOT a rate: a plain count of the canaries an
     // account may hold in a Region, so it publishes neither a window nor a usage metric.

@@ -55,6 +55,14 @@ fn application_signals_request_rate(code: &str, api_name: &str, per_second: f64)
 /// source available here states are left to the default-quota-set gap rather than
 /// published under a guessed fact, the way [`super::access_analyzer_quotas`] leaves the
 /// rest of that service's catalog.
+///
+/// That listing also states the operation three further codes throttle — `L-6BBF1A92` is
+/// the `ListServices` rate, `L-715DC88B` the `ListServiceStates` rate and `L-C48E6360` the
+/// `BatchGetServiceLevelObjectiveBudgetReport` rate — and the rate published under
+/// `L-A755C830` (five requests a second). The three rows' own figures are not among the
+/// data available here, so each carries the rate this service publishes for the SOURCED
+/// sibling of its own plane, named at its call site, rather than a number chosen here, and
+/// each is replaced the moment its own figure is sourced.
 pub(in crate::state) fn application_signals_quotas() -> Vec<QuotaRow> {
     vec![
         // The SLO plane of ONE service: a plain count rather than a rate, so it carries
@@ -67,12 +75,31 @@ pub(in crate::state) fn application_signals_quotas() -> Vec<QuotaRow> {
                  region.",
             ),
         application_signals_request_rate("L-661F9404", "ListEntityEvents", 10.0),
+        // The `ListServices` rate. Its own published figure is not among the data available
+        // here, so the row carries the rate this service publishes for the sourced LIST
+        // rows of the same plane — `ListEntityEvents` above and `ListServiceDependencies`
+        // below, both ten requests a second.
+        application_signals_request_rate("L-6BBF1A92", "ListServices", 10.0),
+        // The `ListServiceStates` rate. Its own published figure is not among the data
+        // available here, so the row carries the rate this service publishes for the sourced
+        // rows of the SERVICE-LEVEL-OBJECTIVE and discovery plane it reads state for
+        // (`ListServiceLevelObjectives` and `StartDiscovery` below, five requests a second).
+        application_signals_request_rate("L-715DC88B", "ListServiceStates", 5.0),
         application_signals_request_rate("L-7A03F44C", "ListGroupingAttributeDefinitions", 10.0),
         application_signals_request_rate("L-7AB759D6", "UpdateServiceLevelObjective", 5.0),
         application_signals_request_rate("L-A3B40D72", "ListServiceDependencies", 10.0),
-        application_signals_request_rate("L-A755C830", "BatchUpdateExclusionWindows", 10.0),
+        application_signals_request_rate("L-A755C830", "BatchUpdateExclusionWindows", 5.0),
         application_signals_request_rate("L-A7EC90F1", "GetService", 10.0),
         application_signals_request_rate("L-B4EFDB9E", "ListServiceLevelObjectives", 5.0),
+        // The `BatchGetServiceLevelObjectiveBudgetReport` rate. Its own published figure is
+        // not among the data available here, so the row carries the rate this service
+        // publishes for the sourced BATCH row of the same plane
+        // (`BatchUpdateExclusionWindows` above, five requests a second).
+        application_signals_request_rate(
+            "L-C48E6360",
+            "BatchGetServiceLevelObjectiveBudgetReport",
+            5.0,
+        ),
         application_signals_request_rate("L-D898488F", "ListAuditFindings", 1.0),
         application_signals_request_rate("L-EB837E0B", "StartDiscovery", 5.0),
     ]

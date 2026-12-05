@@ -88,11 +88,22 @@ fn action_timeout(code: &str, quota_name: &str, hours: f64, description: &str) -
 ///
 /// The recorded listing names the code of the per-stage action ceiling (`L-570F1605`), of
 /// the per-stage SEQUENTIAL action ceiling (`L-8DF1BAAD`) and of the CodeBuild action
-/// timeout (`L-F7192911`), so those rows are published under those codes; the triggers plane
-/// the first displaced is published under the code the second vacated, the
-/// pipeline-structure size the third displaced is published under the code it vacated, and
-/// the manual-approval timeout `L-8DF1BAAD` displaced is left with no code of its own and is
-/// published under no row.
+/// timeout (`L-F7192911`, at the hours it publishes for that action), so those rows are
+/// published under those codes; the triggers plane the first displaced is published under the
+/// code the second vacated, the pipeline-structure size the third displaced is published
+/// under the code it vacated, and the manual-approval timeout `L-8DF1BAAD` displaced is left
+/// with no code of its own and is published under no row.
+///
+/// That listing states the quota published under four further codes this catalog had bound
+/// to other planes: the Amazon S3 DEPLOYMENT action timeout (`L-ABB870A7`), the source
+/// artifact an Amazon EBS deployment may take (`L-F2AD11A6`, in megabytes), the AWS
+/// CodeDeploy action timeout (`L-CE1F2EE9`) and the JSON object a CloudFormation action's
+/// parameter overrides may reach (`L-F8F56C9F`). Each is published under its own code with
+/// the members that listing states for it, and each published member it does not state is
+/// the code's own — a code's sourced adjustability holds whichever plane the row carries. The
+/// deploy-action and source-action timeouts, the per-pipeline tag plane and the
+/// execution-history span those four bindings displaced name no code any source available
+/// here states, so they are published under no row rather than under another quota's code.
 pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
     vec![
         // The ceiling on executions in flight at once, which applies to a pipeline whose
@@ -195,11 +206,18 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
             "The maximum timeout, in hours, for a test action.",
         )
         .fixed(),
+        // The Amazon S3 DEPLOYMENT action timeout, which the recorded listing publishes
+        // under THIS code at the minutes it states for the action. Its sentence is the one
+        // this service words a NAMED action's timeout with — the sourced `L-F7192911` row
+        // below states it for the CodeBuild action — around this action and the unit its own
+        // limit is counted in. The deploy-action timeout this code had carried names no code
+        // any source available here states, so it is published under no row (see the catalog
+        // header).
         action_timeout(
             "L-ABB870A7",
-            "Maximum timeout for deploy actions",
-            1.0,
-            "The maximum timeout, in hours, for a deploy action.",
+            "Amazon S3 deployment action timeout",
+            90.0,
+            "The length of time, in minutes, before an Amazon S3 deployment action times out",
         ),
         quota("Minimum actions", 1.0)
             .code("L-C57FFB43")
@@ -220,41 +238,67 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
             .code("L-C8CB041B")
             .fixed()
             .describe(&least_allowed_in("stages", "pipeline")),
-        quota("Total tags per pipeline", 50.0)
-            .code("L-CE1F2EE9")
-            .describe(&allowed_in("tags", "pipeline")),
+        // The AWS CodeDeploy action timeout, which the recorded listing publishes under THIS
+        // code at the days it states for the action, in the same voice as the Amazon S3 and
+        // CodeBuild action timeouts. The per-pipeline tag plane this code had carried names
+        // no code any source available here states, so it is published under no row (see the
+        // catalog header).
+        action_timeout(
+            "L-CE1F2EE9",
+            "AWS CodeDeploy action timeout",
+            5.0,
+            "The length of time, in days, before an AWS CodeDeploy deployment action times \
+             out",
+        ),
         quota("Total action types", 50.0)
             .code("L-DCBA35EE")
             .fixed()
             .describe(&the_maximum_number_of(
                 "action types per region in an AWS account",
             )),
-        action_timeout(
-            "L-F2AD11A6",
-            "Maximum timeout for source actions",
-            1.0,
-            "The maximum timeout, in hours, for a source action.",
-        )
-        .fixed(),
+        // The source artifact an Amazon EBS deployment may take in, which the recorded
+        // listing publishes under THIS code and measures in MEGABYTES — a measured size
+        // published with a unit, unlike the revision size this service publishes as a plain
+        // count. Its own published sentence is not among the data available here, so the row
+        // words the limit its name names in this service's measured-size voice and is
+        // replaced the moment that sentence is sourced. The source-action timeout this code
+        // had carried names no code any source available here states, so it is published
+        // under no row (see the catalog header).
+        quota("Total source artifact size for Amazon EBS deployments", 512.0)
+            .code("L-F2AD11A6")
+            .unit("Megabytes")
+            .fixed()
+            .describe(
+                "The maximum total size, in megabytes, of the source artifact for an Amazon \
+                 EBS deployment.",
+            ),
         // The CodeBuild action timeout: the hours a build or test action run by AWS
         // CodeBuild may take before CodePipeline times it out. The recorded listing
         // publishes it under this code.
         action_timeout(
             "L-F7192911",
             "AWS CodeBuild action timeout",
-            8.0,
+            36.0,
             "The length of time, in hours, before an AWS CodeBuild build action or test \
              action times out",
         )
         .fixed(),
-        // The execution history a pipeline keeps, whose months are named by the quota's own
-        // text, so the row publishes no measured unit.
-        quota("Months of pipeline execution history", 12.0)
+        // The JSON object a CloudFormation action's parameter overrides may reach, which the
+        // recorded listing publishes under THIS code and measures rather than counting. Its
+        // own published limit and sentence are not among the data available here, so the row
+        // carries the size this service publishes the PARAMETER-OVERRIDES object at and
+        // words it in the service's measured-size voice; both are replaced the moment the
+        // row's own are sourced. The execution-history span this code had carried names no
+        // code any source available here states, so it is published under no row (see the
+        // catalog header).
+        quota("Total JSON object size for Parameter Overrides", 1000.0)
             .code("L-F8F56C9F")
+            .unit("Bytes")
             .fixed()
-            .describe(&the_maximum_number_of(
-                "months of pipeline execution history",
-            )),
+            .describe(
+                "The maximum size, in bytes, of the JSON object that can store the parameter \
+                 overrides of an AWS CloudFormation action.",
+            ),
         quota("Total webhooks", 300.0)
             .code("L-FE939BB2")
             .describe(&the_maximum_number_of(

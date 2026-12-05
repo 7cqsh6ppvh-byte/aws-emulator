@@ -48,6 +48,21 @@ fn span(code: &str, quota_name: &str, value: f64, counted: &str) -> QuotaRow {
 /// CodeDeploy counts its planes per ACCOUNT, per APPLICATION, per DEPLOYMENT GROUP and per
 /// DEPLOYMENT, and publishes time limits beside those counts, so a row names the plane it is
 /// counted on.
+///
+/// The recorded listing names the quota published under four codes this catalog had bound to
+/// other planes: the account's GitHub connection tokens (`L-B0CB7B38`), the seconds a
+/// lifecycle event has to complete in (`L-BB837EF6`, in SECONDS), the hours a blue/green
+/// deployment waits before traffic shifts to the replacement instances (`L-B8C6A115`) and
+/// the size of a tag KEY (`L-696A9A65`). Each is published under its own code with the
+/// members that listing states for it, and each published member it does not state is the
+/// code's own — a code's sourced adjustability holds whichever plane the row carries.
+///
+/// The code the GitHub-token plane vacated (`L-DC0E5D95`) carries the plane that binding
+/// displaced, the deployments in progress to one instance; the lifecycle-event hooks of a
+/// deployment, the deployment groups an on-premises instance may be in and the EC2 tag
+/// filters of a deployment group the other three bindings displaced name no code any source
+/// available here states, so they are published under no row rather than under another
+/// quota's code.
 pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
     vec![
         // UNSOURCED BINDING: no source names the quota CodeDeploy publishes under
@@ -122,12 +137,18 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
             "minutes a blue/green deployment can wait after a successful deployment before \
              terminating instances from the original deployment",
         )),
-        quota("Amazon EC2 tag filters in a deployment group", 10.0)
+        // The size of a tag KEY, which the recorded listing publishes under THIS code and
+        // counts in CHARACTERS the way the deployment-group name length below is counted, so
+        // the row states no measured unit. Its own published figure is not among the data
+        // available here, so it carries the limit this service publishes the CLASS at — the
+        // sourced `Size of deployment group name` row's hundred characters — and it is
+        // replaced the moment its own figure is sourced. The EC2 tag filters of a deployment
+        // group this code had carried name no code any source available here states, so they
+        // are published under no row (see the catalog header).
+        quota("Size of tag key", 100.0)
             .code("L-696A9A65")
             .fixed()
-            .describe(&maximum_number_of(
-                "Amazon EC2 tag filters in a deployment group",
-            )),
+            .describe(&maximum_number_of("characters in a tag key")),
         // The instances ONE deployment may take in, which CodeDeploy publishes per
         // deployment rather than per deployment group, and publishes as raisable. The
         // Auto-Scaling-groups plane a hand-keyed table had given this code is left with no
@@ -199,11 +220,13 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
             8.0,
             "hours a deployment can run",
         ),
-        quota("Deployments in progress to a single instance", 1.0)
+        // The account's GitHub connection tokens, which the recorded listing publishes under
+        // THIS code, at its published default and under the name it states for the plane.
+        quota("GitHub connection tokens per account", 25.0)
             .code("L-B0CB7B38")
             .fixed()
             .describe(&maximum_number_of(
-                "deployments in progress to a single instance",
+                "GitHub connection tokens per account",
             )),
         span(
             "L-B2AEFF5A",
@@ -212,16 +235,37 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
             "hours original instances are kept after a blue/green deployment",
         )
         .fixed(),
-        quota("Lifecycle event hooks in a deployment", 10.0)
-            .code("L-B8C6A115")
-            .fixed()
-            .describe(&maximum_number_of("lifecycle event hooks in a deployment")),
-        quota("Deployment groups an on-premises instance can be in", 10.0)
-            .code("L-BB837EF6")
-            .fixed()
-            .describe(&maximum_number_of(
-                "deployment groups an on-premises instance can be in",
-            )),
+        // The wait between a revision's deployment and the traffic shift to the replacement
+        // instances of an EC2/On-Premises blue/green deployment, which the recorded listing
+        // publishes under THIS code in HOURS — a span published as a plain count, like every
+        // other span of this service ([`span`]). The lifecycle-event hooks of a deployment
+        // this code had carried name no code any source available here states, so they are
+        // published under no row (see the catalog header).
+        span(
+            "L-B8C6A115",
+            "Hours between the deployment of a revision and when traffic shifts to the \
+             replacement instances during an EC2/On-Premises blue/green deployment",
+            48.0,
+            "hours between the deployment of a revision and when traffic shifts to the \
+             replacement instances during an EC2/On-Premises blue/green deployment",
+        )
+        .fixed(),
+        // The span a deployment lifecycle event has to complete in, which the recorded
+        // listing publishes under THIS code and measures in SECONDS — the one span of this
+        // service published with a measured unit rather than as a plain count. The
+        // deployment groups an on-premises instance may be in, which this code had carried,
+        // name no code any source available here states, so they are published under no row
+        // (see the catalog header).
+        quota(
+            "Seconds until a deployment lifecycle event fails if not completed",
+            3600.0,
+        )
+        .code("L-BB837EF6")
+        .unit("Seconds")
+        .fixed()
+        .describe(&maximum_number_of(
+            "seconds until a deployment lifecycle event fails if not completed",
+        )),
         quota(
             "Number of listeners for a traffic route during an Amazon ECS deployment",
             1.0,
@@ -242,11 +286,15 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
             .describe(&maximum_number_of(
                 "deployment groups associated with a single application",
             )),
-        quota("GitHub token connections in an AWS account", 25.0)
+        // UNSOURCED BINDING: no source names the quota CodeDeploy publishes under
+        // `L-DC0E5D95` — the GitHub connection tokens it had carried are published under
+        // `L-B0CB7B38` — so the code carries the plane that binding displaced, the
+        // deployments in progress to a single instance, rather than resolving to nothing.
+        quota("Deployments in progress to a single instance", 1.0)
             .code("L-DC0E5D95")
             .fixed()
             .describe(&maximum_number_of(
-                "GitHub token connections in an AWS account",
+                "deployments in progress to a single instance",
             )),
         quota("Revisions kept for an application", 1000.0)
             .code("L-F0A94AA0")

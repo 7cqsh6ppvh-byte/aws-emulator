@@ -958,12 +958,20 @@ async fn a_quota_code_resolves_the_quota_aws_publishes_under_it() {
 /// Every `AWS/Usage` `CallCount` row of these catalogs is a per-operation rate, and the
 /// `Resource` dimension is the series CloudWatch publishes that operation's calls under, so
 /// a row whose metric meters a DIFFERENT operation than its name advertises sends a client
-/// to watch the wrong series. Driven over every row of all eight catalogs rather than over
-/// a list of codes.
+/// to watch the wrong series. A throttle is published over the window its name states — as
+/// transactions per SECOND or, where the service throttles an operation by the minute, per
+/// MINUTE — so the window the row carries is read from the same name. Driven over every row
+/// of all eight catalogs rather than over a list of codes.
 #[tokio::test]
 async fn a_metered_rate_row_meters_the_api_its_name_names() {
     let engine = emulator();
     let caller = client(&engine, "ca-central-1");
+
+    // `(the name form a throttled window is published under, that window's unit)`.
+    const THROTTLE_WINDOWS: &[(&str, &str)] = &[
+        ("Transactions per second (TPS) for the ", "SECOND"),
+        ("Transactions per minute (TPM) for the ", "MINUTE"),
+    ];
 
     let mut metered = 0_usize;
     for catalog in CATALOGS {
@@ -976,9 +984,11 @@ async fn a_metered_rate_row_meters_the_api_its_name_names() {
             let code = quota["QuotaCode"].as_str().unwrap_or_default();
             let case = format!("{}/{code}", catalog.service_code);
             let name = quota["QuotaName"].as_str().unwrap_or_default();
-            let api = name
-                .strip_prefix("Transactions per second (TPS) for the ")
-                .and_then(|rest| rest.strip_suffix(" API"))
+            let (api, window) = THROTTLE_WINDOWS
+                .iter()
+                .find_map(|(opening, window)| {
+                    Some((name.strip_prefix(opening)?.strip_suffix(" API")?, *window))
+                })
                 .unwrap_or_else(|| {
                     panic!("case {case}: a call-count row names the API it throttles, got {name:?}")
                 });
@@ -996,10 +1006,9 @@ async fn a_metered_rate_row_meters_the_api_its_name_names() {
                 (
                     json!("API"),
                     json!("Sum"),
-                    json!({"PeriodValue": 1, "PeriodUnit": "SECOND"})
+                    json!({"PeriodValue": 1, "PeriodUnit": window})
                 ),
-                "case {case}: a per-second API rate is the calls added up over one second, got \
-                 {quota}"
+                "case {case}: an API rate is the calls added up over one {window}, got {quota}"
             );
         }
     }
@@ -1057,6 +1066,12 @@ async fn every_row_is_described_in_the_voice_its_service_publishes() {
     for quota in defaults(&caller, "codeartifact").await {
         let case = format!("codeartifact/{}", quota["QuotaCode"]);
         let name = quota["QuotaName"].as_str().unwrap_or_default();
+        // The authorization-token rate is published with the sentence that counts the
+        // tokens RETRIEVED rather than the calls made, which is the one the recorded
+        // listing states for its code, so the class's voice is not asserted over it.
+        if quota["QuotaCode"] == json!("L-0B362111") {
+            continue;
+        }
         let Some(api) = name.strip_suffix(" requests per second") else {
             continue;
         };

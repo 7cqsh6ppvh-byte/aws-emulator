@@ -36,22 +36,29 @@ fn requests_per_second(code: &str, api_name: &str, per_second: f64) -> QuotaRow 
 ///
 /// The recorded listing names the code of the `CopyPackageVersions` rate (`L-308A4050`), of
 /// the account's READ rate (`L-F39CF68A`), of the single-token request rate (`L-37894301`)
-/// and of the authorization-token retrieval rate (`L-0B362111`), so those rows are published
+/// and of the `GetAuthorizationToken` rate (`L-0B362111`), so those rows are published
 /// under those codes; the per-operation rates and the planes those bindings displaced are
 /// left with no code of their own and are published under no row.
+///
+/// It also names the operation two further codes throttle and the rate each is published at:
+/// `L-3072382D` is the `ListPackageVersionAssets` rate (200 calls a second) and `L-6C12FB34`
+/// the `GetPackageVersionAsset` rate (50 a second). The `GetPackageVersionAsset` rate this
+/// catalog had published under `L-3072382D` is therefore published under `L-6C12FB34`, and
+/// the `DescribePackageVersion` rate that displaced names no code any source available here
+/// states, so it is published under no row rather than under another operation's code.
 pub(in crate::state) fn codeartifact_quotas() -> Vec<QuotaRow> {
     vec![
-        // The authorization-token RETRIEVAL rate: a per-second ceiling on the tokens an
-        // account may fetch, published under its own name and sentence rather than as one
-        // operation's throttle.
-        quota("Authorization tokens per second", 40.0)
+        // The `GetAuthorizationToken` rate, which the recorded listing publishes under THIS
+        // code: the operation's own per-second throttle, named as the rate class names it
+        // but worded with the sentence that listing states for this row, which counts the
+        // tokens RETRIEVED rather than the calls made.
+        quota("GetAuthorizationToken requests per second", 40.0)
             .code("L-0B362111")
             .period(1, "SECOND")
             .describe("The maximum number of authorization tokens retrieved per second."),
-        // UNSOURCED BINDING: no source names the quota CodeArtifact publishes under
-        // `L-3072382D`, so the code answers the rate row it has answered rather than
-        // resolving to nothing.
-        requests_per_second("L-3072382D", "GetPackageVersionAsset", 100.0),
+        // The `ListPackageVersionAssets` rate, which the recorded listing publishes under
+        // THIS code at its own published figure.
+        requests_per_second("L-3072382D", "ListPackageVersionAssets", 200.0),
         requests_per_second("L-308A4050", "CopyPackageVersions", 5.0),
         // The rate one AUTHENTICATION TOKEN may be used at: a per-second ceiling on the
         // requests made with a single token, which the recorded listing publishes as one an
@@ -77,7 +84,11 @@ pub(in crate::state) fn codeartifact_quotas() -> Vec<QuotaRow> {
                  package.",
             ),
         requests_per_second("L-6010CAF9", "ListPackages", 200.0),
-        requests_per_second("L-6C12FB34", "DescribePackageVersion", 100.0),
+        // The `GetPackageVersionAsset` rate, which the recorded listing publishes under THIS
+        // code at its own published figure. The `DescribePackageVersion` rate this code had
+        // carried names no code any source available here states, so it is published under
+        // no row (see the module header).
+        requests_per_second("L-6C12FB34", "GetPackageVersionAsset", 50.0),
         quota("Repositories per domain", 1000.0)
             .code("L-86608C96")
             .describe("The maximum number of repositories that can be created per domain."),

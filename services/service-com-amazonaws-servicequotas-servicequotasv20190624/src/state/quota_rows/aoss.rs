@@ -198,6 +198,18 @@ pub(in crate::state) fn aoss_quotas() -> Vec<QuotaRow> {
         // network policy sizes under these three codes, each at 10240 bytes — the limit is
         // the row's own published fact rather than one borrowed from a sibling.
         policy_size("L-2005AF7E", "Encryption", 10240.0),
+        // The SAML-PROVIDER document size. SOURCE: the recorded listing of this code,
+        // which publishes it as `SAML provider size per policy` at 51200 bytes, NOT
+        // adjustable and not counted account-wide, with the class's sentence around a SAML
+        // provider — a document-size row whose published name states the per-policy plane
+        // the size is measured on, like the policy sizes above, while its sentence names
+        // the provider rather than a kind of policy.
+        document_size(
+            "L-380319CD",
+            "SAML provider size per policy",
+            "a SAML provider",
+            51_200.0,
+        ),
         // The POLICY-COUNT plane of the Region for ONE kind of policy. SOURCE: the
         // recorded listing, which states this row's name and its 150 encryption policies.
         policies_per_region("L-3EDA8079", "Encryption", 150.0),
