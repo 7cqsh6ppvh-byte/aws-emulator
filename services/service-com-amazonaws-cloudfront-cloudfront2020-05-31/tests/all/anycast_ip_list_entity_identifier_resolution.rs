@@ -6,9 +6,10 @@
 //! RULE: `GetAnycastIpList$Id` and `UpdateAnycastIpList$Id` are plain `string` `@httpLabel`s
 //! the model constrains no further
 //! (`smithy_query(query="operation",operation="GetAnycastIpList,UpdateAnycastIpList")` — no
-//! `@pattern`, no `@length`), so a value written in a form CloudFront writes an identifier in
-//! at all — under a namespace label, or in the alphabet an entity identifier is written in
-//! (decimal digits and uppercase ASCII, carrying no separator, at any width) — could have been
+//! `@pattern`, no `@length`), so a value written in a form an identifier of this kind could
+//! have been issued in — under a namespace label, or in the alphabet an entity identifier is
+//! written in (decimal digits and uppercase ASCII, carrying no separator, at any width) under a
+//! letter no kind of this service issues an identifier under — could have been
 //! issued, and WHICH identifier of such a form was issued is a property of the STORE alone.
 //! The target is therefore resolved FIRST: an identifier of that class no stored list answers
 //! to is the list that is ABSENT (`EntityNotFound`, HTTP 404, this resource's fixed
@@ -20,9 +21,9 @@
 //! the argument the operation cannot read.
 //!
 //! The rows differ along what the rule generalises over: the width and composition of the
-//! identifier (digits alone, uppercase letters alone, both mixed, one character, far wider
-//! than any id this service mints, and the form another CloudFront family mints its
-//! identifiers in), crossed with every `If-Match` the mutation can carry (the live list's
+//! identifier (digits alone, uppercase letters alone, both mixed, one character and far wider
+//! than any id this service mints), crossed with every `If-Match` the mutation can carry (the
+//! live list's
 //! current version, a value that is no version token and a well-formed token never minted) and
 //! every body it can submit (an address type it could apply, no members at all, and an IPAM
 //! CIDR range nothing can parse).
@@ -51,8 +52,9 @@ const UNPARSEABLE_RANGE: [(&str, &str); 1] = [(
     "arn:aws:ec2::000000000000:ipam-pool/ipam-pool-unparseable",
 )];
 
-/// Identifiers written in the alphabet an entity identifier is written in that no create in
-/// this suite handed out: `(case, value)`.
+/// Identifiers written in the alphabet an entity identifier is written in, under a letter no
+/// kind of this service issues an identifier under, that no create in this suite handed out:
+/// `(case, value)`.
 ///
 /// The rows vary the two things the alphabet leaves open — the width and the mix of digits and
 /// letters — because neither is a constraint the model puts on the member: the widths this
@@ -67,10 +69,6 @@ fn never_issued_entity_identifiers() -> Vec<(&'static str, String)> {
         (
             "far wider than any id this service mints",
             "A".repeat(64),
-        ),
-        (
-            "the form another CloudFront family mints its identifiers in",
-            "EDFDVBD6EXAMPLE".to_string(),
         ),
     ]
 }
@@ -222,10 +220,12 @@ async fn a_value_of_neither_identifier_form_is_still_unreadable_and_the_list_is_
         id_format_invalid_message("Id"),
     );
 
-    // The contrast the rule stands on: a value written in NEITHER form CloudFront writes an
-    // identifier in — the alphabet broken by one character of another case, by one character
-    // outside it, a label with no separator, a bare word, the list's own name and a lone
-    // separator — is the argument the operation cannot read, on both routes.
+    // The contrast the rule stands on: a value written in NEITHER form an identifier of this
+    // kind could have been issued in — the alphabet broken by one character of another case, by
+    // one character outside it, a label with no separator, a bare word, the list's own name, a
+    // lone separator, and the form another CloudFront family mints its identifiers in, which
+    // claims that family's namespace — is the argument the operation cannot read, on both
+    // routes.
     for (case, candidate) in [
         ("the alphabet with one lower-case character", "IAL1a2B3C4D5E6"),
         ("the alphabet with a character no identifier carries", "IAL1A2B3C4D5E6."),
@@ -233,6 +233,10 @@ async fn a_value_of_neither_identifier_form_is_still_unreadable_and_the_list_is_
         ("a bare word", "nope"),
         ("the list's own name", LIST_NAME),
         ("a lone separator", "-"),
+        (
+            "the form another CloudFront family mints its identifiers in",
+            "EDFDVBD6EXAMPLE",
+        ),
     ] {
         let read = get_anycast_ip_list(&router, candidate).await;
         assert_eq!(

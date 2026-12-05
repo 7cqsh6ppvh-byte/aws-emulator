@@ -968,25 +968,28 @@ async fn an_id_no_profile_holds_is_refused_by_both_readers() {
 
     // The rows span the ways an id can name no profile: a well-shaped profile id that was
     // never minted, an id in another namespace at the width this service issues one at, an id
-    // of the alphabet wider than the issued width, and a value of no CloudFront identifier form
-    // at all.
-    // Every value that could be an identifier CloudFront ISSUED is carried through to the store
-    // — the identifier alphabet, at the issued width or narrower, whatever letter it opens with
-    // — because WHICH identifier of this kind was ever issued is the store's to say; a value
-    // written OUTSIDE that alphabet, and one of the alphabet wider than any identifier this
-    // service issues, could never have been one, so each is the identifier the route reports it
-    // cannot READ.
+    // of the alphabet wider than the issued width under another kind's letter, an uppercase word
+    // wider than the issued width under a letter no kind issues one under, and a value of no
+    // CloudFront identifier form at all.
+    // Every value that could be an identifier CloudFront issued FOR THIS KIND is carried through
+    // to the store — its own letter at the issued width, and the identifier alphabet at any
+    // width under a letter no kind of this service issues an identifier under — because WHICH
+    // identifier of this kind was ever issued is the store's to say; a value
+    // written OUTSIDE that alphabet, and one of the alphabet claiming a namespace of this mint
+    // the profile does not own, could never have been one, so each is the identifier the route
+    // reports it cannot READ.
     for (case, expected) in [
         (
             "P280MFCLSYOCVU",
             NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE,
         ),
-        (
-            "E2QWRUHAPOMQZL",
-            NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE,
-        ),
+        ("E2QWRUHAPOMQZL", UNREADABLE_PROFILE_ID_MESSAGE),
         ("EDFDVBD6EXAMPLE", UNREADABLE_PROFILE_ID_MESSAGE),
         ("not-a-profile-id", UNREADABLE_PROFILE_ID_MESSAGE),
+        (
+            "NONEXISTENTPROFILE999",
+            NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE,
+        ),
     ] {
         for (reader, answer) in [
             ("GetFieldLevelEncryptionProfile", get_profile(&router, case).await),

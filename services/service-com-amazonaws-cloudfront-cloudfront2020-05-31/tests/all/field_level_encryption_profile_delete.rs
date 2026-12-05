@@ -604,10 +604,13 @@ async fn a_profile_a_configuration_names_cannot_be_deleted() {
 /// An id the store holds no field-level encryption profile for is
 /// `NoSuchFieldLevelEncryptionProfile`, whatever shape the id takes — never a 204, which would
 /// claim something was removed. The MESSAGE says which condition the delete found: the
-/// identifier's ALPHABET is judged before the store is consulted, so a value written outside the
-/// alphabet CloudFront writes an identifier in could never be an identifier of this mint and is
-/// the identifier CloudFront cannot read, while every id written in it that the store holds
-/// nothing for is the absent profile, at any width and under any leading letter.
+/// identifier's ALPHABET and the NAMESPACE a value of it claims are judged before the store is
+/// consulted, so a value written outside the alphabet CloudFront writes an identifier in, and
+/// one written in it claiming a namespace of this mint the profile does not own (another kind's
+/// letter, or its own letter at a width no identifier is issued at), could never be an
+/// identifier of this kind and is the identifier CloudFront cannot read, while every id written
+/// in that alphabet under a letter no kind of this service issues an identifier under that the
+/// store holds nothing for is the absent profile, at any width.
 #[tokio::test]
 async fn an_id_no_profile_holds_is_refused() {
     let router = emulator();
@@ -623,7 +626,7 @@ async fn an_id_no_profile_holds_is_refused() {
     let mut flipped: Vec<char> = known.chars().collect();
     let last = flipped.len() - 1;
     flipped[last] = if flipped[last] == 'A' { 'B' } else { 'A' };
-    let absent: [(&str, String, &str); 8] = [
+    let absent: [(&str, String, &str); 9] = [
         (
             "a profile id never minted",
             "P0000000000000".to_string(),
@@ -650,14 +653,23 @@ async fn an_id_no_profile_holds_is_refused() {
             UNREADABLE_PROFILE_ID_MESSAGE,
         ),
         (
-            "an identifier of this mint's alphabet narrower than the issued width",
+            "this kind's own namespace letter narrower than the issued width",
             "PBOGUSPROFILE".to_string(),
-            NO_SUCH_PROFILE_MESSAGE,
+            UNREADABLE_PROFILE_ID_MESSAGE,
         ),
         (
             "an identifier of this mint's alphabet wider than the issued width",
             format!("{known}0000"),
             UNREADABLE_PROFILE_ID_MESSAGE,
+        ),
+        (
+            // A value of the alphabet under a letter no kind of this service issues an
+            // identifier under claims no namespace for the route to read, so the store is what
+            // answers for it however wide it runs.
+            "an uppercase word wider than the issued width under a letter no kind issues an \
+             identifier under",
+            "NONEXISTENTPROFILE999".to_string(),
+            NO_SUCH_PROFILE_MESSAGE,
         ),
         (
             // A public key this account really holds: the value NAMES that key's record, and an

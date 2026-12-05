@@ -27,14 +27,15 @@
 //!   and for one this account really holds a record of another kind under, and the control that
 //!   is ABSENT for every other identifier they cannot resolve;
 //! * a field-level encryption configuration's and a profile's identifiers come from namespaces
-//!   of their OWN (`C` and `P`), but WHICH identifier of a kind was ever issued is a property of
-//!   the STORE rather than of the value, and the letter this service mints under is one form
-//!   CloudFront writes an identifier in rather than the only one: so those routes read whether
-//!   the value could be an identifier CloudFront ISSUED at all — the identifier alphabet at the
-//!   width one is issued at or narrower — and report every such value they cannot resolve as the
-//!   record that is ABSENT, while a
+//!   of their OWN (`C` and `P`), and WHICH identifier of a kind was ever issued is a property of
+//!   the STORE rather than of the value: so those routes read whether
+//!   the value could be an identifier CloudFront ISSUED FOR THE ADDRESSED KIND — the identifier
+//!   alphabet under a letter no kind of this service issues an identifier under, at any width,
+//!   or the kind's own letter over a body of the issued width — and report every such value they
+//!   cannot resolve as the record that is ABSENT, while a
 //!   value written OUTSIDE that alphabet — a UUID, a lower-cased identifier or a word — or in it
-//!   wider than any identifier this service issues claims no namespace of this mint at all, and a
+//!   under a namespace letter the addressed kind does not own claims a namespace no record of
+//!   that kind was issued in, and a
 //!   value this account really HOLDS a record of another kind under names that record, so each is
 //!   the identifier they report they cannot READ.
 //!
@@ -157,26 +158,30 @@ impl Route {
     /// kind SHARES with the distributions: every other value of the alphabet is carried through to
     /// the store at any width and under any leading letter — WHICH identifier was ever issued is a
     /// property of the STORE rather than of the value — and reported ABSENT. The field-level
-    /// encryption routes read the WIDTH too: a value of the alphabet at the width one is issued at
-    /// or narrower could be an identifier CloudFront issued, so it is carried through to the store
-    /// whatever leading letter it opens with and the record the store holds none under is reported
-    /// ABSENT, while one wider than any identifier this service issues could never have been one
-    /// and is unreadable to them.
+    /// encryption routes read the NAMESPACE a value of the alphabet CLAIMS too: a value opening
+    /// with one of the letters this service issues identifiers under names that namespace, so it
+    /// could have named the addressed record only where it is written exactly as that kind's own
+    /// identifiers are issued — its letter over a body of the issued width — and any other value
+    /// under one of those letters is unreadable to them, while a value of the alphabet under a
+    /// letter no kind issues an identifier under is carried through to their store at any width.
     fn expected(self, id: &str, held: bool) -> &'static str {
         if held {
             // A value naming another kind's really-held record could never have named the
             // addressed resource, whichever family is addressed.
             return UNREADABLE_IDENTIFIER;
         }
-        if self.own_namespace().is_none() {
-            // The shared-namespace family: within the alphabet only the records rule a value out.
-            return if in_the_identifier_alphabet(id) {
-                self.absent()
-            } else {
-                UNREADABLE_IDENTIFIER
-            };
+        if !in_the_identifier_alphabet(id) {
+            return UNREADABLE_IDENTIFIER;
         }
-        if in_the_identifier_alphabet(id) && id.len() <= MINTED_ID_WIDTH {
+        let Some(own) = self.own_namespace() else {
+            // The shared-namespace family: within the alphabet only the records rule a value out.
+            return self.absent();
+        };
+        let claims_a_namespace = id
+            .chars()
+            .next()
+            .is_some_and(|opening| ISSUED_NAMESPACES.contains(&opening));
+        if !claims_a_namespace || (id.starts_with(own) && id.len() == MINTED_ID_WIDTH) {
             self.absent()
         } else {
             UNREADABLE_IDENTIFIER

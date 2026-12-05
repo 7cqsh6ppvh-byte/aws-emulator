@@ -1479,8 +1479,8 @@ async fn the_configuration_reader_reports_the_stored_configuration_document() {
 /// An id no stored configuration carries names no configuration for the CONFIGURATION reader
 /// either: it answers `NoSuchFieldLevelEncryptionConfig` (404) whatever shape the id has, with
 /// the sentence that shape earns — the unreadable identifier for a value that could never be one
-/// CloudFront issued, the absent configuration for every value that could be — and the one stored
-/// configuration's document is still read at its own id afterwards.
+/// CloudFront issued for this kind, the absent configuration for every value that could be — and
+/// the one stored configuration's document is still read at its own id afterwards.
 #[tokio::test]
 async fn an_id_no_configuration_holds_is_refused_by_the_configuration_reader() {
     let router = emulator();
@@ -1501,17 +1501,18 @@ async fn an_id_no_configuration_holds_is_refused_by_the_configuration_reader() {
 
     // The rows span the ways an id can name no configuration: a well-shaped configuration id
     // that was never minted, an id in another namespace one character wider than the issued
-    // width, a minted id of
+    // width, an id at the issued width under another kind's namespace letter, a minted id of
     // another kind (the profile's, a different resource under the same surface), the
     // configuration's own id with a character changed, an id of the alphabet narrower than the
-    // issued width (a bare digit), and a value
-    // outside the identifier alphabet. Every value that could be an identifier CloudFront ISSUED
-    // is carried through to the store — the identifier alphabet at the issued width or narrower,
-    // whatever letter it opens with — because WHICH identifier was ever issued is the store's to
-    // say; a value written outside that alphabet, and one of that alphabet wider than any
-    // identifier this service issues, could never have been one, so each is the identifier the
-    // route reports it cannot READ — and so is a value this account really HOLDS another kind's
-    // record under (the profile's own id below), which names that record.
+    // issued width (a bare digit), an uppercase word wider than the issued width, and a value
+    // outside the identifier alphabet. Every value that could be an identifier CloudFront issued
+    // FOR THIS KIND is carried through to the store — its own letter at the issued width, and
+    // the identifier alphabet at any width under a letter no kind of this service issues an
+    // identifier under — because WHICH identifier was ever issued is the store's to
+    // say; a value written outside that alphabet, and one of that alphabet claiming a namespace
+    // of this mint the configuration does not own, could never have been one, so each is the
+    // identifier the route reports it cannot READ — and so is a value this account really HOLDS
+    // another kind's record under (the profile's own id below), which names that record.
     let mut mangled: Vec<char> = stored_id.chars().collect();
     if let Some(last) = mangled.last_mut() {
         *last = if *last == 'A' { 'B' } else { 'A' };
@@ -1520,10 +1521,11 @@ async fn an_id_no_configuration_holds_is_refused_by_the_configuration_reader() {
     for (case, expected) in [
         ("C3V3PVOY5NSBVE", NO_SUCH_CONFIG_MESSAGE),
         ("EDFDVBD6EXAMPLE", UNREADABLE_ID_MESSAGE),
-        ("E2QWRUHAPOMQZL", NO_SUCH_CONFIG_MESSAGE),
+        ("E2QWRUHAPOMQZL", UNREADABLE_ID_MESSAGE),
         (profile.as_str(), UNREADABLE_ID_MESSAGE),
         (mangled.as_str(), NO_SUCH_CONFIG_MESSAGE),
         ("not-a-configuration-id", UNREADABLE_ID_MESSAGE),
+        ("NONEXISTENTCFG123", NO_SUCH_CONFIG_MESSAGE),
         ("0", NO_SUCH_CONFIG_MESSAGE),
     ] {
         let answer = get_config_document(&router, case).await;

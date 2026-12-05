@@ -17,12 +17,15 @@
 //! this mint: whether the value is WRITTEN in the characters CloudFront writes an entity
 //! identifier in — decimal digits and uppercase ASCII letters, no separator and no lower case.
 //!
-//! * written in that alphabet at the width an identifier of this mint is issued at or narrower,
-//!   the value could be one CloudFront issued, so it is resolved against the STORE and the record
-//!   the account holds none under is the record that is ABSENT. The namespace LETTER it opens
-//!   with keeps it from no lookup: WHICH identifier of a kind was ever issued is a property of the
-//!   store, and the letter this service mints a kind under is one letter CloudFront writes one
-//!   under rather than the only one;
+//! * written in that alphabet, claiming no namespace of this mint — under a letter no kind of
+//!   this service issues an identifier under, or under a leading digit, at ANY width — or written
+//!   as the addressed kind's own identifiers are issued, its letter over a body of the issued
+//!   width, the value could be one CloudFront issued for that kind, so it is resolved against the
+//!   STORE and the record
+//!   the account holds none under is the record that is ABSENT: WHICH identifier of a kind was
+//!   ever issued is a property of the
+//!   store, and the width this service mints at is one width CloudFront writes an identifier in
+//!   rather than the only one;
 //! * written outside it, the value was never an identifier of this mint at all, so no stored
 //!   record could answer to it and the route reports the identifier it cannot READ.
 //!
@@ -32,11 +35,13 @@
 //! The rows differ along what the rule generalises over: the CHARACTER that takes a value out of
 //! the alphabet (lower case, a hyphen, an underscore, a dot, a space, a plus, a slash and a
 //! non-ASCII letter), WHERE in the value it sits (first, in the middle, last), the WIDTH of the
-//! value (a single character, the issued width), the namespace LETTER it opens with
-//! (the addressed kind's own, the sibling kind's, one no kind of this service mints under, and a
-//! digit), both RESOURCE KINDS of this surface and every ROUTE addressed by one of their
-//! identifiers. The width axis above the issued one is
-//! `field_level_encryption_identifier_admission_reads_the_issued_width.rs`'s.
+//! value (a single character, one short of the issued width, the issued width and wider than
+//! it), the character it opens with
+//! (a letter no kind of this service mints under, a digit, and the addressed kind's own letter at
+//! the issued width), both RESOURCE KINDS of this surface and every ROUTE addressed by one of
+//! their
+//! identifiers. The namespace a value of the alphabet CLAIMS is
+//! `field_level_encryption_identifier_admission_reads_the_alphabet.rs`'s axis.
 //!
 //! The issued width and the namespace letters are read off identifiers this emulator really
 //! minted, so nothing here is a width written out by hand, and the records this account really
@@ -66,21 +71,16 @@ fn body(width: usize) -> String {
 }
 
 /// The values of the IDENTIFIER ALPHABET this suite submits where an identifier of `kind`
-/// belongs: `(case, id)`, each one of a width an identifier of this mint could have been issued
-/// at, so each one is resolved against the store.
+/// belongs: `(case, id)`, each one a value an identifier of this mint could have been issued as
+/// — a value claiming no namespace of this mint, at any width, and the addressed kind's own
+/// letter over a body of the issued width — so each one is resolved against the store.
 fn written_in_the_alphabet(kind: Kind, seeded: &Seeded) -> Vec<(String, String)> {
     let minted = seeded.minted(kind);
     let letter = namespace_letter_of(minted);
-    let sibling = namespace_letter_of(seeded.minted(match kind {
-        Kind::Config => Kind::Profile,
-        Kind::Profile => Kind::Config,
-    }));
     let issued = minted.len();
 
     let mut rows = Vec::new();
     for (opening, opening_case) in [
-        (letter, "the kind's own namespace letter"),
-        (sibling, "the sibling kind's namespace letter"),
         ('W', "a letter no kind of this service mints under"),
         ('4', "a leading digit"),
     ] {
@@ -88,6 +88,7 @@ fn written_in_the_alphabet(kind: Kind, seeded: &Seeded) -> Vec<(String, String)>
             (1, "no body at all"),
             (issued - 1, "a body one character short of the issued width"),
             (issued, "a body at the issued width"),
+            (issued + 4, "a body wider than the issued width"),
         ] {
             rows.push((
                 format!("{opening_case} over {width_case}"),
@@ -95,6 +96,12 @@ fn written_in_the_alphabet(kind: Kind, seeded: &Seeded) -> Vec<(String, String)>
             ));
         }
     }
+    // And the one value under a namespace letter of this mint that the addressed kind could have
+    // been issued as: its OWN letter over a body of the issued width.
+    rows.push((
+        "the kind's own namespace letter over a body at the issued width".to_string(),
+        format!("{letter}{}", body(issued - 1)),
+    ));
     for (case, id) in &rows {
         assert!(
             in_the_identifier_alphabet(id),
@@ -166,10 +173,10 @@ fn written_outside_the_alphabet(kind: Kind, seeded: &Seeded) -> Vec<(String, Str
     rows
 }
 
-/// RULE: a value written in the identifier alphabet, at a width an identifier of this mint could
-/// have been issued at, is resolved against the store, so every route addressed by an identifier
-/// of either kind answers the kind's absent-record sentence for it — whatever letter it opens
-/// with.
+/// RULE: a value written in the identifier alphabet that the addressed kind could have been
+/// issued as — one claiming no namespace of this mint at any width, or the kind's own letter over
+/// a body of the issued width — is resolved against the store, so every route addressed by an
+/// identifier of either kind answers the kind's absent-record sentence for it.
 #[tokio::test]
 async fn an_identifier_of_the_alphabet_is_resolved_against_the_store() {
     let router = emulator();

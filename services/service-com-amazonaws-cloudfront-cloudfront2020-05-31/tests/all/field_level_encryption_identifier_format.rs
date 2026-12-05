@@ -9,17 +9,21 @@
 //! (`smithy_query(query="operation",operation="GetFieldLevelEncryptionConfig")` reports
 //! `errors: [AccessDenied, NoSuchFieldLevelEncryptionConfig]`) — so the MESSAGE is what tells
 //! the two conditions apart, and what decides it, for the routes that read a form at all, is
-//! whether the value could be an identifier CloudFront ISSUED. A value written in the identifier
+//! whether the value could be an identifier CloudFront ISSUED FOR THE ADDRESSED KIND. A value
+//! written in the identifier
 //! alphabet (digits and
-//! uppercase letters, carrying no separator and no lower case), at the width an identifier of
-//! this mint is issued at or narrower, could be one, so it is carried through to the STORE —
+//! uppercase letters, carrying no separator and no lower case) that claims no namespace of this
+//! mint — under a letter no kind of this service issues an identifier under, at ANY width — and
+//! the addressed kind's own letter over a body of the issued width could be one, so each is
+//! carried through to the STORE —
 //! WHICH identifier was ever issued is a
-//! property of the store, and the namespace letter this service mints a kind under is one letter
-//! CloudFront writes one under rather than the only one — and the record the store
+//! property of the store, and the width this service mints at is one width
+//! CloudFront writes an identifier in rather than the only one — and the record the store
 //! holds none under is the ABSENT resource ("The specified field level encryption config/profile
 //! does not exist."). A value written OUTSIDE that alphabet — in lower case, around a separator,
-//! as a UUID or as a word — and a value of that alphabet written WIDER than any identifier this
-//! service issues could never have been one, so no stored record could
+//! as a UUID or as a word — and a value of that alphabet CLAIMING a namespace the addressed kind
+//! does not own — another kind's letter, or its own letter at a width no identifier is issued at
+//! — could never have been one, so no stored record could
 //! answer to either and each earns the unreadable-identifier sentence ("Id format is invalid"),
 //! and so does a value this account really HOLDS a record of ANOTHER kind under, which NAMES that
 //! record.
@@ -38,17 +42,18 @@
 //!   kind's own namespace that was never minted and the minted id with its last character
 //!   changed — each the ABSENT resource on every route;
 //! * the values of the alphabet NARROWER and WIDER than the width this service issues an
-//!   identifier at: this kind's own namespace letter over a body one character short of it —
-//!   carried through to the store, which reports the record absent, since a narrower width could
-//!   still have been issued — against one
-//!   character too long and an unminted namespace letter over a far longer body, each the
-//!   identifier the route cannot read, since no identifier of this mint is written that wide;
+//!   identifier at, under this kind's own namespace letter: one character short of it and one
+//!   character too long — each the identifier the route cannot read, since no identifier of this
+//!   kind is written at either width — against an unminted namespace letter over a far longer
+//!   body, carried through to the store, which claims no namespace for the route to read;
 //! * the values of the alphabet at the ISSUED width under ANOTHER kind's namespace letter: the
 //!   `E`-prefixed namespace the other CloudFront entity ids are drawn from, which this account
-//!   holds no record under — carried through to the store, since the letter says nothing about
-//!   which identifier of the ADDRESSED kind was ever issued — against the sibling kind's own
+//!   holds no record under — the identifier the route cannot read, since no identifier of the
+//!   addressed kind comes from that namespace — beside the sibling kind's own
 //!   record and a public key this account really HOLDS, each the identifier the route cannot
 //!   read, since the value names that record;
+//! * the value of the alphabet at the issued width under a letter no kind of this service mints
+//!   under, which says nothing about the kind that issued it — carried through to the store;
 //! * the value of the alphabet at the issued width under a letter no kind of this service mints
 //!   under, which says nothing about the kind that issued it — carried through to the store;
 //! * and the values written outside the alphabet: a minted id in lower case, a body outside the
@@ -292,39 +297,12 @@ impl Shape {
         }
     }
 
-    /// A value written in the identifier alphabet NARROWER than the width this service issues an
-    /// identifier at: the width this service issues at is one width CloudFront writes an
-    /// identifier in
-    /// rather than the only one, so such a value names no kind of its own and every route
-    /// carries it through to the store.
-    fn other_width(case: impl Into<String>, id: impl Into<String>, absent: &'static str) -> Self {
-        Self {
-            case: case.into(),
-            id: id.into(),
-            expected: absent,
-            absent,
-        }
-    }
-
-    /// A value written in the identifier alphabet WIDER than the width this service issues an
-    /// identifier at: no identifier of this mint is written that wide, so such a value could be
-    /// none, and every route that reads the identifier's form reports the identifier it cannot
-    /// read.
-    fn too_wide(case: impl Into<String>, id: impl Into<String>, absent: &'static str) -> Self {
-        Self {
-            case: case.into(),
-            id: id.into(),
-            expected: UNREADABLE_IDENTIFIER,
-            absent,
-        }
-    }
-
-    /// A value written in the identifier alphabet at the ISSUED width under the namespace letter
-    /// of ANOTHER kind this service issues identifiers under, which this account holds no record
-    /// under: WHICH identifier of the addressed
-    /// kind was ever issued is a property of the STORE rather than of the value, so the letter
-    /// keeps it from no lookup and every route carries it through to the store.
-    fn another_kinds_identifier(
+    /// A value written in the identifier alphabet that CLAIMS a namespace of this mint the
+    /// addressed kind does not own — another kind's namespace letter, or the addressed kind's own
+    /// letter at a width no identifier of this mint is issued at. Such a value is written in a
+    /// namespace no identifier of the addressed kind comes from, so every route that reads the
+    /// identifier's form reports the identifier it cannot read.
+    fn claims_another_namespace(
         case: impl Into<String>,
         id: impl Into<String>,
         absent: &'static str,
@@ -332,7 +310,7 @@ impl Shape {
         Self {
             case: case.into(),
             id: id.into(),
-            expected: absent,
+            expected: UNREADABLE_IDENTIFIER,
             absent,
         }
     }
@@ -354,7 +332,7 @@ impl Shape {
         }
     }
 
-    /// A value written in the identifier alphabet, at the issued width, under a letter that
+    /// A value written in the identifier alphabet, at any width, under a letter that
     /// identifies NO namespace of this service: nothing about it says which kind issued it, so
     /// every route carries it through to the store.
     fn no_namespace(case: impl Into<String>, id: impl Into<String>, absent: &'static str) -> Self {
@@ -445,14 +423,14 @@ fn shapes(kind: Kind, stored: &Stored, public_key: &str) -> Vec<Shape> {
             changed,
             absent,
         ),
-        // Values of the identifier alphabet narrower than the width this service issues an
-        // identifier at.
-        Shape::other_width(
+        // Values of the identifier alphabet under this kind's own letter at a width no
+        // identifier of this mint is issued at.
+        Shape::claims_another_namespace(
             "this kind's prefix with a body one character short",
             format!("{prefix}{}", &body[..body.len() - 1]),
             absent,
         ),
-        Shape::too_wide(
+        Shape::claims_another_namespace(
             "this kind's prefix with a body one character too long",
             format!("{prefix}{body}A"),
             absent,
@@ -469,12 +447,12 @@ fn shapes(kind: Kind, stored: &Stored, public_key: &str) -> Vec<Shape> {
             public_key,
             absent,
         ),
-        Shape::another_kinds_identifier(
+        Shape::claims_another_namespace(
             "the namespace every other CloudFront entity id is drawn from",
             format!("E{body}"),
             absent,
         ),
-        Shape::too_wide(
+        Shape::no_namespace(
             "a namespace letter no kind of this service mints and a far longer body",
             format!("W{body}{body}"),
             absent,

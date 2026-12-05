@@ -13,10 +13,11 @@
 //! that is a plain `string` `@httpLabel` with no `@pattern` and no `@length`), so the MESSAGE is
 //! the whole of what tells the two conditions apart.
 //!
-//! The boundary the rule draws is the RECORD, not the shape: a value of the very same alphabet,
+//! The boundary the rule draws is the RECORD on the routes whose kind's identifiers come from
+//! the namespace the submitted value's letter marks: a value of the very same alphabet,
 //! width and namespace letter that the account holds NO record under is carried through to the
-//! store, and the resource it holds none of is reported ABSENT. One character tells the two rows
-//! apart, so a route that refused the letter rather than the record would fail this suite.
+//! store there, and the resource it holds none of is reported ABSENT. One character tells the two
+//! rows apart on those routes.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -33,8 +34,11 @@
 //!   others so only the store can answer for a value of that alphabet;
 //! * HELD against NOT HELD: beside every crossed identifier, the same identifier with its last
 //!   character changed — the same alphabet, the same width, the same namespace letter, and no
-//!   record of any kind under it — which every route reports as the resource that is ABSENT,
-//!   except the public key's, whose own recorded answers read that FORM rather than the record.
+//!   record of any kind under it — which the origin access control's and the distribution's
+//!   routes report as the resource that is ABSENT, their kind's identifiers coming from the
+//!   namespace that letter marks, as does the configuration's resource read, which reads no form
+//!   at all; the public key's routes and the field-level encryption records' read the value's
+//!   namespace CLAIM instead, which marks a namespace their own identifiers never come from.
 //!
 //! Every one of these is a reporting call, so the control afterwards reads each of the five
 //! records back at its own identifier: none of the refusals above may change what a later caller
@@ -176,14 +180,20 @@ impl Route {
     /// The sentence this route owes a value of the SAME shape as another kind's identifier that
     /// this account holds NO record under.
     ///
-    /// Every route here resolves such a value against its own store and reports its resource
-    /// ABSENT, because WHICH identifier of a kind was ever issued is a property of the store
-    /// rather than of the value — except the public key's, whose own recorded answers read the
-    /// FORM rather than the record: the identifier alphabet at the issued width under another
-    /// kind's namespace letter is unreadable to it whether or not a record answers to the value.
+    /// Every value here carries ANOTHER kind's namespace letter at the width an identifier is
+    /// issued at, so what each route answers is its own recorded contract. The origin access
+    /// control's and the distribution's routes resolve such a value against their own store and
+    /// report their resource ABSENT, because their kind's identifiers come from the namespace
+    /// that letter marks and WHICH identifier of it was ever issued is a property of the store;
+    /// the configuration's RESOURCE read reads no form at all and reports its record absent too.
+    /// The public key's routes and the field-level encryption records' read the value's claim
+    /// instead — the letter marks a namespace their own identifiers never come from — so the
+    /// value is unreadable to them whether or not a record answers to it.
     fn unheld(self) -> &'static str {
         match self {
-            Self::PublicKey => UNREADABLE_IDENTIFIER,
+            Self::PublicKey | Self::Profile | Self::ProfileDocument | Self::ConfigDocument => {
+                UNREADABLE_IDENTIFIER
+            }
             _ => self.absent(),
         }
     }

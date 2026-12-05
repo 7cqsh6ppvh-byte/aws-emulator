@@ -1371,29 +1371,49 @@ pub fn identifies_a_namespace(value: &str) -> bool {
 /// mints that way carries (`allocate_field_level_encryption_config_id` and its siblings).
 pub const ISSUED_ENTITY_ID_LEN: usize = ID_BODY_LEN + 1;
 
-/// Whether `value` could be an identifier CloudFront ISSUED at all — all a REQUEST alone
-/// settles about a value bound to the path of a route whose recorded answers read the
-/// identifier's own FORM before they resolve it.
+/// Whether `value` CLAIMS a namespace of this mint that the kind whose identifiers are issued
+/// under `issued_under` does not own — the one thing a value written in the identifier alphabet
+/// ([`is_entity_id_form`]) says about WHICH kind could ever have answered to it.
 ///
-/// An identifier of this family is a namespace letter over a body of the id alphabet
-/// ([`is_entity_id_form`]) written in [`ISSUED_ENTITY_ID_LEN`] characters, so two different
-/// things disqualify a value:
+/// A value that opens with one of the namespace letters this service issues identifiers under
+/// ([`ID_NAMESPACE_LETTERS`]) is written in THAT namespace, so the addressed kind could have
+/// answered to it only where the value is written exactly as that kind's own identifiers are
+/// issued — its letter over a body of the issued width ([`is_prefixed_token`]). `issued_under`
+/// is [`None`] for a kind whose identifiers carry a namespace LABEL rather than a letter (the
+/// Anycast static IP list), whose records therefore answer to no value of this mint at all.
 ///
-/// * it is written OUTSIDE that alphabet — in lower case, around a separator, as a UUID, as a
-///   word — and therefore claims no namespace of this mint at all;
-/// * it is written in the alphabet but runs WIDER than the width an identifier is issued at,
-///   so it is longer than any identifier this service could have handed out.
+/// A value that opens with a letter NO kind of this service issues an identifier under, or with
+/// a digit, claims no namespace for a route to read, so nothing about it says it could not have
+/// been issued and it is resolved against the STORE.
+pub fn claims_another_namespace(issued_under: Option<char>, value: &str) -> bool {
+    identifies_a_namespace(value)
+        && issued_under.is_none_or(|letter| !is_prefixed_token(value, letter))
+}
+
+/// Whether `value` could be an identifier CloudFront issued for the kind whose identifiers this
+/// service mints under `issued_under` — all a REQUEST alone settles about a value bound to the
+/// path of a route whose recorded answers read the identifier's own FORM before they resolve it.
 ///
-/// What is left — the alphabet at the issued width or NARROWER, whatever namespace letter it
-/// opens with — is carried through to the STORE, because WHICH identifier of a kind was ever
-/// issued is a property of the store rather than of the value, and the widths below the issued
-/// one are widths CloudFront writes an identifier in. A route that reads this of a value
-/// reports the identifier it cannot READ for every value it disqualifies
+/// Two different things disqualify a value:
+///
+/// * it is written OUTSIDE the alphabet CloudFront writes an entity identifier in
+///   ([`is_entity_id_form`]) — in lower case, around a separator, as a UUID, as a word — and
+///   therefore claims no identifier of this mint at all;
+/// * it is written in that alphabet but CLAIMS a namespace the addressed kind does not own
+///   ([`claims_another_namespace`]), so the identifier it is written as was issued for something
+///   else.
+///
+/// What is left — the alphabet under a letter no kind of this service issues an identifier
+/// under, at ANY width, and the addressed kind's own letter over a body of the issued width —
+/// is carried through to the STORE, because WHICH identifier of a kind was ever issued is a
+/// property of the store rather than of the value, and the width this service mints at is one
+/// width CloudFront writes an identifier in rather than the only one. A route that reads this of
+/// a value reports the identifier it cannot READ for every value it disqualifies
 /// ([`super::id_format_invalid_message`]) and the record that is ABSENT for every other one it
 /// cannot resolve ([`super::unresolved_field_level_encryption_config`],
 /// [`super::unresolved_field_level_encryption_profile`]).
-pub fn could_be_an_issued_identifier(value: &str) -> bool {
-    is_entity_id_form(value) && value.len() <= ISSUED_ENTITY_ID_LEN
+pub fn could_be_an_identifier_of(issued_under: Option<char>, value: &str) -> bool {
+    is_entity_id_form(value) && !claims_another_namespace(issued_under, value)
 }
 
 /// Whether `value` IS an identifier CloudFront issued for a kind of this service OTHER than the
@@ -1405,11 +1425,12 @@ pub fn could_be_an_issued_identifier(value: &str) -> bool {
 /// answer to it, whichever route is addressed by it — which is the whole of what the public
 /// key's routes read of an identifier before they resolve it
 /// ([`super::unresolved_public_key`]). A kind whose recorded answers read the identifier's own
-/// FORM reads this of the VALUE not at all: within the form an identifier is issued in
-/// ([`could_be_an_issued_identifier`]) it carries every value through to the store, whatever
-/// letter it opens with, and reports the record the store holds none under as the record that is
-/// ABSENT ([`super::unresolved_field_level_encryption_config`],
-/// [`super::unresolved_field_level_encryption_profile`]) — except for the one value the STORE
+/// FORM reads MORE of the value than this: a value that claims a namespace the addressed kind
+/// does not own is the identifier such a route cannot read whatever width it carries
+/// ([`could_be_an_identifier_of`]), while a value claiming no namespace at all goes through to
+/// the store and the record it holds none under is the record that is ABSENT
+/// ([`super::unresolved_field_level_encryption_config`],
+/// [`super::unresolved_field_level_encryption_profile`]) — as does the one value the STORE
 /// settles, a value this account really HOLDS another kind's record under
 /// ([`super::ComAmazonawsCloudfrontCloudfront20200531State::names_another_kinds_record`]), which
 /// names that record on any route addressed by an identifier.

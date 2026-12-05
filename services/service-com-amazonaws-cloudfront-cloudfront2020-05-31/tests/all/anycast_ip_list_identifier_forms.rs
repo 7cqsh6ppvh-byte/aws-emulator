@@ -5,15 +5,18 @@
 //! RULE: `Id` is a plain `string` path label on every operation addressed by one
 //! (`smithy_query(query="operation",operation="GetAnycastIpList,UpdateAnycastIpList")` — no
 //! `@pattern`, no `@length`), so the only values such an operation may refuse unread are the
-//! ones written in NO form CloudFront writes an identifier in. A value written under a
-//! namespace label (`ipl-…`, whatever label, body width, body alphabet or separator it
-//! carries), and a value written in the alphabet an ENTITY identifier is written in (decimal
-//! digits and uppercase ASCII, carrying no separator, at any width), could each have been
-//! issued, so each is resolved against the STORE and one no list answers to is the list
-//! reported ABSENT — `EntityNotFound` (404) with its fixed sentence. A value of neither form —
-//! a bare word, a name, a UUID, a namespace label with its separator dropped, or a run of
-//! identifier characters carrying one of another case or outside the alphabet — was never an
-//! identifier of any CloudFront resource and is the argument the operation cannot read,
+//! ones written in no form an identifier of THIS kind could have been issued in. A value written
+//! under a namespace label (`ipl-…`, whatever label, body width, body alphabet or separator it
+//! carries) — the form this kind's own identifiers are written in — and a value written in the
+//! alphabet an ENTITY identifier is written in (decimal digits and uppercase ASCII, carrying no
+//! separator, at any width) under a letter no kind of this service issues an identifier under
+//! could each have been issued, so each is resolved against the STORE and one no list answers to
+//! is the list reported ABSENT — `EntityNotFound` (404) with its fixed sentence. A value of
+//! neither form — a bare word, a name, a UUID, a namespace label with its separator dropped, a
+//! run of identifier characters carrying one of another case or outside the alphabet, or a value
+//! of that alphabet written under the namespace LETTER of a kind this service issues ENTITY
+//! identifiers under, which claims that kind's namespace and never a list's — was never an
+//! identifier of an Anycast static IP list and is the argument the operation cannot read,
 //! `InvalidArgument` (400) with the sentence naming the member it arrived in.
 //!
 //! Because the TARGET is resolved before anything the body submits is read, every row drives
@@ -23,10 +26,11 @@
 //!
 //! The rows span what the rule generalises over: for the identifiers that resolve, the
 //! namespace label and separator, the body's width and alphabet, and then the
-//! entity-identifier alphabet at several widths and compositions (another CloudFront family's
-//! own minted identifier among them); for the ones that resolve to nothing readable, every way
+//! entity-identifier alphabet at several widths and compositions under letters no kind of this
+//! service issues an identifier under; for the ones that resolve to nothing readable, every way
 //! a value is written in neither form — the label with its separator dropped, the identifier
-//! alphabet with one character of another case and with one outside it, a UUID, a word, a name
+//! alphabet with one character of another case and with one outside it, another CloudFront
+//! family's minted identifier, a UUID, a word, a name
 //! and a lone separator — across the two operations addressed by such an identifier. The list
 //! that really EXISTS is driven through both operations as well, so the reading is shown not to
 //! refuse the calls it must serve.
@@ -72,8 +76,8 @@ struct Row {
 /// The readable rows vary the parts nothing in the model constrains — the namespace label, the
 /// separator, the body's width and alphabet, and then the entity-identifier alphabet at
 /// several widths and compositions — since none of them can refuse an identifier: only the
-/// store knows which were issued. The unreadable rows are written in neither form CloudFront
-/// writes an identifier in, in each way a value is written in neither.
+/// store knows which were issued. The unreadable rows are written in neither form an identifier
+/// of this kind could have been issued in, in each way a value is written in neither.
 fn rows() -> Vec<Row> {
     let readable = [
         (
@@ -120,12 +124,13 @@ fn rows() -> Vec<Row> {
             "the entity-identifier alphabet, far wider than any id this service mints",
             "Q".repeat(512),
         ),
-        (
-            "another CloudFront family's minted identifier",
-            "EDFDVBD6EXAMPLE".to_string(),
-        ),
     ];
     let unreadable = [
+        (
+            "another CloudFront family's minted identifier, under the namespace letter that \
+             family's identifiers are issued under",
+            "EDFDVBD6EXAMPLE".to_string(),
+        ),
         (
             "the minted label with its separator dropped",
             "ipl0123456789abcdef0".to_string(),

@@ -26,13 +26,14 @@
 //! The id travels in the path on four of those operations and in a submitted DOCUMENT on the
 //! other two. An id borne by a document addresses nothing, so any id the store holds no profile
 //! for is the absent profile there; an id that ADDRESSES the operation is read for whether it
-//! could be an identifier CloudFront ISSUED at all first, and one that could not — a value
+//! could be an identifier CloudFront ISSUED FOR A PROFILE first, and one that could not — a value
 //! written outside the alphabet CloudFront writes an identifier in (lower case, a separator, a
-//! UUID, a caller reference), and a value of that alphabet written WIDER than any identifier it
-//! issues — is the identifier reported unreadable under that same one not-found code; these
-//! operations model no argument error. A value of the alphabet at the issued width or narrower
-//! is one this mint could have handed out, whatever letter it opens with, so it is carried
-//! through
+//! UUID, a caller reference), and a value of that alphabet CLAIMING a namespace of this mint the
+//! profile does not own (another kind's letter, or its own letter at a width no identifier is
+//! issued at) — is the identifier reported unreadable under that same one not-found code; these
+//! operations model no argument error. A value of the alphabet under a letter no kind of this
+//! service issues an identifier under is one this mint could have handed out at any width, so it
+//! is carried through
 //! to the store and is the absent profile. The rows below span those shapes — another namespace
 //! of this service, a value of no minted id's alphabet, a caller reference — beside well-formed
 //! profile ids nothing answers to.
@@ -388,7 +389,7 @@ async fn a_profile_read_answers_one_sentence_for_every_id_it_cannot_resolve() {
     .await;
 
     // `(case, the Id submitted, the sentence the read answers)`
-    let rows: [(&str, String, &str); 9] = [
+    let rows: [(&str, String, &str); 10] = [
         (
             // A record of another kind this account really holds: the value names that record,
             // so no profile could ever have answered to it.
@@ -402,9 +403,11 @@ async fn a_profile_read_answers_one_sentence_for_every_id_it_cannot_resolve() {
             UNREADABLE_IDENTIFIER,
         ),
         (
+            // The namespace the other CloudFront entity identifiers are issued in: a value
+            // written in it claims that namespace, which no profile identifier comes from.
             "a distribution id's namespace",
             "E1234567890ABC".to_string(),
-            NO_SUCH_PROFILE_MESSAGE,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a UUID, the namespace the policy kinds are keyed by",
@@ -427,7 +430,14 @@ async fn a_profile_read_answers_one_sentence_for_every_id_it_cannot_resolve() {
             UNREADABLE_IDENTIFIER,
         ),
         (
-            "a value of the identifier alphabet wider than one is issued",
+            "a value of the identifier alphabet wider than one is issued, under a letter no kind \
+             of this service issues an identifier under",
+            "NONEXISTENTPROFILE999".to_string(),
+            NO_SUCH_PROFILE_MESSAGE,
+        ),
+        (
+            "a value of the identifier alphabet wider than one is issued, under this kind's own \
+             letter",
             format!("{known}0000"),
             UNREADABLE_IDENTIFIER,
         ),

@@ -310,12 +310,13 @@ fn malformed(kind: Kind, name: &str, minted: &str) -> Vec<(String, String)> {
     ];
     // A distribution's id, written in the alphabet CloudFront writes an ENTITY identifier in:
     // it carries no namespace label, so for the distribution tenant — whose recorded answers
-    // read the namespace label alone — it is no identifier of that kind at all. The key
-    // group's own `foreign` row is already of that alphabet, and the Anycast static IP list's
-    // recorded answers RESOLVE a value of it, so it is one of that kind's absent-id rows.
-    if kind == Kind::DistributionTenant {
+    // read the namespace label alone — it is no identifier of that kind at all, and for the
+    // Anycast static IP list it claims the namespace that family's identifiers are issued in,
+    // which a list's identifiers never come from. The key
+    // group's own `foreign` row is already of that alphabet.
+    if matches!(kind, Kind::DistributionTenant | Kind::AnycastIpList) {
         rows.push((
-            "the entity-identifier alphabet, which carries no namespace".to_string(),
+            "another family's entity identifier, which carries no namespace label".to_string(),
             "EDFDVBD6EXAMPLE".to_string(),
         ));
     }
@@ -328,8 +329,8 @@ fn malformed(kind: Kind, name: &str, minted: &str) -> Vec<(String, String)> {
 /// For the namespaced kinds the rows vary the parts nothing in the model constrains — the
 /// namespace label, the body's width and the body's alphabet — because none of them can
 /// refuse an identifier: only the store knows which ids were issued. The Anycast static IP
-/// list carries a value of the entity-identifier alphabet as well, the other form CloudFront
-/// writes an identifier in and one its routes resolve.
+/// list carries a value of the entity-identifier alphabet under a letter no kind of this
+/// service issues an identifier under as well, the other form its routes resolve.
 fn well_formed_but_absent(kind: Kind) -> Vec<(String, String)> {
     match kind {
         Kind::AnycastIpList => vec![
@@ -354,8 +355,10 @@ fn well_formed_but_absent(kind: Kind) -> Vec<(String, String)> {
                 "ipl_0123456789abcdef0".to_string(),
             ),
             (
-                "a value of the entity-identifier alphabet".to_string(),
-                "EDFDVBD6EXAMPLE".to_string(),
+                "a value of the entity-identifier alphabet under a letter no kind of this service \
+                 issues an identifier under"
+                    .to_string(),
+                "IAL1A2B3C4D5E6".to_string(),
             ),
         ],
         Kind::DistributionTenant => vec![

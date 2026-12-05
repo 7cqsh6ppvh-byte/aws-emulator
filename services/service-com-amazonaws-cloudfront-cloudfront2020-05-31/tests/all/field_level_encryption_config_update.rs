@@ -975,11 +975,14 @@ async fn an_update_whose_mapping_list_passes_its_bound_is_refused() {
 
 /// An id no stored configuration holds is `NoSuchFieldLevelEncryptionConfig` (HTTP 404) whatever
 /// shape the id takes and whatever the `If-Match` header carries, and the refused update creates
-/// nothing under it. The MESSAGE follows the id's ALPHABET, judged before the store is consulted:
-/// a value written outside the alphabet CloudFront writes an identifier in could never be an
-/// identifier of this mint, so it is the identifier the service cannot read, and every value
-/// written in that alphabet the store holds nothing for is the absent configuration, at any width
-/// and under any leading letter.
+/// nothing under it. The MESSAGE follows the id's ALPHABET and the NAMESPACE a value of it
+/// claims, judged before the store is consulted: a value written outside the alphabet CloudFront
+/// writes an identifier in, and one written in it claiming a namespace of this mint the
+/// configuration does not own (another kind's letter, or its own letter at a width no identifier
+/// is issued at), could never be an identifier of this kind, so each is the identifier the
+/// service cannot read, and every value written in that alphabet under a letter no kind of this
+/// service issues an identifier under is carried through to the store at any width and reported
+/// as the absent configuration.
 #[tokio::test]
 async fn an_id_no_configuration_holds_is_refused() {
     let router = emulator();
@@ -999,7 +1002,7 @@ async fn an_id_no_configuration_holds_is_refused() {
     let mut flipped: Vec<char> = id.chars().collect();
     let last = flipped.len() - 1;
     flipped[last] = if flipped[last] == 'A' { 'B' } else { 'A' };
-    let candidates: [(&str, String, &str); 7] = [
+    let candidates: [(&str, String, &str); 8] = [
         (
             "an id never minted",
             "C3V3PVOY5NSBVE".to_string(),
@@ -1011,8 +1014,17 @@ async fn an_id_no_configuration_holds_is_refused() {
             NO_SUCH_FIELD_LEVEL_ENCRYPTION_CONFIG_MESSAGE,
         ),
         (
-            "an id of this mint's alphabet narrower than the issued width",
+            "this kind's own namespace letter narrower than the issued width",
             "CNEVERMINTED".to_string(),
+            UNREADABLE_ID_MESSAGE,
+        ),
+        (
+            // A value of the alphabet under a letter no kind of this service issues an
+            // identifier under claims no namespace for the route to read, so the store answers
+            // for it however wide it runs.
+            "an uppercase word wider than the issued width under a letter no kind issues an \
+             identifier under",
+            "NONEXISTENTCFG123".to_string(),
             NO_SUCH_FIELD_LEVEL_ENCRYPTION_CONFIG_MESSAGE,
         ),
         (

@@ -13,13 +13,17 @@
 //! it is decided from the submitted VALUE alone before the store is consulted, and it is decided
 //! the SAME WAY on every one of those routes:
 //!
-//! * a value that could be an identifier CloudFront ISSUED — written in the alphabet it writes
-//!   an identifier in (decimal digits and uppercase letters, no separator and no lower case), at
-//!   the width one is issued at or narrower — is carried through to the STORE and the profile it
-//!   holds none under is the profile reported ABSENT, under any namespace LETTER: WHICH identifier
+//! * a value that could be an identifier CloudFront ISSUED FOR A PROFILE — written in the
+//!   alphabet it writes
+//!   an identifier in (decimal digits and uppercase letters, no separator and no lower case)
+//!   under a letter no kind of this service issues an identifier under, at ANY width, or the
+//!   profile kind's own letter over a body of the issued width — is carried through to the STORE
+//!   and the profile it
+//!   holds none under is the profile reported ABSENT: WHICH identifier
 //!   of the kind was ever issued is a property of the store rather than of the value;
-//! * a value that could be none — written OUTSIDE that alphabet, or in it WIDER than any
-//!   identifier this service issues — could never have named a profile, so the route reports the
+//! * a value that could be none — written OUTSIDE that alphabet, or in it CLAIMING a namespace
+//!   of this mint the profile does not own (another kind's letter, or its own letter at a width
+//!   no identifier is issued at) — could never have named a profile, so the route reports the
 //!   identifier it cannot READ ("Id format
 //!   is invalid"), and neither could a value this account really HOLDS another kind's record
 //!   under, which names that record.
@@ -34,13 +38,17 @@
 //! The rows span what the rule generalises over, derived from identifiers this emulator really
 //! issued so no width and no letter is written out by hand:
 //!
-//! * the WIDTH of a value of the identifier alphabet: one character past the issued width, twice
-//!   it and an uppercase word above it — each the identifier the routes cannot read — against the
-//!   issued width itself, one character short of
-//!   it and a single character, each resolved against the store;
-//! * the LEADING CHARACTER at the issued width: the profile kind's own letter, each other
-//!   namespace letter this service issues an identifier under, a letter no kind issues under and
-//!   a leading digit — each resolved against the store;
+//! * the WIDTH of a value of the identifier alphabet under the profile kind's OWN letter: one
+//!   character past the issued width, twice
+//!   it, one character short of it and a single character — each the identifier the routes cannot
+//!   read, since no identifier of this kind is issued at those widths — against the
+//!   issued width itself, resolved against the store;
+//! * the LEADING CHARACTER: each other
+//!   namespace letter this service issues an identifier under, at the issued width, which names
+//!   that kind's namespace — the identifier the routes cannot read — against a letter no kind
+//!   issues under and
+//!   a leading digit, each resolved against the store at the issued width, one character short of
+//!   it and wider than it, and an uppercase word above the issued width;
 //! * an identifier another kind of this account REALLY holds (an uploaded public key's), which
 //!   names that key's record, so the routes report the identifier they cannot read;
 //! * and the forms written outside the alphabet: the minted identifier recased, a UUID, a
@@ -197,9 +205,9 @@ fn rows(seeded: &Seeded) -> Vec<Row> {
     let issued = minted.len();
     let mut rows = Vec::new();
 
-    // The WIDTH, under the profile kind's own namespace letter: within the alphabet the store is
-    // what answers up to the issued width, and above it no identifier of this mint is written
-    // that wide.
+    // The WIDTH, under the profile kind's own namespace letter: a value under a letter this
+    // service issues identifiers under names that namespace, so the profile could have answered
+    // to it only at the width an identifier of this mint is issued at.
     for (width, width_case, expected) in [
         (
             issued + 1,
@@ -211,9 +219,9 @@ fn rows(seeded: &Seeded) -> Vec<Row> {
         (
             issued - 1,
             "one character short of the issued width",
-            NO_SUCH_PROFILE,
+            UNREADABLE_IDENTIFIER,
         ),
-        (1, "a single character", NO_SUCH_PROFILE),
+        (1, "a single character", UNREADABLE_IDENTIFIER),
     ] {
         rows.push(Row {
             case: format!("the kind's own letter over a body of {width_case}"),
@@ -222,20 +230,23 @@ fn rows(seeded: &Seeded) -> Vec<Row> {
         });
     }
     rows.push(Row {
+        // A word of the alphabet under a letter no kind of this service issues an identifier
+        // under claims no namespace for the route to read, so the store answers for it however
+        // wide it runs.
         case: "an uppercase word wider than any identifier is issued at".to_string(),
         id: format!("NONEXISTENTPROFILE{}", body(issued - 1)),
-        expected: UNREADABLE_IDENTIFIER,
+        expected: NO_SUCH_PROFILE,
     });
 
-    // The LEADING CHARACTER at the issued width: neither a letter ANOTHER kind issues an
-    // identifier under, nor the kind's own, nor a letter no kind issues under, nor a digit keeps
-    // the value from the lookup — the store is the only thing that can answer for it.
+    // The LEADING CHARACTER at the issued width: a letter ANOTHER kind issues an identifier
+    // under names that kind's namespace, which no profile identifier comes from, while a letter
+    // no kind issues under and a digit claim no namespace at all and leave the store to answer.
     for other in NAMESPACE_LETTERS.into_iter().filter(|other| *other != letter) {
         rows.push(Row {
             case: format!("an identifier of the issued form under {other:?}, another kind's \
                            namespace letter"),
             id: format!("{other}{}", body(issued - 1)),
-            expected: NO_SUCH_PROFILE,
+            expected: UNREADABLE_IDENTIFIER,
         });
     }
     rows.push(Row {
@@ -253,11 +264,17 @@ fn rows(seeded: &Seeded) -> Vec<Row> {
         ),
         ('7', "a leading digit"),
     ] {
-        rows.push(Row {
-            case: format!("{opening_case}, at the issued width"),
-            id: format!("{opening}{}", body(issued - 1)),
-            expected: NO_SUCH_PROFILE,
-        });
+        for (width, width_case) in [
+            (issued, "at the issued width"),
+            (issued - 1, "one character short of the issued width"),
+            (issued + 4, "wider than the issued width"),
+        ] {
+            rows.push(Row {
+                case: format!("{opening_case}, {width_case}"),
+                id: format!("{opening}{}", body(width - 1)),
+                expected: NO_SUCH_PROFILE,
+            });
+        }
     }
     // The kind's own issued form, so only the store can say nothing answers to it.
     let mut changed: Vec<char> = minted.chars().collect();

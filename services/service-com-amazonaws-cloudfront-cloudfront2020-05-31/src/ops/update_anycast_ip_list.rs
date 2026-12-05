@@ -5,9 +5,10 @@
 //! Updates the Anycast static IP list `Id` names: the address type and the IPAM CIDR
 //! ranges it runs under become the ones submitted, the list re-enters its transient status
 //! while they reach the edge locations, and a fresh version token is minted. What the REQUEST
-//! alone decides about `Id` is decided FIRST: a value written in NO form CloudFront writes an
-//! identifier in ([`crate::state::anycast_ip_list_id_is_resolvable`] — neither under a
-//! namespace label nor in the alphabet an entity identifier is written in) is the argument
+//! alone decides about `Id` is decided FIRST: a value written in NO form an identifier of this
+//! kind could have been issued in ([`crate::state::anycast_ip_list_id_is_resolvable`] — neither
+//! under a namespace label nor in the alphabet an entity identifier is written in while
+//! claiming no namespace of this service's mint) is the argument
 //! this operation cannot read, 400 `InvalidArgument`, exactly as the read of the same resource
 //! (`GetAnycastIpList`) answers it — before the store is consulted and before the `If-Match`
 //! precondition, neither of which can say anything about an identifier that addresses
@@ -173,11 +174,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let _ = ctx;
 
-        // What the REQUEST alone decides about the id is whether it is written in a form
-        // CloudFront writes an identifier in at all: `Id` carries no pattern in the model, so
-        // neither a namespace label, nor the width or alphabet of a body, is a constraint to
+        // What the REQUEST alone decides about the id is whether it is written in a form an
+        // identifier of THIS kind could have been issued in: `Id` carries no pattern in the
+        // model, so neither a namespace label, nor the width of a body, is a constraint to
         // refuse a value on, and a value under a namespace label as much as one written in the
-        // alphabet an entity identifier is written in is resolved below
+        // alphabet an entity identifier is written in while claiming no namespace of this
+        // service's mint is resolved below
         // ([`crate::state::anycast_ip_list_id_is_resolvable`], the one reading this surface's
         // read shares). A value of NEITHER form addresses no list for a version to belong to,
         // so it is refused here — before the lookup and before the precondition — with the

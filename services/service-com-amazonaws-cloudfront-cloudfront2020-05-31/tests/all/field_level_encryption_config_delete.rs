@@ -520,9 +520,11 @@ async fn a_configuration_a_cache_behaviour_names_cannot_be_deleted() {
 /// `NoSuchFieldLevelEncryptionConfig`, whatever shape the id takes — never a 204, which would
 /// claim something was removed — and the identifier's own FORM decides which of that
 /// code's two sentences says so: the unreadable identifier for a value that could never be one
-/// CloudFront issued (written outside the alphabet it writes an identifier in, or in that
-/// alphabet but wider than the width one is issued at), and the absent configuration for every
-/// value that could be, at the issued width or narrower and under any leading letter.
+/// CloudFront issued for this kind (written outside the alphabet it writes an identifier in, or
+/// in that alphabet claiming a namespace of this mint the configuration does not own — another
+/// kind's letter, or its own letter at a width no identifier is issued at), and the absent
+/// configuration for every value that could be: its own letter at the issued width, and the
+/// alphabet at any width under a letter no kind of this service issues an identifier under.
 #[tokio::test]
 async fn an_id_no_configuration_holds_is_refused() {
     let router = emulator();
@@ -537,7 +539,7 @@ async fn an_id_no_configuration_holds_is_refused() {
     let mut flipped: Vec<char> = known.chars().collect();
     let last = flipped.len() - 1;
     flipped[last] = if flipped[last] == 'A' { 'B' } else { 'A' };
-    let absent: [(&str, String, &str); 8] = [
+    let absent: [(&str, String, &str); 9] = [
         (
             "a configuration id never minted",
             "C0000000000000".to_string(),
@@ -564,14 +566,23 @@ async fn an_id_no_configuration_holds_is_refused() {
             UNREADABLE_ID_MESSAGE,
         ),
         (
-            "an identifier of this mint's alphabet narrower than the issued width",
+            "this kind's own namespace letter narrower than the issued width",
             "CBOGUSCONFIG".to_string(),
-            NO_SUCH_CONFIG_MESSAGE,
+            UNREADABLE_ID_MESSAGE,
         ),
         (
             "an identifier of this mint's alphabet wider than the issued width",
             format!("{known}0000"),
             UNREADABLE_ID_MESSAGE,
+        ),
+        (
+            // A value of the alphabet under a letter no kind of this service issues an
+            // identifier under claims no namespace for the route to read, so the store is what
+            // answers for it however wide it runs.
+            "an uppercase word wider than the issued width under a letter no kind issues an \
+             identifier under",
+            "NONEXISTENTCONFIGURATION".to_string(),
+            NO_SUCH_CONFIG_MESSAGE,
         ),
         (
             // A profile this account really holds: the value NAMES that profile's record, and an

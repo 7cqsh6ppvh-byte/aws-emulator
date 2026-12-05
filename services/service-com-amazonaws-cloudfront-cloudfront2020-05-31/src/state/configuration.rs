@@ -3806,18 +3806,20 @@ pub const NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE: &str =
 /// decided from the value alone, and therefore before the store is consulted.
 ///
 /// What the value has to say for the format refusal to be the answer is whether it could be an
-/// identifier CloudFront ISSUED at all ([`could_be_an_issued_identifier`]): an identifier of
-/// this family is a namespace letter over a body of the id alphabet, written in the characters
-/// CloudFront writes an entity identifier in ([`is_entity_id_form`]) and no wider than the width
-/// one is issued at ([`ISSUED_ENTITY_ID_LEN`]). Such a value is written as an identifier of this
-/// mint, and WHICH identifier was ever issued — and for which kind — is a property of the STORE
-/// rather than of the value, so one the account holds no profile under is the profile reported
-/// ABSENT ([`no_such_field_level_encryption_profile`]), at the issued width or narrower and under
-/// any leading letter. A value written OUTSIDE that alphabet — in lower case, around a
+/// identifier CloudFront issued for THIS kind ([`could_be_an_identifier_of`] over
+/// [`FIELD_LEVEL_ENCRYPTION_PROFILE_ID_PREFIX`]): a value written in the characters CloudFront
+/// writes an entity identifier in ([`is_entity_id_form`]) that claims no namespace of this mint
+/// other than the profile's own is written as an identifier this kind could carry, and WHICH
+/// identifier was ever issued is a property of the STORE rather than of the value, so one the
+/// account holds no profile under is the profile reported ABSENT
+/// ([`no_such_field_level_encryption_profile`]) — at ANY width under a letter no kind of this
+/// service issues an identifier under, and at the issued width under the profile's own letter,
+/// because the width this service mints at is one width CloudFront writes an identifier in
+/// rather than the only one. A value written OUTSIDE that alphabet — in lower case, around a
 /// separator, as a UUID, as a word or as a hyphenated phrase — and one written in the alphabet
-/// but WIDER than any identifier this service issues could never have been one, so no stored
-/// record could answer to it and the route reports the identifier it cannot READ
-/// ([`id_format_invalid_message`]).
+/// that claims ANOTHER kind's namespace ([`claims_another_namespace`]) could never have been a
+/// profile's identifier, so no stored profile could answer to it and the route reports the
+/// identifier it cannot READ ([`id_format_invalid_message`]).
 ///
 /// This is the whole of what the VALUE settles. The one thing the STORE adds is read beside it,
 /// by the route's own reading
@@ -3832,7 +3834,7 @@ pub const NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE: &str =
 pub fn unresolved_field_level_encryption_profile(
     id: &str,
 ) -> crate::ops::types::NoSuchFieldLevelEncryptionProfile {
-    if could_be_an_issued_identifier(id) {
+    if could_be_an_identifier_of(Some(FIELD_LEVEL_ENCRYPTION_PROFILE_ID_PREFIX), id) {
         return no_such_field_level_encryption_profile();
     }
     crate::ops::types::NoSuchFieldLevelEncryptionProfile {
@@ -3956,13 +3958,15 @@ pub const NO_SUCH_FIELD_LEVEL_ENCRYPTION_CONFIG_MESSAGE: &str =
 /// reading [`unresolved_field_level_encryption_profile`] gives the other field-level encryption
 /// record's identifiers.
 ///
-/// A value that could be an identifier CloudFront issued at all
-/// ([`could_be_an_issued_identifier`] — the id alphabet, no wider than the width one is issued
-/// at) is written as an identifier of this mint, so WHICH one was ever issued is a property of
-/// the STORE and the configuration the store holds none under is the configuration reported
-/// ABSENT; a value written outside that alphabet, or in it but wider than any identifier this
-/// service issues, could never have been one, so no stored record could answer to it and the
-/// route reports the identifier it cannot READ ([`id_format_invalid_message`]). The one thing the
+/// A value that could be an identifier CloudFront issued for the configuration kind
+/// ([`could_be_an_identifier_of`] over [`FIELD_LEVEL_ENCRYPTION_CONFIG_ID_PREFIX`] — the id
+/// alphabet, claiming no namespace of this mint the configuration does not own) is written as an
+/// identifier this kind could carry, so WHICH one was ever issued is a property of the STORE and
+/// the configuration the store holds none under is the configuration reported ABSENT, at any
+/// width under a letter no kind issues under and at the issued width under its own; a value
+/// written outside that alphabet, or in it claiming another kind's namespace, could never have
+/// been one, so no stored record could answer to it and the route reports the identifier it
+/// cannot READ ([`id_format_invalid_message`]). The one thing the
 /// STORE adds is read beside that form, by the route's own reading
 /// ([`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_field_level_encryption_config_id`]):
 /// a value this account really holds a record of another KIND under names that record, so no
@@ -3977,7 +3981,7 @@ pub const NO_SUCH_FIELD_LEVEL_ENCRYPTION_CONFIG_MESSAGE: &str =
 pub fn unresolved_field_level_encryption_config(
     id: &str,
 ) -> crate::ops::types::NoSuchFieldLevelEncryptionConfig {
-    if could_be_an_issued_identifier(id) {
+    if could_be_an_identifier_of(Some(FIELD_LEVEL_ENCRYPTION_CONFIG_ID_PREFIX), id) {
         return no_such_field_level_encryption_config();
     }
     crate::ops::types::NoSuchFieldLevelEncryptionConfig {

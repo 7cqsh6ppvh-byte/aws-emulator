@@ -9,8 +9,9 @@
 //! client takes. One rule, in the two shapes the argument takes:
 //!
 //! * an operation addressing an Anycast static IP list by its path `Id` decides whether the
-//!   value is written in a form CloudFront writes an identifier in AT ALL — under a namespace
-//!   label, or in the alphabet an entity identifier is written in — before it resolves it and
+//!   value is written in a form an identifier of THAT kind could have been issued in — under a
+//!   namespace label, or in the alphabet an entity identifier is written in under a letter no
+//!   kind of this service issues an identifier under — before it resolves it and
 //!   before it evaluates the `If-Match` the mutation runs under: a value of no such form is
 //!   the argument the operation cannot read — 400 `InvalidArgument`,
 //!   [`id_format_invalid_message`] naming the member it arrived in — whatever the header
@@ -25,7 +26,8 @@
 //!
 //! The rows differ along what the rule generalises over: for the identifier, the form that
 //! makes a value unreadable (an upper-cased namespace, a label too long to be one, a label
-//! with no separator, a UUID, a lone separator) crossed with every
+//! with no separator, a UUID, a lone separator, another CloudFront family's minted identifier)
+//! crossed with every
 //! `If-Match` the mutation can carry (the list's current version, a token of no version shape
 //! and a well-formed token never minted), and the parts of a readable identifier nothing
 //! constrains (the namespace label, the body's width, its alphabet and the separator, and the
@@ -82,8 +84,9 @@ async fn live_list(router: &MultiServiceRouter, name: &str) -> (String, String) 
     )
 }
 
-/// The forms a value takes that are written in NO form CloudFront writes an identifier in —
-/// neither under a namespace label nor in the alphabet an entity identifier is written in:
+/// The forms a value takes that are written in NO form an identifier of this kind could have
+/// been issued in — neither under a namespace label nor in the alphabet an entity identifier is
+/// written in under a letter no kind of this service issues an identifier under:
 /// `(case, value)`.
 ///
 /// `minted` is the id a create really handed out and `name` the list's own name, so the rows
@@ -108,6 +111,12 @@ fn unreadable(minted: &str, name: &str) -> Vec<(String, String)> {
         (
             "the identifier alphabet with one character of another case".to_string(),
             "IAL1a2B3C4D5E6".to_string(),
+        ),
+        (
+            "another CloudFront family's minted identifier, which claims that family's \
+             namespace"
+                .to_string(),
+            "EDFDVBD6EXAMPLE".to_string(),
         ),
     ]
 }
@@ -153,10 +162,6 @@ fn readable_but_absent() -> Vec<(String, String)> {
         (
             "the entity-identifier alphabet, digits alone".to_string(),
             "0123456789".to_string(),
-        ),
-        (
-            "another CloudFront family's minted identifier".to_string(),
-            "EDFDVBD6EXAMPLE".to_string(),
         ),
     ]
 }

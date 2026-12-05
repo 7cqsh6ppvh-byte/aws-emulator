@@ -22,27 +22,33 @@
 //!   alphabet was ever issued is a property of the STORE alone — while a value written outside
 //!   that alphabet is the identifier the route reports it cannot READ;
 //! * the field-level encryption CONFIGURATION DOCUMENT routes and every route addressed by a
-//!   field-level encryption PROFILE id read the ALPHABET, and then whether the value NAMES a
-//!   record of another kind
+//!   field-level encryption PROFILE id read the ALPHABET and the NAMESPACE a value written in it
+//!   claims, and then whether the value NAMES a record of another kind
 //!   ([`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_field_level_encryption_config_id`],
 //!   [`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_field_level_encryption_profile_id`]):
-//!   a value written in that alphabet, no wider than the width one is issued at, is written as an
-//!   identifier of this mint and WHICH identifier was ever issued is a property of the STORE, so
-//!   one no stored record answers to is the record reported ABSENT — while a value written
-//!   outside that alphabet was issued for nothing at all, and a value this account really HOLDS
-//!   another kind's record under NAMES that record, so neither could ever have named the
-//!   addressed record and each is the identifier the route reports it cannot READ; that
-//!   configuration's resource read reads no form at all and reports every id it cannot resolve as
-//!   the configuration that is absent ([`super::no_such_field_level_encryption_config`]);
+//!   a value written in that alphabet claiming no namespace of this mint other than the addressed
+//!   kind's own is written as an identifier that kind could carry and WHICH identifier was ever
+//!   issued is a property of the STORE, so one no stored record answers to is the record reported
+//!   ABSENT — at any width under a letter no kind of this service issues an identifier under, and
+//!   at the issued width under the kind's own letter — while a value written outside that
+//!   alphabet was issued for nothing at all, a value claiming ANOTHER kind's namespace was
+//!   written as that kind's identifier, and a value this account really HOLDS another kind's
+//!   record under NAMES that record, so none of the three could ever have named the addressed
+//!   record and each is the identifier the route reports it cannot READ; that configuration's
+//!   resource read reads no form at all and reports every id it cannot resolve as the
+//!   configuration that is absent ([`super::no_such_field_level_encryption_config`]);
 //! * the PUBLIC KEY routes read ONE of those two things: an identifier ISSUED FOR ANOTHER KIND
 //!   is the identifier they report they cannot read, and every other value — in any characters,
 //!   at any width — is carried through to the store ([`unresolved_public_key`]);
-//! * the ANYCAST STATIC IP LIST reads whether the value is written in ANY form CloudFront
-//!   writes an identifier in — under a namespace label ([`super::is_namespaced_resource_id`])
-//!   or in the alphabet an entity identifier is written in ([`super::is_entity_id_form`]) —
-//!   and carries every such value through to the store
-//!   ([`anycast_ip_list_id_is_resolvable`]), because the recorded answers of its routes report
-//!   an identifier of either form that no stored list carries as the list that is ABSENT;
+//! * the ANYCAST STATIC IP LIST reads whether the value is written in a form an identifier of
+//!   that kind could have been issued in — under a namespace label
+//!   ([`super::is_namespaced_resource_id`]), the form its own identifiers carry, or in the
+//!   alphabet an entity identifier is written in while claiming no namespace of this mint
+//!   ([`anycast_ip_list_id_is_resolvable`]) — and carries every such value through to the store,
+//!   because the recorded answers of its routes report an identifier of either form that no
+//!   stored list carries as the list that is ABSENT, and refuse a value written under the
+//!   namespace LETTER of a kind this service issues entity identifiers under, which claims that
+//!   kind's namespace and never a list's;
 //! * the ORIGIN ACCESS CONTROL reads the ALPHABET, and then whether the value NAMES a record
 //!   of another kind
 //!   ([`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_origin_access_control_id`]):
@@ -307,21 +313,30 @@ pub const ADDRESSED_BY_DISTRIBUTION_ID: &str = "DistributionId";
 /// (`smithy_query(query="operation",operation="GetAnycastIpList,UpdateAnycastIpList")` — no
 /// `@pattern`, no `@length`), so neither a namespace label, nor the width of a body, nor its
 /// alphabet is a constraint these routes may refuse a value on: the only thing the REQUEST
-/// alone settles is whether the value is written in a form CloudFront writes an identifier in
-/// AT ALL. Two forms are, and this kind's recorded answers resolve both: a value under a
-/// namespace label ([`is_namespaced_resource_id`] — whatever label, separator, body width and
-/// body alphabet it carries) and a value written in the alphabet an entity identifier is
-/// written in ([`is_entity_id_form`] — decimal digits and uppercase ASCII, carrying no
-/// separator). WHICH identifier of either form was ever issued is a property of the STORE, so
-/// one no stored list answers to is the list reported ABSENT
-/// ([`anycast_ip_list_not_found`]), before the `If-Match` precondition and before anything the
-/// body submits is read. A value of NEITHER form — a bare word, a name, a UUID, a namespace
-/// label with its separator dropped, a run of identifier characters with one of another case
-/// or of another alphabet among them — was never an identifier of any CloudFront resource, so
-/// no stored list could answer to it and the route reports the identifier it cannot READ.
+/// alone settles is whether the value is written in a form an identifier of THIS kind could
+/// have been issued in. Two forms are, and this kind's recorded answers resolve both:
+///
+/// * a value under a namespace label ([`is_namespaced_resource_id`] — whatever label,
+///   separator, body width and body alphabet it carries), the form this kind's own identifiers
+///   are written in;
+/// * a value written in the alphabet an entity identifier is written in that claims no
+///   namespace of this mint ([`could_be_an_identifier_of`] with no namespace letter of its own,
+///   since a list's identifiers carry a LABEL rather than a letter) — decimal digits and
+///   uppercase ASCII, carrying no separator, at ANY width, under a letter no kind of this
+///   service issues an identifier under or under a leading digit.
+///
+/// WHICH identifier of either form was ever issued is a property of the STORE, so one no stored
+/// list answers to is the list reported ABSENT ([`anycast_ip_list_not_found`]), before the
+/// `If-Match` precondition and before anything the body submits is read. A value of NEITHER
+/// form — a bare word, a name, a UUID, a namespace label with its separator dropped, a run of
+/// identifier characters with one of another case or of another alphabet among them, and a
+/// value of the identifier alphabet written under the namespace LETTER of a kind this service
+/// issues entity identifiers under, which claims that kind's namespace and never this one's —
+/// was never an identifier of any Anycast static IP list, so no stored list could answer to it
+/// and the route reports the identifier it cannot READ.
 ///
 /// The ONE reading both routes of this surface share, so the read and the mutation cannot
 /// disagree about what an identifier is.
 pub fn anycast_ip_list_id_is_resolvable(id: &str) -> bool {
-    is_namespaced_resource_id(id) || is_entity_id_form(id)
+    is_namespaced_resource_id(id) || could_be_an_identifier_of(None, id)
 }

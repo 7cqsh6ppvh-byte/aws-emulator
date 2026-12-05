@@ -9,25 +9,29 @@
 //! (`smithy_query(query="operation",operation="GetFieldLevelEncryptionConfig,GetFieldLevelEncryptionProfile,GetFieldLevelEncryptionProfileConfig,UpdateFieldLevelEncryptionConfig,DeleteFieldLevelEncryptionConfig,UpdateFieldLevelEncryptionProfile,DeleteFieldLevelEncryptionProfile")`
 //! reports each kind's not-found error and `AccessDenied` and nothing else), so the MESSAGE is
 //! all that tells two conditions apart, and what decides it is whether the submitted value could
-//! be an identifier CloudFront ISSUED at all: an identifier of this family is a namespace letter
-//! over a body of the id alphabet written at ONE width, so
+//! be an identifier CloudFront ISSUED FOR THE ADDRESSED KIND: an identifier of this family is a
+//! namespace letter over a body of the id alphabet written at ONE width, so
 //!
-//! * a value of that alphabet AT that width or NARROWER could be one, whatever letter it opens
-//!   with — WHICH identifier was ever issued is a property of the STORE — so it is carried
-//!   through to the lookup and the record the store holds none under is reported ABSENT;
-//! * a value of that alphabet WIDER than the width an identifier is issued at could be none, so
+//! * a value of that alphabet under a letter NO kind of this service issues an identifier under
+//!   could be one at ANY width — WHICH identifier was ever issued is a property of the STORE, and
+//!   the width this service mints at is one width CloudFront writes an identifier in rather than
+//!   the only one — so it is carried
+//!   through to the lookup and the record the store holds none under is reported ABSENT, as is
+//!   the addressed kind's own letter over a body of the issued width;
+//! * a value of that alphabet CLAIMING a namespace the addressed kind does not own — another
+//!   kind's letter, or its own letter at any other width — could be none, so
 //!   the route reports the identifier it cannot READ.
 //!
-//! What this suite pins, beside the sibling suites that span each axis in full, is the BOUNDARY
-//! itself: the pair of values either side of it, built from ONE body so nothing but the width
-//! differs, over
+//! What this suite pins, beside the sibling suites that span each axis in full, is where the
+//! BOUNDARY sits: the WIDTH is not it. Values either side of the issued width are built from ONE
+//! body so nothing but the width differs, over
 //!
 //! * both RESOURCE KINDS of this surface and every operation addressed by one of their
 //!   identifiers — both readers, the update and the delete;
 //! * the NAMESPACE LETTER the pair opens with: the addressed kind's own, the sibling kind's, and
 //!   one no kind of this service issues an identifier under;
-//! * and the widths further out, one and two characters past the boundary, so the refusal is the
-//!   width's rather than one value's.
+//! * and the widths further out, one and two characters past the issued one, so what each row
+//!   earns follows the namespace it claims rather than one value's spelling.
 //!
 //! The width is read off the identifier each create really answered with, so no width here is
 //! written out by hand, and both records are read back at their own identifiers afterwards —
@@ -55,12 +59,13 @@ fn body(width: usize) -> String {
         .collect()
 }
 
-/// RULE: the width an identifier of this mint is issued at is the boundary of what a field-level
-/// encryption route admits to its store — at it and below it the record is reported ABSENT, above
-/// it the identifier is reported unreadable — and the one route whose recorded contract reads no
-/// form at all reports the record absent either side of it.
+/// RULE: within the alphabet it is the NAMESPACE a value claims, not its WIDTH, that decides what
+/// a field-level encryption route admits to its store — under a letter no kind of this service
+/// issues an identifier under every width is resolved and the record reported ABSENT, under a
+/// letter one kind does only that kind's own issued width is, and the one route whose recorded
+/// contract reads no form at all reports the record absent for every row.
 #[tokio::test]
-async fn the_issued_width_is_the_boundary_of_what_a_route_admits() {
+async fn the_claimed_namespace_rather_than_the_width_decides_what_a_route_admits() {
     let router = emulator();
     let seeded = seed(&router).await;
 
@@ -73,19 +78,23 @@ async fn the_issued_width_is_the_boundary_of_what_a_route_admits() {
             Kind::Profile => Kind::Config,
         }));
 
-        for (letter, letter_case) in [
-            (own, "the addressed kind's own namespace letter"),
-            (sibling, "the sibling kind's namespace letter"),
-            ('W', "a letter no kind of this service issues one under"),
+        for (letter, letter_case, claims_a_namespace) in [
+            (own, "the addressed kind's own namespace letter", true),
+            (sibling, "the sibling kind's namespace letter", true),
+            ('W', "a letter no kind of this service issues one under", false),
         ] {
             // ONE body, cut to each width, so the only thing that differs between the rows of a
             // pair is how wide the value runs.
-            for (width, width_case, admitted) in [
-                (issued - 1, "one character short of the issued width", true),
-                (issued, "the issued width", true),
-                (issued + 1, "one character past the issued width", false),
-                (issued + 2, "two characters past the issued width", false),
+            for (width, width_case) in [
+                (issued - 1, "one character short of the issued width"),
+                (issued, "the issued width"),
+                (issued + 1, "one character past the issued width"),
+                (issued + 2, "two characters past the issued width"),
             ] {
+                // A value claiming a namespace of this mint could have named the addressed
+                // record only where it is written exactly as that kind's identifiers are issued.
+                let admitted =
+                    !claims_a_namespace || (letter == own && width == issued);
                 let id = format!("{letter}{}", body(width - 1));
                 assert_eq!(
                     id.len(),

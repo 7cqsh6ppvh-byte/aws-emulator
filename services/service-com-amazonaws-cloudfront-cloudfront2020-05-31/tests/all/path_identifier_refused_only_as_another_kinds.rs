@@ -20,8 +20,10 @@
 //!
 //! Beyond that one claim, how much of a value a route reads is the addressed kind's own recorded
 //! contract: the field-level encryption records' routes read whether the value could be an
-//! identifier this mint ISSUED at all, so a value written outside the identifier
-//! alphabet, and one of that alphabet wider than any identifier is issued at, are the identifier
+//! identifier this mint ISSUED FOR THE ADDRESSED KIND, so a value written outside the identifier
+//! alphabet, and one of that alphabet claiming a namespace of this mint the addressed kind does
+//! not own — another kind's letter, or its own letter at a width no identifier is issued at —
+//! are the identifier
 //! they report they cannot read, as is an identifier another kind really HOLDS, which names that
 //! record; the public
 //! key's routes read the one claim above and nothing else, and resolve every other value against
@@ -209,7 +211,7 @@ async fn hold(router: &MultiServiceRouter) -> Held {
 
 /// The values every kind's rows share, derived from `letter` (the addressed kind's own namespace
 /// letter) and `issued` (the width this service issues an identifier at): `(case, id)`, each one
-/// of the identifier alphabet and each one the record reported ABSENT on every kind's routes.
+/// of the identifier alphabet.
 fn carried_to_the_store(letter: char, issued: usize) -> Vec<(String, String)> {
     let body = alphabet_body(issued - 1);
     vec![
@@ -235,11 +237,18 @@ fn carried_to_the_store(letter: char, issued: usize) -> Vec<(String, String)> {
 /// case below pairs it with its own sentence.
 const UUID_FORM: &str = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
 
+/// The namespace letters this service issues an identifier under, each the leading character of
+/// exactly one resource kind's identifiers: `E` for the shared-form family, `K` for a public
+/// key, `P` for a field-level encryption profile and `C` for a field-level encryption
+/// configuration.
+const ISSUED_NAMESPACE_LETTERS: [char; 4] = ['E', 'K', 'P', 'C'];
+
 /// The values of the identifier alphabet written WIDER than `issued`, the width this service
-/// issues an identifier at: `(case, id)`. No identifier of this mint is written that wide, which
-/// the kinds whose routes read the identifier's form report as the identifier they cannot read,
-/// while the public key's routes — which read only whether the value IS another kind's issued
-/// identifier — resolve them against the store.
+/// issues an identifier at: `(case, id)`. One of them carries the addressed kind's own namespace
+/// letter, so on the kinds whose routes read the namespace a value claims it claims one no
+/// identifier of theirs was issued in; the other opens with a letter no kind of this service
+/// issues an identifier under, so nothing about it contradicts the addressed kind and every
+/// route resolves it against the store.
 fn wider_than_issued(letter: char, issued: usize) -> Vec<(String, String)> {
     let body = alphabet_body(issued - 1);
     vec![
@@ -369,10 +378,12 @@ async fn a_public_key_route_refuses_only_another_kinds_identifier() {
 }
 
 /// RULE, on the field-level encryption records' reads: these routes read whether the value could
-/// be an identifier CloudFront ISSUED, so every value of the identifier alphabet no wider than
-/// the issued width — under any letter — is
-/// resolved against the store and reports the record that is absent, while a value written
-/// outside that alphabet, one in it wider than any identifier is issued at, and one this account
+/// be an identifier CloudFront ISSUED FOR THE ADDRESSED KIND, so a value of the identifier
+/// alphabet under a letter no kind of this service issues an identifier under — at any width —
+/// and the kind's own letter over a body of the issued width are each
+/// resolved against the store and report the record that is absent, while a value written
+/// outside that alphabet, one in it claiming a namespace of this mint the addressed kind does
+/// not own, and one this account
 /// really HOLDS another kind's record under are each the identifier they
 /// report they cannot read.
 #[tokio::test]
@@ -398,15 +409,28 @@ async fn a_field_level_encryption_route_reads_the_identifier_alphabet_alone() {
         ),
     ] {
         let letter = minted.chars().next().expect("a minted identifier");
+        // Within the alphabet these routes read the NAMESPACE a value claims: a value opening
+        // with one of the letters this service issues identifiers under names that namespace, so
+        // the addressed record could have answered to it only where it is written exactly as
+        // that kind's identifiers are issued.
+        let claims_another_namespace = |id: &str| {
+            id.chars()
+                .next()
+                .is_some_and(|opening| ISSUED_NAMESPACE_LETTERS.contains(&opening))
+                && !(id.starts_with(letter) && id.len() == issued)
+        };
         let mut rows: Vec<(String, String, &str)> = carried_to_the_store(letter, issued)
             .into_iter()
-            .map(|(case, id)| (case, id, absent))
+            .chain(wider_than_issued(letter, issued))
+            .map(|(case, id)| {
+                let expected = if claims_another_namespace(&id) {
+                    UNREADABLE_IDENTIFIER
+                } else {
+                    absent
+                };
+                (case, id, expected)
+            })
             .collect();
-        rows.extend(
-            wider_than_issued(letter, issued)
-                .into_iter()
-                .map(|(case, id)| (case, id, UNREADABLE_IDENTIFIER)),
-        );
         rows.push((
             // The value NAMES that key's record, and an identifier CloudFront issued names
             // exactly one, so no record of the addressed kind could ever answer to it.
