@@ -139,31 +139,38 @@ pub const ACCOUNT_COLOR_NONE: &str = "none";
 /// API service code. The two families overlap (`s3`, `ec2`, `lambda` — the three
 /// the model's own `@examples` output lists), and this catalog holds entries of
 /// both: it names Amazon Cognito `cognito` where the API endpoint prefix is
-/// `cognito-idp` and files CloudWatch Logs under `cloudwatch` rather than `logs`,
-/// while naming AWS Directory Service by both `directoryservice` and `ds`, Amazon
-/// EMR by both `emr` and `elasticmapreduce`, Amazon EFS by both `efs` and
-/// `elasticfilesystem`, AWS Systems Manager by both `systems-manager` and `ssm`,
-/// and IAM Identity Center by both `singlesignon` and `sso`; it also publishes
-/// console-only entries (`activate`, `artifact`, `aws-marketplace`, `ce`) for
-/// services with no endpoint prefix of that name at all. So neither namespace
-/// DERIVES the catalog: whether a given spelling is an entry is a fact about the
-/// published list, which the seed below is an observation of.
+/// `cognito-idp`, files CloudWatch Logs under `cloudwatch` rather than `logs`, and
+/// names AWS Directory Service `ds`, Amazon EFS `elasticfilesystem`, Amazon EMR
+/// `elasticmapreduce`, AWS Systems Manager `ssm` and IAM Identity Center `sso` —
+/// each by ONE of its spellings; it also publishes console-only entries
+/// (`activate`, `artifact`, `aws-marketplace`, `ce`) for services with no endpoint
+/// prefix of that name at all. So neither namespace DERIVES the catalog: whether a
+/// given spelling is an entry is a fact about the published list, which the seed
+/// below is an observation of.
 ///
 /// Where a service has no identifier of its own because the console files it under
 /// another service's home, that home is the entry and the filed service's own
 /// identifier is not: `access-analyzer` is not an entry and `iam` is.
 ///
-/// # Which spelling of a service is the entry
+/// # One entry per service home
 ///
-/// Not a rule — the published catalog's own choice, service by service, so the
-/// observation below decides it rather than a derivation from either namespace: the
-/// catalog names Amazon MSK `kafka` and not `msk`, Amazon Location Service `geo` and
-/// not `location`, AWS Health `health-dashboard` and not `health`, AWS Migration Hub
-/// `mgh` and not `migrationhub`, and Amazon MQ `amazon-mq` beside `mq`, while
-/// naming several services under both their console word and their service code
-/// (the pairs above). A near spelling the catalog does not publish is not an entry,
-/// so it is neither reported by `ListServices` nor settable
-/// (`catalog_published_spellings` pins the spellings and
+/// The published list names each service home ONCE, so exactly one spelling of a
+/// service is an entry and every near spelling of it — the other of its two
+/// plausible names, a companion or data-plane signing name, a hyphenation of the
+/// same words — is not. WHICH spelling that is is not a rule but the published
+/// list's own choice, service by service, so the observation below decides it
+/// rather than a derivation from either namespace: the catalog names Amazon MSK
+/// `kafka` and not `msk`, Amazon Location Service `geo` and not `location`, AWS
+/// Health `health-dashboard` and not `health`, AWS Migration Hub `mgh` and not
+/// `migrationhub`, Amazon MQ `mq` and not `amazon-mq`, AWS Directory Service `ds`
+/// and not `directoryservice`, Amazon EFS `elasticfilesystem` and not `efs`,
+/// Amazon EMR `elasticmapreduce` and not `emr`, AWS Systems Manager `ssm` and not
+/// `systems-manager`, IAM Identity Center `sso` and not `singlesignon`, AWS Supply
+/// Chain `scn` and not `supplychain`, AWS Deadline Cloud `deadline` and not
+/// `deadline-cloud`, and Amazon QuickSight `quick` and not `quicksight`. A near
+/// spelling the catalog does not publish is not an entry, so it is neither
+/// reported by `ListServices` nor settable (`catalog_published_spellings` and
+/// `one_published_spelling_per_service_home` pin the spellings and
 /// `console_identifier_namespace` the prefix contrast).
 ///
 /// # Where these entries come from
@@ -173,10 +180,11 @@ pub const ACCOUNT_COLOR_NONE: &str = "none";
 /// and `claude-platform-on-aws` are identifiers only an observed catalog names, and
 /// the rest are the identifiers AWS services' homes are published under. The same
 /// observation is what adds `gameliftservers` and `gameliftstreams` (the two
-/// GameLift homes beside the legacy `gamelift` one), `geo`, `health-dashboard`,
-/// `infrastructure-composer`, `iq`, `kafka`, `managedservices`, `medical-imaging`,
-/// `mgh`, `mq`, `network-security-manager`, `nova-act`, `odb`, `partnercentral` and
-/// `prometheus`, and the identifiers the same observation reports beside them — the
+/// GameLift homes, with no entry beside them for the brand itself), `geo`,
+/// `health-dashboard`, `infrastructure-composer`, `iq`, `kafka`, `managedservices`,
+/// `medical-imaging`, `mgh`, `mq`, `network-security-manager`, `nova-act`, `odb`,
+/// `partnercentral`, `prometheus`, `sustainability` and `transform`, and the
+/// identifiers the same observation reports beside them — the
 /// service-code spellings `ds`, `elasticfilesystem`, `elasticmapreduce`, `es`,
 /// `flink`, `scn`, `servicediscovery`, `snowball`, `ssm` and `sso`, and the
 /// services `airflow`, `comprehend`, `comprehendmedical`, `connect-health`,
@@ -190,9 +198,12 @@ pub const ACCOUNT_COLOR_NONE: &str = "none";
 /// `health`, `iotanalytics`, `iotevents`, `iotwireless`, `kinesisanalytics`,
 /// `location`, `lookoutmetrics`, `lookoutvision`, `migrationhub`, `msk`, `mwaa`,
 /// `network-firewall`, `networkmanager`, `opensearch`, `opsworks`, `panorama`,
-/// `pca-connector-ad`) however plausible a service name they are: a catalog seeded
-/// from service names rather than from the published list reports identifiers no
-/// client of the real service can discover, and admits them as settings.
+/// `pca-connector-ad`, and the retired or re-homed `clouddirectory`,
+/// `datapipeline`, `deepracer`, `elastictranscoder`, `gamelift`, `qldb`,
+/// `robomaker`, `shield`, `simspaceweaver`, `waf` and `xray`) however plausible a
+/// service name they are: a catalog seeded from service names rather than from the
+/// published list reports identifiers no client of the real service can discover,
+/// and admits them as settings.
 /// Each entry satisfies the model's `Service` member constraints
 /// (`@length(1, 64)`, `@pattern ^[a-z0-9]+(-[a-z0-9]+)*$` —
 /// `smithy_query(query="shape", shape="ServiceList")`), which
@@ -206,10 +217,13 @@ pub const ACCOUNT_COLOR_NONE: &str = "none";
 /// pages at the page sizes a client asks for) rather than a single short page.
 /// Entries no service home is published under are deliberately absent —
 /// `access-analyzer` (IAM Access Analyzer lives under `iam`), `account`,
-/// `appconfig` (under `systems-manager`), `cognito-idp`, `kafkaconnect` (MSK
-/// Connect lives under the MSK home, `kafka`), `logs` and `sts` — so the catalog is
-/// one namespace throughout, and every home an omission above redirects to is
-/// itself an entry a caller can discover and set.
+/// `appconfig` (under the Systems Manager home, `ssm`), `cognito-idp`,
+/// `kafkaconnect` (MSK Connect lives under the MSK home, `kafka`), `logs`,
+/// `redshift-serverless` (under `redshift`), `rolesanywhere` (under `iam`),
+/// `route53resolver` (under `route53`), `scheduler` (under the EventBridge home,
+/// `events`), `sts` and `vpc-lattice` (under `vpc`) — so the catalog is one
+/// namespace throughout, and every home an omission above redirects to is itself
+/// an entry a caller can discover and set.
 ///
 /// It is the ADMISSION list as well as the discovery list: `ListServices`
 /// "returns a paginated list of ... service identifiers that you can use as
@@ -226,7 +240,6 @@ const SEED_SERVICE_CATALOG: &[&str] = &[
     "activate",
     "aidevops",
     "airflow",
-    "amazon-mq",
     "amplify",
     "apigateway",
     "appfabric",
@@ -251,11 +264,9 @@ const SEED_SERVICE_CATALOG: &[&str] = &[
     "bedrock",
     "bedrock-agentcore",
     "bedrock-mantle",
-    "billing",
     "billingconductor",
     "biodiscovery",
     "braket",
-    "budgets",
     "ce",
     "chatbot",
     "chime",
@@ -263,7 +274,6 @@ const SEED_SERVICE_CATALOG: &[&str] = &[
     "claude-platform-on-aws",
     "cleanrooms",
     "cloud9",
-    "clouddirectory",
     "cloudformation",
     "cloudfront",
     "cloudhsm",
@@ -288,18 +298,14 @@ const SEED_SERVICE_CATALOG: &[&str] = &[
     "controltower",
     "databrew",
     "dataexchange",
-    "datapipeline",
     "datasync",
     "datatransferterminal",
     "datazone",
     "deadline",
-    "deadline-cloud",
-    "deepracer",
     "detective",
     "devicefarm",
     "devops-guru",
     "directconnect",
-    "directoryservice",
     "dms",
     "docdb",
     "drs",
@@ -309,16 +315,13 @@ const SEED_SERVICE_CATALOG: &[&str] = &[
     "ec2",
     "ecr",
     "ecs",
-    "efs",
     "eks",
     "elasticache",
     "elasticbeanstalk",
     "elasticfilesystem",
     "elasticmapreduce",
-    "elastictranscoder",
     "elemental-appliances-software",
     "elemental-inference",
-    "emr",
     "end-user-messaging",
     "entityresolution",
     "es",
@@ -327,14 +330,10 @@ const SEED_SERVICE_CATALOG: &[&str] = &[
     "finops-agent",
     "finspace",
     "firehose",
-    "fis",
     "flink",
-    "fms",
     "forecast",
     "frauddetector",
-    "freertos",
     "fsx",
-    "gamelift",
     "gameliftservers",
     "gameliftstreams",
     "geo",
@@ -402,30 +401,22 @@ const SEED_SERVICE_CATALOG: &[&str] = &[
     "prometheus",
     "proton",
     "q",
-    "qbusiness",
     "qdeveloper",
-    "qldb",
     "quick",
-    "quicksight",
     "ram",
     "rbin",
     "rds",
     "redshift",
-    "redshift-serverless",
     "rekognition",
     "repostspace",
     "resiliencehub",
     "resource-explorer",
     "resource-groups",
-    "robomaker",
-    "rolesanywhere",
     "rosa",
     "route53",
-    "route53resolver",
     "rtbfabric",
     "s3",
     "sagemaker",
-    "scheduler",
     "scn",
     "secretsmanager",
     "security-ir",
@@ -439,10 +430,7 @@ const SEED_SERVICE_CATALOG: &[&str] = &[
     "servicequotas",
     "ses",
     "settings",
-    "shield",
     "signer",
-    "simspaceweaver",
-    "singlesignon",
     "snowball",
     "sns",
     "sqlworkbench",
@@ -451,20 +439,18 @@ const SEED_SERVICE_CATALOG: &[&str] = &[
     "sso",
     "states",
     "storagegateway",
-    "supplychain",
     "support",
+    "sustainability",
     "swf",
-    "systems-manager",
     "textract",
     "timestream",
     "transcribe",
     "transfer",
+    "transform",
     "translate",
     "trustedadvisor",
     "verifiedpermissions",
     "vpc",
-    "vpc-lattice",
-    "waf",
     "wafv2",
     "wellarchitected",
     "wickr",
@@ -472,7 +458,6 @@ const SEED_SERVICE_CATALOG: &[&str] = &[
     "workmail",
     "workspaces",
     "workspaces-web",
-    "xray",
 ];
 
 /// Per-service state for com-amazonaws-uxc-awsaccountuxsetting. A handler reaches it through [`service_state`].

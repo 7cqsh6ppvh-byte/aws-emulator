@@ -13,7 +13,7 @@
 //! catalog names Amazon MSK by its service namespace `kafka` and not by the console
 //! word `msk`, Amazon Location Service `geo` and not `location`, AWS Health
 //! `health-dashboard` and not `health`, and AWS Migration Hub `mgh` and not
-//! `migrationhub`, while naming Amazon EMR `emr` and not `elasticmapreduce` —
+//! `migrationhub`, while naming Amazon EMR `elasticmapreduce` and not `emr` —
 //! which is why the seed is an observation of that catalog rather than a set of
 //! service names derived from one namespace, and why this suite pins the spellings
 //! service by service. `service_catalog` and `console_identifier_namespace` own the
@@ -108,7 +108,7 @@ async fn a_service_is_published_under_one_spelling_and_not_under_a_near_miss_of_
 /// beside the others — which is what distinguishes a brand's several homes from one
 /// service's several spellings.
 ///
-/// Driven end to end: the three homes are discovered through `ListServices`, set in
+/// Driven end to end: the homes are discovered through `ListServices`, set in
 /// ONE `UpdateAccountCustomizations` request, and read back through
 /// `GetAccountCustomizations`.
 #[tokio::test]
@@ -116,8 +116,8 @@ async fn several_homes_of_one_brand_are_each_an_entry() {
     let router = build_router();
     let catalog = whole_catalog(&router).await;
 
-    // The GameLift homes: the legacy one and the two product homes beside it.
-    let siblings = ["gamelift", "gameliftservers", "gameliftstreams"];
+    // The two GameLift product homes the published catalog names.
+    let siblings = ["gameliftservers", "gameliftstreams"];
     for identifier in siblings {
         assert!(
             catalog.iter().any(|entry| entry == identifier),
@@ -151,4 +151,142 @@ async fn several_homes_of_one_brand_are_each_an_entry() {
         Some(&expected),
         "case {siblings:?}: Get must report what Update stored, got {fetched:?}"
     );
+}
+
+/// One entry per service home, where the two candidate spellings are a service's
+/// own API service code and the console word for the same service: the published
+/// list names exactly ONE of them, so the sibling spelling is neither reported nor
+/// settable — however plausible it is and however widely a client might guess it.
+///
+/// Rows differ along WHICH of the two the published list keeps — a short service
+/// code against a long console word (`ds`/`directoryservice`,
+/// `ssm`/`systems-manager`, `sso`/`singlesignon`, `scn`/`supplychain`), a long
+/// service code against a short console word
+/// (`elasticfilesystem`/`efs`, `elasticmapreduce`/`emr`), an unprefixed word
+/// against a brand-prefixed one (`mq`/`amazon-mq`), a bare product word against a
+/// suffixed one (`deadline`/`deadline-cloud`) and a console word against the
+/// product's longer name (`quick`/`quicksight`) — and in size, from two characters
+/// to seventeen. Each is asserted through the crate's one statement of the rule
+/// ([`assert_row`]): the published spelling is reported, settable and read back,
+/// and the sibling is refused with the modelled `ValidationException` without
+/// disturbing what is stored.
+#[tokio::test]
+async fn one_published_spelling_per_service_home() {
+    let catalog = whole_catalog(&build_router()).await;
+
+    let rows: [Row; 9] = [
+        Row {
+            case: "AWS Directory Service",
+            published: "ds",
+            withheld: "directoryservice",
+        },
+        Row {
+            case: "AWS Systems Manager",
+            published: "ssm",
+            withheld: "systems-manager",
+        },
+        Row {
+            case: "IAM Identity Center",
+            published: "sso",
+            withheld: "singlesignon",
+        },
+        Row {
+            case: "AWS Supply Chain",
+            published: "scn",
+            withheld: "supplychain",
+        },
+        Row {
+            case: "Amazon EFS",
+            published: "elasticfilesystem",
+            withheld: "efs",
+        },
+        Row {
+            case: "Amazon EMR",
+            published: "elasticmapreduce",
+            withheld: "emr",
+        },
+        Row {
+            case: "Amazon MQ",
+            published: "mq",
+            withheld: "amazon-mq",
+        },
+        Row {
+            case: "AWS Deadline Cloud",
+            published: "deadline",
+            withheld: "deadline-cloud",
+        },
+        Row {
+            case: "Amazon QuickSight",
+            published: "quick",
+            withheld: "quicksight",
+        },
+    ];
+
+    for row in &rows {
+        assert_row(&catalog, row).await;
+    }
+}
+
+/// A service the published list gives no home of its OWN: the home it is filed
+/// under is the entry, and the service's own identifier is not — so it is neither
+/// reported by `ListServices` nor settable, exactly like a withheld spelling.
+///
+/// Rows differ along what is filed where: a capability of a service that has its
+/// own endpoint prefix (`vpc-lattice` under `vpc`, `route53resolver` under
+/// `route53`, `redshift-serverless` under `redshift`), a service filed under
+/// another service's console home (`xray` under `cloudwatch`, `scheduler` under
+/// `events`, `rolesanywhere` under `iam`), a previous generation of a service
+/// published under its current home (`waf` under `wafv2`), and a brand whose
+/// product homes are published instead of the brand itself (`gamelift` beside
+/// `gameliftservers`).
+#[tokio::test]
+async fn a_service_filed_under_another_home_is_not_an_entry_of_its_own() {
+    let catalog = whole_catalog(&build_router()).await;
+
+    let rows: [Row; 8] = [
+        Row {
+            case: "Amazon VPC Lattice, under the VPC home",
+            published: "vpc",
+            withheld: "vpc-lattice",
+        },
+        Row {
+            case: "Amazon Route 53 Resolver, under the Route 53 home",
+            published: "route53",
+            withheld: "route53resolver",
+        },
+        Row {
+            case: "Amazon Redshift Serverless, under the Redshift home",
+            published: "redshift",
+            withheld: "redshift-serverless",
+        },
+        Row {
+            case: "AWS X-Ray, under the CloudWatch home",
+            published: "cloudwatch",
+            withheld: "xray",
+        },
+        Row {
+            case: "Amazon EventBridge Scheduler, under the EventBridge home",
+            published: "events",
+            withheld: "scheduler",
+        },
+        Row {
+            case: "IAM Roles Anywhere, under the IAM home",
+            published: "iam",
+            withheld: "rolesanywhere",
+        },
+        Row {
+            case: "AWS WAF Classic, under the current AWS WAF home",
+            published: "wafv2",
+            withheld: "waf",
+        },
+        Row {
+            case: "Amazon GameLift, published as its product homes",
+            published: "gameliftservers",
+            withheld: "gamelift",
+        },
+    ];
+
+    for row in &rows {
+        assert_row(&catalog, row).await;
+    }
 }

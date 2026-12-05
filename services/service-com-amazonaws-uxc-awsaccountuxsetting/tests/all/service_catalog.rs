@@ -27,10 +27,9 @@
 //! rule. What the rows assert is that a named identifier is discoverable, settable
 //! and read back — never a page's length or an entry's index.
 
-use crate::support::reported;
 use crate::wire::{
-    build_router, get_customizations, is_legal_service, list_page, strings,
-    update_customizations, whole_catalog,
+    build_router, get_customizations, is_legal_service, list_page, update_customizations,
+    whole_catalog,
 };
 use serde_json::json;
 
@@ -100,8 +99,8 @@ async fn the_catalog_is_the_console_identifier_namespace_not_the_endpoint_prefix
         ("Amazon Cognito", Some("cognito"), "cognito-idp"),
         ("CloudWatch Logs", Some("cloudwatch"), "logs"),
         ("CloudWatch metrics", Some("cloudwatch"), "monitoring"),
-        ("Amazon EMR on EKS", Some("emr"), "emr-containers"),
-        ("AWS Directory Service Data", Some("directoryservice"), "ds-data"),
+        ("Amazon EMR on EKS", Some("elasticmapreduce"), "emr-containers"),
+        ("AWS Directory Service Data", Some("ds"), "ds-data"),
         ("Elastic Load Balancing", Some("ec2"), "elasticloadbalancing"),
         ("Amazon Keyspaces", Some("keyspaces"), "cassandra"),
         // Signing names with no console service home of their own.
@@ -145,7 +144,7 @@ async fn identifiers_across_the_namespace_are_reported_whatever_their_form() {
         ("one segment with digits inside it", "route53"),
         ("two characters, letter then digit", "m2"),
         ("letters then a version digit", "wafv2"),
-        ("two hyphen-separated segments", "redshift-serverless"),
+        ("two hyphen-separated segments", "license-manager"),
         ("two segments, the second a digit-bearing word", "workspaces-web"),
         ("three hyphen-separated segments", "network-security-manager"),
         ("one long unsegmented word", "applicationrecoverycontroller"),
@@ -251,7 +250,7 @@ async fn every_published_identifier_is_reported_settable_and_read_back() {
     // (case, identifier) — the identifier's source is the published discovery
     // call this catalog is an observation of (`src/state.rs`,
     // `SEED_SERVICE_CATALOG`), never a derivation from the endpoint-prefix set.
-    let rows: [(&str, &str); 36] = [
+    let rows: [(&str, &str); 38] = [
         ("one character, the model's @length minimum", "q"),
         ("two characters, a service code", "ds"),
         ("two characters, a search service's code", "es"),
@@ -289,6 +288,8 @@ async fn every_published_identifier_is_reported_settable_and_read_back() {
         ("a broker named by its console word", "mq"),
         ("a product home beside a bare service name", "health-dashboard"),
         ("two segments, the second digit-bearing", "workspaces-web"),
+        ("one segment, a sustainability home", "sustainability"),
+        ("one segment, a transformation home", "transform"),
     ];
 
     for (case, identifier) in rows {
@@ -330,57 +331,43 @@ async fn every_published_identifier_is_reported_settable_and_read_back() {
     }
 }
 
-/// Where the published list names a service under TWO identifiers — the word its
-/// console home is published under and its own API service code — both are
-/// entries: each is reported, and a request naming the pair sets both. So adding
-/// the service-code spelling the published list names never costs the console word
-/// beside it, and a client holding either one can set it.
+/// A service home is named ONCE: where two plausible spellings of one service
+/// exist — the word a console home is published under and the service's own API
+/// service code — the published list names exactly one of them, and the sibling
+/// spelling is no entry at all.
+///
+/// The decision itself, spelling by spelling, is
+/// `catalog_published_spellings::one_published_spelling_per_service_home`'s table;
+/// what this row set adds is the COUNT: for each of these services the catalog
+/// holds exactly one of the two spellings, so a page of it never reports the same
+/// service twice.
 #[tokio::test]
-async fn a_service_the_published_list_names_twice_has_both_identifiers() {
-    let router = build_router();
-    let catalog = whole_catalog(&router).await;
+async fn a_service_home_is_reported_under_exactly_one_of_its_two_spellings() {
+    let catalog = whole_catalog(&build_router()).await;
 
-    // (case, the console word, the service code) — both spellings as the
-    // published discovery call reports them.
-    let pairs: [(&str, &str, &str); 5] = [
-        ("AWS Directory Service", "directoryservice", "ds"),
-        ("Amazon EMR", "emr", "elasticmapreduce"),
-        ("Amazon EFS", "efs", "elasticfilesystem"),
-        ("AWS Systems Manager", "systems-manager", "ssm"),
-        ("IAM Identity Center", "singlesignon", "sso"),
+    // (case, the two plausible spellings of one service home)
+    let pairs: [(&str, [&str; 2]); 7] = [
+        ("AWS Directory Service", ["ds", "directoryservice"]),
+        ("Amazon EMR", ["elasticmapreduce", "emr"]),
+        ("Amazon EFS", ["elasticfilesystem", "efs"]),
+        ("AWS Systems Manager", ["ssm", "systems-manager"]),
+        ("IAM Identity Center", ["sso", "singlesignon"]),
+        ("AWS Supply Chain", ["scn", "supplychain"]),
+        ("Amazon MQ", ["mq", "amazon-mq"]),
     ];
 
-    for (case, console_word, service_code) in pairs {
-        for identifier in [console_word, service_code] {
-            assert!(
-                catalog.iter().any(|entry| entry == identifier),
-                "case {case:?}: both published spellings must be reported, {identifier:?} is \
-                 missing from a catalog of {} entries",
-                catalog.len()
-            );
-        }
-
-        let router = build_router();
-        let supplied = [console_word, service_code];
-        let expected = reported(&supplied);
-        let (status, error_type, accepted) =
-            update_customizations(&router, json!({"visibleServices": strings(&supplied)})).await;
+    for (case, spellings) in pairs {
+        let reported_spellings: Vec<&str> = spellings
+            .iter()
+            .copied()
+            .filter(|spelling| catalog.iter().any(|entry| entry == spelling))
+            .collect();
         assert_eq!(
-            status, 200,
-            "case {case:?}: both spellings must be settable together, got {status} \
-             [{error_type}] ({accepted})"
-        );
-        assert_eq!(
-            accepted.get("visibleServices"),
-            Some(&expected),
-            "case {case:?}: expected {expected}, got {accepted:?}"
-        );
-
-        let (_, _, fetched) = get_customizations(&router).await;
-        assert_eq!(
-            fetched.get("visibleServices"),
-            Some(&expected),
-            "case {case:?}: Get must report both spellings, got {fetched:?}"
+            reported_spellings.len(),
+            1,
+            "case {case:?}: exactly one of {spellings:?} is a catalog entry, got \
+             {reported_spellings:?} in a catalog of {} entries",
+            catalog.len()
         );
     }
 }

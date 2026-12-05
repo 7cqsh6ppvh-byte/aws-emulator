@@ -14,10 +14,10 @@
 //! Services Management Console").
 //!
 //! Which of a service's own spellings is the published one is the published
-//! catalog's choice and not a rule — it names Amazon EMR `emr` and Amazon MSK
-//! `kafka` — and `catalog_published_spellings` owns that; the rows below are the
-//! services it names by their console home, so for each of them the home is the
-//! entry and the prefix is not.
+//! catalog's choice and not a rule — it names Amazon EMR `elasticmapreduce` and
+//! Amazon MSK `kafka` — and `catalog_published_spellings` owns that; the rows below
+//! are the services it names by their console home, so for each of them the home is
+//! the entry and the prefix is not.
 //!
 //! Why both directions in one suite: `ListServices` and
 //! `UpdateAccountCustomizations` read the same catalog — the one is a discovery
@@ -141,19 +141,19 @@ pub(crate) async fn assert_row(catalog: &[String], row: &Row) {
 /// different strings: the published identifier is the entry, and a companion or
 /// data-plane signing name of the same service is not an entry too.
 ///
-/// Where the published list names a service under BOTH its console word and its
-/// own service code, both are entries and
-/// `a_service_the_published_list_names_twice_has_both_identifiers` owns that; the
-/// rows here are the spellings the published list withholds.
+/// Which of a service's two plausible spellings the published list keeps is
+/// `catalog_published_spellings::one_published_spelling_per_service_home`'s
+/// subject; the rows here are the signing names it withholds beside whichever
+/// spelling it publishes.
 ///
 /// Rows differ along how the two spellings diverge — the published one is the
-/// console word where the withheld one is a companion signing name of the same
-/// service (`systems-manager`/`ssm-incidents`, `singlesignon`/`sso-oidc`,
-/// `directoryservice`/`ds-data`, `emr`/`emr-containers`,
-/// `sagemaker`/`sagemaker-runtime`, `cognito`/`cognito-identity`), an unrelated
-/// word (`keyspaces`/`cassandra`), and a second signing name of a service that is
-/// itself an entry, which is no more an entry than the first; and in size, from
-/// the three characters of `emr` to the seventeen of `sagemaker-runtime`.
+/// service's own identifier where the withheld one is a companion signing name of
+/// the same service (`ssm`/`ssm-incidents`, `sso`/`sso-oidc`, `ds`/`ds-data`,
+/// `elasticmapreduce`/`emr-containers`, `sagemaker`/`sagemaker-runtime`,
+/// `cognito`/`cognito-identity`), an unrelated word (`keyspaces`/`cassandra`), and
+/// a second signing name of a service that is itself an entry, which is no more an
+/// entry than the first; and in size, from the two characters of `ds` to the
+/// seventeen of `sagemaker-runtime`.
 #[tokio::test]
 async fn one_service_is_named_once_by_its_console_identifier_and_never_by_its_prefix() {
     let catalog = whole_catalog(&build_router()).await;
@@ -161,12 +161,12 @@ async fn one_service_is_named_once_by_its_console_identifier_and_never_by_its_pr
     let rows: [Row; 8] = [
         Row {
             case: "AWS Systems Manager Incident Manager",
-            published: "systems-manager",
+            published: "ssm",
             withheld: "ssm-incidents",
         },
         Row {
             case: "IAM Identity Center's OIDC signing name",
-            published: "singlesignon",
+            published: "sso",
             withheld: "sso-oidc",
         },
         Row {
@@ -186,7 +186,7 @@ async fn one_service_is_named_once_by_its_console_identifier_and_never_by_its_pr
         },
         Row {
             case: "AWS Directory Service Data",
-            published: "directoryservice",
+            published: "ds",
             withheld: "ds-data",
         },
         Row {
@@ -196,7 +196,7 @@ async fn one_service_is_named_once_by_its_console_identifier_and_never_by_its_pr
         },
         Row {
             case: "Amazon EMR on EKS",
-            published: "emr",
+            published: "elasticmapreduce",
             withheld: "emr-containers",
         },
     ];
@@ -227,7 +227,7 @@ async fn a_service_filed_under_another_console_home_is_published_as_that_home() 
         },
         Row {
             case: "AWS AppConfig, under the Systems Manager console home",
-            published: "systems-manager",
+            published: "ssm",
             withheld: "appconfig",
         },
         Row {
