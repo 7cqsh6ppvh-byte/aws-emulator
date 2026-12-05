@@ -13,9 +13,10 @@
 //! WHICH TEXT IS WHICH: the pack's requirement NAMES and the count of them are recorded —
 //! they are what a fresh account's `ListSecurityRequirements` reports for this pack. Where
 //! the corpus states a statement's wording, it is written here VERBATIM, as the whole
-//! string (the authenticated-network and automated-certificate-management requirements
-//! below), and where it quotes a statement's opening only, that opening is verbatim and the
-//! clauses after it continue in this pack's voice (the credential-governance requirement).
+//! string (the authenticated-network, automated-certificate-management and
+//! credential-governance requirements below), and where it quotes a statement's opening
+//! only, that opening is verbatim and the clauses after it continue in this pack's voice
+//! (no statement of this pack is quoted that way any longer).
 //! The statements the corpus has not quoted are written in this pack's published voice — a
 //! statement about the architecture DOCUMENT, opening "Architecture documents must define
 //! ...", followed by what the design must specify, what the architecture must demonstrate
@@ -83,22 +84,30 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
         name: "automated-credential-governance-architecture",
         description: "Architecture documents must define how credentials used by the \
                       workload are managed, rotated, and monitored throughout their \
-                      lifecycle. The design must specify where each credential is held, \
-                      how it reaches the component that uses it, and the schedule or event \
-                      on which it is rotated. The architecture must demonstrate automated \
-                      rotation and monitoring that act on an unused, over-aged or \
-                      over-scoped credential without a periodic human review. The design \
-                      must show how a credential believed to be compromised is revoked and \
-                      replaced.",
+                      lifecycle. The design must specify automated mechanisms for rotating \
+                      long-term credentials (database passwords, API keys, service account \
+                      credentials, access keys) to limit credential lifespan and reduce \
+                      exposure risk. The architecture must demonstrate monitoring for \
+                      credential misuse or anomalous usage patterns. For credentials that \
+                      cannot be eliminated in favor of temporary credentials (IAM roles), \
+                      the design must specify rotation schedules, automation approaches, \
+                      and secure storage mechanisms. The architecture must show how unused \
+                      or obsolete credentials are identified and removed to maintain least \
+                      privilege.",
         domain: "IdentityAndAccessManagement",
-        evaluation: "Check that every credential the workload uses is held in a managed \
-                     store, reaches its component without being embedded, is rotated on a \
-                     defined schedule or event, and is monitored for age, use and scope \
-                     throughout its lifecycle.",
+        evaluation: "Check that long-term credentials — database passwords, API keys, \
+                     service account credentials and access keys — are rotated by an \
+                     automated mechanism, that credential misuse and anomalous usage are \
+                     monitored, that every credential not replaced by a temporary one \
+                     carries a rotation schedule, an automation approach and a secure \
+                     store, and that unused or obsolete credentials are identified and \
+                     removed.",
         remediation: Some(
-            "Hold the workload's credentials in a managed store, deliver each to the \
-             component that uses it, rotate it on a defined schedule, and monitor its \
-             age, use and scope for the whole of its lifecycle.",
+            "Rotate the workload's long-term credentials automatically to limit their \
+             lifespan, monitor them for misuse and anomalous usage, replace what can be \
+             replaced with temporary credentials from an IAM role, give the rest a rotation \
+             schedule and a secure store, and remove the unused and obsolete ones to \
+             maintain least privilege.",
         ),
     },
     AwsManagedRequirement {

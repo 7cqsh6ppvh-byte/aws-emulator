@@ -13,10 +13,10 @@
 //! WHICH TEXT IS WHICH: the pack's requirement NAMES and the count of them are recorded —
 //! they are what a fresh account's `ListSecurityRequirements` reports for this pack. Where
 //! the corpus states a statement's wording, it is written here VERBATIM, as the whole
-//! string (the adverse-event requirement and the AI-component requirement below), and where
-//! it quotes a statement's opening only, that opening is verbatim and the clauses after it
-//! continue in this pack's voice (the compliance-driven requirement). The statements the
-//! corpus has not quoted are written in this pack's published voice — a workload-design
+//! string (the adverse-event, AI-component and compliance-driven requirements below), and
+//! where it quotes a statement's opening only, that opening is verbatim and the clauses
+//! after it continue in this pack's voice (no statement of this pack is quoted that way any
+//! longer). The statements the corpus has not quoted are written in this pack's published voice — a workload-design
 //! statement opening "Workloads should be designed to ...", "Workloads that ... should ..."
 //! or "Workload architectures should ...", the enumerated specifics it includes, and a
 //! closing clause stating what the design should ensure — because that is the form every
@@ -84,18 +84,28 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
         description: "Workload architectures should reflect a clear understanding of the \
                       legal, regulatory, and contractual cybersecurity obligations \
                       applicable to the data they process and the services they provide. \
-                      This includes identifying the obligations in scope, tracing each one \
-                      to the controls that satisfy it, and demonstrating how the evidence \
-                      of that satisfaction is produced and retained. The design should \
-                      ensure that a change to the obligations in scope triggers a \
-                      reassessment of the security design.",
+                      Applicable compliance regimes (such as HIPAA, PCI DSS, GDPR, FISMA, \
+                      or sector-specific regulations) impose minimum security standards — \
+                      including data protection, access control, audit logging, and breach \
+                      notification — that should be translated into concrete architectural \
+                      decisions. Contractual obligations from customers or supply chain \
+                      partners may impose additional requirements beyond legal minimums and \
+                      should similarly be incorporated into the workload's security design. \
+                      Stakeholder and service dependencies should be understood so that \
+                      compliance scope, impact boundaries, and recovery priorities are \
+                      accurately reflected in the architecture.",
         domain: "Govern",
-        evaluation: "Check that the obligations in scope are recorded, that each traces to \
-                     the controls satisfying it with the evidence they produce, and that a \
-                     change in scope triggers a design reassessment.",
+        evaluation: "Check that the compliance regimes applicable to the workload's data \
+                     and services are identified, that the minimum standards each imposes \
+                     are translated into architectural decisions, that contractual \
+                     obligations beyond those minimums are incorporated as well, and that \
+                     stakeholder and service dependencies inform compliance scope, impact \
+                     boundaries and recovery priorities.",
         remediation: Some(
-            "Record the obligations the workload is subject to, map each to the controls \
-             and evidence that satisfy it, and reassess the design when the scope moves.",
+            "Identify the legal, regulatory and contractual obligations the workload is \
+             subject to, translate the standards they impose into concrete architectural \
+             decisions, and reflect the stakeholder and service dependencies in the \
+             compliance scope, impact boundaries and recovery priorities of the design.",
         ),
     },
     AwsManagedRequirement {

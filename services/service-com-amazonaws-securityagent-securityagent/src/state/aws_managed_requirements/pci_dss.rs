@@ -12,12 +12,14 @@
 //! WHICH TEXT IS WHICH: the pack's requirement NAMES and the count of them are recorded —
 //! they are what a fresh account's `ListSecurityRequirements` reports for this pack. Where
 //! the corpus states a statement's wording, it is written here VERBATIM, as the whole
-//! string (the account-data classification and anti-malware requirements below), and where
-//! it quotes a statement's opening only, that opening is verbatim and the clauses after it
-//! continue in this pack's voice (the anti-phishing requirement). The statements the corpus
-//! has not quoted are written in this pack's published voice — a workload-scoped statement
-//! opening "Workloads that ... should ...", "Workload system components should ..." or "The
-//! workload should ...", the enumerated specifics it includes, and the clauses stating what
+//! string (the account-data classification, anti-malware, anti-phishing and
+//! application-and-system-account requirements below), and where it quotes a statement's
+//! opening only, that opening is verbatim and the clauses after it continue in this pack's
+//! voice (no statement of this pack is quoted that way any longer). The statements the
+//! corpus has not quoted are written in this pack's published voice — a should-statement
+//! about what the workload, its components or its accounts have to do, opening "Workloads
+//! that ... should ...", "Workload system components should ..." or "The workload should
+//! ...", the enumerated specifics it includes, and the clauses stating what
 //! the architecture and the design should enforce, ensure or show — because that is the form
 //! every quoted statement of this pack is published in, rather than the standard's own
 //! control language. The `domain`, `evaluation` and `remediation` beside each statement are
@@ -83,36 +85,40 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
                       detect and protect against phishing attacks targeting personnel who \
                       access in-scope system components. This includes anti-spoofing \
                       controls for workload-owned domains and automated filtering or \
-                      inspection of inbound communications, so that a phishing attempt is \
-                      blocked before it reaches those personnel. The design should ensure \
-                      that a suspected phishing attempt follows a defined reporting path \
-                      and that the mechanisms detecting one are kept current.",
+                      inspection of inbound communications. A combination of approaches is \
+                      recommended to reduce reliance on human judgment for identifying \
+                      malicious communications.",
         domain: "MaintainVulnerabilityManagement",
         evaluation: "Check that anti-spoofing controls cover the workload's own domains, \
                      that inbound communications are filtered or inspected automatically, \
-                     and that a suspected phishing attempt has a reporting path.",
+                     and that the mechanisms combined do not leave the identification of a \
+                     malicious communication to human judgment alone.",
         remediation: Some(
-            "Deploy anti-spoofing controls for the workload's domains and automated \
-             filtering or inspection of inbound communications, and publish the path a \
-             suspected phishing attempt is reported on.",
+            "Deploy anti-spoofing controls for the workload's domains together with \
+             automated filtering or inspection of inbound communications, combining \
+             approaches so that identifying a malicious communication does not rely on \
+             human judgment.",
         ),
     },
     AwsManagedRequirement {
         name: "application-and-system-account-security-management",
-        description: "Workloads that use accounts belonging to applications and systems \
-                      rather than to people should manage those accounts with the same \
-                      rigor as user accounts. The architecture should inventory each \
-                      application or system account, the function it serves, the \
-                      privileges it holds, and the interactive use it is prevented from. \
-                      The design should state how its credentials are protected, rotated, \
-                      and reviewed.",
+        description: "Application and system accounts should be strictly managed to ensure \
+                      they are used only for their intended purpose and are not susceptible \
+                      to misuse. These accounts pose elevated security risk due to their \
+                      privileged access (e.g., programmatic database access) and should be \
+                      designed to prevent interactive login where possible, avoid \
+                      hard-coded credentials, and protect authentication factors against \
+                      compromise through rotation and complexity requirements.",
         domain: "ImplementStrongAccessControl",
-        evaluation: "Check that every application and system account is inventoried with \
-                     its function and privileges, is prevented from interactive use, and \
-                     has its credentials protected and rotated.",
+        evaluation: "Check that each application and system account is used only for its \
+                     intended purpose, that interactive login is prevented where possible, \
+                     that no credential is hard-coded, and that its authentication factors \
+                     are protected by rotation and complexity requirements.",
         remediation: Some(
-            "Inventory the application and system accounts, scope each to its function, \
-             block interactive use, and protect and rotate their credentials.",
+            "Scope every application and system account to its intended purpose, prevent \
+             interactive login where possible, move hard-coded credentials into a managed \
+             store, and protect their authentication factors with rotation and complexity \
+             requirements.",
         ),
     },
     AwsManagedRequirement {

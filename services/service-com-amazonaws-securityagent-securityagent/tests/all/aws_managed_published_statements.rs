@@ -8,12 +8,10 @@
 //! reproduces as the pack publishes it — the statement's own words, in the voice its pack
 //! publishes statements in — rather than a restatement of what the requirement is about.
 //!
-//! Three kinds of case, all driven through the real router (`crate::support`):
+//! Two kinds of case, both driven through the real router (`crate::support`):
 //!
-//! * the statements whose published wording is on record in full are asserted WHOLE, byte
-//!   for byte, through both readers of a stored requirement and on two independent boots;
-//! * the statements whose recorded wording stops at an ellipsis are asserted to OPEN on the
-//!   recorded wording, byte for byte, through both readers;
+//! * the statements whose published wording is on record are asserted WHOLE, byte for
+//!   byte, through both readers of a stored requirement and on two independent boots;
 //! * every other statement of those packs is asserted to carry its pack's published form,
 //!   so a statement swapped for prose of another voice fails here even though no recording
 //!   quotes it.
@@ -84,12 +82,13 @@ async fn batch_get_one(
 ///
 /// Source: the recorded `description` of each of these requirements on its own step of the
 /// `securityagent-catalog-list-security-requirements` fixture (steps `task#2`, `task#3` and
-/// `task#4`), quoted in the report that filed the paraphrases. Each string is wholly FIXED
+/// `task#4`), quoted in the reports that filed the paraphrases. Each string is wholly FIXED
 /// catalog content: it carries no account id, region, generated id, limit or timestamp from
 /// the request or from state, so the statement IS the requirement and not one run's value.
 /// The rows differ along the pack the statement belongs to, which is what the voice of the
-/// statement varies with.
-const RECORDED_STATEMENTS: [(&str, &str, &str); 6] = [
+/// statement varies with, and along the subject the statement is written about — the
+/// workload, its components, its accounts or its architecture document.
+const RECORDED_STATEMENTS: [(&str, &str, &str); 10] = [
     (
         "srp-am-nist-csf",
         "adverse-event-analysis-and-threat-intelligence-integration",
@@ -169,23 +168,20 @@ const RECORDED_STATEMENTS: [(&str, &str, &str); 6] = [
          certificates and reduces operational overhead of manual certificate tracking and \
          replacement.",
     ),
-];
-
-/// The published `description` of the managed requirements whose recorded wording is known
-/// for its OPENING only: a pack id, a requirement name and the leading text of that
-/// requirement's statement, quoted verbatim from the recording.
-///
-/// Source: the same fixture steps as [`RECORDED_STATEMENTS`], where these statements are
-/// quoted up to an ellipsis rather than in full. The quoted part is fixed catalog content
-/// like the whole statements are, so it is asserted as the literal start of the reported
-/// `description`; the clauses the recording does not quote are not asserted here.
-const RECORDED_STATEMENT_OPENINGS: [(&str, &str, &str); 3] = [
     (
         "srp-am-nist-csf",
         "compliance-driven-workload-security-design",
         "Workload architectures should reflect a clear understanding of the legal, \
          regulatory, and contractual cybersecurity obligations applicable to the data they \
-         process and the services they provide",
+         process and the services they provide. Applicable compliance regimes (such as \
+         HIPAA, PCI DSS, GDPR, FISMA, or sector-specific regulations) impose minimum \
+         security standards — including data protection, access control, audit logging, and \
+         breach notification — that should be translated into concrete architectural \
+         decisions. Contractual obligations from customers or supply chain partners may \
+         impose additional requirements beyond legal minimums and should similarly be \
+         incorporated into the workload's security design. Stakeholder and service \
+         dependencies should be understood so that compliance scope, impact boundaries, and \
+         recovery priorities are accurately reflected in the architecture.",
     ),
     (
         "srp-am-pci-dss",
@@ -193,13 +189,33 @@ const RECORDED_STATEMENT_OPENINGS: [(&str, &str, &str); 3] = [
         "The workload should implement technical and automated mechanisms to detect and \
          protect against phishing attacks targeting personnel who access in-scope system \
          components. This includes anti-spoofing controls for workload-owned domains and \
-         automated filtering or inspection of inbound communications",
+         automated filtering or inspection of inbound communications. A combination of \
+         approaches is recommended to reduce reliance on human judgment for identifying \
+         malicious communications.",
+    ),
+    (
+        "srp-am-pci-dss",
+        "application-and-system-account-security-management",
+        "Application and system accounts should be strictly managed to ensure they are used \
+         only for their intended purpose and are not susceptible to misuse. These accounts \
+         pose elevated security risk due to their privileged access (e.g., programmatic \
+         database access) and should be designed to prevent interactive login where \
+         possible, avoid hard-coded credentials, and protect authentication factors against \
+         compromise through rotation and complexity requirements.",
     ),
     (
         "srp-am-well-architected",
         "automated-credential-governance-architecture",
         "Architecture documents must define how credentials used by the workload are \
-         managed, rotated, and monitored throughout their lifecycle",
+         managed, rotated, and monitored throughout their lifecycle. The design must specify \
+         automated mechanisms for rotating long-term credentials (database passwords, API \
+         keys, service account credentials, access keys) to limit credential lifespan and \
+         reduce exposure risk. The architecture must demonstrate monitoring for credential \
+         misuse or anomalous usage patterns. For credentials that cannot be eliminated in \
+         favor of temporary credentials (IAM roles), the design must specify rotation \
+         schedules, automation approaches, and secure storage mechanisms. The architecture \
+         must show how unused or obsolete credentials are identified and removed to maintain \
+         least privilege.",
     ),
 ];
 
@@ -238,51 +254,20 @@ async fn a_recorded_managed_statement_is_reproduced_word_for_word() {
     }
 }
 
-/// RULE: where a statement's published wording is on record only up to a point, the text
-/// the emulator reports begins with that recorded wording exactly — the recorded part is
-/// the pack's own words, so the reported statement opens on them and not on a restatement
-/// of them.
-///
-/// The rows are every statement whose recorded wording is partial, crossed with both
-/// readers of a stored requirement, for the same reason the whole-statement case crosses
-/// them: catalog content does not vary with the reader.
-#[tokio::test]
-async fn a_partly_recorded_managed_statement_opens_on_the_recorded_wording() {
-    let router = emulator();
-
-    for (pack_id, name, opening) in RECORDED_STATEMENT_OPENINGS {
-        let case = format!("{pack_id} / {name}");
-        let summaries = list_all(&router, pack_id, &case).await;
-        let summary = summaries
-            .iter()
-            .find(|summary| member(summary, "name").as_deref() == Some(name))
-            .unwrap_or_else(|| panic!("case {case:?}: the listing does not report it"));
-        let record = batch_get_one(&router, pack_id, name, &case).await;
-
-        for (reader, payload) in [("the listing", summary), ("the batch read", &record)] {
-            let description = member(payload, "description")
-                .unwrap_or_else(|| panic!("case {case:?}: no description was reported"));
-            assert!(
-                description.starts_with(opening),
-                "case {case:?} through {reader}: expected the statement to open on the \
-                 published wording {opening:?}, got {description:?}"
-            );
-        }
-    }
-}
-
 /// The form a pack publishes its requirement statements in: the opening every statement of
 /// that pack carries (empty where the pack's recorded statements open on several different
 /// subjects), the phrases each one states — matched in lower case, so the position of a
 /// phrase in a sentence does not decide the case — and whether the statement is a single
 /// sentence.
 ///
-/// Source: the recorded statements in [`RECORDED_STATEMENTS`] and
-/// [`RECORDED_STATEMENT_OPENINGS`] for the three framework packs — the workload-design
+/// Source: the recorded statements in [`RECORDED_STATEMENTS`] for the three framework
+/// packs — the workload-design
 /// voice of the NIST CSF pack ("Workloads should be designed to ...", "Workloads that
-/// ... should ...", "Workload architectures should ..."), the workload-scoped voice of the
-/// PCI DSS pack ("Workloads that store, process, or transmit payment account data should
-/// ...", "Workload system components should ...", "The workload should ...") and the
+/// ... should ...", "Workload architectures should ..."), the should-statement voice of the
+/// PCI DSS pack, whose subject is the workload, its components or its accounts ("Workloads
+/// that store, process, or transmit payment account data should ...", "Workload system
+/// components should ...", "The workload should ...", "Application and system accounts
+/// should ...") and the
 /// architecture-document voice of the Well-Architected pack ("Architecture documents must
 /// define ... The design must ...") — and, for the base pack, the statements recorded on
 /// step `task#1` of the same fixture ("Ensure the system supports security monitoring."),
@@ -290,7 +275,7 @@ async fn a_partly_recorded_managed_statement_opens_on_the_recorded_wording() {
 const PUBLISHED_STATEMENT_FORM: [(&str, &str, &[&str], bool); 4] = [
     ("srp-am-base", "", &[], true),
     ("srp-am-nist-csf", "Workload", &["workload", " should "], false),
-    ("srp-am-pci-dss", "", &["workload", " should "], false),
+    ("srp-am-pci-dss", "", &[" should "], false),
     (
         "srp-am-well-architected",
         "Architecture documents must define ",
