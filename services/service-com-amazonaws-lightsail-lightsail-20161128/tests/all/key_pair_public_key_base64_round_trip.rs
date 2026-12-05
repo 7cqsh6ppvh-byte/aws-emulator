@@ -10,20 +10,20 @@
 //! the handlers are exercised rather than bypassed.
 //!
 //! The rule under test: a member documented as "a base64-encoded public key of
-//! the `ssh-rsa` type" carries base64 and nothing else, so base64-decoding it
-//! yields the key's own encoding — the RFC 4253 `ssh-rsa` public key blob, which
-//! names its algorithm inside itself — and re-encoding that blob gives the very
-//! value that was reported. The algorithm label and the space of an
-//! `authorized_keys` line are the LINE's, so a caller composes the line from the
-//! value rather than finding one in it.
+//! the `ssh-rsa` type", with no member beside it naming the algorithm, carries
+//! the key in the OpenSSH public-key rendering — the `ssh-rsa` label, one space
+//! and the base64 of the key's own RFC 4253 blob — so base64-decoding the part
+//! after the space yields the key's own encoding and re-encoding that blob gives
+//! the very value that was reported.
 //!
 //! The invariants each row is checked against:
 //!
-//! * decode/encode round trip: `base64(decode(value)) == value`, which holds only
-//!   for a value that is base64 alone, canonically encoded and free of
-//!   whitespace;
+//! * decode/encode round trip: the value is `"ssh-rsa " + base64(blob)` and
+//!   `base64(decode(body)) == body`, which holds only for a body that is base64
+//!   alone, canonically encoded and free of whitespace;
 //! * the decoded blob is an `ssh-rsa` public key, read back by the crate that
-//!   implements the SSH key formats;
+//!   implements the SSH key formats, which writes the reported value itself for
+//!   that key;
 //! * emit/accept parity: `ImportKeyPair` holds the value exactly as it was
 //!   reported, under a second name, and publishes for it the same `fingerprint`
 //!   the account publishes for the pair the value came from — so the two sides of
@@ -39,10 +39,10 @@ use service_com_amazonaws_lightsail_lightsail_20161128::state::{
 };
 
 use crate::instance_lifecycle::Emulator;
-// The rendering rule itself (base64 alone, decoding to an `ssh-rsa` key), the
-// algorithm name it fixes and the read-back of the record a reported key belongs
-// to are the encoding suite's, so this suite states the round trip rather than a
-// second copy of any of them.
+// The rendering rule itself (the label, one space and the base64 of an `ssh-rsa`
+// key), the algorithm name it fixes and the read-back of the record a reported
+// key belongs to are the encoding suite's, so this suite states the round trip
+// rather than a second copy of any of them.
 use crate::key_pair_public_key_encoding::{
     assert_reported_ssh_public_key, held_key_pair, SSH_RSA,
 };
@@ -140,8 +140,9 @@ fn fingerprint_of(case: &str, record: &Value) -> String {
         .to_string()
 }
 
-/// RULE: a reported `publicKeyBase64` is base64 alone, so decoding it yields the
-/// key's `ssh-rsa` encoding and re-encoding that yields the reported value back.
+/// RULE: a reported `publicKeyBase64` is the `ssh-rsa` label, one space and
+/// base64 alone, so decoding that body yields the key's `ssh-rsa` encoding and
+/// re-encoding it under the same label yields the reported value back.
 #[tokio::test]
 async fn a_reported_public_key_decodes_and_re_encodes_to_itself() {
     use ::base64::Engine;
@@ -157,39 +158,36 @@ async fn a_reported_public_key_decodes_and_re_encodes_to_itself() {
         // key the value carries.
         let key = assert_reported_ssh_public_key(case, &reported);
 
-        // Base64 in, base64 out: a value carrying a label, a space or any
-        // whitespace does not survive this.
+        // The part after the one space is the key's base64: base64 in, base64
+        // out, so a body carrying a comment or any whitespace does not survive
+        // this.
+        let body = reported
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or_else(|| panic!("case {case}: expected a key body, got {reported:?}"));
         let decoded = ::base64::engine::general_purpose::STANDARD
-            .decode(&reported)
+            .decode(body)
             .unwrap_or_else(|error| {
-                panic!("case {case}: expected a base64 value, got {reported:?}: {error}")
+                panic!("case {case}: expected a base64 body, got {body:?}: {error}")
             });
         let re_encoded = ::base64::engine::general_purpose::STANDARD.encode(&decoded);
         assert_eq!(
-            re_encoded, reported,
-            "case {case}: expected the value to be the canonical base64 of the key blob, got \
-             {re_encoded:?}"
+            format!("{SSH_RSA} {re_encoded}"),
+            reported,
+            "case {case}: expected the value to be the label and the canonical base64 of the \
+             key blob, got {re_encoded:?}"
         );
 
-        // The blob is the key's own encoding: the crate that implements the SSH
-        // key formats writes the same base64 for the key the value carries, so
+        // The value is the key's own OpenSSH text: the crate that implements the
+        // SSH key formats writes exactly it for the key the value carries, so
         // the value is that encoding and not a re-wrapping of it.
-        let line = format!("{SSH_RSA} {reported}");
-        let composed = ::ssh_key::PublicKey::from_openssh(&line).unwrap_or_else(|error| {
-            panic!("case {case}: expected {line:?} to be an OpenSSH public key: {error}")
-        });
-        assert_eq!(
-            composed.key_data(),
-            key.key_data(),
-            "case {case}: expected the composed line to carry the reported key"
-        );
-        let written = composed.to_openssh().unwrap_or_else(|error| {
+        let written = key.to_openssh().unwrap_or_else(|error| {
             panic!("case {case}: expected the key to encode: {error}")
         });
         assert_eq!(
-            written.split_whitespace().nth(1),
-            Some(reported.as_str()),
-            "case {case}: expected the reported value to be the key's own base64 encoding, got \
+            written.trim(),
+            reported,
+            "case {case}: expected the reported value to be the key's own OpenSSH encoding, got \
              {written:?}"
         );
     }
