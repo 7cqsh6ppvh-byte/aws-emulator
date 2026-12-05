@@ -563,3 +563,97 @@ async fn each_sentence_varies_with_the_request_and_leaves_job_lookups_alone() {
         );
     }
 }
+
+/// Which of the two sentences a run lookup states is decided by the IDENTIFIER that did
+/// not resolve and by nothing else — not by the kind of job the name holds: a run id a
+/// stored PROFILE job never minted is refused with the same pair sentence a stored RECIPE
+/// job's unminted run id is, and a name this account holds no job of either kind under is
+/// refused with the job sentence.
+///
+/// Both job types are driven because the two creates mint a job through different
+/// operations (`POST /profileJobs`, `POST /recipeJobs`) into the one name space every job
+/// lookup resolves against.
+#[tokio::test]
+async fn the_run_lookup_states_one_sentence_per_identifier_whatever_job_type_holds_the_name() {
+    let emulator = Emulator::new();
+
+    let dataset = "profiled-ds";
+    assert_eq!(
+        emulator
+            .call(
+                "POST",
+                "/datasets",
+                Some(json!({
+                    "Name": dataset,
+                    "Input": {"S3InputDefinition": {"Bucket": "brew-bucket", "Key": "in.csv"}},
+                    "Format": "CSV",
+                })),
+            )
+            .await
+            .status,
+        200,
+        "the dataset the profile job analyses must be created"
+    );
+
+    // (case, the create's URI, its body)
+    let jobs: [(&str, &str, Value); 2] = [
+        (
+            "a stored PROFILE job",
+            "/profileJobs",
+            json!({
+                "Name": "profile-job",
+                "DatasetName": dataset,
+                "RoleArn": ROLE_ARN,
+                "OutputLocation": {"Bucket": "brew-bucket", "Key": "profile/"},
+            }),
+        ),
+        (
+            "a stored RECIPE job",
+            "/recipeJobs",
+            json!({
+                "Name": "recipe-job",
+                "RoleArn": ROLE_ARN,
+                "Outputs": [{"Location": {"Bucket": "brew-bucket", "Key": "out/"}}],
+            }),
+        ),
+    ];
+
+    for (case, uri, body) in jobs {
+        let job = body["Name"].as_str().expect("the create names its job").to_string();
+        let created = emulator.call("POST", uri, Some(body)).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: the job whose runs are addressed must be created, got {} {:?}",
+            created.status, created.body
+        );
+        // The job resolves, so the run id is the identifier that did not: the pair sentence.
+        let refused = emulator
+            .call("GET", &format!("/jobs/{job}/jobRun/{PROBE_RUN_ID}"), None)
+            .await;
+        assert_eq!(
+            (refused.status, refused.error_type.as_deref()),
+            (404, Some("ResourceNotFoundException")),
+            "case {case:?}: expected 404 ResourceNotFoundException, got {} {:?}",
+            refused.status,
+            refused.body
+        );
+        let expected = pair_message(&job, PROBE_RUN_ID);
+        assert_eq!(
+            error_message(&refused),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            error_message(&refused)
+        );
+    }
+
+    // No job of either kind holds this name, so the job's name is what did not resolve.
+    let refused = emulator
+        .call("GET", &format!("/jobs/no-such-job/jobRun/{PROBE_RUN_ID}"), None)
+        .await;
+    assert_eq!(
+        error_message(&refused),
+        "The job no-such-job wasn't found.",
+        "case \"a name no job holds\": expected the job sentence, got {:?}",
+        error_message(&refused)
+    );
+}

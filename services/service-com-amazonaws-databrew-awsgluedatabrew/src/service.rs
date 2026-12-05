@@ -25,8 +25,10 @@
 //!   value a refused request carried in full ([`quoted_values`]), which is a rule about
 //!   the WORDS of a refusal rather than about routing.
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//!   before any handler ran. EDITED HERE: the order an enumerated type's admissible set
+//!   is stated in, and the value half of a clause about a member the model marks
+//!   `@sensitive`, which such a clause states none of. See the inline note on that
+//!   method.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -41,11 +43,12 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+use service_common::sensitive_members::WithheldMembers;
 use smithy_server_runtime::{
     http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service, Violation,
     ViolationKind,
 };
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// The value half of a constraint refusal's clause: the value the request carried, in
 /// full, rather than the framework's elision of it.
@@ -115,8 +118,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. ONE thing is reworded here: the order an enumerated
-        // type's admissible set is stated in ([`stated_value_set`]). The envelope,
+        // service reword it. TWO things are reworded here: the order an enumerated
+        // type's admissible set is stated in ([`stated_value_set`]), and the value
+        // half of a clause about a member the model marks as one this service does
+        // not disclose, which such a clause states none of
+        // ([`withholding_an_undisclosed_value`]). The envelope,
         // the clause count, the member path and every requirement's wording stay
         // the framework's — they are rendered by the same function the default
         // wording uses — and the code stays the one the framework picks for a
@@ -130,8 +136,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // envelope, path and requirement whichever of the two found it.
         match refusal {
             Refusal::Invalid(violations) => {
-                let stated: Vec<Violation> =
-                    violations.iter().map(in_stated_value_set_order).collect();
+                let stated: Vec<Violation> = violations
+                    .iter()
+                    .map(in_stated_value_set_order)
+                    .map(withholding_an_undisclosed_value)
+                    .collect();
                 Some(Refused {
                     code: VALIDATION_EXCEPTION.to_string(),
                     message: aws_smithy_schema_server::envelope(&stated)?,
@@ -179,6 +188,43 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// How wide the table an enumerated type's admissible values are held in is, and so the
 /// modulus a value's bucket is taken at.
 const VALUE_SET_BUCKETS: u32 = 32;
+
+/// This service's own Smithy model: the one place the `@sensitive` trait is readable from,
+/// since the runtime schemas the validating walk carries hold the CONSTRAINT traits alone.
+const MODEL_JSON: &str =
+    include_str!("../smithy-model/com-amazonaws-databrew-awsgluedatabrew.json");
+
+/// The members of this model whose value a refusal states NONE of, read off [`MODEL_JSON`]
+/// rather than listed here
+/// ([`service_common::sensitive_members::WithheldMembers`], the shared reading of that
+/// trait), so the rule holds for every `@sensitive` member of every operation at whatever
+/// depth a refusal found one.
+///
+/// Built once, on the first refusal that needs it, and asked per clause.
+static WITHHELD_MEMBERS: LazyLock<WithheldMembers> =
+    LazyLock::new(|| WithheldMembers::from_model(MODEL_JSON));
+
+/// `violation` as a clause that states NO value where the model marks the member it is
+/// about as one this service does not disclose, and every other violation returned
+/// unchanged.
+///
+/// A constraint clause names the value it refused, because that echo is the one place the
+/// service reports the offending input back — except at a `@sensitive` member, whose value
+/// is an opaque token the caller sent and which a service that quotes it back has disclosed
+/// into every log and trace the response passes through. Such a clause names the member and
+/// the requirement alone. Only the value HALF is dropped: the envelope, the member path and
+/// the requirement are rendered by the same clause writer every other refusal goes through
+/// (`Violation::message`, which states no value for a withheld one), so the two forms cannot
+/// drift apart.
+fn withholding_an_undisclosed_value(violation: Violation) -> Violation {
+    if violation.sensitive || !WITHHELD_MEMBERS.withholds_value(&violation.path) {
+        return violation;
+    }
+    Violation {
+        sensitive: true,
+        ..violation
+    }
+}
 
 /// `violation` with an enumerated type's admissible set stated in the order this service
 /// states that set in, and every other violation returned unchanged.

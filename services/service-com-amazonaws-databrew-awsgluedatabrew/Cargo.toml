@@ -36,6 +36,9 @@ csv = "1.3"
 # `iam_role`: the shared reading of a caller-supplied role ARN against the account's IAM
 # records and the trust policy the stored role carries. `s3_client`: the one construction
 # of the in-process Amazon S3 client a job run reads and writes objects through.
+# `quoted_refusals`: the wrapper that restores the value half a constraint clause quotes.
+# `sensitive_members`: the shared reading of this model's `@sensitive` members, whose value
+# a constraint clause states none of.
 service-common = { path = "../common" }
 
 [build-dependencies]
