@@ -163,6 +163,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(message));
         }
 
+        // And every key of the tag collection the create carries: a tag key is bounded even
+        // though the model states no bound on one, so a key outside that window is refused
+        // before anything is minted (`crate::state::tag_key_bound`, the one place every
+        // writer of a tag collection of this service reads it from).
+        if let Err(message) = crate::state::tag_key_bound::validate_tag_keys(
+            crate::state::tag_key_bound::TAGS_MEMBER,
+            input.tags.as_ref(),
+        ) {
+            return Err(bad_request(message));
+        }
+
         // `SubnetIds` and `SecurityGroupIds` are lists of unconstrained `__string`, so
         // the EC2 id form is this handler's to enforce: a value that is not an id of
         // that resource type names nothing the link could attach to, and a link with no

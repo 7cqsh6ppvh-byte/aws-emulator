@@ -16,9 +16,11 @@
 //! member, a value outside an enum, a value outside a numeric range), where the member
 //! sits (the body of a create, a nested member), the operation refusing it, and both
 //! published bounds of the one range this surface carries — plus, from the model's own
-//! catalogs, every value of the enums, each of which must be ACCEPTED. The recorded
-//! cases that filed the issue — `ProtocolType: 'FTP'` and `TimeoutInMillis: 30001` — are
-//! ONE row each.
+//! catalogs, every value of the enums, each of which must be ACCEPTED, and the top of the
+//! window each api PROTOCOL admits, which for an integration's timeout is below the shape's
+//! on a WebSocket api (`tests/all/input_bound_refusals.rs` states that whole rule). The
+//! recorded cases that filed the issue — `ProtocolType: 'FTP'` and `TimeoutInMillis: 30001`
+//! — are ONE row each.
 //!
 //! An enumerated member is refused only where it is `@required`: a value outside the set
 //! states NO value for that member, so the request is refused for the absence of a member
@@ -34,6 +36,12 @@ use crate::api_lifecycle::{as_str, call, emulator, error_code};
 /// `CreateIntegration$TimeoutInMillis` targets (`range` 50..30000).
 const TIMEOUT_MIN: i64 = 50;
 const TIMEOUT_MAX: i64 = 30_000;
+
+/// The upper bound an integration of a WEBSOCKET api is held to, which is BELOW the shape's:
+/// "custom timeout between 50 and 29,000 milliseconds for WebSocket APIs and between 50 and
+/// 30,000 milliseconds for HTTP APIs" (`CreateIntegration$TimeoutInMillis`), so the value an
+/// api of each protocol accepts at the top of its window is the protocol's own.
+const WEBSOCKET_TIMEOUT_MAX: i64 = 29_000;
 
 /// Create one HTTP api and answer its `ApiId`.
 async fn create_http_api(emulator: &MultiServiceRouter, name: &str) -> String {
@@ -262,10 +270,17 @@ async fn every_published_value_of_a_constrained_member_is_accepted() {
     let socket = as_str(&socket, "apiId");
 
     for integration_type in INTEGRATION_TYPE_VALUES {
-        for timeout in [TIMEOUT_MIN, TIMEOUT_MAX] {
-            // The two proxy types are the ones an HTTP api supports; the other three
-            // are "Supported only for WebSocket APIs".
-            let on_http = matches!(*integration_type, "AWS_PROXY" | "HTTP_PROXY");
+        // The two proxy types are the ones an HTTP api supports; the other three
+        // are "Supported only for WebSocket APIs".
+        let on_http = matches!(*integration_type, "AWS_PROXY" | "HTTP_PROXY");
+        // The top of the window is the PROTOCOL's: an api of the protocol whose documented
+        // ceiling is below the shape's accepts its own ceiling and nothing above it.
+        let top_of_window = if on_http {
+            TIMEOUT_MAX
+        } else {
+            WEBSOCKET_TIMEOUT_MAX
+        };
+        for timeout in [TIMEOUT_MIN, top_of_window] {
             let api_id = if on_http { &http } else { &socket };
             let mut request = json!({
                 "integrationType": integration_type,

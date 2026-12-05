@@ -130,15 +130,17 @@
 //! the same message end the origin wrote. It holds whatever status such an answer carries:
 //! the `204 No Content` most of them are modelled with, the `202 Accepted` the teardowns
 //! that continue after the answer are answered with, and the `200 OK` the authorizer-cache
-//! flush is answered with ([`crate::state::wire_status`]).
+//! flush is answered with ([`crate::state::wire_status`]). An answer that DOES carry
+//! content states the length of that content, the way AWS's own answers do — the JSON
+//! envelope of a refusal among them, which is what a client reads its message end from.
 //!
 //! [`Service::override_protocol`] below therefore serves a protocol that is the model's own
 //! in every respect except one: a `204` this service answers carries no body, whatever a
-//! serializer rendered for it, and every answer that carries no content states
-//! `content-length: 0`. A response that carries content is left exactly as the model's
-//! protocol rendered it. It is done there, at the one place every modelled response of this
-//! service passes through, rather than per operation. The three data planes above frame
-//! their own answers, which carry real content, and are not reached through this seam.
+//! serializer rendered for it, and every answer states the length of the body it carries.
+//! The body itself is left exactly as the model's protocol rendered it. It is done there, at
+//! the one place every modelled response of this service passes through, rather than per
+//! operation. The three data planes above frame their own answers, which carry real content,
+//! and are not reached through this seam.
 //!
 //! CAVEAT: a client reached over HTTP/1.1 does not see the header ON A `204`, because the
 //! HTTP writer the vendored transport uses removes `content-length` from one (RFC 9110
@@ -208,34 +210,34 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
-/// The status whose answer carries NO content, whatever a serializer rendered for it, and
-/// the length an answer that carries no content states. See the module docs.
+/// The status whose answer carries NO content, whatever a serializer rendered for it. See the
+/// module docs.
 const NO_CONTENT_STATUS: u16 = 204;
-const NO_CONTENT_LENGTH: &str = "0";
 
-/// How an answer that carries no content is framed: with no body at all, and stating the
-/// length it does have. See the module docs.
+/// How an answer of this service is framed: a `204` carries no body at all, and EVERY answer
+/// states the length of the body it carries. See the module docs.
 ///
-/// A response that carries content is untouched — it keeps the body the protocol rendered
-/// and the framing that body already has — so this cannot reframe a modelled output or an
-/// error envelope. Whether an answer carries content is read from the BODY rather than from
-/// the status, so the empty answer of a teardown answered `202 Accepted` states its length
-/// as the `204` answers do; a streaming body, whose length is not known here, states
-/// nothing. The insert is FALLIBLE and ignored on failure: a decimal length is always a
-/// valid header value, so it cannot fail today, and if it ever did the answer would go out
-/// unframed rather than as a transport failure.
-fn frame_empty_answer(response: &mut RtResponse) {
+/// The body itself is untouched except at a `204` — a modelled output and an error envelope
+/// keep exactly the bytes the protocol rendered — so what this states is a fact about that
+/// body: the empty answer of a teardown answered `202 Accepted` states `0` as the `204`
+/// answers do, and the JSON envelope of a refusal states the length of the envelope, which
+/// is what AWS's own answer carries and what a client reads the message end from. A
+/// streaming body, whose length is not known here, states nothing. The insert is FALLIBLE
+/// and ignored on failure: a decimal length is always a valid header value, so it cannot
+/// fail today, and if it ever did the answer would go out unframed rather than as a
+/// transport failure.
+fn frame_answer(response: &mut RtResponse) {
     // RFC 9110 §15.3.5 gives a `204` no body at all, so whatever was rendered for one is
     // dropped before the length below is stated.
     if response.status().as_u16() == NO_CONTENT_STATUS {
         *response.body_mut() = aws_smithy_types::body::SdkBody::empty();
     }
-    if !response.body().bytes().is_some_and(|body| body.is_empty()) {
+    let Some(length) = response.body().bytes().map(<[u8]>::len) else {
         return;
-    }
+    };
     let _ = response
         .headers_mut()
-        .try_insert("content-length", NO_CONTENT_LENGTH);
+        .try_insert("content-length", length.to_string());
 }
 
 /// Whether this service serves the request these `parts` came from.
@@ -299,13 +301,16 @@ fn stated_violation(violation: &Violation) -> Option<String> {
             crate::ops::types::PROTOCOL_TYPE_VALUES.join(", ")
         )),
         // `CreateIntegration$TimeoutInMillis`, whose shape declares the window
-        // (`IntegerWithLengthBetween50And30000`, range 50..30000).
+        // (`IntegerWithLengthBetween50And30000`, range 50..30000). The sentence is the one
+        // the handlers answer a timeout outside an api's own window with
+        // (`crate::state::integration_timeout`), stated here for the MODELLED window, which
+        // is the widest any api admits.
         ("timeoutInMillis", ViolationKind::MinValue(_) | ViolationKind::MaxValue(_)) => {
-            Some(format!(
-                "Timeout should be between {} ms and {} ms",
-                crate::state::MIN_INTEGRATION_TIMEOUT_MILLIS,
-                crate::state::MAX_INTEGRATION_TIMEOUT_MILLIS
-            ))
+            Some(
+                crate::state::integration_timeout::integration_timeout_range_message(
+                    crate::state::MAX_INTEGRATION_TIMEOUT_MILLIS,
+                ),
+            )
         }
         // A routing rule's `Priority`, whose shape declares the order a rule may be
         // evaluated in (`RoutingRulePriority`, range 1..1000000). Stated as the whole
@@ -546,8 +551,9 @@ impl<Eng: Send + Sync + 'static> ServerProtocol for EmulatedService<Eng> {
             success_status,
         )?;
         // The status and every other header are the protocol's: only an answer that
-        // carries no content is emptied of whatever was rendered for it and framed.
-        frame_empty_answer(&mut response);
+        // carries no content is emptied of whatever was rendered for it, and every answer
+        // states the length of the body it carries.
+        frame_answer(&mut response);
         Ok(response)
     }
 
@@ -563,9 +569,10 @@ impl<Eng: Send + Sync + 'static> ServerProtocol for EmulatedService<Eng> {
             .protocol()
             .serialize_error(error, error_schema, error_code, http_status)?;
         // Every modelled failure of this service carries a JSON error envelope at a 4xx, so
-        // nothing here carries an empty body to frame; the same call is made on both paths
-        // rather than leaving one of them to answer differently.
-        frame_empty_answer(&mut response);
+        // nothing here carries an empty body to empty; the same call is made on both paths
+        // rather than leaving one of them to answer differently, and it is what states the
+        // length of the envelope the refusal carries.
+        frame_answer(&mut response);
         Ok(response)
     }
 
@@ -697,8 +704,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
         // Every response a modelled operation of this service produces is serialized by the
         // protocol returned here. See the module docs: it is the model's own protocol, with
-        // one correction — an answer that carries no content carries no body and states
-        // `content-length: 0`, rather than leaving the framing header off.
+        // one correction — an answer that carries no content carries no body, and every
+        // answer states the length of the body it carries rather than leaving the framing
+        // header off.
         Some(self)
     }
 

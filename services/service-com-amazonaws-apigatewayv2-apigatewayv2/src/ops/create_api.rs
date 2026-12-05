@@ -271,6 +271,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // And every key of the tag collection the create carries: a tag key is bounded even
+        // though the model states no bound on one, so a key outside that window is refused
+        // before anything is minted (`crate::state::tag_key_bound`, the one place every
+        // writer of a tag collection of this service reads it from).
+        crate::state::tag_key_bound::validate_tag_keys(
+            crate::state::tag_key_bound::TAGS_MEMBER,
+            input.tags.as_ref(),
+        )
+        .map_err(|message| bad_request(&message))?;
+
         // `RouteSelectionExpression` "is required for WebSocket APIs" and defaults to
         // `$request.method $request.path` for HTTP APIs
         // (`CreateApi$RouteSelectionExpression`). The modelled `Api` shape requires the

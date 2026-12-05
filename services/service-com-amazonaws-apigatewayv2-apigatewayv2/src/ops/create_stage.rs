@@ -184,6 +184,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is a rule on the REQUEST, so it holds whatever the store holds. Every message
         // names the member and the rule it broke, which is all a caller has to fix it.
         crate::state::validate_stage_name(&input.stage_name).map_err(bad_request)?;
+        // Including every key of the tag collection the create carries: a tag key is
+        // bounded even though the model states no bound on one, so a key outside that
+        // window is refused before anything is minted (`crate::state::tag_key_bound`, the
+        // one place every writer of a tag collection of this service reads it from).
+        crate::state::tag_key_bound::validate_tag_keys(
+            crate::state::tag_key_bound::TAGS_MEMBER,
+            input.tags.as_ref(),
+        )
+        .map_err(bad_request)?;
         if let Some(description) = input.description.as_ref() {
             let length = description.chars().count();
             if length > MAX_DESCRIPTION_LEN {

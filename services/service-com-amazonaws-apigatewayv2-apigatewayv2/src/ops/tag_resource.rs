@@ -147,6 +147,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented("TagResource"));
         };
 
+        // WHAT THE REQUEST ITSELF CARRIES IS WEIGHED BEFORE ANY RESOURCE IS RESOLVED, the
+        // way the boundary validator weighs the constraints the model does state: a tag key
+        // is bounded whether or not the ARN names a resource this account holds, so a
+        // collection carrying a key outside that bound is refused here and nothing is looked
+        // up for it. The tag plane is fronted by the resource-tagging layer, so the report
+        // names the tags the call ADDS rather than the member they arrived on
+        // (`crate::state::tag_key_bound`, which owns the bound and the report every writer of
+        // a tag collection of this service answers).
+        if let Err(message) = crate::state::tag_key_bound::validate_tag_keys(
+            crate::state::tag_key_bound::ADDED_TAGS_MEMBER,
+            input.tags.as_ref(),
+        ) {
+            return Err(TagResourceErrorModeled::BadRequestException(BadRequestException {
+                message: Some(message),
+            })
+            .into());
+        }
+
         // The ARN is read BEFORE the store lock is taken. A value that is no ARN of this
         // service's namespace, or whose resource portion names a kind this service does
         // not tag, addresses nothing here at all: that is a bad REQUEST — permanent and

@@ -417,6 +417,7 @@ fn refusal_of(
         updated.authorizer_uri.as_deref(),
         updated.authorizer_payload_format_version.as_deref(),
         updated.jwt_configuration.as_ref(),
+        &updated.identity_source,
     ) {
         return Err(bad_request(&message));
     }

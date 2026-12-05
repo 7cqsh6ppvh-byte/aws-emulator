@@ -567,6 +567,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(&message));
         }
 
+        // And the window the MERGED record's `TimeoutInMillis` has to fall in, which the
+        // api's PROTOCOL decides: a patch cannot raise an integration's timeout past the
+        // ceiling its api's protocol has, through the one gate both writers of an
+        // integration share (`crate::state::integration_timeout`).
+        if let Err(message) = crate::state::integration_timeout::validate_integration_timeout(
+            &api.protocol_type,
+            Some(updated.timeout_in_millis),
+        ) {
+            return Err(bad_request(&message));
+        }
+
         // Read the response back out of the STORE, so what the caller gets is what a
         // later GetIntegration will report. The integration exists (checked above), so
         // this replaces its record rather than minting a second one, and its

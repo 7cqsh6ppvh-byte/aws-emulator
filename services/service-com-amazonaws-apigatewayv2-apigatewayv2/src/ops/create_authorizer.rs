@@ -294,6 +294,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.authorizer_uri.as_deref(),
                 input.authorizer_payload_format_version.as_deref(),
                 input.jwt_configuration.as_ref(),
+                &input.identity_source,
             ) {
                 return Err(bad_request(&message));
             }

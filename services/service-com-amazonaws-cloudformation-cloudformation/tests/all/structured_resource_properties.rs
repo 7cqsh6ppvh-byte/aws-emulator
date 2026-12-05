@@ -113,11 +113,44 @@ fn jwt_configuration() -> Value {
 /// A template declaring an HTTP api and a JWT authorizer inside it, the authorizer carrying
 /// `properties` beside the api it belongs to.
 fn api_and_authorizer(properties: Value) -> String {
-    let mut authorizer = json!({
-        "ApiId": {"Ref": API},
-        "AuthorizerType": "JWT",
-        "Name": "structured-properties-authorizer",
-    });
+    api_and_authorizer_of(
+        json!({
+            "ApiId": {"Ref": API},
+            "AuthorizerType": "JWT",
+            "Name": "structured-properties-authorizer",
+        }),
+        properties,
+    )
+}
+
+/// The same template with a `REQUEST` authorizer instead: the authorizer type an api may key
+/// on SEVERAL identity sources.
+///
+/// "For a REQUEST authorizer … the value is a set of one or more mapping expressions", while
+/// "for JWT, a single entry that specifies where to extract the JSON Web Token (JWT) from
+/// inbound requests" (`smithy_query(query="doc", shape="CreateAuthorizerRequest",
+/// member="IdentitySource")`), so a row about a MULTI-element list declares this type. It is a
+/// Lambda-backed authorizer, so it names the function to invoke and the payload format an HTTP
+/// api's Lambda authorizer requires.
+fn api_and_request_authorizer(properties: Value) -> String {
+    api_and_authorizer_of(
+        json!({
+            "ApiId": {"Ref": API},
+            "AuthorizerType": "REQUEST",
+            "Name": "structured-properties-request-authorizer",
+            "AuthorizerUri": format!(
+                "arn:aws:apigateway:{REGION}:lambda:path/2015-03-31/functions/\
+                 arn:aws:lambda:{REGION}:000000000000:function:authorize/invocations"
+            ),
+            "AuthorizerPayloadFormatVersion": "2.0",
+        }),
+        properties,
+    )
+}
+
+/// `authorizer` with `properties` merged over it, as the authorizer of an HTTP api the same
+/// template declares — the one template body both builders above state.
+fn api_and_authorizer_of(mut authorizer: Value, properties: Value) -> String {
     if let (Value::Object(document), Value::Object(declared)) = (&mut authorizer, &properties) {
         for (property, value) in declared {
             document.insert(property.clone(), value.clone());
@@ -497,19 +530,23 @@ async fn a_value_of_another_structure_rolls_the_stack_back() {
 /// produced, so a declaration whose identity source is an expression returning the stated list
 /// passes the stage and deploys — and the owning service holds every element that expression
 /// produced.
+///
+/// The authorizer is a `REQUEST` one, the type whose identity source is "a set of one or more
+/// mapping expressions" (`CreateAuthorizer$IdentitySource`): the list this expression produces
+/// carries two, which a JWT authorizer — "a single entry" — could not hold, and what this row
+/// is about is the list reaching the owning service intact rather than which type holds it.
 #[tokio::test]
 async fn an_expression_that_produces_the_stated_list_is_deployed() {
     let case = "an authorizer whose identity source is a split expression";
     let router = router();
     let stack = "structured-identity-source-expression";
-    let template = api_and_authorizer(json!({
+    let template = api_and_request_authorizer(json!({
         "IdentitySource": {
             "Fn::Split": [
                 ",",
                 "$request.header.Authorization,$request.querystring.access_token",
             ],
         },
-        "JwtConfiguration": jwt_configuration(),
     }));
 
     let (code, created) = create_stack(&router, stack, &template, &[]).await;

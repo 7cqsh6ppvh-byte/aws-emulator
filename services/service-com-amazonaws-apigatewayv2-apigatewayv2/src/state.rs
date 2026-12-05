@@ -37,8 +37,14 @@ pub mod ec2_subnets;
 pub mod integration_maps;
 pub mod integration_response_key;
 pub mod integration_subtype;
+// The window an integration's `TimeoutInMillis` has to fall in, which the parent api's
+// protocol decides — one rule for both writers of an integration.
+pub mod integration_timeout;
 pub mod invoke_plane_transport;
 pub mod invoke_transport;
+// What a JWT authorizer's `IdentitySource` may name — one rule for both writers of an
+// authorizer.
+pub mod jwt_identity_source;
 pub mod jwt_issuer;
 pub mod listener_registry;
 pub mod model_reference;
@@ -58,6 +64,9 @@ pub mod route_throttle;
 pub mod routing_rule_action;
 pub mod routing_rule_condition;
 pub mod selection_expression;
+// The length a tag key a request writes has to fall in — one rule for every writer of a tag
+// collection.
+pub mod tag_key_bound;
 pub mod websocket_transport;
 pub mod wire_status;
 
@@ -2104,6 +2113,10 @@ impl Authorizer {
 ///   API Gateway fetches the provider's OpenID discovery document when the authorizer is
 ///   created — so a JWT authorizer cannot validate a token without an issuer that can carry
 ///   one ([`jwt_issuer`]);
+/// * `IdentitySource` — "For JWT, a single entry that specifies where to extract the JSON
+///   Web Token (JWT) from inbound requests. Currently only header-based and query
+///   parameter-based selections are supported", so a JWT authorizer's list names one request
+///   header or one request query-string parameter ([`jwt_identity_source`]);
 /// * `AuthorizerUri` — "For REQUEST authorizers, this must be a well-formed Lambda
 ///   function URI": the Lambda to invoke, so that type cannot authorize without it.
 /// * `AuthorizerPayloadFormatVersion` — "Specifies the format of the payload sent to an
@@ -2122,6 +2135,7 @@ pub fn validate_authorizer_config(
     authorizer_uri: Option<&str>,
     payload_format_version: Option<&str>,
     jwt_configuration: Option<&wire::JWTConfiguration>,
+    identity_source: &[String],
 ) -> Result<(), String> {
     let is_websocket = protocol_type == WEBSOCKET_PROTOCOL_TYPE;
     // WHICH TYPES THE API ADMITS AT ALL comes first, because a type the api's protocol has no
@@ -2134,6 +2148,11 @@ pub fn validate_authorizer_config(
             return Err(jwt_issuer::JWT_CONFIGURATION_REQUIRED_MESSAGE.to_string());
         };
         jwt_issuer::validate_jwt_issuer(configuration.issuer.as_deref())?;
+        // And WHERE such an authorizer takes its token from: "for JWT, a single entry that
+        // specifies where to extract the JSON Web Token (JWT) from inbound requests"
+        // (`CreateAuthorizer$IdentitySource`), which is the rule
+        // [`jwt_identity_source`] owns and words the refusal of.
+        jwt_identity_source::validate_jwt_identity_source(identity_source)?;
     }
     if authorizer_type == AUTHORIZER_TYPE_REQUEST {
         if authorizer_uri.is_none_or(str::is_empty) {
@@ -2189,172 +2208,6 @@ pub use cors::{validate_cors_configuration, validate_cors_protocol, CORS_WILDCAR
 // Selection expressions — the `$`-variable expressions several members of this service
 // carry, and what each member's protocol lets one select — live in
 // [`selection_expression`], whose public items this module re-exports below.
-
-/// `Ok(())`, or why this integration's payload format version cannot be stored — the
-/// message for the operation's `BadRequestException`.
-///
-/// One rule, straight from `Integration$PayloadFormatVersion`: "Supported values for
-/// Lambda proxy integrations are 1.0 and 2.0. For all other integrations, 1.0 is the
-/// only supported value." A Lambda proxy integration is the `AWS_PROXY` type invoking a
-/// function, so an `AWS_PROXY` integration that names an AWS service action through an
-/// `IntegrationSubtype` instead is one of the "all other integrations".
-///
-/// The refusal is worded for what the request got wrong. An integration naming an
-/// `IntegrationSubtype` names the OPERATION to invoke, and no such operation has any
-/// behaviour for a payload other than 1.0, so API Gateway refuses the operation rather than
-/// the version ([`integration_subtype::unsupported_subtype_operation_message`]); for every
-/// other integration the version member itself is what is unsupported, and the sentence
-/// names it together with the `IntegrationType` that does not support it.
-pub fn validate_payload_format_version(
-    integration_type: &str,
-    integration_subtype: Option<&str>,
-    payload_format_version: Option<&str>,
-) -> Result<(), String> {
-    let Some(version) = payload_format_version else {
-        return Ok(());
-    };
-    let supported = if is_lambda_proxy_integration(integration_type, integration_subtype) {
-        LAMBDA_PROXY_PAYLOAD_FORMAT_VERSIONS
-    } else {
-        &[ONLY_PAYLOAD_FORMAT_VERSION]
-    };
-    if !supported.contains(&version) {
-        if let Some(subtype) = service_action_subtype(integration_type, integration_subtype) {
-            return Err(integration_subtype::unsupported_subtype_operation_message(
-                subtype,
-            ));
-        }
-        // API Gateway's own sentence for this refusal. The FIXED text is
-        // "PayloadFormatVersion " … " is not supported for integration of type "; the two
-        // variable parts are the value the request sent for the member and the
-        // `IntegrationType` that makes it unsupported, so the sentence names both halves of
-        // what was rejected.
-        return Err(format!(
-            "PayloadFormatVersion {version} is not supported for integration of type \
-             {integration_type}"
-        ));
-    }
-    Ok(())
-}
-
-/// The one `IntegrationType` that names no endpoint, from `INTEGRATION_TYPE_VALUES`:
-/// "MOCK: for integrating the route or method request with API Gateway as a 'loopback'
-/// endpoint without invoking any backend."
-pub const MOCK_INTEGRATION_TYPE: &str = "MOCK";
-
-/// The `ConnectionType` of a private integration, from `CONNECTION_TYPE_VALUES`: the
-/// one that connects through a VPC link and so needs the link's id.
-pub const VPC_LINK_CONNECTION_TYPE: &str = "VPC_LINK";
-
-/// Every `IntegrationType` an api whose protocol is not WebSocket may be associated
-/// with: the values of the modelled enum that [`WEBSOCKET_ONLY_INTEGRATION_TYPES`] does
-/// not claim, in the enum's own order.
-///
-/// Those are exactly the two the member documents as proxy integrations — "also
-/// referred to as a Lambda proxy integration" (`AWS_PROXY`) and "also referred to as the
-/// HTTP proxy integration" (`HTTP_PROXY`) — which is what the refusal below calls them.
-pub fn non_websocket_integration_types() -> Vec<&'static str> {
-    wire::INTEGRATION_TYPE_VALUES
-        .iter()
-        .copied()
-        .filter(|value| !WEBSOCKET_ONLY_INTEGRATION_TYPES.contains(value))
-        .collect()
-}
-
-/// `Ok(())`, or why an api of this `ProtocolType` cannot be associated with an
-/// integration of this `IntegrationType` — the message for the operation's
-/// `BadRequestException`.
-///
-/// One rule: an api supports only the integration types its own protocol has behaviour
-/// for, and the three the member's documentation marks "Supported only for WebSocket
-/// APIs" ([`WEBSOCKET_ONLY_INTEGRATION_TYPES`]) are therefore not ones an api of any
-/// other protocol may carry. The refusal names the types that api MAY be associated
-/// with (see [`non_websocket_integration_types`]) rather than the value it refused, so
-/// what the caller has to send instead is in the message.
-///
-/// Every writer of an integration routes through here — the create, the update and an
-/// import — so the gate and its wording cannot differ between them.
-pub fn validate_integration_type_for_protocol(
-    protocol_type: &str,
-    integration_type: &str,
-) -> Result<(), String> {
-    if protocol_type == WEBSOCKET_PROTOCOL_TYPE
-        || !WEBSOCKET_ONLY_INTEGRATION_TYPES.contains(&integration_type)
-    {
-        return Ok(());
-    }
-    Err(format!(
-        "Currently, an API with a protocol type of {protocol_type} may only be \
-         associated with proxy integrations ({})",
-        non_websocket_integration_types().join(", ")
-    ))
-}
-
-/// `Ok(())`, or why this integration's configuration cannot hold together — the message
-/// for the operation's `BadRequestException`.
-///
-/// The rules an integration RECORD has to satisfy, whatever wrote it, so a create and a
-/// later update cannot disagree about them; an update checks the MERGED record, which is
-/// the one the api would carry:
-///
-/// * an `IntegrationSubtype` names the AWS service action an AWS_PROXY integration
-///   invokes ("Supported only for HTTP API AWS_PROXY integrations. Specifies the AWS
-///   service action to invoke", `CreateIntegration$IntegrationSubtype` — the protocol
-///   half of that clause is the protocol gate's, this is the type half);
-/// * an `IntegrationUri` is needed only when the URI is what names what the integration
-///   invokes: `MOCK` invokes nothing and a subtype names the action itself;
-/// * the payload format version is the one the type supports (see
-///   [`validate_payload_format_version`]);
-/// * "The ID of the VPC link for a private integration" is what a `VPC_LINK` connection
-///   connects through, and it means nothing without one; what such a connection DELIVERS to
-///   is an endpoint of the account (see [`private_integration_uri`]);
-/// * a template selection expression names only variables the service evaluates (see
-///   [`validate_selection_expression`]).
-pub fn validate_integration(
-    integration_type: &str,
-    integration_subtype: Option<&str>,
-    integration_uri: Option<&str>,
-    payload_format_version: Option<&str>,
-    connection_type: &str,
-    connection_id: Option<&str>,
-    template_selection_expression: Option<&str>,
-) -> Result<(), String> {
-    if integration_subtype.is_some() && integration_type != AWS_PROXY_INTEGRATION_TYPE {
-        return Err(format!(
-            "IntegrationSubtype is supported only for integrations of type \
-             {AWS_PROXY_INTEGRATION_TYPE}, and this integration's IntegrationType is \
-             {integration_type}"
-        ));
-    }
-    if integration_uri.is_none_or(str::is_empty)
-        && integration_type != MOCK_INTEGRATION_TYPE
-        && integration_subtype.is_none()
-    {
-        return Err(format!(
-            "IntegrationUri is required for an integration of type {integration_type}."
-        ));
-    }
-    if let Some(uri) = integration_uri.filter(|uri| !uri.is_empty()) {
-        validate_integration_uri(integration_type, uri)?;
-    }
-    validate_payload_format_version(
-        integration_type,
-        integration_subtype,
-        payload_format_version,
-    )?;
-    if connection_type == VPC_LINK_CONNECTION_TYPE && connection_id.is_none_or(str::is_empty) {
-        return Err(format!(
-            "ConnectionId must be set to vpcLinkId for ConnectionType {VPC_LINK_CONNECTION_TYPE}"
-        ));
-    }
-    // ...and what such a connection DELIVERS to is an endpoint of the account rather than an
-    // address: an ELB listener or an AWS Cloud Map service ([`private_integration_uri`]).
-    private_integration_uri::validate_private_integration_uri(connection_type, integration_uri)?;
-    if let Some(expression) = template_selection_expression {
-        validate_selection_expression(expression)?;
-    }
-    Ok(())
-}
 
 /// The rule a FIRST-CLASS SUBTYPE integration's own parameters are held to, and how a
 /// refusal that is about the operation a subtype names is worded, re-exported so a handler
@@ -3430,6 +3283,10 @@ mod hosted_zone;
 /// How LONG an access log format may be — the one rule of `AccessLogSettings$Format` the
 /// model does not carry; see [`access_log_format`].
 pub mod access_log_format;
+/// Every rule an integration's stored configuration has to satisfy — see
+/// [`integration_validation`], re-exported in full like every other part of this module.
+mod integration_validation;
+pub use integration_validation::*;
 pub use access_log_format::*;
 pub use hosted_zone::*;
 pub use protocol_restriction::*;

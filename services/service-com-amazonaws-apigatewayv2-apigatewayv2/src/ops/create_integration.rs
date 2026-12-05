@@ -432,6 +432,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(bad_request(&message));
         }
+        // And the window `TimeoutInMillis` has to fall in, which this api's PROTOCOL decides:
+        // a WebSocket api's ceiling is lower than the one the member's shape states, so the
+        // boundary validator cannot close it and this does
+        // (`crate::state::integration_timeout`, the one place both writers of an integration
+        // read the window from). Checked before anything is minted, so a refused create
+        // leaves the api's integrations exactly as they were.
+        if let Err(message) = crate::state::integration_timeout::validate_integration_timeout(
+            &api.protocol_type,
+            input.timeout_in_millis,
+        ) {
+            return Err(bad_request(&message));
+        }
 
         // Every rule the integration RECORD has to satisfy, in the one place that owns
         // them, so `UpdateIntegration` cannot disagree about any of them: which members
