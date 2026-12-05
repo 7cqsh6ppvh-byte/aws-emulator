@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateDeployment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateDeployment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateDeployment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -156,18 +147,89 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateDeployment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateDeploymentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateDeployment"))
+        let _ = ctx;
+
+        // The request's own members are checked before any resource is resolved, exactly as
+        // `CreateDeployment` checks the same member: `Description` targets
+        // `StringWithLengthBetween0And1024` and the request walk does not enforce a modelled
+        // length, so this operation does. The message names the member and the constraint it
+        // broke, which is all a caller has to fix it.
+        if let Some(description) = input.description.as_ref() {
+            let length = description.chars().count();
+            if length > MAX_DESCRIPTION_LEN {
+                return Err(UpdateDeploymentErrorModeled::BadRequestException(
+                    BadRequestException {
+                        message: Some(format!(
+                            "Invalid value for Description: must have length less than or equal \
+                             to {MAX_DESCRIPTION_LEN}, got {length}."
+                        )),
+                    },
+                )
+                .into());
+            }
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in the assembled emulator — see the note in `create_api`.
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "UpdateDeployment",
+            ));
+        };
+        let mut store = state.lock();
+
+        let Some(api) = store.apis.get_mut(&input.api_id) else {
+            return Err(UpdateDeploymentErrorModeled::NotFoundException(
+                NotFoundException {
+                    message: Some(crate::state::invalid_api_identifier_message(
+                        &input.api_id,
+                    )),
+                    resource_type: ::std::option::Option::None,
+                },
+            )
+            .into());
+        };
+
+        // A deployment is addressed WITHIN the api that owns it (`PATCH
+        // /v2/apis/{ApiId}/deployments/{DeploymentId}`), so the refusal names the deployment
+        // — the resource this call addressed — exactly as its own read does.
+        let Some(record) = api.deployments.get_mut(&input.deployment_id) else {
+            return Err(UpdateDeploymentErrorModeled::NotFoundException(
+                NotFoundException {
+                    message: Some(crate::state::invalid_identifier_message(
+                        crate::state::DEPLOYMENT_RESOURCE,
+                    )),
+                    resource_type: ::std::option::Option::None,
+                },
+            )
+            .into());
+        };
+
+        // A deployment is "an immutable representation of an API", and `Description` is the
+        // one member this patch takes: the configuration it froze, the status of the release
+        // and the instant it was created are left exactly as they are, so a stage pinned to
+        // this deployment goes on serving what it serves. The patch reading is the one every
+        // `Update…` of this service applies — a member the request carries replaces the
+        // stored one, a member it omits leaves the stored value alone, and one carried EMPTY
+        // asks for the stored value to be REMOVED
+        // (`crate::state::cleared_by_empty`) — so no later reader reports it.
+        if let Some(description) = input.description {
+            record.description = crate::state::cleared_by_empty(description);
+        }
+
+        // Read the response back out of the STORE, so what the caller gets is what a later
+        // GetDeployment will report.
+        let stored = record.to_wire();
+        Ok(UpdateDeploymentOutput {
+            auto_deployed: stored.auto_deployed,
+            created_date: stored.created_date,
+            deployment_id: stored.deployment_id,
+            deployment_status: stored.deployment_status,
+            deployment_status_message: stored.deployment_status_message,
+            description: stored.description,
+        })
     }
 }
+
+/// The longest `Description` this operation accepts: the upper bound of
+/// `StringWithLengthBetween0And1024`, the shape `UpdateDeployment$Description` targets.
+const MAX_DESCRIPTION_LEN: usize = 1024;

@@ -842,9 +842,9 @@ impl Provisioner {
             // Each of the resources that live INSIDE an api has its own patch, addressed by
             // the api that holds it and the identifier that service minted for it, and taking
             // the same members its create does — so a changed declaration of an integration,
-            // a route, a stage or an authorizer is applied to the resource the stack created
-            // rather than refused ([`update_apigatewayv2_child`]). Boxed for the reason the
-            // api's own arm above is.
+            // a route, a stage, a deployment or an authorizer is applied to the resource the
+            // stack created rather than refused ([`update_apigatewayv2_child`]). Boxed for the
+            // reason the api's own arm above is.
             Self::ApiGatewayV2Integration => {
                 Box::pin(update_apigatewayv2_child(
                     ctx,
@@ -875,14 +875,25 @@ impl Provisioner {
                 ))
                 .await
             }
-            // An `AWS::ApiGatewayV2::Deployment` has NO arm here: the one member
-            // `UpdateDeployment` takes is the deployment's description, and this emulator does
-            // not serve that operation yet (its own scaffold), so there is nothing to ask API
-            // Gateway v2 for — a changed declaration is reported as not applied rather than
-            // sent to a call that answers 501. A declaration that names another api or another
-            // stage is create-only either way
+            // A DEPLOYMENT is one of them too: `UpdateDeployment` ("updates a Deployment")
+            // takes the deployment's description by the api and the identifier that service
+            // minted for it, so a declaration describing the deployment differently is
+            // applied to the deployment the stack already has — which keeps its
+            // `DeploymentId`, so the stage pinned to it stays pinned and goes on serving the
+            // configuration that deployment froze. A declaration that names another api or
+            // another stage is create-only
             // ([`super::super::template::replacement_properties`]), so such a change replaces
-            // the deployment.
+            // the deployment instead of reaching here.
+            Self::ApiGatewayV2Deployment => {
+                Box::pin(update_apigatewayv2_child(
+                    ctx,
+                    region,
+                    resource,
+                    declared,
+                    &APIGATEWAYV2_DEPLOYMENT_CHILD,
+                ))
+                .await
+            }
             Self::ApiGatewayV2Authorizer => {
                 Box::pin(update_apigatewayv2_child(
                     ctx,

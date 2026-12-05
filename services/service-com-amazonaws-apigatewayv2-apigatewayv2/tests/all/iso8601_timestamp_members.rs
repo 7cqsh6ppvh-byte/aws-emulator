@@ -621,12 +621,18 @@ async fn reported_control_plane_documents(emulator: &MultiServiceRouter) -> Vec<
 
     let (_, fetched_deployment) = call(emulator, "GET", &deployment_uri, None).await;
     let (_, listed_deployments) = call(emulator, "GET", &deployments_uri, None).await;
+    let (_, patched_deployment) = call(
+        emulator,
+        "PATCH",
+        &deployment_uri,
+        Some(json!({ "description": "the first release, annotated" })),
+    )
+    .await;
 
-    // `UpdateDeployment` is still a stub (501), so `UpdateDeploymentResponse` is covered by
-    // the schema test alone until that operation's own issue implements it.
     for (case, document) in [
         ("CreateDeployment", deployment.clone()),
         ("GetDeployment", fetched_deployment.clone()),
+        ("UpdateDeployment", patched_deployment.clone()),
         (
             "GetDeployments item",
             listed(

@@ -2026,6 +2026,14 @@ pub(crate) struct ApiGatewayV2Child {
     /// content type. Those keys travel EXACTLY as declared, while the values under them are
     /// re-cased like every other member ([`lower_camel_members`]).
     pub(crate) data_keys: &'static [&'static str],
+    /// The DATA-KEYED properties ([`Self::data_keys`]) whose ENTRIES this type states in a
+    /// shape of CLOUDFORMATION's OWN rather than in the shape the called member takes: an
+    /// integration's response parameters, which the type publishes as a status-keyed map of
+    /// `ResponseParameterMap` — an object whose `ResponseParameters` is a LIST of
+    /// `{Source, Destination}` pairs — while the member takes the destination-to-source
+    /// mapping those pairs describe ([`apigatewayv2_parameter_list_entry`]). Empty for a
+    /// type that states every property in its member's own shape.
+    pub(crate) parameter_lists: &'static [&'static str],
     /// The properties whose member takes the TEXT of a DOCUMENT a template may declare as
     /// an object — a model's JSON Schema — rather than a structure of modelled members.
     /// Such a value travels as its own serialization ([`attribute_text`]), and a value
@@ -2071,6 +2079,10 @@ pub(crate) const APIGATEWAYV2_INTEGRATION_CHILD: ApiGatewayV2Child = ApiGatewayV
     assigned_id: Some(("integrationId", "CreateIntegration")),
     named_by: None,
     data_keys: &["RequestParameters", "RequestTemplates", "ResponseParameters"],
+    // The type publishes `ResponseParameters` as a map of `ResponseParameterMap`, whose
+    // entries are LISTS of `{Source, Destination}` pairs, while `CreateIntegration` and
+    // `UpdateIntegration` take the destination-to-source mapping those pairs describe.
+    parameter_lists: &["ResponseParameters"],
     // No member of an integration takes the text of a declared document: its templates are
     // mapping templates, which a declaration states as the text they are.
     documents: &[],
@@ -2114,6 +2126,7 @@ pub(crate) const APIGATEWAYV2_ROUTE_CHILD: ApiGatewayV2Child = ApiGatewayV2Child
     assigned_id: Some(("routeId", "CreateRoute")),
     named_by: None,
     data_keys: &["RequestModels", "RequestParameters"],
+    parameter_lists: &[],
     documents: &[],
     taggable: false,
     reported: &[
@@ -2151,6 +2164,7 @@ pub(crate) const APIGATEWAYV2_STAGE_CHILD: ApiGatewayV2Child = ApiGatewayV2Child
     assigned_id: None,
     named_by: Some("StageName"),
     data_keys: &["RouteSettings", "StageVariables"],
+    parameter_lists: &[],
     documents: &[],
     taggable: true,
     reported: &[
@@ -2185,6 +2199,7 @@ pub(crate) const APIGATEWAYV2_DEPLOYMENT_CHILD: ApiGatewayV2Child = ApiGatewayV2
     assigned_id: Some(("deploymentId", "CreateDeployment")),
     named_by: None,
     data_keys: &[],
+    parameter_lists: &[],
     documents: &[],
     taggable: false,
     // `GetDeployment` reports the deployment's own record — its description and the status
@@ -2192,9 +2207,10 @@ pub(crate) const APIGATEWAYV2_DEPLOYMENT_CHILD: ApiGatewayV2Child = ApiGatewayV2
     reported: &["Description"],
     // A deployment is a SNAPSHOT released to one stage: `CreateDeployment` takes the stage it
     // is released to and `UpdateDeployment` takes the description alone, so a declaration
-    // naming another stage asks for a different deployment. (This type has no update arm at
-    // all — see [`super::super::Provisioner::update`] — so this list is what its REPLACEMENT
-    // reading is written from.)
+    // naming another stage asks for a different deployment while a declaration describing it
+    // differently is applied to the deployment the stack already has
+    // ([`super::super::template::replacement_properties`] names the same two properties for
+    // the same reason).
     create_only: &["StageName"],
     cleared: &[],
     cleared_entries: &[],
@@ -2209,6 +2225,7 @@ pub(crate) const APIGATEWAYV2_AUTHORIZER_CHILD: ApiGatewayV2Child = ApiGatewayV2
     assigned_id: Some(("authorizerId", "CreateAuthorizer")),
     named_by: None,
     data_keys: &[],
+    parameter_lists: &[],
     documents: &[],
     taggable: false,
     reported: &[
@@ -2251,6 +2268,9 @@ pub(crate) const APIGATEWAYV2_INTEGRATION_RESPONSE_CHILD: ApiGatewayV2Child = Ap
     assigned_id: Some(("integrationResponseId", "CreateIntegrationResponse")),
     named_by: None,
     data_keys: &["ResponseParameters", "ResponseTemplates"],
+    // `CreateIntegrationResponse` takes this type's `ResponseParameters` as the
+    // parameter-name-to-value map the declaration already states, so nothing is translated.
+    parameter_lists: &[],
     documents: &[],
     taggable: false,
     reported: &[
@@ -2282,6 +2302,10 @@ pub(crate) const APIGATEWAYV2_ROUTE_RESPONSE_CHILD: ApiGatewayV2Child = ApiGatew
     assigned_id: Some(("routeResponseId", "CreateRouteResponse")),
     named_by: None,
     data_keys: &["ResponseModels", "ResponseParameters"],
+    // A route response's `ResponseParameters` are `ParameterConstraints` — a structure of
+    // modelled members — under the parameter names the declaration states, so nothing here
+    // is translated either.
+    parameter_lists: &[],
     documents: &[],
     taggable: false,
     reported: &[
@@ -2309,6 +2333,7 @@ pub(crate) const APIGATEWAYV2_MODEL_CHILD: ApiGatewayV2Child = ApiGatewayV2Child
     assigned_id: Some(("modelId", "CreateModel")),
     named_by: None,
     data_keys: &[],
+    parameter_lists: &[],
     // `CreateModel$Schema` is a String carrying "the schema for the model. For
     // application/json models, this should be JSON schema draft 4 model", while the type's
     // `Schema` property is a JSON document a template normally writes INLINE as an object:
@@ -2437,6 +2462,8 @@ pub(crate) fn apigatewayv2_child_request(
             let member = lower_initial(property);
             if child.documents.contains(&property.as_str()) {
                 request.insert(member, Value::String(attribute_text(value)));
+            } else if child.parameter_lists.contains(&property.as_str()) {
+                request.insert(member, apigatewayv2_parameter_list_map(value)?);
             } else if child.data_keys.contains(&property.as_str()) {
                 request.insert(member, apigatewayv2_data_keyed_map(value)?);
             } else {
@@ -2473,11 +2500,83 @@ pub(crate) fn apigatewayv2_data_keyed_map(value: &Value) -> Result<Value, Refusa
     Ok(Value::Object(mapped))
 }
 
+/// One declared data-keyed MAP whose entries this resource type states in a shape of
+/// CLOUDFORMATION's own ([`ApiGatewayV2Child::parameter_lists`]): each key travels exactly
+/// as the declaration spells it, and the value under it is the MAPPING that entry's declared
+/// shape describes ([`apigatewayv2_parameter_list_entry`]).
+///
+/// A value that is no map at all is left to the owning service's own validation to judge,
+/// exactly as [`apigatewayv2_data_keyed_map`] leaves one.
+pub(crate) fn apigatewayv2_parameter_list_map(value: &Value) -> Result<Value, Refusal> {
+    let Some(entries) = value.as_object() else {
+        return lower_camel_members(value, 0);
+    };
+    let mut mapped = Map::new();
+    for (key, entry) in entries {
+        mapped.insert(key.clone(), apigatewayv2_parameter_list_entry(key, entry)?);
+    }
+    Ok(Value::Object(mapped))
+}
+
+/// ONE entry of such a map as the member takes it: the mapping from each pair's DESTINATION
+/// to the SOURCE it takes its value from.
+///
+/// `AWS::ApiGatewayV2::Integration` publishes a status key's response parameters as a
+/// `ResponseParameterMap` — an object whose [`APIGATEWAYV2_PARAMETER_LIST`] property is a
+/// list of `ResponseParameter`, each a `{Source, Destination}` pair — while
+/// `CreateIntegration$ResponseParameters` targets `map<__string, IntegrationParameters>`,
+/// whose values are the `map<destination, source>` of strings those pairs describe: a list is
+/// no legal value there, so the pairs are collapsed into that mapping before the call is
+/// made. An entry that already states that mapping travels as the mapping it is, which is the
+/// shape the type's own property documentation publishes it in as well.
+///
+/// A pair naming no destination describes no mapping at all, so the resource is refused
+/// rather than created with a parameter the declaration did not describe. `selection` is the
+/// key the entry stands under, so the refusal names the entry a client has to fix.
+fn apigatewayv2_parameter_list_entry(selection: &str, entry: &Value) -> Result<Value, Refusal> {
+    let Some(declared) = entry
+        .get(APIGATEWAYV2_PARAMETER_LIST)
+        .and_then(Value::as_array)
+    else {
+        return lower_camel_members(entry, 1);
+    };
+    let mut mapping = Map::new();
+    for pair in declared {
+        let destination = pair
+            .get(APIGATEWAYV2_PARAMETER_DESTINATION)
+            .map(attribute_text)
+            .filter(|stated| !stated.is_empty());
+        let source = pair
+            .get(APIGATEWAYV2_PARAMETER_SOURCE)
+            .map(attribute_text)
+            .filter(|stated| !stated.is_empty());
+        let (Some(destination), Some(source)) = (destination, source) else {
+            return Err(Refusal {
+                code: "ValidationException".to_string(),
+                message: format!(
+                    "Each entry of {APIGATEWAYV2_PARAMETER_LIST} under {selection:?} states a \
+                     {APIGATEWAYV2_PARAMETER_DESTINATION} and a \
+                     {APIGATEWAYV2_PARAMETER_SOURCE}; the resource was not created."
+                ),
+            });
+        };
+        mapping.insert(destination, Value::String(source));
+    }
+    Ok(Value::Object(mapping))
+}
+
+/// The property of a `ResponseParameterMap` that carries the pairs, and the two properties of
+/// one `ResponseParameter` — "a list of response parameters", each with "the destination of
+/// the response parameter" and "the source of the response parameter".
+const APIGATEWAYV2_PARAMETER_LIST: &str = "ResponseParameters";
+const APIGATEWAYV2_PARAMETER_DESTINATION: &str = "Destination";
+const APIGATEWAYV2_PARAMETER_SOURCE: &str = "Source";
+
 /// Apply a changed declaration to one resource that lives inside an api, through that
-/// type's own PATCH (`UpdateIntegration`, `UpdateRoute`, `UpdateStage`, `UpdateAuthorizer`) —
-/// so a client that edits a mutable property of an api's integration, route, stage or
-/// authorizer through CloudFormation gets that property changed on the resource the stack
-/// already has, under the identifier that service minted for it.
+/// type's own PATCH (`UpdateIntegration`, `UpdateRoute`, `UpdateStage`, `UpdateDeployment`,
+/// `UpdateAuthorizer`) — so a client that edits a mutable property of an api's integration,
+/// route, stage, deployment or authorizer through CloudFormation gets that property changed
+/// on the resource the stack already has, under the identifier that service minted for it.
 ///
 /// One arm for all of them, for the reason their creates are one arm: each is bound to the
 /// collection's URI plus the resource's own identifier — the URI its READ is addressed by —
@@ -2523,6 +2622,8 @@ pub(crate) async fn update_apigatewayv2_child(
             let member = lower_initial(property);
             if child.documents.contains(&property.as_str()) {
                 request.insert(member, Value::String(attribute_text(value)));
+            } else if child.parameter_lists.contains(&property.as_str()) {
+                request.insert(member, apigatewayv2_parameter_list_map(value)?);
             } else if child.data_keys.contains(&property.as_str()) {
                 request.insert(member, apigatewayv2_data_keyed_map(value)?);
             } else {
@@ -2614,6 +2715,12 @@ pub(crate) async fn delete_apigatewayv2_child(
 /// detection: that resource's own read, under the type's property names
 /// ([`ApiGatewayV2Child::reported`]). One that service no longer holds
 /// (`NotFoundException`) was deleted.
+///
+/// A property the type states in a shape of CLOUDFORMATION's own
+/// ([`ApiGatewayV2Child::parameter_lists`]) is reported in THAT shape
+/// ([`apigatewayv2_reported_parameter_lists`]): the actual configuration a drift read answers
+/// is the resource's configuration under the type's own properties, so a property reported in
+/// the called member's shape instead would be evidence of a change nobody made.
 pub(crate) async fn describe_apigatewayv2_child(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -2626,7 +2733,15 @@ pub(crate) async fn describe_apigatewayv2_child(
             let mut reported = Map::new();
             for property in child.reported {
                 if let Some(value) = answer.get(lower_initial(property)) {
-                    reported.insert((*property).to_string(), value.clone());
+                    let value = if child.parameter_lists.contains(property) {
+                        apigatewayv2_reported_parameter_lists(
+                            resource.properties.get(*property),
+                            value,
+                        )
+                    } else {
+                        value.clone()
+                    };
+                    reported.insert((*property).to_string(), value);
                 }
             }
             Ok(Some(Value::Object(reported)))
@@ -2634,6 +2749,72 @@ pub(crate) async fn describe_apigatewayv2_child(
         Err(refusal) if refusal.code == API_GATEWAY_NOT_FOUND => Ok(None),
         Err(refusal) => Err(refusal),
     }
+}
+
+/// One mapping map API Gateway v2 reported, read back in the shape the DECLARATION states it
+/// in — the inverse of [`apigatewayv2_parameter_list_map`].
+///
+/// A key the declaration states as a `ResponseParameterMap` is reported as that map, so the
+/// two sides of a drift comparison are documents of ONE shape; every other key is reported as
+/// that service answered it, which is the shape such a declaration states it in.
+fn apigatewayv2_reported_parameter_lists(declared: Option<&Value>, reported: &Value) -> Value {
+    let Some(entries) = reported.as_object() else {
+        return reported.clone();
+    };
+    let mut rendered = Map::new();
+    for (key, entry) in entries {
+        let states_pairs = declared
+            .and_then(|declared| declared.get(key))
+            .and_then(|stated| stated.get(APIGATEWAYV2_PARAMETER_LIST))
+            .and_then(Value::as_array);
+        match states_pairs {
+            Some(pairs) => {
+                rendered.insert(key.clone(), apigatewayv2_reported_pairs(pairs, entry));
+            }
+            None => {
+                rendered.insert(key.clone(), entry.clone());
+            }
+        }
+    }
+    Value::Object(rendered)
+}
+
+/// ONE reported mapping as the list of pairs a declaration states it as: a pair for every
+/// destination the mapping holds, the ones the declaration lists first and in its own order,
+/// so a mapping that agrees with the declaration renders as the declaration wrote it.
+fn apigatewayv2_reported_pairs(declared: &[Value], reported: &Value) -> Value {
+    let Some(mapping) = reported.as_object() else {
+        return reported.clone();
+    };
+    let mut destinations: Vec<String> = Vec::new();
+    let stated = declared
+        .iter()
+        .filter_map(|pair| pair.get(APIGATEWAYV2_PARAMETER_DESTINATION))
+        .map(attribute_text);
+    for destination in stated.chain(mapping.keys().cloned()) {
+        if mapping.contains_key(&destination) && !destinations.contains(&destination) {
+            destinations.push(destination);
+        }
+    }
+    let pairs = destinations
+        .into_iter()
+        .map(|destination| {
+            let source = mapping.get(&destination).map(attribute_text).unwrap_or_default();
+            let mut pair = Map::new();
+            pair.insert(
+                APIGATEWAYV2_PARAMETER_SOURCE.to_string(),
+                Value::String(source),
+            );
+            pair.insert(
+                APIGATEWAYV2_PARAMETER_DESTINATION.to_string(),
+                Value::String(destination),
+            );
+            Value::Object(pair)
+        })
+        .collect();
+    let mut entry = Map::new();
+    entry.insert(APIGATEWAYV2_PARAMETER_LIST.to_string(), Value::Array(pairs));
+    Value::Object(entry)
 }
 
 /// One declared API Gateway resource as the request that creates it: every property
