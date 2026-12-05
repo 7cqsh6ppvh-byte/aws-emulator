@@ -507,7 +507,7 @@ async fn every_modelled_error_reports_its_sentence_in_the_message_member() {
 
     // A failure whose class this model does not declare — the scaffold's own 501 — is
     // answered exactly as the framework rendered it, in the member it wrote.
-    let (status, answer) = call(&router, "ListRxNormInferenceJobs", &json!({})).await;
+    let (status, answer) = call(&router, "ListICD10CMInferenceJobs", &json!({})).await;
     assert_eq!(
         status, 501,
         "case a scaffolded operation: expected 501, got {status} {answer}"

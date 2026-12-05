@@ -1498,3 +1498,598 @@ async fn an_rx_norm_describe_resolves_only_ids_of_its_own_family() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// `ListRxNormInferenceJobs`: the jobs the RxNorm family's own store holds, narrowed by
+// every member the caller set on the filter, in the order the filter documents, cut at
+// `MaxResults` and resumable with the `NextToken` the previous page returned.
+
+/// The members of the modelled `JobStatus` enum
+/// (`smithy_query(query="shape",shape="JobStatus")`), which is what a filter's
+/// `JobStatus` and a listed job's `JobStatus` are drawn from.
+const JOB_STATUSES: &[&str] = &[
+    "SUBMITTED",
+    "IN_PROGRESS",
+    "COMPLETED",
+    "PARTIAL_SUCCESS",
+    "FAILED",
+    "STOP_REQUESTED",
+    "STOPPED",
+];
+
+/// List RxNorm jobs with `body`, asserting the call succeeded.
+async fn list_rx_norm_jobs(emulator: &Batch, case: &str, body: &Value) -> Value {
+    let (status, answer) = emulator.call("ListRxNormInferenceJobs", body).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: listing RxNorm jobs must answer 200, got {status} {answer}"
+    );
+    answer
+}
+
+/// The jobs of a list answer, in the order the answer reported them.
+fn listed_jobs(answer: &Value) -> Vec<Value> {
+    answer["ComprehendMedicalAsyncJobPropertiesList"]
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| panic!("a list answer must carry a job list, got {answer}"))
+}
+
+/// The `JobId` of every job of a list answer, in the order the answer reported them.
+fn listed_job_ids(answer: &Value) -> Vec<String> {
+    listed_jobs(answer)
+        .iter()
+        .map(|job| job["JobId"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// Walk every page of a list of `page_size` jobs, returning the ids in the order they
+/// were reported and asserting no page exceeds the page size.
+async fn paged_job_ids(emulator: &Batch, case: &str, page_size: usize, filter: &Value) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        let mut body = json!({"MaxResults": page_size});
+        if filter.is_object() {
+            body["Filter"] = filter.clone();
+        }
+        if let Some(ref next) = token {
+            body["NextToken"] = json!(next);
+        }
+        let answer = list_rx_norm_jobs(emulator, case, &body).await;
+        let page = listed_job_ids(&answer);
+        assert!(
+            page.len() <= page_size,
+            "case {case:?}: a page must carry at most MaxResults jobs, got {}",
+            page.len()
+        );
+        seen.extend(page);
+        token = answer["NextToken"].as_str().map(str::to_string);
+        pages += 1;
+        assert!(
+            pages <= seen.len() + 2,
+            "case {case:?}: paging did not terminate after {pages} pages, having seen {seen:?}"
+        );
+        if token.is_none() {
+            break;
+        }
+    }
+    seen
+}
+
+/// Stage one document in object storage under `slug`-in/`in/` and start one RxNorm job per
+/// entry of `names` against it, returning the `JobId`s in the order they were started.
+async fn start_listable_rx_norm_jobs(emulator: &Batch, slug: &str, names: &[&str]) -> Vec<String> {
+    let input_bucket = format!("{slug}-in");
+    let output_bucket = format!("{slug}-out");
+    emulator.create_bucket("the input bucket", &input_bucket).await;
+    emulator
+        .create_bucket("the output bucket", &output_bucket)
+        .await;
+    emulator
+        .put_object(
+            "the staged document",
+            &input_bucket,
+            "in/note.txt",
+            b"Patient takes metformin 500 mg po BID.",
+        )
+        .await;
+    let mut started = Vec::new();
+    for name in names {
+        let body = start_body(
+            json!({"S3Bucket": input_bucket, "S3Key": "in/"}),
+            json!({"S3Bucket": output_bucket, "S3Key": "out/"}),
+            vec![("JobName", json!(name))],
+        );
+        started.push(emulator.start_job(name, &body).await);
+    }
+    started
+}
+
+/// RULE: a list of a job family answers with the jobs that family's start operation
+/// actually recorded, reporting each one exactly as its own describe does, in ascending
+/// submit order, cut at `MaxResults` and continued by the `NextToken` the previous page
+/// returned — a token this service did not issue names no page at all.
+///
+/// The rows span what the rule generalises over: every page size from one job to more than
+/// the family holds, and tokens of every shape the service never minted.
+#[tokio::test]
+async fn listing_rx_norm_jobs_reports_what_start_recorded_and_pages_for_any_page_size() {
+    let emulator = Batch::new();
+    let names = [
+        "rxnorm listed first",
+        "rxnorm listed second",
+        "rxnorm listed third",
+        "rxnorm listed fourth",
+    ];
+    let created = start_listable_rx_norm_jobs(&emulator, "rxnorm-paged", &names).await;
+
+    for page_size in [1_usize, 2, 3, 4, 100, 500] {
+        let case = format!("page size {page_size}");
+        let seen = paged_job_ids(&emulator, &case, page_size, &Value::Null).await;
+        assert_eq!(
+            seen, created,
+            "case {case:?}: expected every started job in submit order, got {seen:?}"
+        );
+    }
+
+    // One page holding every job: what it reports of each job is what the start call was
+    // given, and what that job's own describe reports.
+    let answer = list_rx_norm_jobs(&emulator, "every job of the family", &json!({})).await;
+    assert!(
+        answer["NextToken"].is_null(),
+        "case {:?}: a page that ends the list carries no NextToken, got {answer}",
+        "every job of the family"
+    );
+    let jobs = listed_jobs(&answer);
+    assert_eq!(
+        jobs.len(),
+        created.len(),
+        "case {:?}: expected {} jobs, got {answer}",
+        "every job of the family",
+        created.len()
+    );
+    for (index, job) in jobs.iter().enumerate() {
+        let case = names[index];
+        for (member, expected) in [
+            ("JobId", json!(created[index].clone())),
+            ("JobName", json!(case)),
+            ("LanguageCode", json!("en")),
+            (
+                "DataAccessRoleArn",
+                json!("arn:aws:iam::123456789012:role/CMBatchRole"),
+            ),
+            (
+                "InputDataConfig",
+                json!({"S3Bucket": "rxnorm-paged-in", "S3Key": "in/"}),
+            ),
+            (
+                "OutputDataConfig",
+                json!({"S3Bucket": "rxnorm-paged-out", "S3Key": "out/"}),
+            ),
+        ] {
+            assert_eq!(
+                job[member], expected,
+                "case {case:?}: the list must report member {member:?} as start was given it, \
+                 got {job}"
+            );
+        }
+        let status = job["JobStatus"].as_str().unwrap_or_default();
+        assert!(
+            JOB_STATUSES.contains(&status),
+            "case {case:?}: a listed job reports a modelled JobStatus, got {status:?}"
+        );
+        assert!(
+            job["SubmitTime"].as_f64().is_some_and(|at| at > 0.0),
+            "case {case:?}: a listed job carries the time it was submitted, got {job}"
+        );
+        assert!(
+            job["ExpirationTime"].as_f64() > job["SubmitTime"].as_f64(),
+            "case {case:?}: job metadata expires after it was submitted, got {job}"
+        );
+        assert_eq!(
+            job["ModelVersion"].as_str().map(str::is_empty),
+            Some(false),
+            "case {case:?}: a listed job reports the model version, got {job}"
+        );
+        let described = emulator.describe_job(case, &created[index]).await;
+        for member in [
+            "JobId",
+            "JobName",
+            "LanguageCode",
+            "DataAccessRoleArn",
+            "InputDataConfig",
+            "OutputDataConfig",
+            "SubmitTime",
+            "ExpirationTime",
+            "ModelVersion",
+        ] {
+            assert_eq!(
+                job[member], described[member],
+                "case {case:?}: the list and the describe must report one job, member \
+                 {member:?}: {job} vs {described}"
+            );
+        }
+    }
+
+    // A `NextToken` this service never issued names no page: it is refused rather than
+    // silently restarting the list.
+    for token in ["not-a-token", "61", "zz", &"ab".repeat(40)] {
+        let (status, answer) = emulator
+            .call("ListRxNormInferenceJobs", &json!({"NextToken": token}))
+            .await;
+        assert_eq!(
+            status, 400,
+            "case token {token:?}: expected 400, got {status} {answer}"
+        );
+        assert_eq!(
+            answer["__type"].as_str(),
+            Some("InvalidRequestException"),
+            "case token {token:?}: expected InvalidRequestException, got {answer}"
+        );
+    }
+}
+
+/// RULE: every member the caller sets on the filter narrows the list to the jobs that
+/// match it, and the order is the one the filter's own documentation states — a list
+/// bounded only by `SubmitTimeAfter` is newest first, every other list oldest first.
+///
+/// The rows span what the rule generalises over: each filter member alone, a member that
+/// matches nothing, several members at once, members that cannot both hold, and time bounds
+/// that span every job and none of them. The time bounds are taken from the submit times
+/// the store itself reports, so no row depends on how fast the host runs.
+#[tokio::test]
+async fn listing_rx_norm_jobs_honours_every_filter_member_and_its_documented_order() {
+    let emulator = Batch::new();
+    let names = [
+        "rxnorm filtered alpha",
+        "rxnorm filtered beta",
+        "rxnorm filtered gamma",
+    ];
+    let created = start_listable_rx_norm_jobs(&emulator, "rxnorm-filtered", &names).await;
+
+    // Each job reaches a terminal status on the clock, so a status filter is stable from
+    // here on; the status itself is read back rather than assumed.
+    let mut statuses = Vec::new();
+    for (name, job_id) in names.iter().zip(&created) {
+        let properties = emulator.poll_until_terminal(name, job_id).await;
+        statuses.push(
+            properties["JobStatus"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        );
+    }
+
+    // The submit times the store reports are what a time bound is compared against.
+    let all = list_rx_norm_jobs(&emulator, "every job of the family", &json!({})).await;
+    let submitted: Vec<f64> = listed_jobs(&all)
+        .iter()
+        .map(|job| {
+            job["SubmitTime"]
+                .as_f64()
+                .unwrap_or_else(|| panic!("a listed job carries its submit time, got {job}"))
+        })
+        .collect();
+    let earliest = *submitted
+        .first()
+        .expect("the family holds the jobs this test started");
+    let latest = *submitted
+        .last()
+        .expect("the family holds the jobs this test started");
+    let newest_first: Vec<String> = created.iter().rev().cloned().collect();
+    let with_first_status: Vec<String> = created
+        .iter()
+        .zip(&statuses)
+        .filter(|(_, status)| status.as_str() == statuses[0].as_str())
+        .map(|(job_id, _)| job_id.clone())
+        .collect();
+
+    let cases: Vec<(String, Value, Vec<String>)> = vec![
+        ("no filter at all".to_string(), json!({}), created.clone()),
+        (
+            "JobName names one job".to_string(),
+            json!({"Filter": {"JobName": names[1]}}),
+            vec![created[1].clone()],
+        ),
+        (
+            "JobName matches no job".to_string(),
+            json!({"Filter": {"JobName": "rxnorm filtered absent"}}),
+            vec![],
+        ),
+        (
+            format!("JobStatus {:?}, which a job reached", statuses[0]),
+            json!({"Filter": {"JobStatus": statuses[0]}}),
+            with_first_status.clone(),
+        ),
+        (
+            "JobStatus no job reached".to_string(),
+            json!({"Filter": {"JobStatus": "STOP_REQUESTED"}}),
+            vec![],
+        ),
+        (
+            "SubmitTimeBefore every job: oldest first".to_string(),
+            json!({"Filter": {"SubmitTimeBefore": latest + 1.0}}),
+            created.clone(),
+        ),
+        (
+            "SubmitTimeAfter every job: newest first".to_string(),
+            json!({"Filter": {"SubmitTimeAfter": earliest - 1.0}}),
+            newest_first.clone(),
+        ),
+        (
+            "SubmitTimeBefore the first job was submitted".to_string(),
+            json!({"Filter": {"SubmitTimeBefore": earliest - 1.0}}),
+            vec![],
+        ),
+        (
+            "SubmitTimeAfter the last job was submitted".to_string(),
+            json!({"Filter": {"SubmitTimeAfter": latest + 1.0}}),
+            vec![],
+        ),
+        (
+            "both time bounds spanning every job: oldest first".to_string(),
+            json!({"Filter": {
+                "SubmitTimeAfter": earliest - 1.0,
+                "SubmitTimeBefore": latest + 1.0,
+            }}),
+            created.clone(),
+        ),
+        (
+            "every filter member at once".to_string(),
+            json!({"Filter": {
+                "JobName": names[2],
+                "JobStatus": statuses[2],
+                "SubmitTimeAfter": earliest - 1.0,
+                "SubmitTimeBefore": latest + 1.0,
+            }}),
+            vec![created[2].clone()],
+        ),
+        (
+            "members that cannot both hold".to_string(),
+            json!({"Filter": {"JobName": names[0], "SubmitTimeAfter": latest + 1.0}}),
+            vec![],
+        ),
+    ];
+
+    for (case, body, expected) in cases {
+        let answer = list_rx_norm_jobs(&emulator, &case, &body).await;
+        let listed = listed_job_ids(&answer);
+        assert_eq!(
+            listed, expected,
+            "case {case:?}: expected {expected:?}, got {listed:?}"
+        );
+        // Paging reports the same jobs in the same order, one at a time.
+        let filter = body["Filter"].clone();
+        let paged = paged_job_ids(&emulator, &format!("{case}, one job per page"), 1, &filter).await;
+        assert_eq!(
+            paged, expected,
+            "case {case:?}: paging one job at a time must report the same order, got {paged:?}"
+        );
+    }
+
+    // A bound BETWEEN the submitted jobs splits them along the order each direction
+    // reports: the ascending list keeps the jobs up to the bound, the descending one the
+    // jobs from it, and between them they cover every job (both bounds are inclusive, so a
+    // job submitted exactly at the bound is reported by either).
+    let midpoint = (earliest + latest) / 2.0;
+    let before = listed_job_ids(
+        &list_rx_norm_jobs(
+            &emulator,
+            "SubmitTimeBefore a bound between the jobs",
+            &json!({"Filter": {"SubmitTimeBefore": midpoint}}),
+        )
+        .await,
+    );
+    let after = listed_job_ids(
+        &list_rx_norm_jobs(
+            &emulator,
+            "SubmitTimeAfter a bound between the jobs",
+            &json!({"Filter": {"SubmitTimeAfter": midpoint}}),
+        )
+        .await,
+    );
+    assert_eq!(
+        before,
+        created[..before.len()].to_vec(),
+        "case {:?}: an ascending list keeps the oldest jobs, got {before:?}",
+        "SubmitTimeBefore a bound between the jobs"
+    );
+    assert_eq!(
+        after,
+        newest_first[..after.len()].to_vec(),
+        "case {:?}: a descending list keeps the newest jobs, got {after:?}",
+        "SubmitTimeAfter a bound between the jobs"
+    );
+    let mut covered: Vec<String> = before.iter().chain(after.iter()).cloned().collect();
+    covered.sort();
+    covered.dedup();
+    let mut every = created.clone();
+    every.sort();
+    assert_eq!(
+        covered, every,
+        "case {:?}: the two bounds must cover every job, got {covered:?}",
+        "a bound between the jobs"
+    );
+}
+
+/// RULE: each job family lists the jobs its OWN start operation recorded, so a job of
+/// another family is never reported by this family's list, however alike the two
+/// submissions are.
+#[tokio::test]
+async fn an_rx_norm_list_reports_only_its_own_family() {
+    let emulator = Batch::new();
+    emulator
+        .create_bucket("the input bucket", "rxnorm-families-in")
+        .await;
+    emulator
+        .create_bucket("the output bucket", "rxnorm-families-out")
+        .await;
+    emulator
+        .put_object(
+            "the staged document",
+            "rxnorm-families-in",
+            "in/note.txt",
+            b"Patient takes metformin 500 mg po BID.",
+        )
+        .await;
+    let body = start_body(
+        json!({"S3Bucket": "rxnorm-families-in", "S3Key": "in/"}),
+        json!({"S3Bucket": "rxnorm-families-out", "S3Key": "out/"}),
+        vec![
+            ("JobName", json!("shared by every family")),
+            ("ClientRequestToken", json!("one-token-every-family-sees")),
+        ],
+    );
+    let rx_norm = emulator.start_job("the RxNorm submission", &body).await;
+
+    // (the other family's start, the list that reports it)
+    let others = [
+        ("StartPHIDetectionJob", "ListPHIDetectionJobs"),
+        (
+            "StartEntitiesDetectionV2Job",
+            "ListEntitiesDetectionV2Jobs",
+        ),
+        ("StartSNOMEDCTInferenceJob", "ListSNOMEDCTInferenceJobs"),
+    ];
+    for (start, list) in others {
+        let (status, answer) = emulator.call(start, &body).await;
+        assert_eq!(
+            status, 200,
+            "case {start:?}: the same submission starts a job of its own family, got \
+             {status} {answer}"
+        );
+        let other_id = answer["JobId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {start:?}: expected a JobId, got {answer}"))
+            .to_string();
+        assert_ne!(
+            other_id, rx_norm,
+            "case {start:?}: one token per family, so each family mints its own job"
+        );
+
+        let (status, answer) = emulator.call(list, &json!({})).await;
+        assert_eq!(
+            status, 200,
+            "case {list:?}: expected 200, got {status} {answer}"
+        );
+        let listed: Vec<String> = answer["ComprehendMedicalAsyncJobPropertiesList"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|job| job["JobId"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            listed,
+            vec![other_id.clone()],
+            "case {list:?}: a list reports only its own family's jobs, got {listed:?}"
+        );
+    }
+
+    let answer = list_rx_norm_jobs(&emulator, "the RxNorm family", &json!({})).await;
+    assert_eq!(
+        listed_job_ids(&answer),
+        vec![rx_norm.clone()],
+        "case {:?}: the RxNorm list reports its own job alone, got {answer}",
+        "the RxNorm family"
+    );
+}
+
+/// RULE: a list request outside a modelled bound is refused with this service's own client
+/// error, and both ends of each bound are served.
+///
+/// The bounds are the model's own: `MaxResults` has `range 1..500`, the filter's `JobName`
+/// `length 1..256` with `pattern ^([\p{L}\p{Z}\p{N}_.:/=+\-%@]*)$` and its `JobStatus` is
+/// the `JobStatus` enum (`smithy_query(query="operation",operation="ListRxNormInferenceJobs")`
+/// and `smithy_query(query="shape",shape="ComprehendMedicalAsyncJobFilter")`).
+#[tokio::test]
+async fn a_list_of_rx_norm_jobs_outside_a_modelled_bound_is_refused() {
+    let emulator = Batch::new();
+    let longest_name = "a".repeat(256);
+    let too_long_name = "a".repeat(257);
+    // (case, the request, the status expected)
+    let cases: Vec<(&str, Value, u16)> = vec![
+        (
+            "MaxResults at the range minimum",
+            json!({"MaxResults": 1}),
+            200,
+        ),
+        (
+            "MaxResults at the range maximum",
+            json!({"MaxResults": 500}),
+            200,
+        ),
+        (
+            "MaxResults one below the minimum",
+            json!({"MaxResults": 0}),
+            400,
+        ),
+        (
+            "MaxResults one above the maximum",
+            json!({"MaxResults": 501}),
+            400,
+        ),
+        (
+            "a filter JobName at the length minimum",
+            json!({"Filter": {"JobName": "a"}}),
+            200,
+        ),
+        (
+            "a filter JobName at the length maximum",
+            json!({"Filter": {"JobName": longest_name}}),
+            200,
+        ),
+        (
+            "a filter JobName one past the length maximum",
+            json!({"Filter": {"JobName": too_long_name}}),
+            400,
+        ),
+        (
+            "an empty filter JobName, below the length minimum",
+            json!({"Filter": {"JobName": ""}}),
+            400,
+        ),
+        (
+            "a filter JobName the pattern allows",
+            json!({"Filter": {"JobName": "job.name-1_2:3/4=5+6%7@8"}}),
+            200,
+        ),
+        (
+            "a filter JobName outside the modelled pattern",
+            json!({"Filter": {"JobName": "not#a#valid#name!"}}),
+            400,
+        ),
+        (
+            "a filter JobStatus the enum carries",
+            json!({"Filter": {"JobStatus": "COMPLETED"}}),
+            200,
+        ),
+        (
+            "a filter JobStatus the enum does not carry",
+            json!({"Filter": {"JobStatus": "ALMOST_DONE"}}),
+            400,
+        ),
+    ];
+
+    for (case, body, expected_status) in cases {
+        let (status, answer) = emulator.call("ListRxNormInferenceJobs", &body).await;
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected {expected_status}, got {status} {answer}"
+        );
+        if expected_status == 400 {
+            assert_eq!(
+                answer["__type"].as_str(),
+                Some("InvalidRequestException"),
+                "case {case:?}: expected InvalidRequestException, got {answer}"
+            );
+        } else {
+            assert!(
+                answer["ComprehendMedicalAsyncJobPropertiesList"].is_array(),
+                "case {case:?}: an accepted request lists the family's jobs, got {answer}"
+            );
+        }
+    }
+}
