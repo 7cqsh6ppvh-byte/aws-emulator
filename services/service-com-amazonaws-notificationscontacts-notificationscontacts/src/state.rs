@@ -64,6 +64,17 @@ pub const CONTACT_RESOURCE_TYPE: &str = "emailcontact";
 /// answer for one request are told apart by it.
 pub const ACTIVATION_TOKEN_RESOURCE_TYPE: &str = "activation-token";
 
+/// The resource type reported for the AWS ACCOUNT — the resource a PER-ACCOUNT quota of
+/// this service is held against, and the resource an error reports when the account
+/// itself is the one at fault rather than any record it holds.
+///
+/// `resourceType` is a free-form string here
+/// (`smithy_query(query="shape",shape="ResourceType")`), so the word is the one AWS
+/// itself spells the account resource with where it enumerates resource types — the
+/// `account` member of the `ResourceType` enum of `pinpoint-sms-voice-v2` — rather than a
+/// spelling of this emulator's own.
+pub const ACCOUNT_RESOURCE_TYPE: &str = "account";
+
 /// How this service NAMES the email-contact resource in a sentence it writes about it.
 ///
 /// The resource `resourceType` reports is the machine word of the modelled ARN; a
@@ -475,13 +486,17 @@ pub const EMAIL_CONTACTS_QUOTA_CODE: &str = "EmailContactsPerAccount";
 /// [`MAX_EMAIL_CONTACTS`] being what it may hold.
 ///
 /// Every member the model marks `@required` carries the identity its documentation
-/// names. The quota counts the email contacts of ONE account and the refused create
-/// stored nothing, so `resourceId` — "the ID of the resource that exceeds the service
-/// quota" — names the account whose holding exceeds it rather than a contact that does
-/// not exist, and `serviceCode`/`quotaCode` name the pair Service Quotas publishes this
-/// quota under. The sentence states what the shape itself documents — "Request would
-/// cause a service quota to be exceeded" — naming the quota that stands in the way and
-/// the value this account is held to.
+/// names, and the `resourceId`/`resourceType` pair is ONE identity split in two: both
+/// members are documented for "the resource that exceeds the service quota", so the type
+/// is the type of the resource the id names. The quota counts the email contacts of ONE
+/// account and the refused create stored nothing, so the resource that exceeds it is the
+/// ACCOUNT rather than a contact that does not exist: `resourceId` is the account's id
+/// and `resourceType` is [`ACCOUNT_RESOURCE_TYPE`], never the contact type, which would
+/// tell a client reading the pair that an account id is an email contact.
+/// `serviceCode`/`quotaCode` name the pair Service Quotas publishes this quota under. The
+/// sentence states what the shape itself documents — "Request would cause a service quota
+/// to be exceeded" — naming the quota that stands in the way and the value this account
+/// is held to.
 pub fn email_contacts_quota_exceeded(held: usize) -> ServiceQuotaExceededException {
     ServiceQuotaExceededException {
         message: format!(
@@ -489,7 +504,7 @@ pub fn email_contacts_quota_exceeded(held: usize) -> ServiceQuotaExceededExcepti
              {MAX_EMAIL_CONTACTS} to be exceeded; this account holds {held}"
         ),
         resource_id: ::engine::emulator_account_id().to_string(),
-        resource_type: CONTACT_RESOURCE_TYPE.to_string(),
+        resource_type: ACCOUNT_RESOURCE_TYPE.to_string(),
         service_code: ARN_SERVICE.to_string(),
         quota_code: EMAIL_CONTACTS_QUOTA_CODE.to_string(),
     }
