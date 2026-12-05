@@ -53,6 +53,10 @@ const CONDITION_OUTCOME_FALSE: &str = "False";
 /// `Stopping`, `Stopped`, `Failed`, `Succeeded`). Named here so no handler compares a bare
 /// string literal.
 pub const STEP_STATUS_EXECUTING: &str = "Executing";
+/// See [`STEP_STATUS_EXECUTING`]: the status of a step whose run was asked to stop while the
+/// step was still executing, so its worker is winding the work down and its outcome is still
+/// awaited.
+pub const STEP_STATUS_STOPPING: &str = "Stopping";
 /// See [`STEP_STATUS_EXECUTING`]: the terminal status of a step whose work was reported
 /// successful.
 pub const STEP_STATUS_SUCCEEDED: &str = "Succeeded";
@@ -185,6 +189,16 @@ impl PipelineStepRun {
     #[must_use]
     pub fn is_terminal(&self) -> bool {
         self.status != STEP_STATUS_EXECUTING
+    }
+
+    /// Whether an outcome reported for this step can still be taken: a step is settled by
+    /// the worker holding its token only while it is [`STEP_STATUS_EXECUTING`] or
+    /// [`STEP_STATUS_STOPPING`] — the two statuses in which something is still expected to
+    /// report back. In any other status the step's outcome is already established, so a
+    /// report of a second one is refused ([`callback_step_outcome_not_reportable`]).
+    #[must_use]
+    pub fn awaits_reported_outcome(&self) -> bool {
+        self.status == STEP_STATUS_EXECUTING || self.status == STEP_STATUS_STOPPING
     }
 
     /// Settle this step at `status` with `reason`, at the instant `now` the settling call
@@ -631,14 +645,31 @@ pub fn callback_token_is_not_yours(operation: &str) -> String {
     )
 }
 
-/// How this service states a callback step that has already stopped executing: the step,
-/// the run it belongs to and the status it settled at, so a worker that reports an outcome
-/// twice is told what the step already holds.
+/// The verb one settling call words its own outcome with in
+/// [`callback_step_outcome_not_reportable`]: what the call asked the step to be.
+pub const CALLBACK_OUTCOME_SUCCEEDED: &str = "succeeded";
+/// See [`CALLBACK_OUTCOME_SUCCEEDED`]: the verb of the call that reports a step failed.
+pub const CALLBACK_OUTCOME_FAILED: &str = "failed";
+
+/// How this service refuses an outcome reported for a step that is no longer awaiting one:
+/// the step the token named, the run it belongs to, the outcome the call asked for
+/// ([`CALLBACK_OUTCOME_SUCCEEDED`] / [`CALLBACK_OUTCOME_FAILED`]) and the statuses in which
+/// a step can still be settled ([`PipelineStepRun::awaits_reported_outcome`]).
+///
+/// The request is UNDERSTOOD and the token really named a step of this account's run; what
+/// is wrong is the state that step is in, which no retry of the call can change — so it
+/// travels as the request-level refusal (`ValidationException`,
+/// [`crate::scaffolded::Scaffolded::validation`]) a worker can treat as terminal, and not as
+/// a conflict a retry policy would re-attempt.
 #[must_use]
-pub fn callback_step_already_settled(step: &str, execution_arn: &str, status: &str) -> String {
+pub fn callback_step_outcome_not_reportable(
+    step: &str,
+    execution_arn: &str,
+    outcome: &str,
+) -> String {
     format!(
-        "Step {step} of pipeline execution {execution_arn} is already {status}, so its \
-         outcome cannot be reported again."
+        "Step {step} of pipeline execution {execution_arn} cannot be {outcome} as it is not \
+         in {STEP_STATUS_EXECUTING} or {STEP_STATUS_STOPPING} statuses."
     )
 }
 

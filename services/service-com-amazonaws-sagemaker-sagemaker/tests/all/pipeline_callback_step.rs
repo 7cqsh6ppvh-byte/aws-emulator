@@ -16,8 +16,8 @@
 //!   reports those parameters, and `SendPipelineExecutionStepFailure` makes both `Failed`
 //!   with the reason the worker gave;
 //! * a token no step is waiting for settles nothing: it is refused as an authorization
-//!   failure (`AccessDeniedException`), and a token whose step has already stopped
-//!   executing is the modelled `ConflictException`;
+//!   failure (`AccessDeniedException`), and a token whose step is no longer awaiting an
+//!   outcome is a `ValidationException` naming the step;
 //! * a run that performs no step hands no work over: one whose `RoleArn` resolves to
 //!   nothing, and one whose steps are of a kind this emulator has no runtime for, leave the
 //!   queue empty and end `Failed` with the reason that says why;
@@ -67,12 +67,12 @@ fn authorization(service: &str) -> String {
 
 /// SageMaker, Amazon SQS and IAM on ONE shared engine, the way the router mounts every
 /// service.
-struct Emulator {
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -110,7 +110,7 @@ impl Emulator {
     }
 
     /// One SageMaker call (`awsJson1_1`).
-    async fn sagemaker(&self, operation: &str, body: &Value) -> (u16, Value) {
+    pub(crate) async fn sagemaker(&self, operation: &str, body: &Value) -> (u16, Value) {
         self.call(
             "sagemaker",
             &format!("SageMaker.{operation}"),
@@ -121,7 +121,7 @@ impl Emulator {
     }
 
     /// One SageMaker call that must be served.
-    async fn sagemaker_ok(&self, operation: &str, body: &Value) -> Value {
+    pub(crate) async fn sagemaker_ok(&self, operation: &str, body: &Value) -> Value {
         let (status, answered) = self.sagemaker(operation, body).await;
         assert_eq!(
             status, 200,
@@ -143,13 +143,13 @@ impl Emulator {
     }
 
     /// A queue named `name`, as its url.
-    async fn given_queue(&self, name: &str) -> String {
+    pub(crate) async fn given_queue(&self, name: &str) -> String {
         let created = self.sqs_ok("CreateQueue", &json!({ "QueueName": name })).await;
         str_field(&created, "QueueUrl")
     }
 
     /// Every message on `queue_url` right now, as the bodies they carry.
-    async fn messages(&self, queue_url: &str) -> Vec<String> {
+    pub(crate) async fn messages(&self, queue_url: &str) -> Vec<String> {
         let received = self
             .sqs_ok(
                 "ReceiveMessage",
@@ -169,7 +169,7 @@ impl Emulator {
     }
 
     /// The steps of `execution_arn`, as `ListPipelineExecutionSteps` reports them.
-    async fn steps(&self, execution_arn: &str) -> Vec<Value> {
+    pub(crate) async fn steps(&self, execution_arn: &str) -> Vec<Value> {
         let listed = self
             .sagemaker_ok(
                 "ListPipelineExecutionSteps",
@@ -238,7 +238,7 @@ impl Emulator {
 
     /// Register `name` around `role`, with `steps`, and start a run of it: answers the
     /// run's ARN.
-    async fn given_run(&self, name: &str, role: &str, steps: Value) -> String {
+    pub(crate) async fn given_run(&self, name: &str, role: &str, steps: Value) -> String {
         let definition =
             json!({ "Version": DEFINITION_VERSION, "Metadata": {}, "Steps": steps }).to_string();
         self.sagemaker_ok(
@@ -306,7 +306,7 @@ impl Emulator {
 
 /// A role this account's IAM holds, whose trust document admits SageMaker — so a run under
 /// it is not blamed on its role.
-async fn given_role(emulator: &Emulator, name: &str) -> String {
+pub(crate) async fn given_role(emulator: &Emulator, name: &str) -> String {
     let policy = json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -346,7 +346,7 @@ fn form_encode(value: &str) -> String {
 /// A `Callback` step named `name`, handing its work over through `queue_url` with
 /// `arguments`, in the shape the SageMaker Python SDK's `CallbackStep` serialises (the queue
 /// beside the step's `Arguments`).
-fn callback_step(name: &str, queue_url: &str, arguments: Value) -> Value {
+pub(crate) fn callback_step(name: &str, queue_url: &str, arguments: Value) -> Value {
     json!({
         "Name": name,
         "Type": "Callback",
@@ -357,7 +357,7 @@ fn callback_step(name: &str, queue_url: &str, arguments: Value) -> Value {
 }
 
 /// The sole step of `steps`, panicking with `case` when the run reports another number.
-fn sole_step(case: &str, steps: &[Value]) -> Value {
+pub(crate) fn sole_step(case: &str, steps: &[Value]) -> Value {
     assert_eq!(
         steps.len(),
         1,
@@ -367,7 +367,7 @@ fn sole_step(case: &str, steps: &[Value]) -> Value {
 }
 
 /// The `Metadata.Callback` of a step, which only a dispatched callback step carries.
-fn callback_metadata(case: &str, step: &Value) -> Value {
+pub(crate) fn callback_metadata(case: &str, step: &Value) -> Value {
     step.get("Metadata")
         .and_then(|metadata| metadata.get("Callback"))
         .cloned()
@@ -572,8 +572,8 @@ async fn a_callback_step_hands_its_work_over_and_waits_for_its_token() {
 }
 
 /// RULE: a callback token settles a step exactly once — a token no step is waiting for is
-/// refused as an authorization failure (`AccessDeniedException`), and one whose step has
-/// already stopped executing is the modelled `ConflictException`.
+/// refused as an authorization failure (`AccessDeniedException`), and one whose step is no
+/// longer awaiting an outcome is refused as a `ValidationException` naming the step.
 #[tokio::test]
 async fn a_callback_token_settles_its_step_exactly_once() {
     let emulator = Emulator::new();
@@ -637,13 +637,13 @@ async fn a_callback_token_settles_its_step_exactly_once() {
             "a settled step's token, reported successful again",
             "SendPipelineExecutionStepSuccess",
             held.as_str(),
-            "ConflictException",
+            "ValidationException",
         ),
         (
             "a settled step's token, reported failed",
             "SendPipelineExecutionStepFailure",
             held.as_str(),
-            "ConflictException",
+            "ValidationException",
         ),
     ];
     for (case, operation, presented, expected) in rows {
@@ -659,8 +659,8 @@ async fn a_callback_token_settles_its_step_exactly_once() {
             "case {case:?}: expected 400 {expected}, got {status} with {answered}"
         );
         assert!(
-            !message(&answered).contains(presented) || expected == "ConflictException",
-            "case {case:?}: an unknown token is not quoted back, got {answered}"
+            !message(&answered).contains(presented),
+            "case {case:?}: the token is not quoted back, got {answered}"
         );
     }
 

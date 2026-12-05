@@ -9,8 +9,9 @@
 //!
 //! A token is recorded on the step it dispatched, so a value naming no such step resolves
 //! to nothing and is refused as an authorization failure (`AccessDeniedException`: the
-//! service does not disclose whether a token exists), and one whose step has already
-//! stopped executing is the modelled `ConflictException`: a step settles once.
+//! service does not disclose whether a token exists), and one whose step is no longer
+//! awaiting an outcome is a `ValidationException` naming the step: a step settles once, and
+//! a spent token is a request nothing can make right rather than a conflict to retry.
 //!
 //! ## Shape of an operation
 //!
@@ -164,26 +165,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::callback_token_is_not_yours(Self::NAME),
             ));
         };
-        // A step settles once: the worker that reports a second outcome for one that has
-        // already stopped executing is in conflict with the step's recorded outcome, not
-        // holding an unknown token — unless it is a RETRY of the very call that settled it,
-        // which `ClientRequestToken` makes complete no more than once.
-        if execution.steps[index].is_terminal() {
+        // A step settles once: a token stays resolvable after its step settled, so the
+        // worker that reports a second outcome is holding a SPENT token rather than an
+        // unknown one. The step's own status decides — only one still awaiting an outcome
+        // can be settled — and the refusal is of the request, not of a conflicting
+        // concurrent write, so nothing a retry could resolve. Unless it IS a retry of the
+        // very call that settled the step, which `ClientRequestToken` makes complete no more
+        // than once.
+        if !execution.steps[index].awaits_reported_outcome() {
             if execution.steps[index].settled_by(input.client_request_token.as_deref()) {
                 return Ok(SendPipelineExecutionStepFailureOutput {
                     pipeline_execution_arn: Some(execution.arn.clone()),
                 });
             }
-            return Err(SendPipelineExecutionStepFailureErrorModeled::ConflictException(
-                ConflictException {
-                    message: Some(crate::state::callback_step_already_settled(
-                        &execution.steps[index].name,
-                        &execution.arn,
-                        &execution.steps[index].status,
-                    )),
-                },
-            )
-            .into());
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::callback_step_outcome_not_reportable(
+                    &execution.steps[index].name,
+                    &execution.arn,
+                    crate::state::CALLBACK_OUTCOME_FAILED,
+                ),
+            ));
         }
         // "A message describing why the step failed": the worker's own, which the step and
         // then the run report. A worker that sends none leaves the step's reason to this
