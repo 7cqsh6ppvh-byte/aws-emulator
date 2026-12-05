@@ -5,14 +5,13 @@
 //!
 //! # The media type
 //!
-//! Which of two media types a reply of the Lex Models V2 model-building front end is
-//! labelled with is decided by ONE thing: whether the call declared a media type for its own
-//! body. A create, an update or a listing carries a JSON document and declares what it is,
-//! and is answered under the `application/json` the `restJson1` protocol trait the model
-//! declares implies; a read or a delete carries no body and declares nothing, and is answered
-//! under this front end's own label, the awsJson `1.1` media type. A client that keys its
-//! parsing or its content negotiation off the media type reads that label, so it is part of
-//! the wire contract.
+//! Every reply of the Lex Models V2 model-building front end is labelled with ONE media
+//! type: the awsJson `1.1` one this front end announces, rather than the `application/json`
+//! the `restJson1` protocol trait its model declares implies. It is a constant of the
+//! service — no part of it comes from the request or from stored state — so a call is
+//! answered under it whatever it declared for its own body, on whichever status it reaches
+//! and from whichever layer answers it. A client that keys its parsing or its content
+//! negotiation off the media type reads that label, so it is part of the wire contract.
 //!
 //! The rule is asserted over a TABLE spanning three dimensions, because it is the SERVICE's
 //! and so belongs to neither one declaration, one layer nor one operation:
@@ -22,7 +21,9 @@
 //!   declare instead;
 //! * the layers that can answer a request — a handler's success, a handler's modelled
 //!   error, the boundary refusal the framework renders inside the walk, an operation
-//!   nobody has written yet, and a request that names no modelled operation at all;
+//!   nobody has written yet, a request that names no modelled operation at all, and (in a
+//!   test of its own, because it is answered before any operation is named) a transport-level
+//!   failure the orchestrator detects while stripping the request's framing;
 //! * the operations that answer them, across the bot, bot locale and slot type resources
 //!   of this front end, on each status those operations reach here (200, 202, 400, 404,
 //!   409, 412, 501).
@@ -49,13 +50,14 @@
 
 use std::time::{Duration, SystemTime};
 
+use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2::service::RESPONSE_MEDIA_TYPE;
 use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2::state;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::bot_lifecycle::{
-    call, call_declaring, call_raw, create_bot, create_body, emulator, text,
+    call, call_declaring, call_raw, create_bot, create_body, emulator, text, AUTHORIZATION,
 };
 use crate::bot_locale::{locale_body, locale_uri, locales_uri};
 use crate::intents_and_builds::{create_intent, intent_body, intent_uri, intents_uri};
@@ -230,42 +232,34 @@ async fn layers(router: &MultiServiceRouter, pass: &str) -> Vec<Answered> {
 }
 
 #[tokio::test]
-async fn the_media_type_an_answer_announces_follows_what_the_request_declared() {
+async fn every_answer_announces_this_front_doors_media_type_whatever_the_request_declared() {
     let router = emulator();
 
-    // (the pass's own name, the case, what the request declares, the media type every
-    // answer to it is announced under). The media type a request declares does not have to
-    // be the one it is answered under, and a declaration this front end does not serve
-    // bodies in is still a declaration: what it decides is only which of the pair's two
-    // values the answer carries.
-    let declarations: [(&str, &str, Option<&str>, &str); 4] = [
-        (
-            "Unlabelled",
-            "a request declaring no media type",
-            None,
-            RESPONSE_MEDIA_TYPE.announced(),
-        ),
+    // (the pass's own name, the case, what the request declares). What a call declares for
+    // its own body does not reach the label its answer carries: the media type a request
+    // declares does not have to be the one it is answered under, and a declaration this
+    // front end does not serve bodies in is still a declaration.
+    let declarations: [(&str, &str, Option<&str>); 4] = [
+        ("Unlabelled", "a request declaring no media type", None),
         (
             "Json",
             "a request declaring a JSON document",
             Some(RESPONSE_MEDIA_TYPE.implied()),
-            RESPONSE_MEDIA_TYPE.implied(),
         ),
         (
             "Charset",
             "a request declaring a JSON document with a parameter",
             Some("application/json; charset=utf-8"),
-            RESPONSE_MEDIA_TYPE.implied(),
         ),
         (
             "AwsJson",
             "a request declaring the awsJson media type",
             Some(RESPONSE_MEDIA_TYPE.announced()),
-            RESPONSE_MEDIA_TYPE.implied(),
         ),
     ];
+    let expected = RESPONSE_MEDIA_TYPE.announced();
 
-    for (pass, case, declared, expected) in declarations {
+    for (pass, case, declared) in declarations {
         for row in layers(&router, pass).await {
             let (status, announced, body) =
                 call_declaring(&router, row.method, &row.uri, row.body.clone(), declared).await;
@@ -282,6 +276,66 @@ async fn the_media_type_an_answer_announces_follows_what_the_request_declared() 
                 row.case
             );
         }
+    }
+}
+
+/// Dispatch one request whose body declares the `aws-chunked` transfer encoding, with
+/// `framing` as the framing bytes exactly as sent.
+///
+/// The one request the transport-failure layer answers: the orchestrator strips that
+/// framing before any operation is named, so a body that declares it and cannot be decoded
+/// is answered without a handler, a routing key or a deserialized input ever being reached.
+async fn call_framed(
+    router: &MultiServiceRouter,
+    uri: &str,
+    framing: &str,
+) -> (u16, Option<String>, String) {
+    let request = http::Request::builder()
+        .method("PUT")
+        .uri(uri)
+        .header("host", "models-v2-lex.us-east-1.amazonaws.com")
+        .header("authorization", AUTHORIZATION)
+        .header("content-type", "application/json")
+        .header("content-encoding", "aws-chunked")
+        .body(Bytes::from(framing.to_string()))
+        .expect("build the request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let announced = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let body = String::from_utf8_lossy(response.body()).into_owned();
+    (status, announced, body)
+}
+
+#[tokio::test]
+async fn a_transport_level_failure_is_announced_under_the_same_media_type() {
+    let router = emulator();
+    let expected = RESPONSE_MEDIA_TYPE.announced();
+
+    // (case, the framing bytes a body declaring `aws-chunked` carried), each a framing no
+    // decoder can read: a size that is not hexadecimal, a chunk shorter than the size it
+    // declares, and a chunk header with no terminator at all.
+    let framings: [(&str, &str); 3] = [
+        ("a chunk size that is not a number", "zz\r\npayload\r\n"),
+        ("a chunk shorter than it declares", "20\r\nshort\r\n"),
+        ("a chunk header with no terminator", "20"),
+    ];
+
+    for (case, framing) in framings {
+        let (status, announced, body) = call_framed(&router, "/bots", framing).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a body whose declared framing cannot be decoded is a client \
+             error, expected HTTP 400, got {status} {body}"
+        );
+        assert_eq!(
+            announced.as_deref(),
+            Some(expected),
+            "case {case:?} (HTTP {status}): expected content-type {expected}, got {announced:?}"
+        );
     }
 }
 

@@ -29,7 +29,7 @@ use smithy_server_runtime::MultiServiceRouter;
 /// A SigV4 credential scope naming this service's signing name (`lex`), which is how
 /// the router picks the service that claims the request. The signature is never
 /// checked: authentication is off for this router.
-const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
+pub(crate) const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIDEXAMPLE/20260101/us-east-1/lex/aws4_request, \
      SignedHeaders=host, Signature=0000";
 
