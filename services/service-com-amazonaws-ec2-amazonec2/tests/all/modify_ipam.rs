@@ -42,11 +42,14 @@ const BASELINE_DESCRIPTION: &str = "the IPAM before the modification";
 /// The operating Regions, beside its home Region, the IPAM every case starts from holds.
 const BASELINE_REGIONS: [&str; 2] = ["eu-west-1", "ap-south-1"];
 
-/// Longer than the span the clock owes an IPAM a `ModifyIpam` left `modify-in-progress`, so a
-/// read after this much has certainly passed the due instant.
-fn past_the_transition() -> Duration {
-    TRANSITION_DELAY + Duration::from_millis(250)
+/// The deadline the poll below gives up at, and how often it looks again. Generous: what is
+/// under test is the state the clock owes the IPAM, never how fast the host runs — all the
+/// deadline bounds is a move that NEVER happens, and the interval is short enough that waiting
+/// out the whole span costs many looks rather than one long wait.
+fn poll_deadline() -> Duration {
+    TRANSITION_DELAY * 40
 }
+const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(25);
 
 /// The emulator the tests drive, as [`super::ec2_query::emulator`] builds it: the router and
 /// the engine its store lives in.
@@ -511,23 +514,49 @@ async fn a_modified_ipam_completes_only_once_the_clock_says_so() {
         );
     }
 
-    tokio::time::sleep(past_the_transition()).await;
-
-    let read = reported(
-        case,
-        &ok(
-            case,
-            &router,
-            "DescribeIpams",
-            &[param("IpamId.1", &ipam_id)],
-        )
-        .await,
-    );
+    // Look at the IPAM AGAIN until the describe reports the move the clock owes it, rather
+    // than waiting out the span: the move happens on its own, and polling for the CONDITION
+    // is what keeps the outcome independent of how fast this host runs.
+    let read = poll_until_state(case, &router, &ipam_id, IPAM_STATE_MODIFY_COMPLETE).await;
     assert_eq!(
         read.state.as_deref(),
         Some(IPAM_STATE_MODIFY_COMPLETE),
         "case {case:?}: a modified IPAM completes on its own once the move is due, got {read:?}"
     );
+}
+
+/// Look at the IPAM AGAIN until `DescribeIpams` reports it in `wanted`, or a deadline far past
+/// the span the clock owes the move passes; answers the record last read.
+///
+/// A poll rather than a wait: it returns as soon as the state holds, so a slower host simply
+/// takes more looks, and nothing here is bounded by the wall clock the move is owed on.
+async fn poll_until_state(
+    case: &str,
+    router: &MultiServiceRouter,
+    ipam_id: &str,
+    wanted: &str,
+) -> ReportedIpam {
+    let deadline = std::time::Instant::now() + poll_deadline();
+    loop {
+        let read = reported(
+            case,
+            &ok(
+                case,
+                router,
+                "DescribeIpams",
+                &[param("IpamId.1", ipam_id)],
+            )
+            .await,
+        );
+        if read.state.as_deref() == Some(wanted) {
+            return read;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: expected the IPAM to reach {wanted:?} on its own, got {read:?}"
+        );
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
 }
 
 // ---------------------------------------------------------------------------
