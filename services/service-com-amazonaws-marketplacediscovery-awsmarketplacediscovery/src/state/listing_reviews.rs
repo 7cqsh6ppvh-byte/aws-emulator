@@ -36,6 +36,16 @@
 //! source's own site, a host this emulator neither owns nor answers on, so no address is
 //! published for one at all ([`serves_the_reviews_of`]): an address a client can render but
 //! never dereference is worse than the absent member that tells it to render no link.
+//!
+//! A listing's reviews come from SEVERAL of those sources at once —
+//! `ReviewSummary$reviewSourceSummaries` is "Review summaries from different sources, such as
+//! AWS Marketplace, G2, and PeerSpot", `@required` and `@length(max 10)`
+//! (`smithy_query(query="shape",shape="ReviewSummary")`) — so a summary carries one entry per
+//! source that reports about the listing ([`REVIEW_SOURCES`]), and which of those entries
+//! announces an address is each entry's own question, answered by the two rules above. A
+//! catalog whose every listing reported one source, that source always holding reviews, would
+//! answer every entry of every response with the member present and leave the absent one
+//! unreachable, which is what tells a client to render no link.
 
 use std::collections::BTreeSet;
 
@@ -64,6 +74,28 @@ pub const REVIEWS_PAGE_MEDIA_TYPE: &str = "text/html; charset=utf-8";
 /// `sourceName` is "The name of the review source", one of `AWS Marketplace`, `G2` and
 /// `PeerSpot` (`smithy_query(query="shape",shape="ReviewSourceSummary")`).
 pub const REVIEW_SOURCE: (&str, &str) = ("AWS_MARKETPLACE", "AWS Marketplace");
+
+/// Every review source `ReviewSourceId` declares, as `(sourceId, sourceName)`: the
+/// marketplace this emulator answers for ([`REVIEW_SOURCE`]) first, then the third-party
+/// sources whose reviews are read at that source's own site.
+///
+/// Both halves are the model's own — `sourceId` is "The machine-readable identifier of the
+/// review source", one of `AWS_MARKETPLACE`, `G2` and `PEERSPOT`, and `sourceName` "The name
+/// of the review source", one of `AWS Marketplace`, `G2` and `PeerSpot`
+/// (`smithy_query(query="shape",shape="ReviewSourceSummary")`) — so a summary that names a
+/// source names it by both and the two cannot disagree.
+pub const REVIEW_SOURCES: [(&str, &str); 3] =
+    [REVIEW_SOURCE, ("G2", "G2"), ("PEERSPOT", "PeerSpot")];
+
+/// The name `sourceName` states for the source `source_id`, and `None` for an identifier
+/// `ReviewSourceId` does not declare ([`REVIEW_SOURCES`]).
+#[must_use]
+pub fn review_source_name(source_id: &str) -> Option<&'static str> {
+    REVIEW_SOURCES
+        .iter()
+        .find(|(id, _name)| *id == source_id)
+        .map(|(_id, name)| *name)
+}
 
 /// Whether the reviews the source `source_id` holds are read at a page THIS process serves.
 ///

@@ -109,9 +109,9 @@ pub use listing_logo::{
 };
 
 pub use listing_reviews::{
-    reviews_page_not_found_page, reviews_page_path, reviews_page_route, reviews_page_url,
-    serves_the_reviews_of, ReviewRecord, LISTING_REVIEWS_PLANE_SEGMENT, REVIEWS_PAGE_MEDIA_TYPE,
-    REVIEW_SOURCE,
+    review_source_name, reviews_page_not_found_page, reviews_page_path, reviews_page_route,
+    reviews_page_url, serves_the_reviews_of, ReviewRecord, LISTING_REVIEWS_PLANE_SEGMENT,
+    REVIEWS_PAGE_MEDIA_TYPE, REVIEW_SOURCE, REVIEW_SOURCES,
 };
 
 use crate::ops::types::{
@@ -2388,27 +2388,54 @@ fn purchase_option_badge(badge_type: &str, display_name: &str) -> PurchaseOption
     }
 }
 
-/// What the catalog's review source holds for the listing `listing_id`: the ratings it
-/// reports, and the reviews list it keeps for THIS listing wherever it holds reviews of it,
-/// which is the page its `sourceUrl` announces.
+/// What the catalog's review sources hold for the listing `listing_id`: the ratings each of
+/// them reports, and the reviews list the marketplace's own source keeps for THIS listing
+/// wherever it holds reviews of it, which is the page its `sourceUrl` announces.
 ///
-/// `sourceUrl` is optional, and what decides it is the number of reviews the source reports:
-/// a source holding reviews of the listing states where they are read, because this emulator
-/// serves that page, and one holding none has no page of reviews at all
-/// ([`ReviewRecord::of_listing`]). The address itself is composed per read, because the page
-/// is served by this emulator ([`ReviewRecord::announced`]).
-fn reviews(listing_id: &str, average_rating: &str, total_reviews: i64) -> Option<ReviewRecord> {
+/// `sourceUrl` is optional, and what decides it is which source the entry is and how many
+/// reviews it reports: the marketplace's own source states where the reviews it holds are
+/// read, because this emulator serves that page, and a source holding none of them — or one
+/// whose reviews are read at that source's own site — has no page of reviews to be read here
+/// at all ([`ReviewRecord::of_listing`]). The address itself is composed per read, because the
+/// page is served by this emulator ([`ReviewRecord::announced`]).
+///
+/// `also_reported_by` is what the OTHER sources of [`REVIEW_SOURCES`] report about the same
+/// listing, each as `(sourceId, totalReviews)`: the catalog holds listings whose reviews are
+/// aggregated from several sources, as `reviewSourceSummaries` ("Review summaries from
+/// different sources, such as AWS Marketplace, G2, and PeerSpot") states. Each such source
+/// restates the rating the catalog holds for the listing, so the listing-level
+/// review-count-weighted rating ([`average_customer_rating`]) is that rating however many
+/// sources report it.
+fn reviews(
+    listing_id: &str,
+    average_rating: &str,
+    total_reviews: i64,
+    also_reported_by: &[(&str, i64)],
+) -> Option<ReviewRecord> {
     let (source_id, source_name) = REVIEW_SOURCE;
+    let mut review_source_summaries = vec![ReviewSourceSummary {
+        source_name: source_name.to_string(),
+        source_id: source_id.to_string(),
+        source_url: None,
+        average_rating: average_rating.to_string(),
+        total_reviews,
+    }];
+    for (source_id, total_reviews) in also_reported_by {
+        let Some(source_name) = review_source_name(source_id) else {
+            continue;
+        };
+        review_source_summaries.push(ReviewSourceSummary {
+            source_name: source_name.to_string(),
+            source_id: (*source_id).to_string(),
+            source_url: None,
+            average_rating: average_rating.to_string(),
+            total_reviews: *total_reviews,
+        });
+    }
     Some(ReviewRecord::of_listing(
         listing_id,
         ReviewSummary {
-            review_source_summaries: vec![ReviewSourceSummary {
-                source_name: source_name.to_string(),
-                source_id: source_id.to_string(),
-                source_url: None,
-                average_rating: average_rating.to_string(),
-                total_reviews,
-            }],
+            review_source_summaries,
         },
     ))
 }
@@ -2737,11 +2764,14 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 "Operational reporting",
                 "Publish scheduled operational reports to business teams.",
             )],
-            // The source holds 120 reviews of this listing, so its summary announces the
-            // page they are read at: which listings announce one is read off the record's
-            // own `totalReviews` ([`ReviewRecord::of_listing`]), the member being optional
-            // because a source holding none of them has no page of reviews to name.
-            reviews: reviews("l-0001-analytics", "4.6", 120),
+            // The marketplace's own source holds 120 reviews of this listing, so its summary
+            // announces the page they are read at: which entries announce one is read off the
+            // record's own source and `totalReviews` ([`ReviewRecord::of_listing`]), the member
+            // being optional because a source holding none of them, and one whose reviews are
+            // read at that source's own site, have no page of reviews to name here. This
+            // listing's reviews are aggregated from an outside source as well, which reports
+            // its own count and announces no address.
+            reviews: reviews("l-0001-analytics", "4.6", 120, &[("G2", 46)]),
         },
     );
     let mut analytics_product_text = Localized {
@@ -2942,7 +2972,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 "Perimeter security",
                 "Filter inbound and outbound traffic at the VPC edge.",
             )],
-            reviews: reviews("l-0002-firewall", "4.1", 58),
+            reviews: reviews("l-0002-firewall", "4.1", 58, &[("G2", 31), ("PEERSPOT", 12)]),
         },
     );
     state.products.insert(
@@ -3061,7 +3091,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 "Portfolio valuation",
                 "Value portfolios against end-of-day reference prices.",
             )],
-            reviews: reviews("l-0003-datafeed", "3.8", 11),
+            reviews: reviews("l-0003-datafeed", "3.8", 11, &[("PEERSPOT", 0)]),
         },
     );
     state.products.insert(
@@ -3181,7 +3211,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                     "Spot defects on a production line from camera frames.",
                 ),
             ],
-            reviews: reviews("l-0004-mlkit", "4.9", 240),
+            reviews: reviews("l-0004-mlkit", "4.9", 240, &[]),
         },
     );
     state.products.insert(
@@ -3326,7 +3356,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 "Release automation",
                 "Promote builds between environments with policy gates.",
             )],
-            reviews: reviews("l-0005-devtools", "4.3", 77),
+            reviews: reviews("l-0005-devtools", "4.3", 77, &[("PEERSPOT", 25)]),
         },
     );
     state.products.insert(
@@ -3435,7 +3465,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 "Backup reporting",
                 "Report on backup coverage and restore readiness.",
             )],
-            reviews: reviews("l-0006-backup", "4.0", 33),
+            reviews: reviews("l-0006-backup", "4.0", 33, &[]),
         },
     );
     state.products.insert(
@@ -4369,39 +4399,57 @@ pub(crate) struct ReviewSeed {
     /// holds, which is also what decides whether its summary announces the page they are
     /// read at ([`ReviewRecord::of_listing`]).
     pub total_reviews: i64,
+    /// The OTHER sources of [`REVIEW_SOURCES`] that report about the row's listing, each as
+    /// `(sourceId, totalReviews)`: a listing's reviews are aggregated from several sources
+    /// ("Review summaries from different sources, such as AWS Marketplace, G2, and
+    /// PeerSpot"), and the reviews of a source whose own site this emulator is not are read
+    /// there rather than here, so such an entry announces no address however many it reports
+    /// ([`serves_the_reviews_of`]).
+    pub also_reported_by: &'static [(&'static str, i64)],
 }
 
 /// The review summaries the derived rows carry, taken in turn. They span the whole 0.0–5.0
 /// rating range the `MIN`/`MAX_AVERAGE_CUSTOMER_RATING` filters bound, so a rating filter and
-/// the `AVERAGE_CUSTOMER_RATING` facet select some listings and not others.
+/// the `AVERAGE_CUSTOMER_RATING` facet select some listings and not others, and they span the
+/// source mixes a catalog holds — the marketplace's own source alone, with one outside source
+/// beside it, with two, and with one that holds none of this listing's reviews — so a client
+/// reading a result page meets both an entry that announces where its reviews are read and one
+/// that announces nothing.
 const BREADTH_REVIEWS: &[ReviewSeed] = &[
     ReviewSeed {
         average_rating: "4.8",
         total_reviews: 310,
+        also_reported_by: &[("G2", 118)],
     },
     ReviewSeed {
         average_rating: "4.5",
         total_reviews: 164,
+        also_reported_by: &[],
     },
     ReviewSeed {
         average_rating: "4.1",
         total_reviews: 88,
+        also_reported_by: &[("PEERSPOT", 24)],
     },
     ReviewSeed {
         average_rating: "3.7",
         total_reviews: 42,
+        also_reported_by: &[("G2", 17), ("PEERSPOT", 9)],
     },
     ReviewSeed {
         average_rating: "3.2",
         total_reviews: 19,
+        also_reported_by: &[("G2", 0)],
     },
     ReviewSeed {
         average_rating: "2.6",
         total_reviews: 11,
+        also_reported_by: &[],
     },
     ReviewSeed {
         average_rating: "4.9",
         total_reviews: 7,
+        also_reported_by: &[("PEERSPOT", 3)],
     },
 ];
 
@@ -4713,6 +4761,7 @@ fn seed_rows(
                     &listing_id,
                     row.reviews.average_rating,
                     row.reviews.total_reviews,
+                    row.reviews.also_reported_by,
                 ),
             },
         );
