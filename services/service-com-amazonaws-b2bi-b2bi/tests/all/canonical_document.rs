@@ -428,49 +428,44 @@ async fn a_detail_loop_is_grouped_as_one_entry_per_occurrence() {
 }
 
 /// One row of the sample table: the case, the sample's sender (ISA06), its interchange
-/// control number (ISA13), its body segments, the (element position, sample value) pairs the
-/// template must carry as the placeholder CARRYING that value outside the detail loop, and
-/// one list of the same pairs per OCCURRENCE of that loop.
-type SampleCase<'a> = (
-    &'a str,
-    &'a str,
-    &'a str,
-    Vec<&'a str>,
-    Vec<(&'a str, &'a str)>,
-    Vec<Vec<(&'a str, &'a str)>>,
-);
+/// control number (ISA13), its body segments, and the distinctive values those segments hold
+/// — none of which a template carries, because a sample fills the envelope only.
+type SampleCase<'a> = (&'a str, &'a str, &'a str, Vec<&'a str>, Vec<&'a str>);
 
-/// The value the transaction's `segments` carry at the element position `key`, a detail
-/// loop's occurrences searched with them.
-fn element_value(segments: &[Value], key: &str) -> Option<String> {
-    fn found(node: &Value, key: &str) -> Option<String> {
+/// Every element value the transaction's `segments` carry, keyed by the element position it
+/// sits at, in document order — the occurrences of a grouped segment included.
+fn element_values(segments: &[Value]) -> Vec<(String, String)> {
+    fn walk(node: &Value, found: &mut Vec<(String, String)>) {
         match node {
-            Value::Array(items) => items.iter().find_map(|item| found(item, key)),
-            Value::Object(members) => members.iter().find_map(|(member, child)| {
-                if member == key {
-                    child.as_str().map(str::to_string)
-                } else {
-                    found(child, key)
+            Value::Array(items) => items.iter().for_each(|item| walk(item, found)),
+            Value::Object(members) => {
+                for (member, child) in members {
+                    match child.as_str() {
+                        Some(text) => found.push((member.clone(), text.to_string())),
+                        None => walk(child, found),
+                    }
                 }
-            }),
-            _ => None,
+            }
+            _ => {}
         }
     }
-    segments.iter().find_map(|segment| found(segment, key))
+    let mut found = Vec::new();
+    segments.iter().for_each(|segment| walk(segment, &mut found));
+    found
 }
 
-/// RULE: a starter mapping template generated for `outputSampleLocation` carries what THAT
-/// sample holds at each element position it describes — the envelope elements the sample's
-/// values themselves, so a caller's mapping writes the envelope its own documents really
-/// have, and each element position of a body segment the placeholder carrying the value the
-/// sample holds there, grouped into the same detail loop the reader read, one object per
-/// occurrence — while the element positions the document asks for stay the requested
-/// transaction set's and a position the sample leaves empty stays the bare placeholder.
+/// RULE: a starter mapping template generated for `outputSampleLocation` takes its X12
+/// ENVELOPE from that sample — the envelope elements the sample's values themselves, so a
+/// caller's mapping writes the envelope its own documents really have — and leaves the
+/// transaction set's BODY the one the requested transaction set determines: every element
+/// position of every body segment the bare placeholder, in the requested transaction set's
+/// own element list, whatever the sample holds at that position and however many times it
+/// repeats a segment.
 ///
 /// The rows differ along the sample's envelope values, how many line items it holds and
 /// which business elements it fills.
 #[tokio::test]
-async fn a_template_generated_for_a_sample_carries_its_values_as_placeholders() {
+async fn a_template_generated_for_a_sample_carries_only_its_envelope() {
     let router = b2bi_router();
 
     let cases: Vec<SampleCase> = vec![
@@ -479,8 +474,7 @@ async fn a_template_generated_for_a_sample_carries_its_values_as_placeholders() 
             "SENDER",
             "000000001",
             vec!["BEG*00*SA*PO123456**20240101", "PO1*1*10*EA*9.99**VP*WIDGET-A"],
-            vec![("BEG_01", "00"), ("BEG_03", "PO123456")],
-            vec![vec![("PO1_01", "1"), ("PO1_07", "WIDGET-A")]],
+            vec!["PO123456", "WIDGET-A", "9.99"],
         ),
         (
             "another sender, another control number, two line items",
@@ -491,15 +485,11 @@ async fn a_template_generated_for_a_sample_carries_its_values_as_placeholders() 
                 "PO1*1*1*CA*1.50**VP*BOLT-M6*VN*SUP-77",
                 "PO1*2*2*CA*2.50**VP*NUT-M6*VN*SUP-78",
             ],
-            vec![("BEG_03", "PO-RUSH-9"), ("BEG_05", "20240202")],
-            vec![
-                vec![("PO1_07", "BOLT-M6"), ("PO1_09", "SUP-77")],
-                vec![("PO1_07", "NUT-M6"), ("PO1_09", "SUP-78")],
-            ],
+            vec!["PO-RUSH-9", "BOLT-M6", "NUT-M6", "SUP-77", "SUP-78"],
         ),
     ];
 
-    for (case, sender, control, body, heading, occurrences) in cases {
+    for (case, sender, control, body, sampled_values) in cases {
         let key = format!("canonical/sample-{control}.edi");
         let sample = interchange("850", sender, control, &body);
         given_object(&router, &key, &sample).await;
@@ -520,64 +510,53 @@ async fn a_template_generated_for_a_sample_carries_its_values_as_placeholders() 
             "case {case:?}: ISA13 must carry the sample's control number, got {reported}"
         );
 
-        // …and each element position of the body carries what the sample holds there, as the
-        // placeholder carrying it.
+        // …and every element position of the body is the bare placeholder.
         let transaction = &reported["functional_groups"][0]["transactions"][0];
         let segments = transaction["segments"]
             .as_array()
             .cloned()
             .unwrap_or_else(|| panic!("case {case:?}: expected the transaction's segments"));
-        for (position, value) in &heading {
-            let expected = format!("{PLACEHOLDER}: {value}");
-            let actual = element_value(&segments, position);
+        let elements = element_values(&segments);
+        assert!(
+            !elements.is_empty(),
+            "case {case:?}: the transaction must carry a body, got {segments:?}"
+        );
+        for (position, value) in &elements {
             assert_eq!(
-                actual.as_deref(),
-                Some(expected.as_str()),
-                "case {case:?}: {position} must carry the sample's value as a placeholder, \
-                 got {actual:?} in {segments:?}"
-            );
-        }
-        // A position the sample leaves empty stays the bare placeholder: the element list is
-        // the requested transaction set's, not the sample's.
-        for position in ["BEG_04", "BEG_12", "CUR_01"] {
-            let actual = element_value(&segments, position);
-            assert_eq!(
-                actual.as_deref(),
-                Some(PLACEHOLDER),
-                "case {case:?}: {position} must be the bare placeholder, got {actual:?} in \
+                value, PLACEHOLDER,
+                "case {case:?}: {position} must be the bare placeholder, got {value:?} in \
                  {segments:?}"
             );
         }
-
-        // The line items are the loop the reader grouped them into, one object per
-        // occurrence, so a mapping addresses the second line item as the second entry.
-        let (member, items) = detail_loop(&segments)
-            .unwrap_or_else(|| panic!("case {case:?}: expected a line-item loop, got {segments:?}"));
-        assert_eq!(
-            member, "PO1-8000_loop",
-            "case {case:?}: the loop must be keyed as the reader keys it, got {member:?}"
-        );
-        assert_eq!(
-            items.len(),
-            occurrences.len(),
-            "case {case:?}: the loop must hold one entry per line item of the sample, got \
-             {items:?}"
-        );
-        for (index, (occurrence, expected)) in items.iter().zip(&occurrences).enumerate() {
+        // The positions the sample FILLS are among them — BEG is mandatory in an 850 — and so
+        // are the positions it leaves empty.
+        for position in ["BEG_01", "BEG_03", "BEG_04", "BEG_12", "PO1_07", "CUR_01"] {
             assert!(
-                occurrence["segment_id"].is_null(),
-                "case {case:?}: occurrence {index} carries no reader marker, got {occurrence}"
+                elements.iter().any(|(member, _)| member == position),
+                "case {case:?}: the body must ask for {position}, got {segments:?}"
             );
-            for (position, value) in expected {
-                let wanted = format!("{PLACEHOLDER}: {value}");
-                assert_eq!(
-                    occurrence[position].as_str(),
-                    Some(wanted.as_str()),
-                    "case {case:?}: occurrence {index} must carry {position} from the \
-                     sample, got {occurrence}"
-                );
-            }
         }
+
+        // Nothing of the sample's own transaction set reaches the template: no value it
+        // holds in a body segment, and no grouping the reader read it under.
+        let rendered = template.to_string();
+        for absent in sampled_values {
+            assert!(
+                !rendered.contains(absent),
+                "case {case:?}: a body element carries no sample value, so the template must \
+                 not carry {absent:?}, got {rendered}"
+            );
+        }
+        assert!(
+            detail_loop(&segments).is_none(),
+            "case {case:?}: the sample's grouping of a repeated segment does not reach the \
+             template, got {segments:?}"
+        );
+        assert!(
+            !rendered.contains("segment_id"),
+            "case {case:?}: the reader's own marker does not reach the template, got \
+             {rendered}"
+        );
     }
 }
 
