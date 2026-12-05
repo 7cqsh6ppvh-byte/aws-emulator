@@ -80,7 +80,12 @@ fn declared_crates(manifest: &str, workspace_deps: &BTreeMap<String, Declared>) 
 /// One report per way the lock's edge list for the member `manifest` defines differs from the
 /// dependencies that manifest declares: an edge the lock omits, which cargo would have to add,
 /// and an edge the lock keeps that nothing declares any more, which cargo would have to remove.
-fn edge_reports(
+///
+/// `workspace_lockfile_records_each_unlisted_member_dependency` states this rule over the
+/// members the root manifest's `members` array does not list, which this suite does not read,
+/// so it pairs them through this one reading rather than through a copy that could drift from
+/// it.
+pub(crate) fn edge_reports(
     manifest_path: &str,
     manifest: &str,
     workspace_deps: &BTreeMap<String, Declared>,
@@ -136,7 +141,11 @@ fn checksum_reports(entries: &[LockEntry]) -> Vec<String> {
 /// One report per optional dependency a manifest declares. An optional dependency reaches the
 /// lock's edge list only when a feature turns it on, so it is the one declaration this suite's
 /// pairing cannot read as an edge; this workspace has none, and this reports the first.
-fn optional_dependency_reports(manifest_path: &str, manifest: &str) -> Vec<String> {
+///
+/// The pairing in `workspace_lockfile_records_each_unlisted_member_dependency` rests on the
+/// same precondition over the manifests this suite does not read, so it holds them to it
+/// through this one reading.
+pub(crate) fn optional_dependency_reports(manifest_path: &str, manifest: &str) -> Vec<String> {
     dependencies_in(manifest, |section| {
         is_member_dependency_table(section) || section == "[workspace.dependencies]"
     })

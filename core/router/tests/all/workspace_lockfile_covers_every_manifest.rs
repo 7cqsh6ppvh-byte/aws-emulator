@@ -632,7 +632,12 @@ pub(crate) fn lock_coverage_reports(
 
 /// How many dependencies `manifest` declares, and one report per dependency the lock does
 /// not carry at a version the manifest's requirement accepts.
-fn unlocked_dependencies(
+///
+/// `workspace_lockfile_records_each_unlisted_member_dependency` states the same rule over the
+/// manifests this suite does not read — the crates cargo resolves as members without the root
+/// manifest's `members` array listing them — so it reads this one rather than a second copy of
+/// it that could drift from here.
+pub(crate) fn unlocked_dependencies(
     manifest_path: &str,
     manifest: &str,
     workspace_deps: &BTreeMap<String, Declared>,
