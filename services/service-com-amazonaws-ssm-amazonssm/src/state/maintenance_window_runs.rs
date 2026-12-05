@@ -206,8 +206,28 @@ pub enum DispatchWork {
     /// Work the serving service is still performing, which it has neither answered for nor
     /// recorded an end for yet, from the instant it was handed over.
     Running(SystemTime),
-    /// Work that was over at this instant, which is when the dispatch finished.
-    Ended(SystemTime),
+    /// Work that was over at this instant, and WHAT IT CAME TO as a
+    /// `MaintenanceWindowExecutionStatus` — `None` for work whose record reports no failure of
+    /// its own, where the dispatch's own progression stands.
+    ///
+    /// A dispatch is as good as the work it handed over, so the outcome the serving record
+    /// reports is what the dispatch reports and what the levels above it roll up
+    /// ([`rolled_up_status`]): a window execution is a wrapper over the work its tasks
+    /// started, and a wrapper cannot be better than what it wrapped.
+    Ended(SystemTime, Option<&'static str>),
+}
+
+impl DispatchWork {
+    /// What the work itself CAME TO, as a `MaintenanceWindowExecutionStatus` — or `None` for
+    /// work still being performed, work nothing handed over and work whose record reports no
+    /// failure of its own.
+    #[must_use]
+    pub fn outcome(self) -> Option<&'static str> {
+        match self {
+            Self::Ended(_, outcome) => outcome,
+            Self::None | Self::Running(_) => None,
+        }
+    }
 }
 
 /// The instants one run of a maintenance window passes through, read off the instant it opened
@@ -356,7 +376,7 @@ fn dispatch_end(clock_end: Option<SystemTime>, work: DispatchWork) -> Option<Sys
     let clock_end = clock_end?;
     match work {
         DispatchWork::Running(_) => None,
-        DispatchWork::Ended(at) => Some(clock_end.max(at)),
+        DispatchWork::Ended(at, _) => Some(clock_end.max(at)),
         DispatchWork::None => Some(clock_end),
     }
 }
@@ -388,7 +408,9 @@ fn group_end(dispatched_at: Option<SystemTime>, held: &[DispatchWork]) -> Option
 ///
 /// The terminal status this answers is the status of a dispatch that finished without a
 /// failure; a level that holds others reads its own terminal status off what it holds
-/// ([`rolled_up_status`]) rather than from here.
+/// ([`rolled_up_status`]) rather than from here — and an invocation HOLDS the work it handed
+/// to the serving service ([`DispatchWork::Ended`]), so what that work came to is rolled up
+/// into it the same way.
 #[must_use]
 fn dispatch_progress(
     now: SystemTime,
@@ -681,7 +703,9 @@ impl ComAmazonawsSsmAmazonssmState {
             let lapsed = since.checked_add(WORK_CEILING).unwrap_or(since);
             if lapsed <= now {
                 record.owed_start = None;
-                record.work = DispatchWork::Ended(lapsed);
+                // Nothing answered for this work, so nothing reported an outcome for it
+                // either: the dispatch ended where the bound ran out.
+                record.work = DispatchWork::Ended(lapsed, None);
             }
         }
     }
@@ -1054,15 +1078,26 @@ impl ComAmazonawsSsmAmazonssmState {
                 }
                 let group = groups.get(task_execution_id).copied().unwrap_or_default();
                 let dispatched_at = phases.dispatched_at(group);
-                let (status, ended_at) = dispatch_progress(
+                let work = invocation.work_in_hand();
+                let (progress, ended_at) = dispatch_progress(
                     now,
                     dispatched_at,
                     // This dispatch's own end: the clock's span, or the instant the work it
                     // handed over ended where that is later — and no end at all while that
                     // work is still being performed.
-                    phases.invocation_end_at(group, invocation.work_in_hand()),
+                    phases.invocation_end_at(group, work),
                     cancelled_at,
                 );
+                // A dispatch is as good as the WORK it handed over, the same way a level
+                // holding others is as good as what it holds ([`rolled_up_status`]): an
+                // invocation holds that work, so a dispatch whose work ended at a failure, a
+                // timeout or a cancellation of its own reports that rather than the success
+                // its own progression reached ([`DispatchWork::Ended`]).
+                let status = if ended_at.is_some() {
+                    rolled_up_status(work.outcome(), progress)
+                } else {
+                    progress
+                };
                 let stood_at = invocation.status.clone();
                 let reached = carried_forward(
                     &mut invocation.status,
@@ -1603,7 +1638,7 @@ mod tests {
             ),
             (
                 "work that ended inside the span the clock gives it",
-                DispatchWork::Ended(after(1)),
+                DispatchWork::Ended(after(1), None),
                 Some(2 * step),
                 Some(3 * step),
                 Some(3 * step),
@@ -1611,7 +1646,7 @@ mod tests {
             ),
             (
                 "work that ran far past that span",
-                DispatchWork::Ended(after(100)),
+                DispatchWork::Ended(after(100), None),
                 Some(100),
                 Some(100 + step),
                 Some(100 + step),
@@ -1709,7 +1744,7 @@ mod tests {
             (
                 "past that span",
                 WORK_CEILING,
-                DispatchWork::Ended(handed_over_at + WORK_CEILING),
+                DispatchWork::Ended(handed_over_at + WORK_CEILING, None),
             ),
         ];
 

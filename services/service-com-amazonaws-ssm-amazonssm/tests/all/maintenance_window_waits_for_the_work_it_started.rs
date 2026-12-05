@@ -50,14 +50,14 @@ const PERIOD: Duration = Duration::from_secs(3_600);
 
 /// How long a read that waits for a run to get somewhere keeps looking. Generous: the condition
 /// is what the suite waits for, never a span of time.
-const DEADLINE: Duration = Duration::from_secs(90);
+pub(crate) const DEADLINE: Duration = Duration::from_secs(90);
 
 /// How long such a read waits before looking again.
-const POLL_PAUSE: Duration = Duration::from_millis(25);
+pub(crate) const POLL_PAUSE: Duration = Duration::from_millis(25);
 
 /// The `AutomationExecutionStatus` values an execution stops moving at, from that modelled
 /// enum's terminal members.
-const TERMINAL_AUTOMATION: [&str; 4] = ["Success", "Failed", "TimedOut", "Cancelled"];
+pub(crate) const TERMINAL_AUTOMATION: [&str; 4] = ["Success", "Failed", "TimedOut", "Cancelled"];
 
 /// The trust policy a maintenance window's service role carries: the service that runs the task
 /// is the principal that assumes it.
@@ -69,7 +69,7 @@ const MANAGED_WINDOW_POLICY: &str =
     "arn:aws:iam::aws:policy/service-role/AmazonSSMMaintenanceWindowRole";
 
 /// One Systems Manager call that must be served.
-async fn ssm(emulator: &Emulator, case: &str, operation: &str, body: &Value) -> Value {
+pub(crate) async fn ssm(emulator: &Emulator, case: &str, operation: &str, body: &Value) -> Value {
     let (status, answered) = emulator.ssm(REGION, operation, body).await;
     assert_eq!(
         status, 200,
@@ -80,7 +80,7 @@ async fn ssm(emulator: &Emulator, case: &str, operation: &str, body: &Value) -> 
 
 /// Create the service role a window task runs as, carrying the AWS-managed policy for one, and
 /// answer its ARN.
-async fn window_service_role(emulator: &Emulator, case: &str, name: &str) -> String {
+pub(crate) async fn window_service_role(emulator: &Emulator, case: &str, name: &str) -> String {
     let created = emulator
         .iam(
             case,
@@ -105,7 +105,7 @@ async fn window_service_role(emulator: &Emulator, case: &str, name: &str) -> Str
 /// Create the runbook `name`: one step that waits out `span`, and no parameter without a
 /// default, so an `AUTOMATION` task naming it starts an execution Automation admits and runs
 /// for as long as the span the step asks for.
-async fn given_runbook(emulator: &Emulator, case: &str, name: &str, span: &str) {
+pub(crate) async fn given_runbook(emulator: &Emulator, case: &str, name: &str, span: &str) {
     ssm(
         emulator,
         case,
@@ -135,7 +135,7 @@ async fn given_runbook(emulator: &Emulator, case: &str, name: &str, span: &str) 
 /// waiting for an hour to come round. The extra spans past the period are what makes the row
 /// about the WORK: by the first read, the clock alone would have finished the first group and
 /// dispatched the one behind it.
-async fn window_past_its_first_group(
+pub(crate) async fn window_past_its_first_group(
     emulator: &Emulator,
     case: &str,
     name: &str,
@@ -185,7 +185,7 @@ async fn window_past_its_first_group(
 }
 
 /// An `AUTOMATION` task of `window`'s, naming `runbook` at `priority` and running as `role`.
-fn automation_task(runbook: &str, priority: i64, role: &str) -> Value {
+pub(crate) fn automation_task(runbook: &str, priority: i64, role: &str) -> Value {
     json!({
         "TaskType": "AUTOMATION",
         "TaskArn": runbook,
@@ -213,13 +213,13 @@ async fn runs(emulator: &Emulator, case: &str, window_id: &str) -> Vec<Value> {
 }
 
 /// The `Status` a reported record carries.
-fn status_of(reported: &Value) -> String {
+pub(crate) fn status_of(reported: &Value) -> String {
     reported["Status"].as_str().unwrap_or_default().to_string()
 }
 
 /// Whether `status` is a terminal `MaintenanceWindowExecutionStatus`: one that is `PENDING` or
 /// `IN_PROGRESS` is still going, and `CANCELLING` is still stopping.
-fn is_terminal(status: &str) -> bool {
+pub(crate) fn is_terminal(status: &str) -> bool {
     matches!(
         status,
         "SUCCESS" | "FAILED" | "TIMED_OUT" | "CANCELLED" | "SKIPPED_OVERLAPPING"
@@ -228,7 +228,7 @@ fn is_terminal(status: &str) -> bool {
 
 /// The task execution of `run_id` for the task naming `task_arn`, or `None` when the run lists
 /// none for it.
-async fn task_execution_of(
+pub(crate) async fn task_execution_of(
     emulator: &Emulator,
     case: &str,
     run_id: &str,
@@ -253,7 +253,7 @@ async fn task_execution_of(
 /// the action performed in the service that actually handled the task invocation"
 /// (`MaintenanceWindowExecutionTaskInvocationIdentity$ExecutionId`), so one is reported exactly
 /// for a dispatch whose work the serving service really started.
-async fn reported_actions(
+pub(crate) async fn reported_actions(
     emulator: &Emulator,
     case: &str,
     run_id: &str,
@@ -280,7 +280,7 @@ async fn reported_actions(
 }
 
 /// The `AutomationExecutionStatus` the execution `execution_id` stands at.
-async fn automation_status(emulator: &Emulator, case: &str, execution_id: &str) -> String {
+pub(crate) async fn automation_status(emulator: &Emulator, case: &str, execution_id: &str) -> String {
     let read = ssm(
         emulator,
         case,
@@ -296,7 +296,7 @@ async fn automation_status(emulator: &Emulator, case: &str, execution_id: &str) 
 
 /// Look at `window_id`'s runs again until one of them satisfies `reached`, or until [`DEADLINE`]
 /// passes.
-async fn run_until(
+pub(crate) async fn run_until(
     emulator: &Emulator,
     case: &str,
     window_id: &str,
@@ -319,7 +319,12 @@ async fn run_until(
 
 /// The ONE action the task naming `task_arn` of `run_id` reports, once the run has really
 /// performed that dispatch.
-async fn until_performed(emulator: &Emulator, case: &str, run_id: &str, task_arn: &str) -> String {
+pub(crate) async fn until_performed(
+    emulator: &Emulator,
+    case: &str,
+    run_id: &str,
+    task_arn: &str,
+) -> String {
     let deadline = Instant::now() + DEADLINE;
     loop {
         let reported = reported_actions(emulator, case, run_id, task_arn).await;
@@ -346,7 +351,7 @@ async fn run_of(emulator: &Emulator, case: &str, window_id: &str, run_id: &str) 
 }
 
 /// The id of the run `window_id` has opened, once it has opened one.
-async fn opened_run(emulator: &Emulator, case: &str, window_id: &str) -> String {
+pub(crate) async fn opened_run(emulator: &Emulator, case: &str, window_id: &str) -> String {
     let run = run_until(emulator, case, window_id, "the run to open", |run| {
         !status_of(run).is_empty()
     })

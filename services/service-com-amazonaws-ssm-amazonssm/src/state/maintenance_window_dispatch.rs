@@ -85,9 +85,11 @@
 //! the id Automation minted
 //! ([`ComAmazonawsSsmAmazonssmState::observe_performed_maintenance_window_work`]). Nothing is
 //! guessed: a dispatch is reported as running for exactly as long as that record is not
-//! terminal, and as having ended when that record says the work ended. A dispatch whose work
-//! another component keeps — a state machine execution — is left to the clock, because this
-//! service holds no record of it to read.
+//! terminal, as having ended when that record says the work ended, and as having come to what
+//! that record came to ([`work_outcome`]) — a window execution is a wrapper over the work its
+//! tasks started, so it is reported as successful only where that work was. A dispatch whose
+//! work another component keeps — a state machine execution — is left to the clock, because
+//! this service holds no record of it to read.
 //!
 //! A dispatch a cancel of the run reached never ran at all — "cancels any tasks in the window
 //! that haven't already starting running", as `CancelMaintenanceWindowExecution`'s own
@@ -117,7 +119,7 @@ use super::automation::actions::aws_api_step;
 use super::maintenance_window_executions::EXECUTION_STATUS_PENDING;
 use super::maintenance_window_runs::{
     DispatchWork, EXECUTION_STATUS_CANCELLED, EXECUTION_STATUS_CANCELLING,
-    EXECUTION_STATUS_FAILED,
+    EXECUTION_STATUS_FAILED, EXECUTION_STATUS_TIMED_OUT,
 };
 use super::ComAmazonawsSsmAmazonssmState;
 
@@ -351,11 +353,11 @@ impl ComAmazonawsSsmAmazonssmState {
     /// left where it stands; how long any dispatch may be reported as running is bounded by the
     /// one ceiling on it ([`WORK_CEILING`]), whatever the serving record says.
     pub fn observe_performed_maintenance_window_work(&mut self, now: SystemTime) {
-        let mut observed: Vec<(InvocationKey, DispatchWork)> = Vec::new();
+        let mut observed: Vec<(InvocationKey, DispatchWork, Option<String>)> = Vec::new();
         for (key, record) in &self.maintenance_window_execution_task_invocations {
             // Work this store has already recorded an end for is over: the end is recorded
             // once, so a later pass neither moves it nor asks again.
-            if matches!(record.work, DispatchWork::Ended(_)) {
+            if matches!(record.work, DispatchWork::Ended(..)) {
                 continue;
             }
             // A dispatch a cancel of its run stopped is one the run no longer reports as its
@@ -378,7 +380,7 @@ impl ComAmazonawsSsmAmazonssmState {
             // The call has been made. A dispatch that started work is as far along as that work
             // is; one that started none — a call the serving service refused, or a task with
             // nothing to run the work on — is left to the clock.
-            let work = record
+            let (work, why) = record
                 .execution_id
                 .as_deref()
                 .and_then(|execution_id| {
@@ -386,26 +388,36 @@ impl ComAmazonawsSsmAmazonssmState {
                 })
                 .unwrap_or_default();
             if work != record.work {
-                observed.push((key.clone(), work));
+                observed.push((key.clone(), work, why));
             }
         }
-        for (key, work) in observed {
+        for (key, work, why) in observed {
             if let Some(record) = self
                 .maintenance_window_execution_task_invocations
                 .get_mut(&key)
             {
                 record.work = work;
+                // What EXPLAINS the dispatch's own outcome is the sentence the service that
+                // performed the work answered, the same way a refused call's is
+                // ([`Self::record_maintenance_window_start`]); a record that already states
+                // one keeps it.
+                if record.status_details.is_none() {
+                    record.status_details = why.as_deref().map(bounded_detail);
+                }
             }
         }
     }
 
     /// What the work `execution_id` names has come to, for a dispatch of `task_type` in
-    /// `region` — or `None` when this service keeps no record this service runs to completion
-    /// under that id.
+    /// `region` — as the work this dispatch waits on and the sentence explaining a non-success
+    /// outcome of it — or `None` when this service keeps no record this service runs to
+    /// completion under that id.
     ///
     /// The record's own status decides: an Automation execution that has not reached a terminal
     /// `AutomationExecutionStatus` ([`super::automation::is_terminal`]) is work still being
-    /// performed, and one that has is work that ended at the instant it reports ending at.
+    /// performed, and one that has is work that ended at the instant it reports ending at,
+    /// carrying what it came to ([`work_outcome`]) — so a dispatch is never reported as having
+    /// succeeded over an execution that failed.
     #[must_use]
     fn performed_work(
         &self,
@@ -413,14 +425,18 @@ impl ComAmazonawsSsmAmazonssmState {
         task_type: &str,
         execution_id: &str,
         now: SystemTime,
-    ) -> Option<DispatchWork> {
+    ) -> Option<(DispatchWork, Option<String>)> {
         match task_type {
             TASK_TYPE_AUTOMATION => {
                 let execution = self.automation_execution(region, execution_id)?;
                 Some(if execution.ended() {
-                    DispatchWork::Ended(execution.ended_at.unwrap_or(now))
+                    let outcome = work_outcome(&execution.status);
+                    (
+                        DispatchWork::Ended(execution.ended_at.unwrap_or(now), outcome),
+                        outcome.and(execution.failure_message.clone()),
+                    )
                 } else {
-                    DispatchWork::Running(execution.started_at)
+                    (DispatchWork::Running(execution.started_at), None)
                 })
             }
             _ => None,
@@ -558,7 +574,9 @@ impl ComAmazonawsSsmAmazonssmState {
                 }
                 record.owed_start = None;
                 if awaited {
-                    record.work = DispatchWork::Ended(now);
+                    // The call itself RAN the work and answered for it, so the work ended here
+                    // without a failure of its own.
+                    record.work = DispatchWork::Ended(now, None);
                 }
             }
             StartOutcome::Refused(why) => {
@@ -567,7 +585,8 @@ impl ComAmazonawsSsmAmazonssmState {
                 record.ended_at = Some(now);
                 record.owed_start = None;
                 if awaited {
-                    record.work = DispatchWork::Ended(now);
+                    // The refusal is the dispatch's own, already recorded on the record above.
+                    record.work = DispatchWork::Ended(now, None);
                 }
             }
             StartOutcome::NotMade => {
@@ -621,6 +640,28 @@ impl ComAmazonawsSsmAmazonssmState {
 /// held to the modelled length of that member.
 fn bounded_detail(why: &str) -> String {
     why.chars().take(MAX_STATUS_DETAILS).collect()
+}
+
+/// The `MaintenanceWindowExecutionStatus` a dispatch reports for work whose own record ended
+/// at the `AutomationExecutionStatus` `status`, or `None` for work that ended without a
+/// failure of its own — where the dispatch's own progression stands.
+///
+/// A window execution registered with an `AUTOMATION` task is a wrapper over the executions
+/// its tasks started, so the outcome travels up from the execution: a run is "SUCCESS" only
+/// where every one of them completed, and reports the failure, the timeout or the
+/// cancellation of one that did not ([`super::maintenance_window_runs::rolled_up_status`]).
+/// `Success` and `Exited` — an execution that ran to its end, and one a step ended early as
+/// the runbook instructed — are ends without a failure; the three remaining terminal values of
+/// that enum ([`super::automation::TERMINAL_STATUSES`]) are the one each names in this
+/// surface's own enum.
+#[must_use]
+fn work_outcome(status: &str) -> Option<&'static str> {
+    match status {
+        super::automation::STATUS_FAILED => Some(EXECUTION_STATUS_FAILED),
+        super::automation::STATUS_TIMED_OUT => Some(EXECUTION_STATUS_TIMED_OUT),
+        super::automation::STATUS_CANCELLED => Some(EXECUTION_STATUS_CANCELLED),
+        _ => None,
+    }
 }
 
 /// Perform what `region`'s maintenance-window dispatches are owed at this instant — each task
@@ -1340,6 +1381,56 @@ mod tests {
                 id, reported,
                 "case {case:?}: expected the id the serving service gave the run, got \
                  {outcome:?}"
+            );
+        }
+    }
+
+    /// RULE: a dispatch reports what the WORK it started came to, so every terminal
+    /// `AutomationExecutionStatus` an execution may rest at names the
+    /// `MaintenanceWindowExecutionStatus` the dispatch reports for it — and an execution that
+    /// ran to its end names no failure, which leaves the dispatch's own progression standing.
+    ///
+    /// The catalog is the modelled `AutomationExecutionStatus` enum's terminal members
+    /// (`crate::state::automation::TERMINAL_STATUSES`, from
+    /// `smithy_query(query="shape",shape="AutomationExecutionStatus")`), with a non-terminal
+    /// member beside them.
+    #[test]
+    fn a_dispatch_reports_what_the_work_it_started_came_to() {
+        // (case, the execution's AutomationExecutionStatus, the status the dispatch reports)
+        let rows: [(&str, &str, Option<&str>); 6] = [
+            ("an execution that ran to its end", "Success", None),
+            ("one a step ended early as instructed", "Exited", None),
+            ("one that failed", "Failed", Some(EXECUTION_STATUS_FAILED)),
+            (
+                "one that outlasted its own window",
+                "TimedOut",
+                Some(EXECUTION_STATUS_TIMED_OUT),
+            ),
+            (
+                "one a caller stopped",
+                "Cancelled",
+                Some(EXECUTION_STATUS_CANCELLED),
+            ),
+            ("one that is still running", "InProgress", None),
+        ];
+
+        for (case, status, expected) in rows {
+            let reported = work_outcome(status);
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected a dispatch over a {status} execution to report \
+                 {expected:?}, got {reported:?}"
+            );
+        }
+
+        // Every terminal status of that enum is one of these rows, so none of them is left
+        // deciding nothing by accident.
+        for status in crate::state::automation::TERMINAL_STATUSES {
+            assert!(
+                rows.iter().any(|(_, held, _)| held == status),
+                "expected the terminal status {status} to name what a dispatch reports for it, \
+                 the rows cover {:?}",
+                rows.iter().map(|(_, held, _)| *held).collect::<Vec<_>>()
             );
         }
     }
