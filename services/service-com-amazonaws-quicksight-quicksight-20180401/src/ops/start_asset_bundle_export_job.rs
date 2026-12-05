@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartAssetBundleExportJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartAssetBundleExportJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartAssetBundleExportJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starts an Asset Bundle export job: records the job under
+//! `(AwsAccountId, AssetBundleExportJobId)` and assembles the bundle it hands out from the
+//! stored assets the request's ARNs name, so a read of the job and a download of its
+//! bundle answer from the one record this call wrote.
 //!
 //! ## Shape of an operation
 //!
@@ -130,6 +125,8 @@
 //!   an operation on an Amazon Quick Suite subscription where the edition doesn't include
 //!   support for that operation. Amazon Quick Suite currently has Standard Edition and
 //!   Enterprise Edition. Not every operation and capability is available in every edition.
+//! * `InternalFailureException` (HTTP 500) — widened in through `extra_errors` (see below):
+//!   the shape this service reports a store it cannot reach with.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -145,11 +142,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-quicksight-quicksight-2
 // here — hence the `StartAssetBundleExportJobError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.quicksight#StartAssetBundleExportJob")]
+// `InternalFailureException` is widened in through `extra_errors`: this SERVICE models it
+// as the failure it reports when it cannot serve a request at all, and this operation's own
+// `errors` list omits it, but a handler that cannot reach the store has nothing else to
+// answer with.
+#[smithy_macros::operation_error(
+    "com.amazonaws.quicksight#StartAssetBundleExportJob",
+    extra_errors = ["InternalFailureException"]
+)]
 #[derive(Debug)]
 pub enum StartAssetBundleExportJobErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ConflictException(ConflictException),
+    InternalFailureException(InternalFailureException),
     InvalidParameterValueException(InvalidParameterValueException),
     LimitExceededException(LimitExceededException),
     ResourceNotFoundException(ResourceNotFoundException),
@@ -208,18 +213,168 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartAssetBundleExportJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartAssetBundleExportJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartAssetBundleExportJob"))
+        let request_id = crate::state::next_request_id();
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(StartAssetBundleExportJobErrorModeled::InternalFailureException(
+                InternalFailureException {
+                    message: Some("the QuickSight store is unavailable".to_string()),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        };
+
+        let region = crate::state::request_region(ctx.parts());
+        let arn = crate::state::asset_bundle_export_job_arn(
+            &region,
+            &input.aws_account_id,
+            &input.asset_bundle_export_job_id,
+        );
+
+        // Every ARN the request names has to address a resource of this account: the
+        // grammar is the call's own input, so an entry outside it is refused here rather
+        // than collected as an error of a job that was never startable.
+        if let Some(unsupported) = input.resource_arns.iter().find(|resource_arn| {
+            crate::state::asset_bundle_asset(&region, &input.aws_account_id, resource_arn).is_none()
+        }) {
+            return Err(
+                StartAssetBundleExportJobErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(crate::state::asset_bundle_resource_arn_message(
+                            &input.aws_account_id,
+                            unsupported,
+                        )),
+                        request_id: Some(request_id),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let now = std::time::SystemTime::now();
+        let mut store = state.lock();
+        let key = (
+            input.aws_account_id.clone(),
+            input.asset_bundle_export_job_id.clone(),
+        );
+
+        // The model documents the job id as "unique while the job is running. After the job
+        // is completed, you can reuse this ID for another job" — so a job still in flight
+        // under that id is what this conflicts with, and a completed one is replaced by the
+        // job this call starts.
+        if let Some(running) = store
+            .asset_bundle_export_job(&input.aws_account_id, &input.asset_bundle_export_job_id)
+            .filter(|record| !record.is_terminal_at(now))
+        {
+            return Err(StartAssetBundleExportJobErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::asset_bundle_export_job_running_message(
+                        &running.arn,
+                        running.job_status_at(now),
+                    )),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        }
+
+        // The model documents the allowance: each account can run up to five export jobs
+        // concurrently, which is what the jobs still in flight are counted against.
+        if store.running_asset_bundle_export_jobs(&input.aws_account_id, now)
+            >= crate::state::MAX_CONCURRENT_ASSET_BUNDLE_EXPORT_JOBS
+        {
+            return Err(StartAssetBundleExportJobErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(crate::state::asset_bundle_export_job_limit_message(
+                        &input.aws_account_id,
+                        crate::state::MAX_CONCURRENT_ASSET_BUNDLE_EXPORT_JOBS,
+                    )),
+                    // `ExceptionResourceType` declares no member for an export job, so this
+                    // refusal reports none rather than an unmodelled value.
+                    resource_type: None,
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        }
+
+        // Both halves of the store key come from the request — the account id is an
+        // `@httpLabel` the caller chooses — so the total-records ceiling is what bounds this
+        // process, and it is charged only by a job that takes a key no job holds yet.
+        if !store.asset_bundle_export_jobs.contains_key(&key)
+            && store.asset_bundle_export_jobs.len() >= crate::state::MAX_ASSET_BUNDLE_EXPORT_JOBS
+        {
+            return Err(StartAssetBundleExportJobErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(format!(
+                        "This QuickSight emulator holds the maximum of {} asset bundle export \
+                         jobs.",
+                        crate::state::MAX_ASSET_BUNDLE_EXPORT_JOBS
+                    )),
+                    resource_type: None,
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        }
+
+        // The bundle is assembled now, out of the store as it stands: the job is a snapshot
+        // of what it was asked to export, so a later change to an exported asset does not
+        // reach a job already started. An ARN that resolves to no asset of the account is an
+        // error of the JOB — which is why the assembly answers them — and settles it FAILED
+        // once its run falls due.
+        let include_folder_members = input
+            .include_folder_members
+            .clone()
+            .unwrap_or_else(|| crate::state::INCLUDE_FOLDER_MEMBERS_NONE.to_string());
+        let assembled = store.assemble_asset_bundle(&crate::state::AssetBundleExportPlan {
+            region: &region,
+            aws_account_id: &input.aws_account_id,
+            resource_arns: &input.resource_arns,
+            include_all_dependencies: input.include_all_dependencies,
+            include_permissions: input.include_permissions,
+            include_tags: input.include_tags,
+            include_folder_memberships: input.include_folder_memberships,
+            include_folder_members: &include_folder_members,
+            export_format: &input.export_format,
+            overrides: input
+                .cloud_formation_override_property_configuration
+                .as_ref(),
+            now,
+        });
+
+        store.asset_bundle_export_jobs.insert(
+            key,
+            crate::state::AssetBundleExportJobRecord {
+                arn: arn.clone(),
+                job_id: input.asset_bundle_export_job_id.clone(),
+                aws_account_id: input.aws_account_id.clone(),
+                created_time: crate::state::now_timestamp(now),
+                resource_arns: input.resource_arns,
+                include_all_dependencies: input.include_all_dependencies,
+                include_permissions: input.include_permissions,
+                include_tags: input.include_tags,
+                include_folder_memberships: input.include_folder_memberships,
+                include_folder_members: input.include_folder_members,
+                export_format: input.export_format,
+                cloud_formation_override_property_configuration: input
+                    .cloud_formation_override_property_configuration,
+                validation_strategy: input.validation_strategy,
+                errors: assembled.errors,
+                // Nothing in this emulator renders an exported asset, so no UI error of the
+                // kind a lenient `ValidationStrategy` downgrades to a warning arises.
+                warnings: Vec::new(),
+                bundle: assembled.bundle,
+                starts_at: now + crate::state::ASSET_BUNDLE_EXPORT_JOB_QUEUE_SPAN,
+                completes_at: now + crate::state::ASSET_BUNDLE_EXPORT_JOB_SPAN,
+            },
+        );
+
+        Ok(StartAssetBundleExportJobOutput {
+            arn: Some(arn),
+            asset_bundle_export_job_id: Some(input.asset_bundle_export_job_id),
+            request_id: Some(request_id),
+            status: 200,
+        })
     }
 }

@@ -32,6 +32,9 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 # Encodes the opaque `NextToken` a list operation hands back, and decodes it again.
 hex = { workspace = true }
+# The archive an asset bundle export job assembles: a `QUICKSIGHT_JSON` bundle is a zip of
+# one JSON definition per exported asset.
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

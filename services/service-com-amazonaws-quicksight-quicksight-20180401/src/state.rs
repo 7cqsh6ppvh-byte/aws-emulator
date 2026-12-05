@@ -10,6 +10,8 @@
 //! The wording of the conflict and not-found refusals those handlers raise is one
 //! concern of its own, so it lives in [`refusals`] and is re-exported from here.
 
+mod asset_bundle_document;
+mod asset_bundle_export;
 mod authorization;
 mod connection_target;
 mod connection_test;
@@ -26,6 +28,8 @@ mod role_memberships;
 mod user_deletions;
 mod users;
 
+pub use asset_bundle_document::*;
+pub use asset_bundle_export::*;
 pub use authorization::*;
 pub use connection_target::*;
 pub use connection_test::*;
@@ -148,9 +152,15 @@ pub struct ComAmazonawsQuicksightQuicksight20180401State {
     /// The sign-up details `CreateAccountSubscription` stored, by `AwsAccountId`.
     ///
     /// An account with no entry here is still a QuickSight account — see
-    /// [`ComAmazonawsQuicksightQuicksight20180401State::account_info`] — it just has
-    /// not had its subscription customised by a sign-up call.
+    /// [`ComAmazonawsQuicksightQuicksight20180401State::account_info`] — it just has not
+    /// had its subscription customised by a sign-up call.
     pub account_subscriptions: HashMap<String, AccountSubscriptionRecord>,
+    /// Asset bundle export jobs by `(AwsAccountId, AssetBundleExportJobId)`.
+    ///
+    /// The bundle a job assembled travels on its own record, so a read of the job and a
+    /// download of its bundle answer from the one record this key reaches; see
+    /// [`AssetBundleExportJobRecord`].
+    pub asset_bundle_export_jobs: HashMap<(String, String), AssetBundleExportJobRecord>,
 }
 
 impl ComAmazonawsQuicksightQuicksight20180401State {

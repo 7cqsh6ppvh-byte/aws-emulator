@@ -50,6 +50,7 @@
 use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
 
+pub mod asset_bundle_download;
 pub mod error_document_request_id;
 pub mod ingestion_identifier;
 pub mod validation;
@@ -73,6 +74,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// states it there (see [`error_document_request_id`]). Held rather than built per
     /// request: [`Service::override_operation`] hands back a borrow of it.
     request_id_document: ingestion_identifier::IngestionIdCheckedOperation<Eng>,
+    /// The route serving the asset bundle of one export job, at the pre-signed address
+    /// `DescribeAssetBundleExportJob` announced for it; [`Service::override_operation`]
+    /// hands it that request (see [`asset_bundle_download`]). Held rather than built per
+    /// request, for the same reason as the wrapper above.
+    asset_bundle_download: asset_bundle_download::AssetBundleDownloadRoute<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -81,9 +87,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             protocol: wire::RequestIdMirroredRestJson::new(),
             request_id_document: ingestion_identifier::IngestionIdCheckedOperation::new(),
+            asset_bundle_download: asset_bundle_download::AssetBundleDownloadRoute::new(engine),
         }
     }
 }
@@ -100,6 +107,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // Claim a request whose resolved route key is this service's signing
         // name. Edit this for anything the model does not express — a signing
         // name shared by several services, or access-key-id-based routing.
+        //
+        // This is also what admits the download of an export job's asset bundle, which is
+        // served from a path space no modelled operation binds (see
+        // [`asset_bundle_download`]): the URL `DescribeAssetBundleExportJob` signs for it
+        // is a SigV4 query-presigned request, so its credential scope names this service
+        // and the rule below resolves it exactly as it resolves a signed API call. A
+        // request carrying no credential this service's front door can resolve is claimed
+        // by nothing here, whatever its path.
         match smithy_server_runtime::resolve_route_key(parts) {
             Some(key) => key == self.entry.identity().signing_name(),
             None => false,
@@ -110,6 +125,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
+        // The download of an export job's asset bundle, which is not an API call at all: it
+        // is the artifact `DescribeAssetBundleExportJob` hands out a pre-signed URL for,
+        // served by the route that owns it (see [`asset_bundle_download`]). Claimed first,
+        // because such a request names no modelled operation for the routing table below to
+        // resolve.
+        if self.asset_bundle_download.claims(req).is_some() {
+            return Some(&self.asset_bundle_download as &dyn ErasedOperation);
+        }
         // Every request the generated routing table can serve is served through the
         // wrapper that owns this service's two pre-handler rules — the modelled refusal of
         // an ingestion identifier outside its grammar (see [`ingestion_identifier`]) and

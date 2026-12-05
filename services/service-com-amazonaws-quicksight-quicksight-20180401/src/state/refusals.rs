@@ -244,6 +244,47 @@ pub fn ingestion_status_message(ingestion_arn: &str, status: &str) -> String {
     format!("{INGESTION} {ingestion_arn} is in status {status}")
 }
 
+/// The resource kind an asset-bundle-export-job refusal names, as the service's own
+/// `AssetBundleExportJobSummary` shape names the job.
+const ASSET_BUNDLE_EXPORT_JOB: &str = "AssetBundleExportJob";
+
+/// The refusal `StartAssetBundleExportJob` reports for a `ResourceArns` entry that
+/// addresses nothing it could export: the member the ARN travelled in, the rule it broke,
+/// and the ARN exactly as the request sent it.
+///
+/// The rule is the one the member states — every entry names a resource of the account the
+/// export reads from — so the sentence names that account rather than the resource the ARN
+/// would have addressed: an ARN outside the grammar addresses no resource to name.
+pub fn asset_bundle_resource_arn_message(aws_account_id: &str, arn: &str) -> String {
+    format!(
+        "Invalid ResourceArns. Each ARN must address a resource of account {aws_account_id} \
+         that an Asset Bundle export job supports: {arn}"
+    )
+}
+
+/// The conflict `StartAssetBundleExportJob` reports for an `AssetBundleExportJobId` the
+/// account already has a job running under.
+///
+/// What forbids the start is the status that job is in — the model documents the id as
+/// unique only while the job runs — so the sentence is the one every refusal another
+/// resource's state causes renders ([`data_source_status_message`]): the resource kind, the
+/// job's own ARN, and the status it is in now.
+pub fn asset_bundle_export_job_running_message(job_arn: &str, status: &str) -> String {
+    format!("{ASSET_BUNDLE_EXPORT_JOB} {job_arn} is in status {status}")
+}
+
+/// The allowance `StartAssetBundleExportJob` reports once an account is already running
+/// every export job it may run at once.
+///
+/// The exhausted resource is the ACCOUNT the jobs run in, so the sentence carries the
+/// allowance and that account. No trailing period.
+pub fn asset_bundle_export_job_limit_message(aws_account_id: &str, max: usize) -> String {
+    format!(
+        "Reached max limit of {max} concurrent asset bundle export jobs for account \
+         {aws_account_id}"
+    )
+}
+
 /// The refusal QuickSight reports for an identifier whose value lies outside the grammar
 /// the model declares for it: the member the request carried the value in, as the model
 /// spells that member, and the value exactly as the request sent it.
