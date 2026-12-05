@@ -41,7 +41,9 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     PROCESSING_STATUS_CREATING, PROCESSING_STATUS_MODIFYING,
 };
 
-use super::domain_lifecycle::{baseline_create, settled_domain, string_member, Emulator, PREFIX};
+use super::domain_lifecycle::{
+    baseline_create, publishes_an_address, settled_domain, string_member, Emulator, PREFIX,
+};
 use super::domain_nodes::describe_nodes;
 
 /// One create a client makes: the name a failure reports it by, the domain it mints and the
@@ -132,10 +134,7 @@ fn readiness(status: &Value) -> Readiness {
         created: status["Created"].as_bool(),
         processing: status["Processing"].as_bool(),
         processing_status: status["DomainProcessingStatus"].as_str().map(str::to_string),
-        endpoint_published: status["Endpoint"]
-            .as_str()
-            .is_some_and(|address| !address.is_empty())
-            || status["Endpoints"].as_object().is_some_and(|hosts| !hosts.is_empty()),
+        endpoint_published: publishes_an_address(status),
     }
 }
 

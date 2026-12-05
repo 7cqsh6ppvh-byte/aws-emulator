@@ -51,8 +51,8 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
 
 use super::change_progress::{progress_status, string_list};
 use super::domain_lifecycle::{
-    baseline_create, error_code, provisioning_in_flight, settled_domain, string_member, Emulator,
-    PREFIX,
+    baseline_create, error_code, provisioning_in_flight, publishes_an_address, settled_domain,
+    string_member, Emulator, PREFIX,
 };
 use super::domain_nodes::describe_nodes;
 
@@ -167,12 +167,7 @@ fn reported(status: &Value) -> Reported {
         config_change_status: status["ChangeProgressDetails"]["ConfigChangeStatus"]
             .as_str()
             .map(str::to_string),
-        endpoint_published: status["Endpoint"]
-            .as_str()
-            .is_some_and(|address| !address.is_empty())
-            || status["Endpoints"]
-                .as_object()
-                .is_some_and(|hosts| !hosts.is_empty()),
+        endpoint_published: publishes_an_address(status),
         modifying_properties: status["ModifyingProperties"]
             .as_array()
             .is_some_and(|list| !list.is_empty()),

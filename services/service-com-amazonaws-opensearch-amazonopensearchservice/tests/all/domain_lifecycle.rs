@@ -704,6 +704,21 @@ fn option_state(config: &Value, option: &str, case: &str) -> String {
         .to_owned()
 }
 
+/// Whether a `DomainStatus` publishes an address a client could submit index, search and
+/// data upload requests to: the `Endpoint` of a domain reached on one address, or one of the
+/// `Endpoints` a VPC-access or custom-endpoint domain publishes.
+///
+/// Stated ONCE, so every suite that asserts a domain withholds its address until its cluster
+/// is up — or publishes it once it is — reads the same two members the same way.
+pub(crate) fn publishes_an_address(status: &Value) -> bool {
+    status["Endpoint"]
+        .as_str()
+        .is_some_and(|address| !address.is_empty())
+        || status["Endpoints"]
+            .as_object()
+            .is_some_and(|hosts| !hosts.is_empty())
+}
+
 /// The option containers every domain in the merge tables is created with, each at
 /// revision 1. One row per kind of value an option carries: a structure, a policy
 /// string, two maps keyed by a free-form key and by a `LogType`, and an enum.
