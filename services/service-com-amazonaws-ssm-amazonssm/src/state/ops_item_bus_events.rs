@@ -10,10 +10,17 @@
 //! ([`super::parameter_events::EVENT_SOURCE`]) and the `detail-type` of that change
 //! ([`OPS_ITEM_CREATE`], [`OPS_ITEM_UPDATE`]), carrying the OpsItem's ARN in the envelope's
 //! `resources` and, in its `detail`, the id the create minted and the attributes a client
-//! triages by — its title, source, status, and the priority, severity and category it carries
-//! one of. A rule on that bus whose `EventPattern` matches then delivers the envelope to that
-//! rule's targets, which is how an OpsItem opened by one workflow starts another without the
-//! client polling for it.
+//! triages by — its title, source, status, the TYPE it is of, who created it and when, and the
+//! priority, severity and category it carries one of. A rule on that bus whose `EventPattern`
+//! matches then delivers the envelope to that rule's targets, which is how an OpsItem opened by
+//! one workflow starts another without the client polling for it: a rule separating issues from
+//! change requests and insights filters on the type, and one routing or suppressing the items a
+//! given automation raised filters on the creator.
+//!
+//! Every member of the detail is READ OFF the stored OpsItem, so each is the value the
+//! single-OpsItem read reports for it — the type the create resolved, which is the default
+//! [`super::ops_items::DEFAULT_OPS_ITEM_TYPE`] for a create that named none, and the ARN of
+//! the principal the create ran for.
 //!
 //! # How a write becomes an event
 //!
@@ -75,9 +82,27 @@ impl OpsItemChange {
             "source".to_string(),
             ::serde_json::Value::String(record.source.clone()),
         );
+        // "The type of OpsItem" the item is of, which a create that named none resolved to the
+        // default type ([`super::ops_items::DEFAULT_OPS_ITEM_TYPE`]) before it was stored.
+        detail.insert(
+            "ops-item-type".to_string(),
+            ::serde_json::Value::String(record.ops_item_type.clone()),
+        );
         detail.insert(
             "status".to_string(),
             ::serde_json::Value::String(record.status.clone()),
+        );
+        // "The ARN of the Amazon Web Services account that created the OpsItem"
+        // (`OpsItem$CreatedBy`) and "the date and time the OpsItem was created"
+        // (`OpsItem$CreatedTime`), as the record carries them — the same values the read of
+        // this OpsItem reports.
+        detail.insert(
+            "created-by".to_string(),
+            ::serde_json::Value::String(record.created_by.clone()),
+        );
+        detail.insert(
+            "created-time".to_string(),
+            ::serde_json::Value::String(super::commands::iso8601(record.created_time)),
         );
         // An attribute the OpsItem carries nothing for is left OUT rather than stated empty,
         // the way a read of it reports nothing for it.
