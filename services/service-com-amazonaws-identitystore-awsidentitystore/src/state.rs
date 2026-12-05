@@ -741,8 +741,8 @@ pub struct IdentityStoreData {
     /// `GroupId` -> its membership ids in creation order, so a list's order — and
     /// therefore its pagination — is deterministic.
     pub memberships_by_group: HashMap<String, Vec<String>>,
-    /// `UserId` -> the membership ids naming that user, ready for
-    /// `ListGroupMembershipsForMember` / `IsMemberInGroups`.
+    /// `UserId` -> the membership ids naming that user, in creation order, read through
+    /// [`Self::memberships_of_member`] rather than by indexing it at a call site.
     pub memberships_by_member: HashMap<String, Vec<String>>,
     /// Bumped per minted id, so two ids minted in the same clock tick still differ.
     id_counter: u64,
@@ -974,12 +974,44 @@ impl IdentityStoreData {
         groups
     }
 
-    /// The memberships of `group_id` in creation order.
-    pub fn memberships_in_order(&self, group_id: &str) -> Vec<&GroupMembershipRecord> {
-        self.memberships_by_group
-            .get(group_id)
+    /// The membership records `index` holds under `key`, in the order the index holds
+    /// their ids.
+    ///
+    /// The ONE walk from a membership index into [`Self::memberships`]: the group side
+    /// ([`Self::memberships_in_order`]) and the member side
+    /// ([`Self::memberships_of_member`]) differ only in which index they ask and how the
+    /// identifier they are given reaches its key, so the traversal itself — and with it
+    /// the fact that an index entry holds ids in insertion order and that an id the
+    /// records no longer hold is skipped — lives here once.
+    fn memberships_from(
+        &self,
+        index: &HashMap<String, Vec<String>>,
+        key: &str,
+    ) -> Vec<&GroupMembershipRecord> {
+        index
+            .get(key)
             .map(|ids| ids.iter().filter_map(|id| self.memberships.get(id)).collect())
             .unwrap_or_default()
+    }
+
+    /// The memberships of `group_id` in creation order.
+    pub fn memberships_in_order(&self, group_id: &str) -> Vec<&GroupMembershipRecord> {
+        self.memberships_from(&self.memberships_by_group, group_id)
+    }
+
+    /// The memberships this store holds for the member `member_id`, in creation order.
+    ///
+    /// The member side of [`Self::memberships_in_order`], and the one reader of the
+    /// by-member index: every caller asking what this store records for a member — the
+    /// paged listing of those memberships, and the per-group question
+    /// [`Self::groups_of_member`] answers — asks it, so the index layout has a single
+    /// reader inside the module that owns it instead of a copy per call site. `member_id`
+    /// is keyed the way this store keys a resource id ([`resource_key`]), so either of the
+    /// forms naming the same user resolves to the same memberships, and the order is the
+    /// index's own insertion order — which is what makes a paged walk of it, and therefore
+    /// its pagination, deterministic.
+    pub fn memberships_of_member(&self, member_id: &str) -> Vec<&GroupMembershipRecord> {
+        self.memberships_from(&self.memberships_by_member, &resource_key(member_id))
     }
 
     /// The `GroupId` of every group this store records `member_id` as a member of, each
@@ -987,16 +1019,12 @@ impl IdentityStoreData {
     /// accepted in either of the forms that name the same user.
     ///
     /// The member side of a membership as a SET of groups, for a reader asking which groups
-    /// a user belongs to rather than for the membership records themselves
-    /// (`ListGroupMembershipsForMember` is that reader's paged form, and
-    /// `IsMemberInGroups` the one-group question): the two membership indexes this walks
-    /// are this store's own, so a reader outside it does not depend on their layout.
+    /// a user belongs to rather than for the membership records themselves: the records it
+    /// reduces come from [`Self::memberships_of_member`], so this is the set form of that
+    /// one walk and not a second traversal of the same indexes.
     pub fn groups_of_member(&self, member_id: &str) -> BTreeSet<String> {
-        self.memberships_by_member
-            .get(&resource_key(member_id))
+        self.memberships_of_member(member_id)
             .into_iter()
-            .flatten()
-            .filter_map(|membership_id| self.memberships.get(membership_id))
             .map(|membership| resource_key(&membership.group_id))
             .collect()
     }

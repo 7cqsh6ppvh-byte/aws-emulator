@@ -139,6 +139,173 @@ async fn join(
     string(&created, "MembershipId", case)
 }
 
+/// The `GroupId`s `ListGroupMembershipsForMember` reports for the member as `written`
+/// spells it, in one page.
+///
+/// A case that calls this holds fewer memberships than the modelled `MaxResults`
+/// default of 100, so one page is the whole listing and it carries no `NextToken` —
+/// which this asserts. Walking several pages is
+/// [`walk_member_memberships`]'s job.
+async fn listed_group_ids(
+    router: &MultiServiceRouter,
+    store: &str,
+    written: &str,
+    case: &str,
+) -> BTreeSet<String> {
+    let page = ok(
+        router,
+        "ListGroupMembershipsForMember",
+        json!({ "IdentityStoreId": store, "MemberId": member_id(written) }),
+        case,
+    )
+    .await;
+    assert!(
+        page.get("NextToken").is_none_or(Value::is_null),
+        "case {case:?}: expected the member's whole listing in one default-sized page, \
+         got {page}"
+    );
+    page["GroupMemberships"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a GroupMemberships list, got {page}"))
+        .iter()
+        .map(|item| string(item, "GroupId", case))
+        .collect()
+}
+
+/// Whether each requested id holds a membership of `written`'s member, as
+/// `IsMemberInGroups` answers, in request order.
+async fn membership_exists_per_group(
+    router: &MultiServiceRouter,
+    store: &str,
+    written: &str,
+    group_ids: &[String],
+    case: &str,
+) -> Vec<bool> {
+    let body = ok(
+        router,
+        "IsMemberInGroups",
+        json!({
+            "IdentityStoreId": store,
+            "MemberId": member_id(written),
+            "GroupIds": group_ids,
+        }),
+        case,
+    )
+    .await;
+    body["Results"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a Results list, got {body}"))
+        .iter()
+        // The modelled `MembershipExists` carries `@default: false`, so a false may come
+        // back as an omitted member; both forms mean "no membership".
+        .map(|result| {
+            result
+                .get("MembershipExists")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        })
+        .collect()
+}
+
+/// The paged listing of a member's memberships and the per-group existence check are
+/// two readers of the one question "what memberships does this store hold for this
+/// member", so they answer the same stored records: a group the listing reports is a
+/// group the check reports a membership for, and no other id is.
+#[tokio::test]
+async fn a_members_listing_and_a_membership_check_report_the_same_memberships() {
+    let router = emulator();
+    // Rows differ along how many groups the store holds, which of them the member
+    // joined, and which of the member's memberships is deleted before the two readers
+    // are asked.
+    let rows: [(&str, usize, &[usize], Option<usize>); 6] = [
+        ("no memberships", 2, &[], None),
+        ("one of two groups", 2, &[0], None),
+        ("every group", 3, &[0, 1, 2], None),
+        ("the last of four groups", 4, &[3], None),
+        ("two of four, the first deleted", 4, &[1, 2], Some(0)),
+        ("three of three, the middle deleted", 3, &[0, 1, 2], Some(1)),
+    ];
+
+    for (case, group_count, joined, deleted) in rows {
+        let member = create_user(&router, STORE, &user_name(case, 0), case).await;
+        // A second member of every group: its memberships are records of the same store
+        // and must reach neither reader's answer about the member under test.
+        let bystander = create_user(&router, STORE, &user_name(case, 1), case).await;
+        let mut groups: Vec<String> = Vec::new();
+        for index in 0..group_count {
+            let group = create_group(&router, STORE, &format!("{case}-group-{index}"), case).await;
+            join(&router, STORE, &group, &bystander, case).await;
+            groups.push(group);
+        }
+        let mut memberships: Vec<(String, String)> = Vec::new();
+        for index in joined {
+            let membership = join(&router, STORE, &groups[*index], &member, case).await;
+            memberships.push((groups[*index].clone(), membership));
+        }
+        if let Some(position) = deleted {
+            let (_, membership) = memberships.remove(position);
+            ok(
+                &router,
+                "DeleteGroupMembership",
+                json!({ "IdentityStoreId": STORE, "MembershipId": membership }),
+                case,
+            )
+            .await;
+        }
+        let expected: BTreeSet<String> = memberships
+            .iter()
+            .map(|(group, _)| group.clone())
+            .collect();
+        // Every group of the store, and one well-formed `ResourceId` that names no group
+        // at all: the three resource kinds share one id space, so the member's own user
+        // id is such an id.
+        let candidates: Vec<String> = groups
+            .iter()
+            .cloned()
+            .chain(std::iter::once(member.clone()))
+            .collect();
+
+        // The forms the modelled `MemberId$UserId` (a `ResourceId`) admits for the same
+        // user: the bare id, the user's ARN, and the id in the other letter case. Both
+        // readers resolve the member the same way, so neither the listing nor the check
+        // changes its answer with the form.
+        let forms = [
+            ("the bare id", member.clone()),
+            (
+                "the user ARN",
+                format!("arn:aws:identitystore:::user/{member}"),
+            ),
+            ("the upper-cased id", member.to_ascii_uppercase()),
+        ];
+        for (form, written) in forms {
+            let row_case = format!("{case}: {form}");
+            let listed = listed_group_ids(&router, STORE, &written, &row_case).await;
+            assert_eq!(
+                listed, expected,
+                "case {row_case:?}: expected the listing to report the member's groups \
+                 {expected:?}, got {listed:?}"
+            );
+            let answers =
+                membership_exists_per_group(&router, STORE, &written, &candidates, &row_case).await;
+            assert_eq!(
+                answers.len(),
+                candidates.len(),
+                "case {row_case:?}: expected one answer per requested group ({}), got {answers:?}",
+                candidates.len()
+            );
+            for (candidate, exists) in candidates.iter().zip(&answers) {
+                assert_eq!(
+                    *exists,
+                    listed.contains(candidate),
+                    "case {row_case:?}: expected MembershipExists {} for {candidate:?}, \
+                     the listing reporting {listed:?}, got {exists}",
+                    listed.contains(candidate)
+                );
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_members_listing_reports_its_memberships_in_creation_order() {
     let router = emulator();

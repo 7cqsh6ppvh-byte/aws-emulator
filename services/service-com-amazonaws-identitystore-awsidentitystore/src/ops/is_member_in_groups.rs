@@ -189,6 +189,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The groups this store records this member in, from the store's own by-member
+        // walk ([`crate::state::IdentityStoreData::groups_of_member`]): one traversal
+        // answers every id the request asks about, and a group this store holds no
+        // membership of this member for is simply absent from it.
+        let groups_of_member = store.groups_of_member(&member_key);
         let results = input
             .group_ids
             .iter()
@@ -198,7 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // result reports that resolved id, not the form the request wrote it in.
                 let group_key = crate::state::resource_key(group_id);
                 GroupMembershipExistenceResult {
-                    membership_exists: store.membership_of(&group_key, &member_key).is_some(),
+                    membership_exists: groups_of_member.contains(&group_key),
                     group_id: Some(group_key),
                     member_id: Some(MemberId::UserId(member_key.clone())),
                 }

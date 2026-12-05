@@ -202,19 +202,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_found().into());
         }
 
-        // The memberships naming this member, in the order they were created: the
-        // store's by-member index (`memberships_by_member`) already holds their ids in
-        // insertion order, which is what makes this listing — and therefore its
-        // pagination — deterministic.
-        let memberships: Vec<&crate::state::GroupMembershipRecord> = store
-            .memberships_by_member
-            .get(&member_key)
-            .map(|ids| {
-                ids.iter()
-                    .filter_map(|id| store.memberships.get(id))
-                    .collect()
-            })
-            .unwrap_or_default();
+        // The memberships naming this member, in the order they were created, from the
+        // store's own by-member walk
+        // ([`crate::state::IdentityStoreData::memberships_of_member`]): that walk holds
+        // the index layout — and the reduction of the identifier to the key it names — so
+        // this listing, and therefore its pagination, is deterministic without this
+        // handler reading the indexes itself.
+        let memberships = store.memberships_of_member(member);
 
         // How `MaxResults` bounds a page, how a `NextToken` resumes one and when the next
         // cursor is minted are the SAME rule for every listing of this service, so the
