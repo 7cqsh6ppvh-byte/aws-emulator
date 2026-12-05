@@ -56,10 +56,6 @@ const CLIENT_ENDPOINT: &str = "https://127.0.0.1:9297/";
 /// its own.
 const SERVED_AT: (&str, &str) = ("127.0.0.1", "9297");
 
-/// The port the member's create asks for: `CreateDBInstance$Port` is "Not applicable. The
-/// port is managed by the DB cluster", so it is not the port the member is reached at.
-const REQUESTED_ENGINE_PORT: &str = "7777";
-
 /// One awsQuery call against the RDS front door, addressed to [`CLIENT_ENDPOINT`].
 async fn control_plane_call(
     router: &MultiServiceRouter,
@@ -149,7 +145,11 @@ fn a_cluster_member_publishes_the_same_dialable_address_and_reads_report_it() {
             );
 
             // A member of that cluster is a SECOND address onto the same data plane, and the
-            // port it is reached at is the one its cluster manages.
+            // port it is reached at is the one its cluster manages. The member's own create
+            // names no port: `CreateDBInstance$Port` is "Not applicable. The port is managed
+            // by the DB cluster", so a create that carries one configures a setting it does
+            // not own and is refused
+            // (`services/service-com-amazonaws-rds-amazonrdsv19/tests/all/cluster_member_port_refusal.rs`).
             let (status, member_created) = runtime.block_on(control_plane_call(
                 &router,
                 "CreateDBInstance",
@@ -158,7 +158,6 @@ fn a_cluster_member_publishes_the_same_dialable_address_and_reads_report_it() {
                     ("Engine", GRAPH_ENGINE),
                     ("DBInstanceClass", MEMBER_CLASS),
                     ("DBClusterIdentifier", cluster),
-                    ("Port", REQUESTED_ENGINE_PORT),
                 ],
             ));
             assert_eq!(

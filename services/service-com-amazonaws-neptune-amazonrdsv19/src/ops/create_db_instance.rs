@@ -305,6 +305,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let engine = st::validate_engine(&input.engine).map_err(Scaffolded::validation)?;
         let region = st::request_region(ctx);
 
+        // An instance of this engine is always a member of a DB cluster — its create requires
+        // a `DBClusterIdentifier` — and the port such a member is reached at is the CLUSTER's
+        // ("Not applicable. The port is managed by the DB cluster"). A create that also
+        // configures a port of its own therefore names a setting it does not own, and is
+        // refused as a combination that cannot stand
+        // ([`st::CLUSTER_MEMBER_ENDPOINT_PORT_MESSAGE`]) whatever the value is — the port the
+        // cluster is already on and the engine default included. Answered before the store is
+        // reached at all, so the refusal leaves no DB instance behind.
+        if input.port.is_some() {
+            return Err(Scaffolded::invalid_parameter_combination(
+                st::CLUSTER_MEMBER_ENDPOINT_PORT_MESSAGE,
+            ));
+        }
+
         let Some(state) = st::service_state(&*self.engine) else {
             return Err(Scaffolded::not_implemented("CreateDBInstance"));
         };

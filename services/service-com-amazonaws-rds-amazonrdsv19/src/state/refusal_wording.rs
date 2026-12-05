@@ -591,6 +591,28 @@ pub fn check_endpoint_port(
     ))
 }
 
+/// What a create of a DB instance that will be a MEMBER of a DB cluster is refused an
+/// endpoint port of its OWN with.
+///
+/// The endpoint port of a cluster engine is a property of the DB CLUSTER, not of the
+/// instances in it: `CreateDBCluster$Port` is "the port number on which the instances in the
+/// DB cluster accept connections", and the instance-level `Port` "doesn't apply" to such a
+/// member — "the port number is managed by the cluster". So a create that names a
+/// `DBClusterIdentifier` cannot also configure a port: the setting has one owner, and the
+/// request names the wrong one.
+///
+/// The whole sentence is FIXED text, in two parts — that the instance being asked for will
+/// join a DB cluster, and where the port has to be set instead. It names neither the cluster,
+/// nor the instance, nor the port the request carried, so this is a constant rather than a
+/// `format!` over the request: a caller reads what it has to do, and the refusal is the same
+/// for every port value and every cluster engine.
+///
+/// One wording for every front door of this model that creates a cluster member, so none of
+/// them can drift from the others.
+pub const CLUSTER_MEMBER_ENDPOINT_PORT_MESSAGE: &str =
+    "The requested DB Instance will be a member of a DB Cluster. Set database endpoint port \
+     number for the DB Cluster.";
+
 /// The DB cluster statuses a new Aurora Limitless Database DB shard group can be
 /// provisioned on: the cluster is up, or it is still being provisioned and the shard group
 /// comes up with it.

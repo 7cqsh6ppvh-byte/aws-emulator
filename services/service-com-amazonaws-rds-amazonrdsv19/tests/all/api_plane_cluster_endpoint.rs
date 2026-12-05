@@ -282,16 +282,16 @@ async fn a_cluster_member_publishes_the_same_address_as_its_cluster() {
             "a Neptune cluster member",
             "neptune",
             // The address this emulator answers the graph API at, which is the pair its
-            // CLUSTER publishes — `Port` "doesn't apply" to such a member, so the port the
-            // member's own create asks for below is not its port.
+            // CLUSTER publishes — `Port` "doesn't apply" to such a member, which is why the
+            // member's own create below names none at all
+            // (`cluster_member_port_refusal.rs` pins the refusal of one that does).
             MemberAddress::ApiPlane("127.0.0.1", "9297"),
         ),
         (
             "a DocumentDB cluster member",
             "docdb",
-            // The address and port of the socket the core opened for this member — never the
-            // instance `Port` the create asks for below, which the core's own port range
-            // takes no account of.
+            // The address and port of the socket the core opened for this member, which the
+            // cluster manages for it.
             MemberAddress::OwnListener,
         ),
     ];
@@ -320,9 +320,6 @@ async fn a_cluster_member_publishes_the_same_address_as_its_cluster() {
                     ("Engine", engine),
                     ("DBInstanceClass", CLUSTER_MEMBER_CLASS),
                     ("DBClusterIdentifier", cluster.as_str()),
-                    // `Port` "doesn't apply" to a member whose cluster manages it, so this
-                    // is not the port such a member is reached at.
-                    ("Port", "7777"),
                 ],
             )
             .await,

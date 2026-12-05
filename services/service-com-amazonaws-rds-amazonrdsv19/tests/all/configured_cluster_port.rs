@@ -24,14 +24,14 @@
 //!
 //! The rows span what the rule generalises over: the port the create asks for (none, both
 //! published bounds of the range an endpoint port may fall in, the engine default and two
-//! values away from it), the address the client is configured with (loopback by number and by
-//! name, an IPv6 literal, four different ports), and whether the member instance's own
-//! create named a port at all.
+//! values away from it) and the address the client is configured with (loopback by number and
+//! by name, an IPv6 literal, four different ports).
 //!
 //! The refusal of a port outside the published range is worded by
-//! `endpoint_port_and_busy_cluster_wording.rs`. Every call here goes over the awsQuery wire
-//! through the harness in `db_instances.rs`, and every wait is for the CONDITION through the
-//! poll loop this test target shares.
+//! `endpoint_port_and_busy_cluster_wording.rs`, and the refusal of a port on a cluster MEMBER
+//! — which owns none — by `cluster_member_port_refusal.rs`. Every call here goes over the
+//! awsQuery wire through the harness in `db_instances.rs`, and every wait is for the
+//! CONDITION through the poll loop this test target shares.
 //!
 //! The last test below is the other branch of the rule, and what keeps the CONFIGURED value
 //! observable: on an emulator served at no address of its own there is nothing else to name,
@@ -441,24 +441,22 @@ async fn a_member_instance_is_reached_at_its_clusters_published_port() {
     expect_ok(row.case, create_cluster(&router, &row, cluster).await);
     available_cluster(&router, row.case, cluster).await;
 
-    // Whether the member's own create named a port or not, the port it is reached at is its
-    // CLUSTER's: `Port` "doesn't apply" to such a member.
-    let members: [(&str, Option<i32>); 2] = [
-        ("a member whose create names no port of its own", None),
-        ("a member whose create names a port of its own", Some(7777)),
+    // The port the member is reached at is its CLUSTER's: `Port` "doesn't apply" to such a
+    // member, so its own create names none at all — a create that carries one is refused
+    // (`cluster_member_port_refusal.rs`).
+    let members: [&str; 2] = [
+        "the first member of the cluster",
+        "a second member of the same cluster",
     ];
 
-    for (index, (case, requested)) in members.into_iter().enumerate() {
+    for (index, case) in members.into_iter().enumerate() {
         let identifier = format!("emu-cfgport-member-{index}");
-        let mut params: Vec<(&str, String)> = vec![
+        let params: Vec<(&str, String)> = vec![
             ("DBInstanceIdentifier", identifier.clone()),
             ("Engine", GRAPH_ENGINE.to_string()),
             ("DBInstanceClass", MEMBER_CLASS.to_string()),
             ("DBClusterIdentifier", cluster.to_string()),
         ];
-        if let Some(port) = requested {
-            params.push(("Port", port.to_string()));
-        }
         expect_ok(
             case,
             call_addressed_to(&router, endpoint, REGION, "CreateDBInstance", &params).await,

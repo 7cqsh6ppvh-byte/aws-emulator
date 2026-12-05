@@ -10,7 +10,8 @@
 //! nothing answers on beside a host that does is no connection endpoint either: the Neptune
 //! data plane is addressed at the cluster's own endpoint and nowhere else, so a client that
 //! composes `<Endpoint>:<Port>` must land on this process. A member instance announces its
-//! CLUSTER's pair, the port "managed by the DB cluster".
+//! CLUSTER's pair, the port "managed by the DB cluster" — and names no port of its own, which
+//! `cluster_member_port_refusal.rs` pins the refusal of.
 //!
 //! Only an emulator served on no port at all — an in-process call with no socket behind it —
 //! has no address of this process to announce; there the AWS-shaped DNS name is reported
@@ -171,9 +172,10 @@ async fn a_cluster_announces_the_address_this_emulator_is_reached_at() {
             dialled.port_u16()
         );
 
-        // An instance of the cluster is reached at the same host, and at its CLUSTER's port
-        // whatever port its own create asks for: `CreateDBInstance$Port` is "Not applicable.
-        // The port is managed by the DB cluster".
+        // An instance of the cluster is reached at the same host, and at its CLUSTER's port:
+        // `CreateDBInstance$Port` is "Not applicable. The port is managed by the DB cluster",
+        // so the member's own create names no port at all — one that carries a port is
+        // refused (`cluster_member_port_refusal.rs`).
         let instance = format!("{identifier}-1");
         let created_instance = call(
             &neptune,
@@ -184,7 +186,6 @@ async fn a_cluster_announces_the_address_this_emulator_is_reached_at() {
                 ("DBInstanceClass", "db.t4g.medium"),
                 ("Engine", "neptune"),
                 ("DBClusterIdentifier", identifier.as_str()),
-                ("Port", "7777"),
             ],
         )
         .await;
@@ -322,36 +323,27 @@ async fn an_emulator_served_on_no_port_announces_the_aws_shaped_host_and_the_eng
 /// `CreateDBInstanceMessage$Port` is "Not applicable. The port is managed by the DB cluster"
 /// and `CreateDBClusterMessage$Port` is "the port number on which the instances in the DB
 /// cluster accept connections", so an instance's `Endpoint$Port` is the port its cluster is
-/// on whatever its own create asked for — on an emulator served on no port, where that is
-/// the port the create configured rather than the one this process answers on.
+/// on — on an emulator served on no port, where that is the port the create configured rather
+/// than the one this process answers on. A member's own create names no port at all: because
+/// the port is the cluster's, a create that carries one is refused
+/// (`cluster_member_port_refusal.rs`).
 ///
-/// The rows span the cluster's port (the engine default the create names none for, a port the
-/// create chose, and each bound of the range the model publishes for an endpoint port) and
-/// the member's own `Port` member (absent, a different port, the cluster's own).
+/// The rows span the cluster's port: the engine default the create names none for, ports the
+/// create chose, and each bound of the range the model publishes for an endpoint port.
 #[tokio::test]
 async fn a_cluster_member_announces_the_port_of_the_cluster_that_manages_it() {
     // The bounds are the ones `ModifyDBClusterMessage$Port` publishes for a port at all:
     // "Constraints: Value must be 1150-65535".
-    let cases: [(&str, Option<&str>, Option<&str>, &str); 6] = [
-        ("neither create names a port, so the engine default", None, None, "8182"),
-        ("a port the cluster's create chose", Some("8183"), None, "8183"),
-        (
-            "the member names a port of its own, which does not apply",
-            Some("8191"),
-            Some("7777"),
-            "8191",
-        ),
-        (
-            "the member names the same port its cluster is on",
-            Some("9999"),
-            Some("9999"),
-            "9999",
-        ),
-        ("the lowest port the published range admits", Some("1150"), None, "1150"),
-        ("the highest port the published range admits", Some("65535"), None, "65535"),
+    let cases: [(&str, Option<&str>, &str); 6] = [
+        ("the cluster's create names no port, so the engine default", None, "8182"),
+        ("a port the cluster's create chose", Some("8183"), "8183"),
+        ("another port the cluster's create chose", Some("8191"), "8191"),
+        ("a port well away from the engine default", Some("9999"), "9999"),
+        ("the lowest port the published range admits", Some("1150"), "1150"),
+        ("the highest port the published range admits", Some("65535"), "65535"),
     ];
 
-    for (index, (name, cluster_port, member_port, expected)) in cases.into_iter().enumerate() {
+    for (index, (name, cluster_port, expected)) in cases.into_iter().enumerate() {
         let neptune = Neptune::new();
         // Addressed at one of AWS's own hosts, on a router served on no port: the cluster
         // announces the port its create configured, and its member must announce that one.
@@ -377,15 +369,12 @@ async fn a_cluster_member_announces_the_port_of_the_cluster_that_manages_it() {
         );
 
         let instance = format!("{identifier}-1");
-        let mut params: Vec<(&str, &str)> = vec![
+        let params: Vec<(&str, &str)> = vec![
             ("DBInstanceIdentifier", instance.as_str()),
             ("DBInstanceClass", "db.t4g.medium"),
             ("Engine", "neptune"),
             ("DBClusterIdentifier", identifier.as_str()),
         ];
-        if let Some(port) = member_port {
-            params.push(("Port", port));
-        }
         let created_instance = call(&neptune, host, "CreateDBInstance", &params).await;
         assert_eq!(
             created_instance.status, 200,

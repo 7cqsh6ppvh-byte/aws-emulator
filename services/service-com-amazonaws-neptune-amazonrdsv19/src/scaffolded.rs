@@ -177,6 +177,36 @@ impl SerializableStruct for ValidationException {
     }
 }
 
+/// The `message` member of the synthetic `InvalidParameterCombination` error shape.
+static INVALID_PARAMETER_COMBINATION_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#InvalidParameterCombination$message",
+        "smithy.framework",
+        "message",
+    ),
+    ShapeType::String,
+    "message",
+    0,
+)
+.with_xml_name("Message");
+
+/// Schema for the synthetic `InvalidParameterCombination` error shape.
+///
+/// In the `smithy.framework` namespace for the same reason as the shapes above: the shape is
+/// in no service model, so it must not collide with a modeled one. It exists because
+/// `InvalidParameterCombination` — not the synthetic `ValidationException` above — is the
+/// error code this control plane answers a request whose members are each acceptable on
+/// their own but cannot stand TOGETHER with, and the error code is what a client branches on.
+pub static INVALID_PARAMETER_COMBINATION_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#InvalidParameterCombination",
+        "smithy.framework",
+        "InvalidParameterCombination",
+    ),
+    ShapeType::Structure,
+    &[&INVALID_PARAMETER_COMBINATION_MESSAGE],
+);
+
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
 /// operation's own modeled errors.
 #[derive(Debug)]
@@ -196,6 +226,12 @@ pub enum Scaffolded<E> {
     /// `MalformedQueryString` rather than `ValidationException`, so a client
     /// matching on the error code there sees two codes for one logical failure.
     ValidationException(ValidationException),
+    /// The request's parameters cannot stand together — each value is acceptable on its own,
+    /// but the combination names a setting the resource the request addresses does not own.
+    /// HTTP 400 with the error code `InvalidParameterCombination`, the code this control
+    /// plane itself answers such a request with. The payload is the same single `message`
+    /// member; only the wire code differs from [`Scaffolded::ValidationException`].
+    InvalidParameterCombination(ValidationException),
 }
 
 impl<E> Scaffolded<E> {
@@ -221,6 +257,17 @@ impl<E> Scaffolded<E> {
     pub fn validation(message: impl Into<String>) -> Self {
         Self::ValidationException(ValidationException::new(message))
     }
+
+    /// Refuse the request with HTTP 400 `InvalidParameterCombination`: the members it carries
+    /// cannot be served together.
+    ///
+    /// One of the Query API's common client errors, which no operation's model declares, so
+    /// the code lives on this channel. Reach for it when each value is acceptable on its own
+    /// but the combination is not — a member that configures a setting another resource owns
+    /// — and say which combination failed.
+    pub fn invalid_parameter_combination(message: impl Into<String>) -> Self {
+        Self::InvalidParameterCombination(ValidationException::new(message))
+    }
 }
 
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
@@ -229,6 +276,7 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
             Self::NotImplemented(e) => write!(f, "{e}"),
             Self::Modeled(e) => write!(f, "{e}"),
             Self::ValidationException(e) => write!(f, "{e}"),
+            Self::InvalidParameterCombination(e) => write!(f, "{e}"),
         }
     }
 }
@@ -241,6 +289,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
             Self::NotImplemented(e) => e.source(),
             Self::Modeled(e) => e.source(),
             Self::ValidationException(e) => e.source(),
+            Self::InvalidParameterCombination(e) => e.source(),
         }
     }
 }
@@ -255,6 +304,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(e) => e,
             Self::Modeled(e) => e.as_serializable(),
             Self::ValidationException(e) => e,
+            Self::InvalidParameterCombination(e) => e,
         }
     }
 
@@ -263,6 +313,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(_) => &NOT_IMPLEMENTED_SCHEMA,
             Self::Modeled(e) => e.variant_schema(),
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
+            Self::InvalidParameterCombination(_) => &INVALID_PARAMETER_COMBINATION_SCHEMA,
         }
     }
 
@@ -275,6 +326,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(_) => "NotImplemented",
             Self::Modeled(e) => e.shape_name(),
             Self::ValidationException(_) => "ValidationException",
+            Self::InvalidParameterCombination(_) => "InvalidParameterCombination",
         }
     }
 
@@ -286,7 +338,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
         match self {
             Self::NotImplemented(_) => 501,
             Self::Modeled(e) => e.http_status(),
-            Self::ValidationException(_) => 400,
+            Self::ValidationException(_) | Self::InvalidParameterCombination(_) => 400,
         }
     }
 
@@ -299,6 +351,9 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.query_error_code(),
             // Same reason: the synthetic shape carries no `awsQueryError` trait.
             Self::ValidationException(_) => None,
+            // Same reason again; `<Code>InvalidParameterCombination</Code>` comes from
+            // `shape_name` above.
+            Self::InvalidParameterCombination(_) => None,
         }
     }
 }

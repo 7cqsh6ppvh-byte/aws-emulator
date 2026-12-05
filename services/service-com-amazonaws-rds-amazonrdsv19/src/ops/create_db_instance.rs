@@ -385,6 +385,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "AvailabilityZone can't be specified when MultiAZ is enabled",
             ));
         }
+        // An instance that will JOIN a DB cluster takes the cluster's endpoint port and has
+        // none of its own, so the two members cannot be named together: the port is the
+        // cluster's setting ([`crate::state::CLUSTER_MEMBER_ENDPOINT_PORT_MESSAGE`]). Refused
+        // before the value is held to the published range, because such a member may carry no
+        // port at all — whatever the value, there is nothing for it to configure — and before
+        // anything is stored, so the refusal leaves no instance behind.
+        if input.db_cluster_identifier.is_some() && input.port.is_some() {
+            return Err(CreateDBInstanceError::invalid_parameter_combination(
+                crate::state::CLUSTER_MEMBER_ENDPOINT_PORT_MESSAGE,
+            ));
+        }
         if let Some(port) = input.port {
             crate::state::check_endpoint_port(port, &crate::state::PORT_RANGE)
                 .map_err(CreateDBInstanceError::invalid_parameter_value)?;

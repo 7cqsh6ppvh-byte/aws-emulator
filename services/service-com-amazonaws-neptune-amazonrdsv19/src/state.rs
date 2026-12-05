@@ -168,6 +168,25 @@ pub const DB_CLUSTER_ALREADY_EXISTS_MESSAGE: &str = "DB Cluster already exists";
 pub const CLUSTER_STILL_HAS_MEMBERS_MESSAGE: &str =
     "Cluster can't be deleted. It still contains DB instances in a non-deleting state.";
 
+/// The sentence a create of a DB instance that will be a MEMBER of a DB cluster is refused an
+/// endpoint port of its OWN with, under the awsQuery code `InvalidParameterCombination`.
+///
+/// The endpoint port belongs to the DB CLUSTER, not to the instances in it:
+/// `CreateDBClusterMessage$Port` is "the port number on which the instances in the DB cluster
+/// accept connections", and `CreateDBInstanceMessage$Port` is "Not applicable. The port is
+/// managed by the DB cluster". So an instance create that names a `DBClusterIdentifier`
+/// cannot also configure a port — the setting has one owner, and such a request names the
+/// wrong one.
+///
+/// The whole message is FIXED text, in two sentences — that the instance asked for will join a
+/// DB cluster, and where the port has to be set instead. It names neither the cluster, nor the
+/// instance, nor the port the request carried, so it is a constant rather than a `format!`
+/// over the request: the refusal is the same for every port value, the cluster's current one
+/// and the engine default included.
+pub const CLUSTER_MEMBER_ENDPOINT_PORT_MESSAGE: &str =
+    "The requested DB Instance will be a member of a DB Cluster. Set database endpoint port \
+     number for the DB Cluster.";
+
 /// Status of an IAM role association the service is still putting in place.
 /// Source: `DBClusterRole$Status` — "PENDING - the IAM role ARN is being associated with the
 /// DB cluster."

@@ -6,17 +6,21 @@
 //! CLUSTER-level property every member takes on. `CreateDBCluster$Port` is "the port number
 //! on which the instances in the DB cluster accept connections" and `CreateDBInstance$Port`
 //! "doesn't apply to Aurora DB instances. The port number is managed by the cluster", so a
-//! member's `Endpoint.Port` is the port its cluster is on — whatever its own create asked
-//! for — and a `ModifyDBCluster` that moves the cluster's port moves its members with it.
-//! `Endpoint.Address` + `Endpoint.Port` is the one pair a client dials, so the cluster record
-//! and the member record can never contradict each other about it.
+//! member's `Endpoint.Port` is the port its cluster is on, and a `ModifyDBCluster` that moves
+//! the cluster's port moves its members with it. `Endpoint.Address` + `Endpoint.Port` is the
+//! one pair a client dials, so the cluster record and the member record can never contradict
+//! each other about it.
+//!
+//! Because the port is the CLUSTER's, a member's own create may not carry one at all: that
+//! request is refused, which `cluster_member_port_refusal.rs` pins. The members below
+//! therefore name no port of their own, and what this suite spans is where the port they are
+//! reached at comes FROM.
 //!
 //! The table below spans what the rule generalises over: the cluster's port (the engine
 //! default the create names none for, a port the create chooses, and each published bound of
-//! the range a port may be in plus one just inside it), whether the member's own create names
-//! a `Port` at all, and whether that port differs from or equals its cluster's. The second
-//! test spans TIME instead: the port the member reports after the cluster's port is changed,
-//! and after modifications that name no port at all.
+//! the range a port may be in plus one just inside it). The second test spans TIME instead:
+//! the port the member reports after the cluster's port is changed, and after modifications
+//! that name no port at all.
 //!
 //! Every assertion reads the XML the emulator answered, through the one wire harness this
 //! test target shares (`crate::db_instances`).
@@ -44,58 +48,49 @@ struct MemberPortCase {
     case: &'static str,
     /// The `Port` the cluster's create names, or `None` when it names none.
     cluster_port: Option<&'static str>,
-    /// The `Port` the member's create names, or `None` when it names none.
-    member_port: Option<&'static str>,
     /// The port both records must publish.
     expected: &'static str,
 }
 
-/// The rows span the cluster's port and the member's own `Port` member.
+/// The rows span the cluster's port, which is the only create that configures one.
 ///
 /// The bounds are the ones `CreateDBInstance$Port` publishes for a port at all ("Valid
 /// Values: `1150-65535`"), which is the range the cluster's port is refused outside of; the
 /// row just inside the floor is there so a passing floor row cannot be an off-by-one.
 const MEMBER_PORT_CASES: &[MemberPortCase] = &[
     MemberPortCase {
-        case: "neither create names a port, so the engine default",
+        case: "the cluster's create names no port, so the engine default",
         cluster_port: None,
-        member_port: None,
         expected: ENGINE_DEFAULT_PORT,
     },
     MemberPortCase {
         case: "a port the cluster's create chose",
         cluster_port: Some("8183"),
-        member_port: None,
         expected: "8183",
     },
     MemberPortCase {
-        case: "the member names a port of its own, which does not apply",
+        case: "another port the cluster's create chose",
         cluster_port: Some("8191"),
-        member_port: Some("7777"),
         expected: "8191",
     },
     MemberPortCase {
-        case: "the member names the same port its cluster is on",
+        case: "a port well away from the engine default",
         cluster_port: Some("9999"),
-        member_port: Some("9999"),
         expected: "9999",
     },
     MemberPortCase {
         case: "the lowest port the published range admits",
         cluster_port: Some("1150"),
-        member_port: None,
         expected: "1150",
     },
     MemberPortCase {
         case: "one port inside that floor",
         cluster_port: Some("1151"),
-        member_port: Some("1150"),
         expected: "1151",
     },
     MemberPortCase {
         case: "the highest port the published range admits",
         cluster_port: Some("65535"),
-        member_port: None,
         expected: "65535",
     },
 ];
@@ -118,23 +113,21 @@ async fn create_cluster(
     the_cluster(case, &body)
 }
 
-/// `CreateDBInstance` joining `cluster`, on `port` when the row names one.
+/// `CreateDBInstance` joining `cluster`, naming no port of its own — the port is the
+/// cluster's, and a member that carries one is refused
+/// (`cluster_member_port_refusal.rs`).
 async fn create_member(
     router: &MultiServiceRouter,
     case: &str,
     identifier: &str,
     cluster: &str,
-    port: Option<&str>,
 ) -> String {
-    let mut params: Vec<(&str, String)> = vec![
+    let params: Vec<(&str, String)> = vec![
         ("DBInstanceIdentifier", identifier.to_string()),
         ("Engine", ENGINE.to_string()),
         ("DBInstanceClass", MEMBER_CLASS.to_string()),
         ("DBClusterIdentifier", cluster.to_string()),
     ];
-    if let Some(port) = port {
-        params.push(("Port", port.to_string()));
-    }
     let body = expect_ok(case, call(router, "CreateDBInstance", &params).await);
     the_instance(case, &body)
 }
@@ -181,8 +174,7 @@ async fn a_cluster_member_accepts_connections_on_its_clusters_port() {
         let member = format!("emu-member-port-{index}");
         let created_cluster =
             create_cluster(&router, row.case, &cluster, row.cluster_port).await;
-        let created_member =
-            create_member(&router, row.case, &member, &cluster, row.member_port).await;
+        let created_member = create_member(&router, row.case, &member, &cluster).await;
         assert_one_port(
             row.case,
             "the creates",
@@ -212,7 +204,7 @@ async fn a_members_port_follows_its_clusters_and_nothing_else() {
     let cluster = "emu-member-port-modified";
     let member = "emu-member-port-modified-1";
     create_cluster(&router, "the cluster is created", cluster, None).await;
-    create_member(&router, "the member joins", member, cluster, Some("7777")).await;
+    create_member(&router, "the member joins", member, cluster).await;
 
     // The ports a change to the CLUSTER moves its member onto: a port the member's own
     // create asked for, the floor of the published range, and the engine default again.
