@@ -5,7 +5,8 @@
 //! Each of this service's eight export operations queues ONE asynchronous export job against
 //! the destination bucket the request names, and every one of them admits the request by the
 //! same rules: the mutually exclusive `accountIds`/`includeMemberAccounts` pair, the account
-//! ids themselves — their shape AND whose analysis they ask for — a destination bucket that is
+//! ids themselves — how MANY of them one request may name, their shape AND whose analysis they
+//! ask for — a destination bucket that is
 //! named and that the object store already holds, the enrollment gate, and the
 //! one-job-in-progress-per-Region limit the operation documents. That rule lives in `crate::state::export` once; this suite drives it END TO END
 //! through EVERY operation that reaches it, so a surface that stopped applying one of those
@@ -23,14 +24,16 @@ use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::expor
     EXPORT_JOB_LIMIT_MESSAGE, MISSING_DESTINATION_MESSAGE,
 };
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
-    EXPORT_JOB_STEP, RESOURCE_TYPE_AUTO_SCALING_GROUP, RESOURCE_TYPE_EBS_VOLUME,
-    RESOURCE_TYPE_EC2_INSTANCE, RESOURCE_TYPE_ECS_SERVICE, RESOURCE_TYPE_IDLE,
-    RESOURCE_TYPE_LAMBDA_FUNCTION, RESOURCE_TYPE_LICENSE, RESOURCE_TYPE_RDS_DB_INSTANCE,
+    EXPORT_JOB_STEP, MAX_REQUESTED_IDENTIFIERS, RESOURCE_TYPE_AUTO_SCALING_GROUP,
+    RESOURCE_TYPE_EBS_VOLUME, RESOURCE_TYPE_EC2_INSTANCE, RESOURCE_TYPE_ECS_SERVICE,
+    RESOURCE_TYPE_IDLE, RESOURCE_TYPE_LAMBDA_FUNCTION, RESOURCE_TYPE_LICENSE,
+    RESOURCE_TYPE_RDS_DB_INSTANCE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    call, create_bucket, emulator, error_code, export_destination, get_object, opt_in, ACCOUNT,
+    call, create_bucket, emulator, error_code, export_destination, get_object, opt_in,
+    too_many_identifiers_message, ACCOUNT,
 };
 
 /// The destination bucket these fixtures export to. Compute Optimizer does not create it; the
@@ -578,4 +581,187 @@ async fn every_export_operation_refuses_while_the_account_is_not_opted_in() {
         jobs.is_empty(),
         "an export refused by the enrollment gate records no job, got {jobs:?}"
     );
+}
+
+/// The `index`th well-formed 12-digit account id, for a list that is long rather than
+/// meaningful: the length of the list is what answers it, so what the entries name never comes
+/// up.
+fn nth_account_id(index: usize) -> String {
+    format!("{:012}", index + 1)
+}
+
+/// The entry forms an `accountIds` list of `count` entries can arrive in. Its LENGTH is a
+/// property of the request, so the forms span what the entries can be: the caller's own account
+/// repeated (a list naming ONE account is still a list of `count` entries), well-formed ids of
+/// accounts this service answers nothing about, and values of no account id's form at all.
+fn account_id_forms(count: usize) -> Vec<(&'static str, Vec<String>)> {
+    vec![
+        ("the caller's own account repeated", vec![
+            ACCOUNT.to_string();
+            count
+        ]),
+        (
+            "well-formed ids of other accounts",
+            (0..count).map(nth_account_id).collect(),
+        ),
+        (
+            "values of no account id's form",
+            (0..count).map(|index| format!("not-an-account-{index}")).collect(),
+        ),
+    ]
+}
+
+/// `accountIds` is the one identifier list the export surfaces document as multi-valued ("You
+/// can specify multiple account IDs per request") and the model declares no length for, so the
+/// service's own ceiling bounds it — the same ceiling every reader of this service applies to
+/// the identifier list it takes. A list past it is refused, with that one sentence, by every
+/// export surface, however far past it the list is and whatever its entries are: the length is
+/// decided before any entry is parsed or resolved, so no job is recorded and nothing the
+/// request sent reaches stored state.
+#[tokio::test]
+async fn every_export_operation_refuses_an_account_id_list_past_the_bound() {
+    let router = enrolled_emulator().await;
+
+    // The rule generalises over HOW FAR past the bound the list is, so the rows span just past
+    // it and far past it.
+    for count in [
+        MAX_REQUESTED_IDENTIFIERS + 1,
+        MAX_REQUESTED_IDENTIFIERS + 2,
+        10 * MAX_REQUESTED_IDENTIFIERS,
+    ] {
+        for surface in surfaces() {
+            for (form, account_ids) in account_id_forms(count) {
+                let case = format!(
+                    "{} with accountIds naming {count} {form}",
+                    surface.operation
+                );
+                let mut request = export_request(&surface);
+                request["accountIds"] = json!(account_ids);
+
+                let (status, body) = call(&router, surface.operation, request).await;
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected the export to be refused, got {status}: {body}"
+                );
+                assert!(
+                    error_code(&body).contains("InvalidParameterValueException"),
+                    "case {case:?}: expected InvalidParameterValueException, got {body}"
+                );
+                let expected = too_many_identifiers_message("accountIds", count);
+                assert_eq!(
+                    body["message"].as_str(),
+                    Some(expected.as_str()),
+                    "case {case:?}: expected the refusal to state {expected:?}, got {body}"
+                );
+                assert!(
+                    body["jobId"].is_null(),
+                    "case {case:?}: a refused export answers no job id, got {body}"
+                );
+            }
+        }
+    }
+
+    // Not one of those calls wrote to the store, so no job holds a copy of any list they sent.
+    let jobs = reported_jobs(&router, "after every over-long accountIds").await;
+    assert!(
+        jobs.is_empty(),
+        "an export refused for its accountIds length records no job, got {jobs:?}"
+    );
+}
+
+/// The bound itself is INSIDE what the service answers: a list of exactly as many account ids as
+/// the ceiling names, and every shorter one, is admitted on its merits rather than refused for
+/// its length — so the refusal above is the bound talking, not a rejection of naming several
+/// accounts at all. The admitted job is read back through
+/// `DescribeRecommendationExportJobs`, which is what proves the call recorded one.
+#[tokio::test]
+async fn an_account_id_list_up_to_the_bound_is_admitted_by_every_export_operation() {
+    // The rows span the lengths within the bound: one id, one short of the ceiling, and the
+    // ceiling itself. Every entry names the caller's own account, the one account this emulator
+    // answers for, so nothing but the length is under test.
+    for count in [
+        1,
+        MAX_REQUESTED_IDENTIFIERS - 1,
+        MAX_REQUESTED_IDENTIFIERS,
+    ] {
+        for surface in surfaces() {
+            let case = format!(
+                "{} with accountIds naming {count} entries",
+                surface.operation
+            );
+            // A fresh emulator per row: only one export job of a resource type may be in
+            // progress per Region, and this row asserts the store holds exactly its own job.
+            let router = enrolled_emulator().await;
+            let mut request = export_request(&surface);
+            request["accountIds"] = json!(vec![ACCOUNT.to_string(); count]);
+
+            let (status, body) = call(&router, surface.operation, request).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the export to be accepted, got {status}: {body}"
+            );
+            let job_id = body["jobId"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: an accepted export answers a jobId, got {body}")
+                })
+                .to_string();
+
+            let reported: Vec<String> = reported_jobs(&router, &case)
+                .await
+                .iter()
+                .map(|job| job["jobId"].as_str().unwrap_or_default().to_string())
+                .collect();
+            assert_eq!(
+                reported,
+                vec![job_id.clone()],
+                "case {case:?}: expected the store to hold exactly the admitted job \
+                 {job_id:?}, got {reported:?}"
+            );
+        }
+    }
+}
+
+/// The length of `accountIds` is a property of the REQUEST, so it is answered before anything
+/// the store holds is consulted: on an emulator where the destination bucket does not exist and
+/// the account never opted in, a list past the ceiling is refused for its length — while the
+/// same request within the ceiling is refused for its destination, which is what that emulator
+/// answers every other export with.
+#[tokio::test]
+async fn the_account_id_bound_precedes_the_destination_and_enrollment_gates() {
+    let router = emulator();
+
+    for surface in surfaces() {
+        // The gates are CLOSED on this emulator: no bucket was created and nothing opted the
+        // account in, so a request carrying no over-long list is refused for its destination.
+        let case = format!("{} within the bound", surface.operation);
+        let mut request = export_request(&surface);
+        request["accountIds"] = json!([ACCOUNT]);
+        let (status, body) = call(&router, surface.operation, request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the destination refusal, got {status}: {body}"
+        );
+        assert_eq!(
+            body["message"].as_str(),
+            Some(MISSING_DESTINATION_MESSAGE),
+            "case {case:?}: expected the destination refusal, got {body}"
+        );
+
+        let count = MAX_REQUESTED_IDENTIFIERS + 1;
+        let case = format!("{} naming {count} account ids", surface.operation);
+        let mut request = export_request(&surface);
+        request["accountIds"] = json!(vec![ACCOUNT.to_string(); count]);
+        let (status, body) = call(&router, surface.operation, request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status}: {body}"
+        );
+        let expected = too_many_identifiers_message("accountIds", count);
+        assert_eq!(
+            body["message"].as_str(),
+            Some(expected.as_str()),
+            "case {case:?}: expected the refusal to state {expected:?}, got {body}"
+        );
+    }
 }

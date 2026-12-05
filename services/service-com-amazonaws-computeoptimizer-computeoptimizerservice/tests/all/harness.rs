@@ -34,8 +34,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::ops::types::RESOURCE_TYPE_VALUES;
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
     service_state, EBS_METRIC_NAMESPACE, EBS_VOLUME_DIMENSION, EXPORT_JOB_STEP,
-    JOB_STATUS_COMPLETE, JOB_STATUS_FAILED, METRIC_STATISTIC_MAXIMUM, MemberAccountEnrollment,
-    RESOURCE_TYPE_AUTO_SCALING_GROUP, SCOPE_ACCOUNT_ID, SCOPE_RESOURCE_ARN, ANALYSIS_DELAY,
+    JOB_STATUS_COMPLETE, JOB_STATUS_FAILED, MAX_REQUESTED_IDENTIFIERS, METRIC_STATISTIC_MAXIMUM,
+    MemberAccountEnrollment, RESOURCE_TYPE_AUTO_SCALING_GROUP, SCOPE_ACCOUNT_ID,
+    SCOPE_RESOURCE_ARN, ANALYSIS_DELAY,
 };
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -942,6 +943,17 @@ async fn dispatch(
 /// The wire error code (`__type`) of an error response.
 pub(crate) fn error_code(body: &Value) -> String {
     body["__type"].as_str().unwrap_or_default().to_string()
+}
+
+/// The refusal a caller-supplied identifier list longer than this service answers for is given:
+/// it names the member at fault and the service's own ceiling, and says how many the request
+/// named. Stated once here, built from that ceiling, so no suite can pin a different sentence or
+/// a different number for the one bound every surface of this service shares.
+pub(crate) fn too_many_identifiers_message(member: &str, named: usize) -> String {
+    format!(
+        "The value supplied for parameter {member} is not valid: at most \
+         {MAX_REQUESTED_IDENTIFIERS} resources can be named per request, not {named}."
+    )
 }
 
 /// The `s3Destination` members an accepted `Export*Recommendations` call answered:

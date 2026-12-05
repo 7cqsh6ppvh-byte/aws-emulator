@@ -40,7 +40,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::MAX_REQUESTED_IDENTIFIERS;
 
 use crate::harness::{
-    auto_scaling_group_arn, call, emulator, error_code, instance_arn, opt_in, ACCOUNT, REGION,
+    auto_scaling_group_arn, call, emulator, error_code, instance_arn, opt_in,
+    too_many_identifiers_message, ACCOUNT, REGION,
 };
 
 /// The ONE bad-input error class this service models: "The value supplied for the input
@@ -409,16 +410,6 @@ fn identifiers(row: &IdentifierList, count: usize) -> Vec<String> {
     (0..count).map(row.identifier).collect()
 }
 
-/// The refusal a list longer than the bound is answered with: it names the member at fault
-/// and the bound, and says how many the request named. Built from the service's own ceiling,
-/// so one reader cannot state a different number from another.
-fn too_long_message(member: &str, named: usize) -> String {
-    format!(
-        "The value supplied for parameter {member} is not valid: at most \
-         {MAX_REQUESTED_IDENTIFIERS} resources can be named per request, not {named}."
-    )
-}
-
 /// A list of identifiers longer than this service answers for is refused — with the same
 /// bound, the same error class and the same sentence, by every reader that takes one.
 #[tokio::test]
@@ -447,7 +438,7 @@ async fn an_identifier_list_past_the_bound_is_refused_by_every_reader() {
                 "case {case:?}: expected {MODELLED_BAD_INPUT}, got {body}"
             );
             let message = body["message"].as_str().unwrap_or_default();
-            let expected = too_long_message(row.member, count);
+            let expected = too_many_identifiers_message(row.member, count);
             assert_eq!(
                 message, expected,
                 "case {case:?}: expected the refusal to state {expected:?}, got {message:?}"
@@ -484,7 +475,7 @@ async fn an_identifier_list_up_to_the_bound_is_not_refused_for_its_length() {
             let message = body["message"].as_str().unwrap_or_default();
             assert_ne!(
                 message,
-                too_long_message(row.member, count),
+                too_many_identifiers_message(row.member, count),
                 "case {case:?}: a list within the bound must not be refused for its length, \
                  got {body}"
             );
@@ -551,7 +542,7 @@ async fn a_list_past_the_bound_is_refused_for_its_length_whatever_its_entries_ar
                 "case {case:?}: expected {MODELLED_BAD_INPUT}, got {body}"
             );
             let message = body["message"].as_str().unwrap_or_default();
-            let expected = too_long_message(row.member, count);
+            let expected = too_many_identifiers_message(row.member, count);
             assert_eq!(
                 message, expected,
                 "case {case:?}: expected the refusal to state {expected:?}, got {message:?}"
@@ -587,7 +578,7 @@ async fn a_within_bound_list_is_still_judged_on_its_entries() {
         let message = body["message"].as_str().unwrap_or_default();
         assert_ne!(
             message,
-            too_long_message(row.member, count),
+            too_many_identifiers_message(row.member, count),
             "case {case:?}: a list within the bound must not be refused for its length, got \
              {body}"
         );
@@ -634,7 +625,7 @@ async fn a_list_past_the_bound_is_refused_before_the_opt_in_gate() {
             "case {case:?}: expected {MODELLED_BAD_INPUT}, got {body}"
         );
         let message = body["message"].as_str().unwrap_or_default();
-        let expected = too_long_message(row.member, count);
+        let expected = too_many_identifiers_message(row.member, count);
         assert_eq!(
             message, expected,
             "case {case:?}: expected the refusal to state {expected:?}, got {message:?}"

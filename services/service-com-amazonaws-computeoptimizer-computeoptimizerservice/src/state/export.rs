@@ -454,7 +454,9 @@ pub struct CreatedExport {
 /// An `accountIds` naming an account outside the set this service answers for is such a
 /// request: it asks for an export of an account this service answers nothing about, and is
 /// refused with the crate's one cross-account refusal ([`super::CROSS_ACCOUNT_MESSAGE`])
-/// exactly as a reader refuses it. So
+/// exactly as a reader refuses it. So is an `accountIds` holding more identifiers than one
+/// request of this service may name ([`super::too_many_identifiers`]), the same bound every
+/// reader applies to the identifier list it takes. So
 /// is an `includeMemberAccounts` asking to cover the organization's member accounts from a
 /// caller that manages no organization, which is refused before the enrollment gate and
 /// before any job is recorded.
@@ -485,6 +487,15 @@ pub fn create_export_job<Eng: Send + Sync + 'static, F: ExportFilter>(
              includeMemberAccounts are mutually exclusive."
                 .to_string(),
         ));
+    }
+    // The model bounds this list's length nowhere, so the service does: a request may name at
+    // most the crate's ceiling ([`super::MAX_REQUESTED_IDENTIFIERS`]), the same bound every
+    // reader of this service applies to the identifier list it takes, so neither the job this
+    // call records nor the per-identifier work that builds it can be sized by the length of the
+    // list a caller sent. Refused before any entry is parsed, before the store is read and
+    // before any part of the list reaches a job's plan or its metadata file.
+    if let Some(reason) = super::too_many_identifiers("accountIds", account_ids.len()) {
+        return Err(ExportRefusal::InvalidParameter(reason));
     }
     if let Some(value) = account_ids
         .iter()
