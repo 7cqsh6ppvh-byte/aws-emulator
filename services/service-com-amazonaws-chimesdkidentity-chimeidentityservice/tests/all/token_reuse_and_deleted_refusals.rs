@@ -28,12 +28,15 @@
 //! discloses, and how many clauses one refusal carries. A further test pins the bound on
 //! the deletions the emulator remembers, and the order in which it forgets them.
 //!
-//! The last test pins the same unresolved-ARN rule as ONE decision: every operation that
-//! distinguishes a deleted `AppInstance` from an ARN that never named anything answers from
-//! the one statement of it, so the class, the `Code` and the sentence cannot differ between
-//! them.
+//! The last two tests pin the same unresolved-ARN rule as ONE decision: every operation
+//! that distinguishes a deleted `AppInstance` from an ARN that never named anything answers
+//! from the one statement of it, so the class, the `Code` and the sentence cannot differ
+//! between them — and the generic tagging routes, which read that same statement, answer an
+//! unresolvable ARN with that one class and that one `Code` too.
 
 use serde_json::{json, Value};
+
+use std::collections::BTreeSet;
 
 use service_com_amazonaws_chimesdkidentity_chimeidentityservice::state::MAX_DELETED_APP_INSTANCES;
 
@@ -1424,4 +1427,237 @@ async fn every_unresolved_arn_is_refused_by_one_shared_decision() {
              {answer:?}"
         );
     }
+}
+
+/// Which absent-resource sentence a route words an ARN that never named anything with —
+/// the one part of the shared unresolved-ARN decision that differs between its callers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AbsentWording {
+    /// The three generic tagging routes: this service serves them for every family
+    /// member's resource, so the kind behind the ARN is not its to name.
+    Tagging,
+    /// An operation addressed BY an ARN of this service, whose sentence names the resource
+    /// that ARN was addressed as.
+    Addressed(&'static str),
+}
+
+impl AbsentWording {
+    /// The sentence the route carries for `arn`.
+    fn sentence(self, arn: &str) -> String {
+        match self {
+            Self::Tagging => format!("resource {arn} does not exist"),
+            Self::Addressed(kind) => format!("{kind} {arn} does not exist"),
+        }
+    }
+}
+
+/// One route whose refusal of an unresolvable ARN is read from the shared decision.
+struct SharedDecisionRoute {
+    label: &'static str,
+    method: &'static str,
+    /// The request line, built from the ARN the call is addressed by.
+    path: fn(&str) -> String,
+    /// The request body, for a route that takes one.
+    body: fn(&str) -> Option<Value>,
+    /// Which of the three ARNs under test the route is addressed by.
+    addressed: fn(&Addressed) -> String,
+    wording: AbsentWording,
+}
+
+/// One route per former copy of the class/code decision — the three generic tagging routes
+/// held one copy, the operations addressed by an ARN of this service the other — over rows
+/// that differ in which copy served them, which of the three kinds of ARN the call is
+/// addressed by, the verb, and whether the call carries a body.
+fn routes_resolved_through_the_shared_decision() -> Vec<SharedDecisionRoute> {
+    vec![
+        SharedDecisionRoute {
+            label: "TagResource",
+            method: "POST",
+            path: |_arn| "/tags?operation=tag-resource".to_string(),
+            body: |arn| {
+                Some(json!({
+                    "ResourceARN": arn,
+                    "Tags": [{ "Key": "env", "Value": "prod" }],
+                }))
+            },
+            addressed: |arns| arns.instance.clone(),
+            wording: AbsentWording::Tagging,
+        },
+        SharedDecisionRoute {
+            label: "UntagResource",
+            method: "POST",
+            path: |_arn| "/tags?operation=untag-resource".to_string(),
+            body: |arn| Some(json!({ "ResourceARN": arn, "TagKeys": ["env"] })),
+            addressed: |arns| arns.user.clone(),
+            wording: AbsentWording::Tagging,
+        },
+        SharedDecisionRoute {
+            label: "ListTagsForResource",
+            method: "GET",
+            path: |arn| format!("/tags?arn={}", uri_encode(arn)),
+            body: |_arn| None,
+            addressed: |arns| arns.bot.clone(),
+            wording: AbsentWording::Tagging,
+        },
+        SharedDecisionRoute {
+            label: "PutAppInstanceRetentionSettings",
+            method: "PUT",
+            path: |arn| format!("/app-instances/{}/retention-settings", uri_encode(arn)),
+            body: |_arn| {
+                Some(json!({
+                    "AppInstanceRetentionSettings":
+                        crate::app_instance_retention_settings::settings(30),
+                }))
+            },
+            addressed: |arns| arns.instance.clone(),
+            wording: AbsentWording::Addressed("AppInstance"),
+        },
+        SharedDecisionRoute {
+            label: "DescribeAppInstanceUser",
+            method: "GET",
+            path: |arn| format!("/app-instance-users/{}", uri_encode(arn)),
+            body: |_arn| None,
+            addressed: |arns| arns.user.clone(),
+            wording: AbsentWording::Addressed("AppInstanceUser"),
+        },
+        SharedDecisionRoute {
+            label: "DeleteAppInstanceBot",
+            method: "DELETE",
+            path: |arn| format!("/app-instance-bots/{}", uri_encode(arn)),
+            body: |_arn| None,
+            addressed: |arns| arns.bot.clone(),
+            wording: AbsentWording::Addressed("AppInstanceBot"),
+        },
+    ]
+}
+
+/// One `AppInstance` whose delete took a user and a bot with it, and one set of the same
+/// three shapes nothing here ever named — the two ways an ARN resolves to no live resource.
+async fn deleted_and_never_existed(emulator: &Emulator, label: &str) -> (Addressed, Addressed) {
+    let doomed = emulator
+        .app_instance(&format!("{label}-doomed"), &format!("tok-{label}-doomed"))
+        .await;
+    let cascaded_user = emulator
+        .user(&doomed, &format!("{label}-user"), &format!("tok-{label}-user"))
+        .await;
+    let (status, answer) = emulator
+        .call(
+            "POST",
+            "/app-instance-bots",
+            Some(json!({
+                "AppInstanceArn": doomed,
+                "ClientRequestToken": format!("tok-{label}-bot"),
+                "Name": format!("{label}-bot"),
+                "Configuration": lex_configuration(),
+            })),
+        )
+        .await;
+    assert_eq!(
+        status, 201,
+        "case {label:?}: expected CreateAppInstanceBot to answer 201, got {status} {answer:?}"
+    );
+    let deleted = Addressed {
+        user: cascaded_user,
+        bot: minted(&answer, "AppInstanceBotArn", "the cascaded bot"),
+        instance: doomed,
+    };
+    let (status, answer) = emulator
+        .call(
+            "DELETE",
+            &format!("/app-instances/{}", uri_encode(&deleted.instance)),
+            None,
+        )
+        .await;
+    assert_eq!(
+        status, 204,
+        "case {label:?}: expected DeleteAppInstance to answer 204, got {status} {answer:?}"
+    );
+
+    let live = emulator
+        .app_instance(&format!("{label}-live"), &format!("tok-{label}-live"))
+        .await;
+    let unknown_instance = format!("{live}x");
+    let never_existed = Addressed {
+        user: format!("{unknown_instance}/user/nobody"),
+        bot: format!("{unknown_instance}/bot/nobody"),
+        instance: unknown_instance,
+    };
+
+    (deleted, never_existed)
+}
+
+/// RULE: an ARN this service holds no live resource under earns ONE error class and ONE
+/// `Code` whichever route is asked for it — the modelled `ForbiddenException` (403,
+/// `Forbidden`) once the `AppInstance` behind the ARN has been deleted, and the modelled
+/// `BadRequestException` (400, `NotFound`) for an ARN that never named anything — so the
+/// generic tagging routes and the operations addressed by an ARN of this service cannot
+/// answer the same unresolvable ARN differently; only the absent-resource SENTENCE differs,
+/// and each route keeps the one it words.
+///
+/// The table drives one operation from each former copy of that decision (the tagging
+/// routes' and the ARN-addressed operations') over both ways an ARN fails to resolve and
+/// all three kinds of ARN, and then pins that the class and the `Code` the two copies
+/// answer with are a single pair.
+#[tokio::test]
+async fn one_decision_refuses_an_unresolvable_arn_on_every_route_that_reads_it() {
+    let emulator = Emulator::new();
+    let (deleted, never_existed) = deleted_and_never_existed(&emulator, "one-classifier").await;
+
+    // The (status, `Code`) pair each route answers, per reason the ARN resolves to nothing:
+    // one decision means one pair, however many routes read it.
+    let mut deleted_verdicts: BTreeSet<(u16, String)> = BTreeSet::new();
+    let mut absent_verdicts: BTreeSet<(u16, String)> = BTreeSet::new();
+    let mut asked: Vec<&str> = Vec::new();
+
+    for route in routes_resolved_through_the_shared_decision() {
+        asked.push(route.label);
+
+        let arn = (route.addressed)(&deleted);
+        let (status, answer) = emulator
+            .call(route.method, &(route.path)(&arn), (route.body)(&arn))
+            .await;
+        assert_eq!(
+            (
+                status,
+                answer["Code"].as_str(),
+                answer["Message"].as_str()
+            ),
+            (403, Some("Forbidden"), Some(FORBIDDEN_MESSAGE)),
+            "case {:?} addressed by {arn}, whose AppInstance has been deleted: expected the \
+             one permanent refusal, got {status} {answer:?}",
+            route.label
+        );
+        deleted_verdicts.insert((status, answer["Code"].as_str().unwrap_or_default().to_string()));
+
+        let arn = (route.addressed)(&never_existed);
+        let sentence = route.wording.sentence(&arn);
+        let (status, answer) = emulator
+            .call(route.method, &(route.path)(&arn), (route.body)(&arn))
+            .await;
+        assert_eq!(
+            (
+                status,
+                answer["Code"].as_str(),
+                answer["Message"].as_str()
+            ),
+            (400, Some("NotFound"), Some(sentence.as_str())),
+            "case {:?} addressed by {arn}, which never named anything: expected the one \
+             absent-resource refusal carrying {sentence:?}, got {status} {answer:?}",
+            route.label
+        );
+        absent_verdicts.insert((status, answer["Code"].as_str().unwrap_or_default().to_string()));
+    }
+
+    assert_eq!(
+        deleted_verdicts.len(),
+        1,
+        "case \"a deleted AppInstance's ARNs over {asked:?}\": expected one class and one \
+         Code from the shared decision, got {deleted_verdicts:?}"
+    );
+    assert_eq!(
+        absent_verdicts.len(),
+        1,
+        "case \"ARNs that never named anything over {asked:?}\": expected one class and one \
+         Code from the shared decision, got {absent_verdicts:?}"
+    );
 }
