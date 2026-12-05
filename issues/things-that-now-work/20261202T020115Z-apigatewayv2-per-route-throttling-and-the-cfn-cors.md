@@ -74,3 +74,48 @@ Cause 2 (apigatewayv2.deploy-apigatewayv2-1-http-api-cors-removed-in-place-then-
 3. Update the stack with Phase='nocors' (CorsConfiguration removed, Description changed): expect an in-place Modify of the Api only, the same ApiId, and GetApi without CorsConfiguration.
 4. Re-issue the preflight: expect it to stop being 204 and answer 404 {"message":"Not Found"} with no access-control-* header, while GET /a still answers 200 with no CORS headers. Observe the scenario spinning to the 60 s cap instead.
 5. Update the stack with Phase='replaced' (Route repointed at a new Api): expect a new ApiId, a replaced Route and GetApi(old ApiId) -> NotFoundException.
+
+## Resolution
+
+ONE divergence was found behind the two causes, and it is not in either contract as this report
+states it: what a request to the address an api PUBLISHES was answered depended on how many OTHER
+requests this process happened to be reading in the same instant. The endpoint serving every
+core-owned socket of this service took one permit of a PROCESS-WIDE allowance per request and, when
+it found it taken, answered `503` `text/plain` `This endpoint is serving as many requests as it can.
+Try again.` itself — before the api's stage, its route or that route's `RouteSettings` were
+consulted. A burst arriving at once (24 at each of two routes is one) therefore had most of it
+answered a status, a media type and a body no AWS data plane produces, and a route the stage meters
+NOTHING on shed as readily as the metered one; the allowance is one every api of the account, every
+other resource this service serves on a socket and every other client in the process compete for, so
+the same burst could be answered differently from one run to the next.
+
+The allowance exists to bound the BODIES being read at once (its ceiling times the in-flight count),
+so it is now taken by a request that declares a body and by no other, and a request that finds it
+taken WAITS for its turn inside the one request deadline instead of being answered a refusal of the
+endpoint's own (`src/service/websocket/endpoint_http.rs`). The memory bound and the deadline are
+unchanged; what is gone is an answer the addressed api had no say in. 40 requests at once at a route
+the stage meters nothing on are now every one of them served by the route's integration, bodies
+included, and 40 at a metered route are served or shed `429` `{"message":"Too Many Requests"}` and
+answered nothing else — pinned over a real socket at the published address, on an emulator started
+from the built binary
+(`core/router/tests/all/apigatewayv2_published_endpoint_enforcements_on_a_started_emulator.rs`).
+
+Beyond that, both scenarios were driven end to end and every leg each report claims of AWS is served:
+cause 2's whole CloudFormation lifetime — the api deployed with a `CorsConfiguration` serving an
+Origin-bearing `GET` with the echoed origin and the gateway's own `204` preflight carrying the
+configured `MaxAge`; the stack update that only drops the property previewing as an in-place `Modify`
+with `Replacement` `False`, keeping the `ApiId`, leaving `GetApi` with no configuration, the `GET`
+served bare and the preflight falling through to `404` `{"message":"Not Found"}` with no
+`Access-Control-*` field; and the update that repoints the route previewing the route's replacement
+and the api's removal, after which `GetApi` on the old id is refused `NotFoundException` — is new
+coverage, through `UpdateStack` and through the `CreateChangeSet`/`ExecuteChangeSet` pair a reviewing
+client uses (`core/router/tests/all/apigatewayv2_cfn_cors_removal_and_api_replacement.rs`). Cause 1's
+own legs stay pinned where they were: the metered route's `429` ahead of the integration, per
+`RouteKey`, the twin route on the stage's `DefaultRouteSettings` shedding nothing, the caller that
+waits for each answer never shed, and `DeleteRouteSettings` returning the route to those defaults.
+
+Both checks still end as `Check timed out after 60.0s` with no status and no body, byte for byte as
+they did before this change and as the two prior filings on these same replay keys recorded
+(`20261125T223834Z-…`, `20261127T075056Z-…`). Nothing in this tree answers these requests with
+anything but the contracts above, so a later reader should treat the two checks as ungraded rather
+than as passing.

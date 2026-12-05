@@ -57,8 +57,11 @@
 //! against DNS rebinding, and the browser (`Origin` / `Sec-Fetch-Site`) reading, which is made
 //! for every request and refuses one a browser sent from another site wherever the address may
 //! be addressed at something other than an api's own data plane ([`Arrival`]) — and the request
-//! is read under one deadline, one in-flight cap and one body ceiling, all the core's, so a
-//! slow or oversized caller cannot hold a connection permit open.
+//! is read under one deadline, one body ceiling and one allowance for the bodies being read at
+//! once, all the core's, so a slow or oversized caller cannot hold a connection permit open —
+//! and a request that finds that allowance taken waits its turn rather than being answered a
+//! status of this endpoint's own, because how many OTHER requests this process is answering is
+//! no part of what the addressed resource's records say about this one ([`in_flight`]).
 //!
 //! And every answer written here names its fields in the CANONICAL HTTP spelling (see
 //! [`serve_readdressed`]), because every address served here is one a client dials rather than
@@ -204,12 +207,17 @@ pub(crate) async fn serve_readdressed(
     }
 }
 
-/// How many requests this endpoint reads at once, which is what bounds the memory the
-/// bodies in flight on it hold: the core's own HTTP in-flight cap, one permit per request,
-/// taken before a body is read and released when the answer is written.
+/// How many request BODIES this endpoint reads at once, which is what bounds the memory the
+/// bodies in flight on it hold: the core's own HTTP in-flight cap, one permit per request that
+/// carries a body, taken before a byte of it is read and released when the answer is written.
 ///
 /// One allowance for the whole process rather than one per api, so the bytes being read at
-/// once do not grow with the number of apis that hold a socket.
+/// once do not grow with the number of apis that hold a socket — and therefore an allowance a
+/// request of ANOTHER api, of another resource and of another client competes for, which is
+/// why a request that finds it taken WAITS for its turn ([`answer`]) instead of being answered
+/// anything: what this bounds is how much is read at once, and how many requests this process
+/// happens to be answering is nothing the addressed resource's own records say about the
+/// request.
 fn in_flight() -> Arc<Semaphore> {
     static IN_FLIGHT: OnceLock<Arc<Semaphore>> = OnceLock::new();
     Arc::clone(IN_FLIGHT.get_or_init(|| Arc::new(Semaphore::new(listener_caps::MAX_HTTP_INFLIGHT))))
@@ -246,20 +254,33 @@ async fn answer(
     if let Some(refused) = refused_before_dispatch(&parts, &addressed, arrival) {
         return refused;
     }
-    // One permit per request IN FLIGHT, taken before a byte of the body is read: what the
-    // bodies being read hold at once is then the in-flight cap times the body ceiling
-    // below, rather than the connection cap times it. A request that finds no permit is
-    // shed, which is what the core's own HTTP listener answers such a request.
-    let Ok(permit) = in_flight().try_acquire_owned() else {
-        return plain(SERVICE_UNAVAILABLE, SERVER_BUSY);
-    };
+    // The in-flight allowance bounds the BODIES being read ([`in_flight`]), so it is one
+    // request carrying a body takes and one carrying none does not: a request that declares no
+    // body reads nothing past its head, and the connections this socket holds at once are
+    // already the core's own bound on those.
+    //
+    // A request that carries a body and finds the allowance taken WAITS for its turn, inside
+    // the one request deadline below. It is never answered a refusal of this endpoint's own
+    // for it: the allowance is one every api of this account, every other resource served on a
+    // socket of this service and every other client in this process compete for, so answering
+    // a status because it was taken would make what one request is answered depend on how many
+    // OTHERS this process happened to be answering in the same instant — and the addressed
+    // resource's own records (its stage, its route, the rate that route's settings publish)
+    // would have had no say in it. Waiting keeps the read bounded and leaves the answer to
+    // those records; a request that cannot be served inside the deadline earns the same
+    // timeout a slow one does.
+    let declares_a_body = declares_a_body(&parts);
     // The body ceiling and the deadline are the core's: a request is read only up to what
-    // one connection may carry, and reading it and answering it together may not outlast
-    // one request deadline.
+    // one connection may carry, and waiting for the allowance, reading it and answering it
+    // together may not outlast one request deadline.
     let limited = Limited::new(body, body_ceiling());
     let served = ::tokio::time::timeout(request_deadline(), async move {
         // Held for the whole read and dispatch, and released with it.
-        let _permit: OwnedSemaphorePermit = permit;
+        let _permit: Option<OwnedSemaphorePermit> = if declares_a_body {
+            in_flight().acquire_owned().await.ok()
+        } else {
+            None
+        };
         let Ok(collected) = limited.collect().await else {
             return plain(PAYLOAD_TOO_LARGE, BODY_TOO_LARGE);
         };
@@ -267,6 +288,25 @@ async fn answer(
     })
     .await;
     served.unwrap_or_else(|_| plain(REQUEST_TIMEOUT, REQUEST_TIMED_OUT))
+}
+
+/// Whether `parts` declares a request BODY at all: a framing field says one follows
+/// (`Content-Length` above zero, or any `Transfer-Encoding`), and a request carrying neither
+/// field carries no body (RFC 9112 §6).
+///
+/// What the in-flight allowance bounds is the bytes being read ([`in_flight`]), so this is what
+/// decides whether a request takes one of it: a `GET` of a route, a preflight and a bodyless
+/// `DELETE` read nothing past the head the connection already carries.
+fn declares_a_body(parts: &::http::request::Parts) -> bool {
+    if parts.headers.contains_key(::http::header::TRANSFER_ENCODING) {
+        return true;
+    }
+    parts
+        .headers
+        .get(::http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .is_some_and(|length| length > 0)
 }
 
 /// Hand one request to this emulator's own router and answer what it answers.
@@ -462,7 +502,6 @@ const REQUEST_TIMEOUT: u16 = 408;
 const PAYLOAD_TOO_LARGE: u16 = 413;
 pub(crate) const MISDIRECTED_REQUEST: u16 = 421;
 const UNPLACEABLE: u16 = 500;
-const SERVICE_UNAVAILABLE: u16 = 503;
 
 /// What this endpoint answers a request whose `Host` is not the address it serves.
 ///
@@ -479,10 +518,6 @@ const BODY_TOO_LARGE: &str = "This request is larger than this endpoint accepts.
 
 /// What it answers a request that did not finish within one request deadline.
 const REQUEST_TIMED_OUT: &str = "This request took longer than this endpoint allows.\n";
-
-/// What it answers a request that arrived while it was already reading as many as it reads
-/// at once.
-const SERVER_BUSY: &str = "This endpoint is serving as many requests as it can. Try again.\n";
 
 /// What it answers bytes that are no HTTP request the router can be handed at all.
 ///
@@ -533,4 +568,56 @@ fn plain(status: u16, message: &str) -> ::http::Response<Full<Bytes>> {
             *response.status_mut() = ::http::StatusCode::INTERNAL_SERVER_ERROR;
             response
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One row: what a failing assertion calls it, the framing fields the request carries, and
+    /// whether a body follows them.
+    type Row = (&'static str, &'static [(&'static str, &'static str)], bool);
+
+    /// RULE: a request declares a body exactly where a framing field says one follows — any
+    /// `Transfer-Encoding`, or a `Content-Length` above zero — and a request carrying neither
+    /// field carries none, so it takes nothing of the allowance that bounds the bodies being
+    /// read at once.
+    #[test]
+    fn a_request_declares_a_body_only_where_a_framing_field_says_one_follows() {
+        // The rows span the framing a request may carry: neither field (a route's `GET`, a
+        // preflight), a zero length, a length above zero, a length no reader can take, and the
+        // chunked framing that states no length at all.
+        let cases: &[Row] = &[
+            ("no framing field at all", &[], false),
+            ("a zero content length", &[("content-length", "0")], false),
+            ("a content length above zero", &[("content-length", "7")], true),
+            (
+                "a content length no reader can take",
+                &[("content-length", "not a number")],
+                false,
+            ),
+            (
+                "chunked framing, which states no length",
+                &[("transfer-encoding", "chunked")],
+                true,
+            ),
+            (
+                "chunked framing beside a zero length",
+                &[("transfer-encoding", "chunked"), ("content-length", "0")],
+                true,
+            ),
+        ];
+        for (case, fields, expected) in cases {
+            let mut request = ::http::Request::builder().method("POST").uri("/");
+            for (name, value) in *fields {
+                request = request.header(*name, *value);
+            }
+            let (parts, ()) = request.body(()).expect("a well-formed request").into_parts();
+            let actual = declares_a_body(&parts);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected a declared body {expected}, got {actual}"
+            );
+        }
+    }
 }

@@ -26,7 +26,12 @@
 //!   Origin-dependent difference is the `Access-Control-*` decoration the api's own
 //!   `CorsConfiguration` owns — present for an origin `AllowOrigins` admits, absent for one it
 //!   does not, and gone from every answer once the configuration is removed, when a preflight no
-//!   route matches falls through to the endpoint's own `404` `{"message":"Not Found"}`.**
+//!   route matches falls through to the endpoint's own `404` `{"message":"Not Found"}`;**
+//! * **and nothing ELSE in flight decides any of it: a burst arriving at the address AT ONCE is
+//!   answered out of the api's own records — served by the route's integration where the stage
+//!   meters the route nothing, served or shed by that route's own `RouteSettings` where it does —
+//!   however many requests of this api, of another, or of another client the emulator is reading
+//!   in the same instant.**
 //!
 //! Two crates have to agree for any of it to hold — AWS Lambda holds the function and RUNS it,
 //! API Gateway v2 publishes the address, resolves the stage, the route and its integration and
@@ -952,4 +957,193 @@ fn an_origin_only_decides_the_decoration_at_the_address_it_published() {
         "an Origin-bearing GET with the configuration removed",
         still_served.decoration()
     );
+}
+
+/// How many requests each burst below sends AT ONCE — more than the allowance the process holds
+/// for the bodies it reads at once, which is what a burst must not be answered out of.
+const AT_ONCE: usize = 40;
+
+/// The route the stage meters nothing on, the one a case sends BODIES to, and the paths a client
+/// reaches them at.
+const FREE_ROUTE: &str = "GET /free";
+const FREE_PATH: &str = "/free";
+const BODY_ROUTE: &str = "POST /echo";
+const BODY_PATH: &str = "/echo";
+
+/// One request carrying `body`, dialled at the address the api published as [`requested`] dials
+/// one: the same client, the same address, with a body the endpoint has to READ.
+fn posted(emulator: &Started, api: &Published, within: &str, body: String) -> Answered {
+    let path = format!("{}{within}", api.base_path);
+    let url = format!("https://{}{path}", api.authority);
+    let response = emulator
+        .client()
+        .post(&url)
+        .header("host", &api.authority)
+        .header("content-type", "application/json")
+        .body(body)
+        .send()
+        .unwrap_or_else(|error| {
+            panic!(
+                "nothing answered at {url}: {error}; the log:\n{}",
+                emulator.log()
+            )
+        });
+    let status = response.status().as_u16();
+    let headers = response
+        .headers()
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.as_str().to_string(),
+                value.to_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    Answered {
+        status,
+        headers,
+        body: response.text().unwrap_or_default(),
+    }
+}
+
+/// Send [`AT_ONCE`] requests to `within` of `api` AT ONCE, each from its own thread, and answer
+/// them all — so the endpoint is reading every one of them together.
+fn at_once(
+    emulator: &Started,
+    api: &Published,
+    within: &str,
+    body: Option<&'static str>,
+) -> Vec<Answered> {
+    std::thread::scope(|scope| {
+        let pending: Vec<_> = (0..AT_ONCE)
+            .map(|at| {
+                scope.spawn(move || match body {
+                    Some(body) => posted(emulator, api, within, format!("{{\"at\":{at}}}{body}")),
+                    None => get(emulator, api, within),
+                })
+            })
+            .collect();
+        pending
+            .into_iter()
+            .map(|task| task.join().expect("the request answered"))
+            .collect()
+    })
+}
+
+/// RULE: at the address an api published, WHAT a request is answered is decided by that api's own
+/// records — the stage, the route and the rate that route's `RouteSettings` publish — and never
+/// by how many other requests this process is answering in the same instant: every request of a
+/// burst arriving at once at a route the stage meters nothing on is served by the route's
+/// integration, bodies and all, and a burst at a route the stage DOES meter is served or shed
+/// `429` `{"message":"Too Many Requests"}` and answered nothing else.
+#[test]
+fn a_burst_arriving_at_once_is_decided_by_the_api_rather_than_by_what_else_is_in_flight() {
+    let emulator = Started::start();
+    let function = "apigwv2-published-at-once";
+    let arn = given_function(&emulator, "apigwv2-published-at-once", function);
+    let metered_key = "GET /metered";
+    let api = given_api(
+        &emulator,
+        "published-at-once",
+        function,
+        &arn,
+        None,
+        &[FREE_ROUTE, BODY_ROUTE, metered_key],
+        json!({
+            "stageName": DEFAULT_STAGE,
+            "autoDeploy": true,
+            "routeSettings": {
+                metered_key: {
+                    "throttlingRateLimit": METERED_RATE,
+                    "throttlingBurstLimit": METERED_BURST
+                }
+            }
+        }),
+    );
+
+    // The stage serves each route before any burst, so what a burst shows is the burst.
+    for path in [FREE_PATH, "/metered"] {
+        let answered = answered_once(&emulator, &api, path, SERVED);
+        assert!(
+            answered.status == SERVED && answered.carries_the_functions_body(),
+            "setup {path:?}: the route must be served by its function before the burst, got \
+             {answered:?}; the log:\n{}",
+            emulator.log()
+        );
+    }
+
+    // The rows differ along what the burst carries and which route it arrives at: bodyless
+    // requests at a route nothing meters, and requests carrying a BODY at one — the allowance
+    // the process holds is for the bodies it reads at once, so those are the ones that compete
+    // for it.
+    for (case, path, body) in [
+        (
+            "a burst at once at a route the stage meters nothing on",
+            FREE_PATH,
+            None,
+        ),
+        (
+            "a burst at once carrying bodies, at a route the stage meters nothing on",
+            BODY_PATH,
+            Some("padding"),
+        ),
+    ] {
+        let sent = at_once(&emulator, &api, path, body);
+        let statuses: Vec<u16> = sent.iter().map(|answered| answered.status).collect();
+        for answered in &sent {
+            assert!(
+                answered.status == SERVED && answered.carries_the_functions_body(),
+                "case {case:?}: every one of {AT_ONCE} requests must be served by the route's \
+                 function, got {statuses:?} and {answered:?}; the log:\n{}",
+                emulator.log()
+            );
+        }
+    }
+
+    // The metered route's burst is decided by its own settings: what its bucket has no capacity
+    // for is shed with the gateway's own sentence, the rest is served by the function, and
+    // nothing else is answered.
+    let case = "a burst at once at the route the stage meters";
+    let sent = at_once(&emulator, &api, "/metered", None);
+    let statuses: Vec<u16> = sent.iter().map(|answered| answered.status).collect();
+    let served = sent
+        .iter()
+        .filter(|answered| answered.status == SERVED)
+        .count();
+    let shed = sent
+        .iter()
+        .filter(|answered| answered.status == TOO_MANY_REQUESTS)
+        .count();
+    assert_eq!(
+        served + shed,
+        AT_ONCE,
+        "case {case:?}: a metered route answers its own settings and nothing else, got \
+         {statuses:?}; the log:\n{}",
+        emulator.log()
+    );
+    assert!(
+        served >= 1 && shed >= 1,
+        "case {case:?}: the burst must be part served and part shed, got {statuses:?}; the \
+         log:\n{}",
+        emulator.log()
+    );
+    for answered in &sent {
+        if answered.status == TOO_MANY_REQUESTS {
+            assert_eq!(
+                answered.message(),
+                TOO_MANY_REQUESTS_MESSAGE,
+                "case {case:?}: a shed request must carry {TOO_MANY_REQUESTS_MESSAGE:?}, got \
+                 {answered:?}"
+            );
+            assert!(
+                !answered.carries_the_functions_body(),
+                "case {case:?}: a shed request must not reach the integration, got {answered:?}"
+            );
+            continue;
+        }
+        assert!(
+            answered.carries_the_functions_body(),
+            "case {case:?}: a served request must carry the function's body, got {answered:?}"
+        );
+    }
 }
