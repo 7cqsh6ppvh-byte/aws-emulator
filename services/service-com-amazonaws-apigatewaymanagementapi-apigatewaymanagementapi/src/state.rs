@@ -170,20 +170,27 @@ pub fn connection_id_for(token: &[u8]) -> String {
     ::base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// The ENDPOINT a request was addressed at: the authority its `Host` field names, or the one
-/// an absolute-form request target carries.
+/// The ENDPOINT a request was addressed at, read off the request's own `parts`.
 ///
 /// What it is FOR: which api's connections a `@connections` request addresses is decided by
 /// the endpoint it reached (see this module's docs), and the authority is what the request
 /// carries that address in.
+///
+/// WHO owns the reading: `service_common::data_plane_addressing`, which every plane that
+/// resolves its own resource from a request's addressing asks — not this crate. This is the
+/// adapter that hands it the two fields an already parsed `::http` request carries them in,
+/// and [`crate::service`]'s own seam is the adapter for the runtime-API request shape, so the
+/// endpoint the stage authority judges and the one the handlers scope connections to is one
+/// answer about one request.
 pub fn addressed_at(parts: &::http::request::Parts) -> Option<String> {
-    parts
-        .headers
-        .get(::http::header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .or_else(|| parts.uri.authority().map(::http::uri::Authority::as_str))
-        .map(|host| host.trim().to_string())
-        .filter(|host| !host.is_empty())
+    ::service_common::data_plane_addressing::addressed_authority_of(
+        parts.uri.authority().map(::http::uri::Authority::as_str),
+        parts
+            .headers
+            .get(::http::header::HOST)
+            .and_then(|value| value.to_str().ok()),
+    )
+    .map(str::to_string)
 }
 
 /// How many pushed payloads one LIVE connection's channel holds before a delivery to it is

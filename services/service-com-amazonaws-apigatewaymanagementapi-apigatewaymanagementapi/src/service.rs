@@ -170,20 +170,21 @@ fn invoke_path_prefix(uri: &str) -> Option<String> {
     Some(path[..segment_at].to_string())
 }
 
-/// The endpoint HOST this request named: the authority of an absolute request URI, or the
-/// `Host` header an origin-form request carries it in.
+/// The endpoint HOST this request named, read off the runtime-API request the router hands
+/// [`Service::override_operation`].
+///
+/// The reading is `service_common::data_plane_addressing`'s, the tree's one owner of which
+/// host a request addressed, so the authority this seam puts to the endpoint authority and the
+/// one the handlers scope connections with ([`crate::state::addressed_at`]) are the same
+/// address for the same request. Only the SHAPE the request arrives in differs: a runtime-API
+/// request carries its target as a string, so the string reading is the one asked here, and
+/// the already parsed one is asked there.
 fn endpoint_host(req: &aws_smithy_runtime_api::http::Request) -> Option<String> {
-    if let Some(authority) = req
-        .uri()
-        .parse::<http::Uri>()
-        .ok()
-        .and_then(|uri| uri.authority().map(ToString::to_string))
-    {
-        return Some(authority);
-    }
-    req.headers()
-        .get(http::header::HOST.as_str())
-        .map(ToString::to_string)
+    ::service_common::data_plane_addressing::addressed_authority(
+        req.uri(),
+        req.headers().get(http::header::HOST.as_str()),
+    )
+    .map(str::to_string)
 }
 
 /// Whether this service serves the request these `parts` came from.
