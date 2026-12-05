@@ -45,6 +45,8 @@
 //!   service (above all a state-changing one) leaves an attributable trail.
 //! * [`audited_call`] — serving one call so that it leaves exactly one such record
 //!   whatever layer answered it, including a request refused before any handler ran.
+//! * [`audit_answered_before_dispatch`] — the same record for a call answered by a layer
+//!   AHEAD of the operation, which no call of [`audited_call`] is reached to record.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::SystemTime;
@@ -774,8 +776,11 @@ pub fn mint_client_token() -> String {
 /// Every operation calls this on every branch it can return from, so a reader of the
 /// emulator's log can attribute each call — above all the two state-changing ones,
 /// whose effect on the singleton is otherwise invisible after the fact. A call answered
-/// without any branch of an operation running is recorded by the layer that SERVES it
-/// ([`audited_call`]), so which layer answered a call cannot decide whether that call is
+/// without any branch of an operation running is recorded by the layer that answered it:
+/// the layer that SERVES the call ([`audited_call`]) for a request refused while that
+/// operation was being served, and the layer AHEAD of it
+/// ([`audit_answered_before_dispatch`]) for a request refused before the operation ran at
+/// all. So which layer answered a call cannot decide whether that call is
 /// attributable. The record
 /// carries the operation, the identity the request PRESENTED (the SigV4 access key id,
 /// which is an identifier and not a secret), the request target it named, and the
@@ -798,26 +803,94 @@ pub fn audit(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     outcome: AuditOutcome,
 ) {
-    let parts = ctx.parts();
+    record(
+        ctx.identity().signing_name(),
+        operation,
+        ctx.parts(),
+        outcome,
+    );
+}
+
+/// Emit the record for a call answered by a layer AHEAD of the operation it named: a
+/// request the emulator's front door refused — a caller it would not authenticate, a
+/// browser request from another site — before that operation was run at all.
+///
+/// Such a call reaches no handler branch and is not served through [`audited_call`]
+/// either, so without this it leaves no record at all: exactly the call nobody can
+/// attribute that the rule above exists to prevent, and for a state-changing operation the
+/// only trace the attempt would have left. The record carries the same facts read off the
+/// same request: the seam that answers this layer is handed the runtime-API request rather
+/// than a handler's context, so the request's parts are lifted back out of it
+/// ([`request_parts`]) and read by the one reader [`audit`] reads them with.
+///
+/// `status` is the status the caller was answered with, which names the outcome
+/// ([`answered_outcome`]) — so a refusal answered by this layer is classified exactly as a
+/// refusal answered with that status by any other.
+pub fn audit_answered_before_dispatch(
+    service: &str,
+    operation: &str,
+    req: &::aws_smithy_runtime_api::http::Request,
+    status: u16,
+) {
+    if let Some(parts) = request_parts(req) {
+        record(service, operation, &parts, answered_outcome(status));
+    }
+}
+
+/// The request as its `Parts` — the method, the URI and the headers, which is everything a
+/// record reads off a request — lifted out of the runtime-API request a pre-dispatch seam
+/// is handed, so ONE reader serves both layers instead of each parsing the request its own
+/// way.
+///
+/// `None` for a request whose method or URI `http`'s own builder will not take, which is a
+/// request the framework would not have routed to an operation either.
+fn request_parts(
+    req: &::aws_smithy_runtime_api::http::Request,
+) -> Option<::http::request::Parts> {
+    let mut builder = ::http::Request::builder()
+        .method(req.method())
+        .uri(req.uri());
+    for (name, value) in req.headers().iter() {
+        builder = builder.header(name, value);
+    }
+    let (parts, ()) = builder.body(()).ok()?.into_parts();
+    Some(parts)
+}
+
+/// Write the one record for a call, from the request that call was made by.
+///
+/// The one place a record's fields are read and spelled, so the layer that answers a call
+/// cannot change what the record of that call says — and the one place EXACTLY ONE is
+/// enforced: a call whose record has already been left leaves no second one here,
+/// whichever order the layers ran in.
+fn record(
+    service: &str,
+    operation: &str,
+    parts: &::http::request::Parts,
+    outcome: AuditOutcome,
+) {
+    // Already recorded for the call being served, so this would be a second record for one
+    // call. Outside that layer's scope — a refusal answered ahead of it, a unit test —
+    // there is nothing recorded yet and nothing to mark below.
+    if RECORDED.try_with(::std::cell::Cell::get).unwrap_or(false) {
+        return;
+    }
     tracing::info!(
         target: "emulator::audit",
-        service = ctx.identity().signing_name(),
-        operation,
+        service = %audit_field(service),
+        operation = %audit_field(operation),
         access_key_id = %audit_field(&::engine::extract_akid(&parts.headers)),
         request_target = %audit_field(&format!("{} {}", parts.method, parts.uri.path())),
         outcome = outcome.as_str(),
         "ssm-guiconnect api call"
     );
-    // This call has now left its record, so the layer that SERVES it does not record a
-    // second one for the same call ([`audited_call`]). Called from outside that layer's
-    // scope — a unit test, say — there is nothing to mark.
     let _ = RECORDED.try_with(|recorded| recorded.set(true));
 }
 
 ::tokio::task_local! {
     /// Whether the call being served has left its audit record yet.
     ///
-    /// Scoped by [`audited_call`] for the whole of serving ONE call and set by [`audit`],
+    /// Scoped by [`audited_call`] for the whole of serving ONE call and set by [`record`],
     /// so the layer serving a call can tell a call some branch recorded from a call
     /// answered with no branch running. A task-local rather than a thread-local because a
     /// call is served as a future the runtime may poll on any thread.
@@ -837,6 +910,10 @@ pub fn audit(
 ///
 /// Nothing about the response changes: the status, the error code, the message and the
 /// body are whatever served the call answered with.
+///
+/// It covers what SERVING the call answered, so a call answered before the operation was
+/// served at all never reaches it: that one is recorded by the layer that answered it
+/// ([`audit_answered_before_dispatch`]).
 pub async fn audited_call<F>(
     operation: &str,
     ctx: &smithy_server_runtime::OperationContext<'_>,

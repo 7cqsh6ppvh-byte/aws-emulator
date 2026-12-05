@@ -506,9 +506,13 @@ pub(crate) fn no_policy_allows(principal: &str, action: &str, resource: &str) ->
     )
 }
 
-/// The body the three operations are called with below: Update needs its required member,
-/// Get takes `smithy.api#Unit` and Delete takes an optional token.
-fn body_for(operation: &str, token: &str) -> Value {
+/// The body an operation of this service is called with: Update needs its required
+/// member, Get takes `smithy.api#Unit` and Delete takes an optional token.
+///
+/// `pub(crate)`: the sibling suites call the same three operations, and one spelling of
+/// "the well-formed body for this operation" keeps a case that is about something else
+/// from being answered as a refusal of its body.
+pub(crate) fn body_for(operation: &str, token: &str) -> Value {
     if operation == UPDATE {
         update_body(token)
     } else if operation == DELETE {

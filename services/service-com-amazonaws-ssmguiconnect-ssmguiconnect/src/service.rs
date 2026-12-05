@@ -73,18 +73,27 @@
 //! Every call of a modelled operation leaves exactly one structured access record, so a
 //! reader of the emulator's log can attribute it ([`crate::state::audit`]). An operation
 //! records the outcome of the branch it returns from; a call answered with none of those
-//! branches running — a request the framework refused against the model's own constraints
-//! before any handler ran — is recorded by the layer that SERVED it, [`AuditedCall`], the
-//! wrapper [`Service::override_operation`] hands the router around the report above. So
-//! which LAYER answered a call cannot decide whether that call is attributable.
+//! branches running is recorded by the layer that ANSWERED it, and this file wires that at
+//! the same two layers the report above is wired at, because they are the two layers a
+//! response of this service can come from:
+//!
+//! * [`AuditedCall`], the wrapper [`Service::override_operation`] hands the router around
+//!   that report, covers a call the operation was SERVED for — including a request the
+//!   framework refused against the model's own constraints before any handler ran;
+//! * [`AuditedRefusal`], inside the definition [`Service::definition`] hands back, covers
+//!   the call that layer answers with no operation served at all: the pre-dispatch
+//!   authentication refusal, and the browser request from another site refused with it.
+//!
+//! So which LAYER answered a call cannot decide whether that call is attributable.
 
 use service_common::query_error_envelope::{
     with_request_id_header_and_error_member, RequestIdEnvelopeDefinition,
     RequestIdReportedOperation,
 };
 use smithy_server_runtime::{
-    http, BoxFuture, ErasedOperation, ErasedServiceDefinition, OperationContext, Refusal, Refused,
-    Service,
+    http, BoxFuture, ErasedOperation, ErasedServiceDefinition, OperationContext,
+    OperationRoutingTable, Refusal, Refused, ServerHttpProtocol, Service, ServiceIdentity,
+    WireProtocol,
 };
 use std::sync::Arc;
 
@@ -95,8 +104,9 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The generated entry, with its framework-level error renderers wrapped so a
-    /// response no operation produced still names the request it answers.
-    entry: RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
+    /// response no operation produced still names the request it answers, and so the call
+    /// this layer answers ahead of every operation still leaves its access record.
+    entry: RequestIdEnvelopeDefinition<AuditedRefusal<crate::ServiceDefinition<Eng>>>,
     /// Serves every modelled operation AUDITED, and inside that so each response names
     /// the request it answers. Held, not built per request: `override_operation` returns a
     /// reference to it.
@@ -109,9 +119,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: RequestIdEnvelopeDefinition::header_and_error_member(
+            entry: RequestIdEnvelopeDefinition::header_and_error_member(AuditedRefusal::new(
                 crate::ServiceDefinition::new(engine),
-            ),
+            )),
             served: AuditedCall::new(RequestIdReportedOperation::new(
                 with_request_id_header_and_error_member,
             )),
@@ -126,8 +136,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // The router reads it through this one accessor. Do not edit the entry: what
         // is handed back is the shared `RequestIdEnvelopeDefinition`, which reads
         // identity, protocol and the routing table straight off that entry and adds the
-        // request-id header and error-body member to the error renderers (see the module
-        // docs).
+        // request-id header and error-body member to the error renderers, over
+        // [`AuditedRefusal`], which leaves the access record for the call this layer
+        // answers with no operation served (see the module docs).
         &self.entry
     }
 
@@ -178,7 +189,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // The call this refuses still leaves its access record: it reached no handler
         // branch, so the record for it is the one [`AuditedCall`] leaves for the call it
-        // served (see the module docs).
+        // served (see the module docs). A refusal this service declines to reword is
+        // recorded all the same, by whichever of the two layers answered it: an
+        // authentication refusal is answered ahead of every operation, where
+        // [`AuditedRefusal`] records it.
         match refusal {
             Refusal::Invalid(violations) => {
                 crate::state::constraint_message(violations).map(|message| Refused {
@@ -261,7 +275,7 @@ impl<O: ErasedOperation> ErasedOperation for AuditedCall<O> {
     ) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
         Box::pin(async move {
             let served = self.inner.run(svc, req, ctx);
-            match operation_named(svc, req) {
+            match operation_named(svc.definition(), req) {
                 Some(operation) => crate::state::audited_call(operation, ctx, served).await,
                 // No modelled operation to attribute a record to, which is a request this
                 // service's routing table does not answer: served exactly as it would have
@@ -282,11 +296,101 @@ impl<O: ErasedOperation> ErasedOperation for AuditedCall<O> {
 /// the model gives it — the name an audit record attributes the call to, which is the name
 /// a handler of that operation records its own outcome under (`Operation::NAME`).
 ///
-/// Read from the service's own generated routing key, so no operation name is restated
-/// here and a request the table does not answer resolves to `None`.
+/// Read from the service's own generated routing key, in the protocol the request is
+/// SERVED in — the same reading the router dispatched on — so no operation name is restated
+/// here and a request the table does not answer resolves to `None`. Taken as the
+/// definition rather than the service, so the layer AHEAD of every operation
+/// ([`AuditedRefusal`]) names the call it answers exactly as the layer that serves one
+/// does.
 fn operation_named<'r>(
-    svc: &'r dyn Service,
+    definition: &dyn ErasedServiceDefinition,
     req: &'r aws_smithy_runtime_api::http::Request,
 ) -> Option<&'r str> {
-    svc.definition().protocol().routing_key(req).ok()
+    definition.wire_protocol(req).protocol().routing_key(req).ok()
+}
+
+/// The generated entry with the call the layer AHEAD of every operation answers left
+/// AUDITED: a request this service's front door refused before the operation it named was
+/// run at all.
+///
+/// The router resolves the operation, then refuses a request whose caller the emulator
+/// will not authenticate — and a browser request from another site, refused in the same
+/// branch — by rendering that refusal through this definition, with the operation never
+/// run. Such a call is therefore answered with none of the branches that record an outcome
+/// reached and without [`AuditedCall`] serving it, so this is the one layer that can leave
+/// its record ([`crate::state::audit_answered_before_dispatch`]); a refusal nothing
+/// recorded is a call nobody can attribute, and for the two state-changing operations the
+/// attempt would leave no trace at all.
+///
+/// Nothing about the response changes: the status, the error code and the message are
+/// whatever the wrapped definition rendered, and the record carries the outcome that
+/// status names. Every other method is the wrapped definition's own — nothing
+/// model-derived is restated here.
+struct AuditedRefusal<D> {
+    inner: D,
+}
+
+impl<D: ErasedServiceDefinition> AuditedRefusal<D> {
+    /// Wrap `inner`, auditing the refusal it renders ahead of every operation.
+    fn new(inner: D) -> Self {
+        Self { inner }
+    }
+}
+
+impl<D: ErasedServiceDefinition> ErasedServiceDefinition for AuditedRefusal<D> {
+    fn identity(&self) -> &ServiceIdentity {
+        self.inner.identity()
+    }
+
+    fn protocol(&self) -> &dyn ServerHttpProtocol {
+        self.inner.protocol()
+    }
+
+    fn routing_table(&self) -> &OperationRoutingTable {
+        self.inner.routing_table()
+    }
+
+    fn routing_error_response(
+        &self,
+        req: &aws_smithy_runtime_api::http::Request,
+    ) -> aws_smithy_runtime_api::http::Response {
+        // A request that named no modelled operation is attributable to none, which is the
+        // routing failure [`AuditedCall`] leaves where it was for the same reason.
+        self.inner.routing_error_response(req)
+    }
+
+    fn framework_error_response(
+        &self,
+        error: aws_smithy_schema_server::ProtocolError,
+        req: &aws_smithy_runtime_api::http::Request,
+    ) -> aws_smithy_runtime_api::http::Response {
+        // A transport-level failure the orchestrator detects up front is answered before
+        // the request's operation is named at all, so it is attributable to none either.
+        self.inner.framework_error_response(error, req)
+    }
+
+    fn refusal_response(
+        &self,
+        error: aws_smithy_schema_server::ProtocolError,
+        chosen: Option<Refused>,
+        req: &aws_smithy_runtime_api::http::Request,
+    ) -> aws_smithy_runtime_api::http::Response {
+        let answered = self.inner.refusal_response(error, chosen, req);
+        if let Some(operation) = operation_named(&self.inner, req) {
+            crate::state::audit_answered_before_dispatch(
+                self.inner.identity().signing_name(),
+                operation,
+                req,
+                answered.status().as_u16(),
+            );
+        }
+        // A request that names no modelled operation is attributable to none, exactly as
+        // in the two renderers above; the router reaches this one only for a request whose
+        // operation it has already resolved, so there is no call left unrecorded here.
+        answered
+    }
+
+    fn wire_protocol(&self, req: &aws_smithy_runtime_api::http::Request) -> WireProtocol<'_> {
+        self.inner.wire_protocol(req)
+    }
 }

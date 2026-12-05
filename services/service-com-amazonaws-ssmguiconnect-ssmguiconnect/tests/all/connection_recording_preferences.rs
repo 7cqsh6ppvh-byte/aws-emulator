@@ -47,7 +47,7 @@ use service_com_amazonaws_ssmguiconnect_ssmguiconnect::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::identity_authorization::{
-    enroll as enroll_region, error_code as shared_error_code, error_message,
+    body_for, enroll as enroll_region, error_code as shared_error_code, error_message,
     register_systems_manager, request as signed_request, REGION,
 };
 
@@ -2017,6 +2017,232 @@ async fn a_call_refused_before_any_handler_leaves_one_audit_record() {
             long_key.as_str(),
             long_token.as_str(),
         ] {
+            assert!(
+                !record.contains(withheld),
+                "case {case:?}: the audit record must stay metadata-only, but it carries \
+                 {withheld:?}: {record:?}"
+            );
+        }
+    }
+}
+
+/// The access key id the front-door case signs with, so it reads its own records out of
+/// the process-wide capture rather than a sibling case's.
+const FRONT_DOOR_AUDIT_AKID: &str = "AKIDFRONTDOORCASE";
+
+/// A router over a fresh engine with request authentication ON — the configuration a real
+/// front door serves traffic in, and the one in which the emulator refuses a caller whose
+/// credential it will not accept BEFORE the operation the request named is run.
+///
+/// Systems Manager rides along for the same reason it does above: the account's
+/// just-in-time node access enrollment is that service's own state.
+fn authenticating_router() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(true);
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    register_systems_manager(&mut router, &engine);
+    router
+}
+
+/// A well-formed request body for `operation`, so nothing a row is answered with can be a
+/// refusal of the body: what these rows are about is the request's CALLER and its origin.
+/// Built by the sibling suite's one builder of these bodies.
+fn front_door_body(operation: &str) -> serde_json::Value {
+    body_for(operation, FRONT_DOOR_TOKEN)
+}
+
+/// The `ClientToken` the rows below carry, which no record may echo.
+const FRONT_DOOR_TOKEN: &str = "front-door-token";
+
+/// One row of the front-door table: how the request differs, which door it arrives at, and
+/// what the call is answered and recorded as.
+struct FrontDoorRow {
+    case: &'static str,
+    /// The operation the request names — each of the three the model binds.
+    operation: &'static str,
+    /// The headers that make the request what this row is about: the two a browser sends
+    /// for a request from another site, the one it sends for a same-site request, or none.
+    headers: &'static [(&'static str, &'static str)],
+    /// Whether the request arrives at a door with request authentication ON, which is what
+    /// refuses the credential these rows present.
+    authenticating: bool,
+    status: u16,
+    outcome: &'static str,
+}
+
+/// Every call this service answers leaves exactly ONE structured access record whatever
+/// LAYER answered it — including a call the emulator's FRONT DOOR answered itself, with the
+/// operation the request named resolved but never run.
+///
+/// The front door refuses two classes of request ahead of every operation, in one branch:
+/// a caller whose credential the authentication layer will not accept, and a request a
+/// browser sent from another site. Neither reaches a handler branch and neither is served
+/// through the layer that audits a served call, so a record for one can only be left by the
+/// layer that answered it.
+///
+/// The rows differ along what the rule generalises over: WHICH pre-dispatch check refused
+/// the request (authentication, and the cross-site verdict by each of the two headers that
+/// report it), WHICH operation it named (all three the model binds — the two state-changing
+/// ones above all, whose refused attempt would otherwise leave no trace at all), and
+/// whether the door REFUSED the request or admitted it — the contrast rows, where the same
+/// rule is satisfied by the layers behind the door: a read, a delete, and a 403 raised by a
+/// handler branch rather than by the door.
+#[tokio::test]
+async fn a_call_the_front_door_answers_itself_leaves_one_audit_record() {
+    let captured = audit_capture();
+
+    // Harness self-test, so a missing record below can never be the capture's own silence.
+    tracing::info!(target: "emulator::audit", access_key_id = FRONT_DOOR_AUDIT_AKID, "probe");
+    let probe = audit_records_of(captured, FRONT_DOOR_AUDIT_AKID);
+    assert_eq!(
+        probe.len(),
+        1,
+        "case \"subscriber self-test\": the capture must receive events, got {probe:?}"
+    );
+
+    // The account behind each door is one AWS leaves alone: nothing configured, and not
+    // enrolled in just-in-time node access.
+    let open = router();
+    let authenticating = authenticating_router();
+
+    /// The headers of a browser request from another site, each reporting that verdict on
+    /// its own, and the one a same-site request carries.
+    const FROM_ANOTHER_SITE_BY_ORIGIN: &[(&str, &str)] =
+        &[("origin", "https://console.attacker.example")];
+    const FROM_ANOTHER_SITE_BY_FETCH_SITE: &[(&str, &str)] = &[("sec-fetch-site", "cross-site")];
+    const FROM_THIS_SITE: &[(&str, &str)] = &[("sec-fetch-site", "same-origin")];
+
+    let mut rows: Vec<FrontDoorRow> = Vec::new();
+    for operation in [
+        "DeleteConnectionRecordingPreferences",
+        "UpdateConnectionRecordingPreferences",
+        "GetConnectionRecordingPreferences",
+    ] {
+        rows.push(FrontDoorRow {
+            case: "a credential the front door will not authenticate",
+            operation,
+            headers: &[],
+            authenticating: true,
+            status: 403,
+            outcome: "access-denied",
+        });
+        rows.push(FrontDoorRow {
+            case: "a browser request from another site, by its Origin",
+            operation,
+            headers: FROM_ANOTHER_SITE_BY_ORIGIN,
+            authenticating: false,
+            status: 403,
+            outcome: "access-denied",
+        });
+        rows.push(FrontDoorRow {
+            case: "a browser request from another site, by its Sec-Fetch-Site",
+            operation,
+            headers: FROM_ANOTHER_SITE_BY_FETCH_SITE,
+            authenticating: false,
+            status: 403,
+            outcome: "access-denied",
+        });
+    }
+    rows.extend([
+        // The contrast: requests the door ADMITS are recorded by the layers behind it, so
+        // the count is the same either way.
+        FrontDoorRow {
+            case: "the contrast: a same-site browser request the door admits",
+            operation: "GetConnectionRecordingPreferences",
+            headers: FROM_THIS_SITE,
+            authenticating: false,
+            status: 404,
+            outcome: "not-found",
+        },
+        FrontDoorRow {
+            case: "the contrast: a delete the handler serves",
+            operation: "DeleteConnectionRecordingPreferences",
+            headers: &[],
+            authenticating: false,
+            status: 200,
+            outcome: "preferences-already-absent",
+        },
+        FrontDoorRow {
+            case: "the contrast: the same status refused by a handler branch",
+            operation: "UpdateConnectionRecordingPreferences",
+            headers: &[],
+            authenticating: false,
+            status: 403,
+            outcome: "access-denied",
+        },
+        // Nothing a refused call named was written: the singleton is still absent after
+        // every row above, including the three refused writes.
+        FrontDoorRow {
+            case: "the contrast: a refused call wrote nothing",
+            operation: "GetConnectionRecordingPreferences",
+            headers: &[],
+            authenticating: false,
+            status: 404,
+            outcome: "not-found",
+        },
+    ]);
+
+    for row in rows {
+        let FrontDoorRow {
+            case,
+            operation,
+            headers,
+            authenticating: at_the_authenticating_door,
+            status: expected_status,
+            outcome,
+        } = row;
+        let case = format!("{case} ({operation})");
+
+        let mut http_request =
+            request(operation, &front_door_body(operation), FRONT_DOOR_AUDIT_AKID);
+        for (name, value) in headers {
+            http_request
+                .headers_mut()
+                .insert(*name, http::HeaderValue::from_static(value));
+        }
+        let door = if at_the_authenticating_door {
+            &authenticating
+        } else {
+            &open
+        };
+        let _ = captured.take_presenting(FRONT_DOOR_AUDIT_AKID);
+        let (status, response) = reply_of(door.dispatch(http_request).await);
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected HTTP {expected_status}, got {status} with {response:?}"
+        );
+
+        // One call, one record: none would leave the call unattributable, and a second
+        // would mean two layers recorded the same call.
+        let records = audit_records_of(captured, FRONT_DOOR_AUDIT_AKID);
+        assert_eq!(
+            records.len(),
+            1,
+            "case {case:?} (HTTP {status}, body {response:?}): expected exactly one audit \
+             record, got {records:?}"
+        );
+        let record = &records[0];
+
+        for (field, value) in [
+            ("service", "ssm-guiconnect"),
+            // The operation the request named, resolved by the routing table before the
+            // door answered: a record no call can be attributed by is the defect.
+            ("operation", operation),
+            ("access_key_id", FRONT_DOOR_AUDIT_AKID),
+            ("request_target", &format!("POST /{operation}")[..]),
+            ("outcome", outcome),
+        ] {
+            // Asserted as the `field=value` pair, not as a bare substring, so a value
+            // cannot satisfy the check from the wrong field.
+            let pair = format!("{field}={value}");
+            assert!(
+                record.contains(&pair),
+                "case {case:?}: the audit record must carry {pair:?}, got {record:?}"
+            );
+        }
+        // Metadata only, whichever layer wrote the record.
+        for withheld in [FRONT_DOOR_TOKEN, KEY_ARN] {
             assert!(
                 !record.contains(withheld),
                 "case {case:?}: the audit record must stay metadata-only, but it carries \
