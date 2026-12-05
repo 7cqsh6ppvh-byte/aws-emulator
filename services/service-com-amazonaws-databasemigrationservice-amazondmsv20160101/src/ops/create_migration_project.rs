@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateMigrationProject
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateMigrationProject`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateMigrationProject::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: resolves the instance profile and the data providers the request names
+//! against the ones the account holds, mints the migration project's ARN, and persists the
+//! project in [`crate::state`] so `DescribeMigrationProjects` reports the same record. The
+//! notes below are the scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -175,18 +170,163 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateMigrationProject` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateMigrationProjectErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateMigrationProject"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(store_unavailable());
+        };
+
+        // A project's name is one of the two handles a `MigrationProjectIdentifier` resolves
+        // ("the migration project name or ARN", `DescribeMigrationProjects$Filters`), so it
+        // has to be written as an identifier: "Identifiers must begin with a letter and must
+        // contain only ASCII letters, digits, and hyphens. They can't end with a hyphen, or
+        // contain two consecutive hyphens" (`InstanceProfileIdentifier`, where this model
+        // publishes the grammar every DMS identifier follows). The doc gives no maximum
+        // length for the name.
+        if let Some(name) = &input.migration_project_name {
+            if let Some(refusal) =
+                crate::state::identifier_refusal("MigrationProjectName", name, None)
+            {
+                return Err(crate::scaffolded::Scaffolded::validation(refusal));
+            }
+        }
+
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+
+        let mut store = state.lock();
+        store.settle(now);
+
+        // "You can run this action only after you create an instance profile and data
+        // providers using CreateInstanceProfile and CreateDataProvider": the profile and
+        // every provider the request names are resolved against the ones the account HOLDS,
+        // and an identifier that resolves to nothing is the absent resource this operation
+        // models. Each is "the name or ARN" of its resource, so either handle resolves.
+        let Some(profile) = store.instance_profile_named(&input.instance_profile_identifier) else {
+            return Err(absent(crate::state::instance_profile_absent_message(
+                &input.instance_profile_identifier,
+            )));
+        };
+        let instance_profile_arn = profile.arn.clone();
+
+        let source_data_providers =
+            resolve_descriptors(&store, &input.source_data_provider_descriptors)?;
+        let target_data_providers =
+            resolve_descriptors(&store, &input.target_data_provider_descriptors)?;
+
+        // A name names ONE project of the account — it is what a later
+        // `MigrationProjectIdentifier` resolves — so a second project cannot take one
+        // another already holds.
+        if let Some(name) = &input.migration_project_name {
+            if let Some(existing) = store.migration_project_named(name) {
+                return Err(CreateMigrationProjectErrorModeled::ResourceAlreadyExistsFault(
+                    ResourceAlreadyExistsFault {
+                        message: Some(crate::state::migration_project_name_in_use_message(
+                            name,
+                            &existing.arn,
+                        )),
+                        resource_arn: Some(existing.arn.clone()),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // The emulator keeps every project in memory for the life of the process and this is
+        // the only operation that adds one, so the store keeps a ceiling on itself.
+        if store.migration_projects.len() >= crate::state::MAX_MIGRATION_PROJECTS {
+            return Err(CreateMigrationProjectErrorModeled::ResourceQuotaExceededFault(
+                ResourceQuotaExceededFault {
+                    message: Some(format!(
+                        "this emulator already holds the maximum of {} migration projects",
+                        crate::state::MAX_MIGRATION_PROJECTS
+                    )),
+                },
+            )
+            .into());
+        }
+
+        let resource_id = store.mint_resource_id(crate::state::MIGRATION_PROJECT_RESOURCE_TYPE);
+        let arn = crate::state::dms_arn(
+            &region,
+            crate::state::MIGRATION_PROJECT_RESOURCE_TYPE,
+            &resource_id,
+        );
+        let sequence = store.next_sequence();
+
+        let record = crate::state::MigrationProjectRecord {
+            arn: arn.clone(),
+            name: input.migration_project_name,
+            description: input.description,
+            instance_profile_arn,
+            source_data_providers,
+            target_data_providers,
+            transformation_rules: input.transformation_rules,
+            schema_conversion_application_attributes: input
+                .schema_conversion_application_attributes,
+            create_time: now,
+            // A tag reports the ARN of the resource it was attached to
+            // (`Tag$ResourceArn`), which for these is the project's own.
+            tags: crate::state::tags_for(&arn, input.tags),
+            sequence,
+        };
+
+        // DMS provisions nothing for a migration project — the modelled shape declares no
+        // status member — so it is created complete: there is no transient status the clock
+        // owes a transition out of. The answer goes through the SAME projection every later
+        // reading does, so a create and a describe report one record.
+        let migration_project = store.migration_project_shape(&record);
+        store.migration_projects.insert(arn, record);
+
+        Ok(CreateMigrationProjectOutput {
+            migration_project: Some(migration_project),
+        })
     }
+}
+
+/// Every data provider the descriptors a request carried name, resolved against the ones the
+/// account holds, or the absent resource the first identifier that names none is reported as.
+///
+/// A source and a target descriptor are resolved the same way — the member docs give the
+/// same handle for both, "the name or Amazon Resource Name (ARN) of the data provider" — so
+/// the two lists go through ONE reading.
+fn resolve_descriptors(
+    store: &crate::state::ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State,
+    definitions: &[DataProviderDescriptorDefinition],
+) -> Result<Vec<crate::state::DataProviderDescriptorRecord>, CreateMigrationProjectError> {
+    definitions
+        .iter()
+        .map(|definition| {
+            let Some(provider) = store.data_provider_named(&definition.data_provider_identifier)
+            else {
+                return Err(absent(crate::state::data_provider_absent_message(
+                    &definition.data_provider_identifier,
+                )));
+            };
+            Ok(crate::state::DataProviderDescriptorRecord::resolved(
+                definition,
+                provider.arn.clone(),
+            ))
+        })
+        .collect()
+}
+
+/// A resource the request named that the account does not hold, as the error this operation
+/// models for it.
+fn absent(message: String) -> CreateMigrationProjectError {
+    CreateMigrationProjectErrorModeled::ResourceNotFoundFault(ResourceNotFoundFault {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The DMS model declares no server-side fault, and this emulator always mounts the
+/// in-memory engine, so the unreachable "no store" branch is answered with the dependency
+/// error the operation does model rather than a 501, which would claim the operation is
+/// unimplemented.
+fn store_unavailable() -> CreateMigrationProjectError {
+    CreateMigrationProjectErrorModeled::FailedDependencyFault(FailedDependencyFault {
+        message: Some(
+            "the dms emulator is mounted on an engine that holds no state for it".to_string(),
+        ),
+    })
+    .into()
 }

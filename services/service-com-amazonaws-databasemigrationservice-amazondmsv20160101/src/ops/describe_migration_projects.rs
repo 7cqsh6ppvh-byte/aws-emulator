@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeMigrationProjects
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeMigrationProjects`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeMigrationProjects::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the migration projects [`crate::state`] holds, narrowed by the
+//! filter names the `Filters` member doc publishes and paged by `MaxRecords` and `Marker`,
+//! so a created project reads back exactly as its create answered. The notes below are the
+//! scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -161,18 +156,117 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeMigrationProjects` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeMigrationProjectsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeMigrationProjects"))
+        // Reporting only: every answer comes from the store, so `ctx` carries nothing this
+        // operation needs. DMS provisions nothing for a migration project — the modelled
+        // shape declares no status member — so there is no transition the clock owes one and
+        // this read settles nothing.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DescribeMigrationProjectsErrorModeled::FailedDependencyFault(
+                FailedDependencyFault {
+                    message: Some(
+                        "the dms emulator is mounted on an engine that holds no state for it"
+                            .to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
+
+        let filters = input.filters.unwrap_or_default();
+        crate::state::check_filter_names(&filters, DOCUMENTED_FILTERS)?;
+        let size = crate::state::page_size(input.max_records)
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        let store = state.lock();
+        let matching: Vec<&crate::state::MigrationProjectRecord> = store
+            .ordered_migration_projects()
+            .into_iter()
+            .filter(|record| matches_filters(&store, record, &filters))
+            .collect();
+
+        // Narrowing to nothing is an EMPTY answer, not a refusal: the projects the account
+        // holds that the filters select — none of them, here — is the whole answer, and the
+        // modelled `ResourceNotFoundFault` is not raised for it.
+        let (page, marker) =
+            crate::state::paginate(&matching, input.marker.as_ref(), size, |record| {
+                record.arn.as_str()
+            })
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        Ok(DescribeMigrationProjectsOutput {
+            migration_projects: Some(
+                matching[page]
+                    .iter()
+                    .map(|record| store.migration_project_shape(record))
+                    .collect(),
+            ),
+            marker,
+        })
     }
+}
+
+/// The filter names the `Filters` member doc publishes: "migration-project-identifier – The
+/// migration project name or ARN. instance-profile-identifier – The instance profile name or
+/// ARN. data-provider-identifier – The source or target data provider name or ARN.
+/// source-data-provider-identifier – The source data provider name or ARN.
+/// target-data-provider-identifier – The target data provider name or ARN."
+const DOCUMENTED_FILTERS: &[&str] = &[
+    "migration-project-identifier",
+    "instance-profile-identifier",
+    "data-provider-identifier",
+    "source-data-provider-identifier",
+    "target-data-provider-identifier",
+];
+
+/// Whether `record` satisfies every filter the request carries: each filter narrows the
+/// answer to the projects whose matching attribute is one of that filter's values.
+///
+/// Every one of the documented names selects on a "name or ARN", and a project holds the
+/// resources it names by ARN, so a value that is a NAME is resolved through the store that
+/// owns that resource first — the same reading those identifiers have everywhere else
+/// ([`crate::state::ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State::data_provider_named`]).
+fn matches_filters(
+    store: &crate::state::ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State,
+    record: &crate::state::MigrationProjectRecord,
+    filters: &[Filter],
+) -> bool {
+    filters.iter().all(|filter| match filter.name.as_str() {
+        "migration-project-identifier" => filter.values.iter().any(|value| record.named_by(value)),
+        "instance-profile-identifier" => filter.values.iter().any(|value| {
+            store
+                .instance_profile_named(value)
+                .is_some_and(|profile| profile.arn == record.instance_profile_arn)
+        }),
+        "data-provider-identifier" => filter.values.iter().any(|value| {
+            provider_arn(store, value).is_some_and(|arn| {
+                record
+                    .source_data_provider_arns()
+                    .chain(record.target_data_provider_arns())
+                    .any(|held| held == arn)
+            })
+        }),
+        "source-data-provider-identifier" => filter.values.iter().any(|value| {
+            provider_arn(store, value)
+                .is_some_and(|arn| record.source_data_provider_arns().any(|held| held == arn))
+        }),
+        "target-data-provider-identifier" => filter.values.iter().any(|value| {
+            provider_arn(store, value)
+                .is_some_and(|arn| record.target_data_provider_arns().any(|held| held == arn))
+        }),
+        // `crate::state::check_filter_names` has already refused every other name.
+        _ => true,
+    })
+}
+
+/// The ARN of the data provider a filter value names, which is "the data provider name or
+/// ARN", or `None` when the account holds no provider by either handle — in which case no
+/// project's provider can be the one the filter asked for.
+fn provider_arn(
+    store: &crate::state::ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State,
+    value: &str,
+) -> Option<String> {
+    store
+        .data_provider_named(value)
+        .map(|provider| provider.arn.clone())
 }

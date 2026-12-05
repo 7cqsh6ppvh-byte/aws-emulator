@@ -36,6 +36,11 @@ pub mod endpoint_settings;
 /// reports.
 pub mod instance_profiles;
 
+/// The migration projects the account holds: the record `CreateMigrationProject` persists
+/// and `DescribeMigrationProjects` reports, which ties an instance profile to the data
+/// providers a schema-conversion workload reads and writes.
+pub mod migration_projects;
+
 /// The DMS Serverless replication CONFIGURATION: the record `CreateReplicationConfig`
 /// persists, the compute parameters it resolves a caller's `ComputeConfig` into, and the
 /// one projection every operation that answers with a `ReplicationConfig` goes through.
@@ -62,6 +67,11 @@ pub use filters::{check_filter_names, unrecognized_filter_name_message};
 pub use instance_profiles::{
     instance_profile_name_in_use_message, network_type_refusal, InstanceProfileRecord,
     INSTANCE_PROFILE_RESOURCE_TYPE, MAX_INSTANCE_PROFILES,
+};
+pub use migration_projects::{
+    data_provider_absent_message, instance_profile_absent_message,
+    migration_project_name_in_use_message, DataProviderDescriptorRecord, MigrationProjectRecord,
+    MAX_MIGRATION_PROJECTS, MIGRATION_PROJECT_RESOURCE_TYPE,
 };
 pub use replication_configs::{
     compute_config_refusal, replication_config_not_found_message, resolve_compute_config,
@@ -1165,6 +1175,11 @@ pub struct ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
     /// so every operation that resolves a `DataProviderIdentifier` reads the one place
     /// providers are held.
     pub data_providers: BTreeMap<String, DataProviderRecord>,
+    /// Every migration project this emulator holds, keyed by ARN. `CreateMigrationProject`
+    /// is the operation that persists one and `DescribeMigrationProjects` the one that
+    /// reports them, so every operation that resolves a `MigrationProjectIdentifier` reads
+    /// the one place projects are held.
+    pub migration_projects: BTreeMap<String, MigrationProjectRecord>,
     /// Every replication task this emulator holds, keyed by ARN.
     pub replication_tasks: BTreeMap<String, ReplicationTaskRecord>,
     /// `ReplicationTaskIdentifier` -> ARN, so a duplicate create is refused.
