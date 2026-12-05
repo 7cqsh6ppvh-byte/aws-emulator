@@ -2049,30 +2049,23 @@ fn minted_bytes() -> [u8; 32] {
     digest.finalize().into()
 }
 
-/// The prefix a minted `microvmId` carries: the kind of resource the handle names,
-/// which is how AWS opens the handle it assigns a machine it runs for an account.
-pub const MICROVM_ID_PREFIX: &str = "mvm-";
-
-/// How many characters the DRAWN half of a minted handle holds.
+/// The prefix a minted `microvmId` carries: the kind of resource the handle names, in the
+/// full spelling this API uses for the resource itself.
 ///
-/// A handle AWS assigns a machine is its kind prefix and ONE UNBROKEN RUN of a fixed
-/// number of lowercase hexadecimal digits — the long-format resource id, 17 of them after
-/// the prefix, that an EC2 instance's `i-` handle carries. The width is fixed so every
-/// handle this service hands out has one byte length, which is what a client that keys a
-/// fixed-width column on it, or validates its form before re-sending it as a URI path
-/// label, depends on.
-pub const MINTED_TOKEN_WIDTH: usize = 17;
+/// `MicrovmIdentifier` is "The ARN or ID of the MicroVm" and the model constrains it by
+/// length alone (1..256, no `@pattern`), so the handle's form is the service's: AWS writes
+/// it as this kind prefix followed by one drawn UUID, which is how the recorded calls of
+/// this API address a MicroVM by id — including one that names no MicroVM at all.
+pub const MICROVM_ID_PREFIX: &str = "microvm-";
 
 /// How many times a mint redraws an identifier a store already holds before it keeps the
 /// last draw: a drawn identifier does not collide in practice, and the bound is what makes
 /// the mint terminate whatever it draws.
 const MINTED_ID_REDRAWS: usize = 8;
 
-/// Mint one identifier under `prefix`: the prefix, then a fixed-width token DRAWN for
-/// this resource ([`minted_token`]) — one unbroken run of [`MINTED_TOKEN_WIDTH`]
-/// lowercase hexadecimal digits, so the whole handle is the kind prefix and one opaque
-/// token rather than a prefix and the hyphen-delimited groups of a UUID (the form AWS
-/// writes a REQUEST id in, not the form it writes the handle of a resource it assigns).
+/// Mint a MicroVM's `microvmId`: the kind prefix ([`MICROVM_ID_PREFIX`]) followed by a
+/// lowercase hyphenated 8-4-4-4-12 UUID, which is the form every identity this service
+/// mints is written in ([`mint_microvm_image_id`]).
 ///
 /// Drawn rather than COUNTED. An identifier rendered from how many resources the process
 /// has minted before it is derivable from that count, so a client can address a resource
@@ -2081,40 +2074,8 @@ const MINTED_ID_REDRAWS: usize = 8;
 /// function of the unrelated creations that happened to precede it. The creation ORDER a
 /// listing pages by therefore comes from the record's own creation sequence rather than
 /// from the text of its identifier.
-pub fn mint_prefixed_id(prefix: &str) -> String {
-    format!("{prefix}{}", minted_token(MINTED_TOKEN_WIDTH))
-}
-
-/// The characters the drawn half of a handle is written with: the lowercase hexadecimal
-/// digits.
-const TOKEN_ALPHABET: &[u8; 16] = b"0123456789abcdef";
-
-/// The largest multiple of [`TOKEN_ALPHABET`]'s size a byte holds: a byte at or above it
-/// is drawn again rather than folded into the alphabet, so no character of the alphabet
-/// is drawn more often than another.
-const TOKEN_FOLD_LIMIT: u8 = 240;
-
-/// `width` characters of a token drawn for one resource: this store's own opaque bytes
-/// ([`minted_bytes`]), one character of [`TOKEN_ALPHABET`] per byte, so the token is one
-/// unbroken run of lowercase hexadecimal digits carrying no separator, no prefix and
-/// nothing of how many resources were minted before it. Bytes are drawn again until the
-/// width is filled, so the width is the caller's and not the digest's.
-fn minted_token(width: usize) -> String {
-    let mut token = String::with_capacity(width);
-    while token.len() < width {
-        for byte in minted_bytes() {
-            if token.len() >= width {
-                break;
-            }
-            if byte >= TOKEN_FOLD_LIMIT {
-                continue;
-            }
-            token.push(char::from(
-                TOKEN_ALPHABET[usize::from(byte) % TOKEN_ALPHABET.len()],
-            ));
-        }
-    }
-    token
+pub fn mint_microvm_id() -> String {
+    format!("{MICROVM_ID_PREFIX}{}", mint_microvm_image_id())
 }
 
 /// A running (or terminated) MicroVM, keyed in
@@ -2124,7 +2085,7 @@ pub struct Microvm {
     pub microvm_id: String,
     /// Where this MicroVM falls in the order the MicroVMs of this store were RUN: the
     /// record's own creation sequence, which is what `ListMicrovms` pages in. The id
-    /// itself is drawn ([`mint_prefixed_id`]), so it encodes no order at all.
+    /// itself is drawn ([`mint_microvm_id`]), so it encodes no order at all.
     pub created_seq: u64,
     /// This MicroVM's own ARN, so a `microvmIdentifier` given as an ARN resolves
     /// against the ARN this service minted rather than against any ARN whose last
@@ -2776,18 +2737,18 @@ impl ComAmazonawsLambdamicrovmsLambdamicrovmsState {
     /// Mint the identity of the next MicroVM: its `microvmId` and the CREATION SEQUENCE
     /// the record keeps.
     ///
-    /// The id is drawn ([`mint_prefixed_id`]), so nothing about it encodes when the
+    /// The id is drawn ([`mint_microvm_id`]), so nothing about it encodes when the
     /// MicroVM was run; the sequence does, and it is what `ListMicrovms` pages in. A draw
     /// this store already holds is redrawn, so no two MicroVMs of one store share an id.
     pub fn next_microvm_id(&mut self) -> (String, u64) {
         let seq = self.next_microvm_seq;
         self.next_microvm_seq += 1;
-        let mut microvm_id = mint_prefixed_id(MICROVM_ID_PREFIX);
+        let mut microvm_id = mint_microvm_id();
         for _ in 0..MINTED_ID_REDRAWS {
             if !self.holds_microvm_id(&microvm_id) {
                 break;
             }
-            microvm_id = mint_prefixed_id(MICROVM_ID_PREFIX);
+            microvm_id = mint_microvm_id();
         }
         (microvm_id, seq)
     }

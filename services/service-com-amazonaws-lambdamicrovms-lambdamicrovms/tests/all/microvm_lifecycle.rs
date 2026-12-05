@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_lambdamicrovms_lambdamicrovms::state::MICROVM_ID_PREFIX;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The region every request is signed for; each minted ARN must carry it.
@@ -635,8 +636,9 @@ async fn running_a_microvm_persists_it_and_get_returns_the_stored_record() {
 
         let microvm_id = run["microvmId"].as_str().unwrap_or_default().to_string();
         assert!(
-            microvm_id.starts_with("mvm-"),
-            "case {case:?}: expected a minted microvmId, got {:?}",
+            microvm_id.starts_with(MICROVM_ID_PREFIX),
+            "case {case:?}: expected a minted microvmId opening with \
+             {MICROVM_ID_PREFIX:?}, got {:?}",
             run["microvmId"]
         );
         assert_eq!(

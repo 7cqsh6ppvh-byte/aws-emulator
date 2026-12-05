@@ -6,14 +6,13 @@
 //! RULE: `RunMicrovmResponse$microvmId` is "the unique identifier of the MicroVM"
 //! (`smithy_query(query="operation",operation="RunMicrovm")`), a `MicrovmIdentifier` the
 //! model constrains by length alone — 1..256 characters, no `@pattern` — so the FORM is
-//! the service's. A handle AWS assigns a machine it runs for an account is its KIND
-//! PREFIX followed by ONE UNBROKEN RUN of a fixed number of lowercase hexadecimal digits,
-//! the long-format resource id an EC2 instance's `i-` handle carries; a hyphen-delimited
-//! UUID is the form AWS writes a REQUEST id in, not a resource handle. So every handle
-//! this service mints is the prefix it publishes (`state::MICROVM_ID_PREFIX`) followed by
-//! `state::MINTED_TOKEN_WIDTH` DRAWN hexadecimal digits: one byte length whatever the
-//! request asked for, nothing of the request in it, and nothing of how many MicroVMs the
-//! store has run before it.
+//! the service's. The handle it serves is the KIND PREFIX of the resource
+//! (`state::MICROVM_ID_PREFIX`, the resource name the `{microvmIdentifier}` path label
+//! carries) followed by ONE DRAWN lowercase hyphenated 8-4-4-4-12 UUID — the same form
+//! every other identity this service mints is written in (a MicroVM image's `id`, a
+//! build's `buildId`). So every handle this service mints carries that prefix and one
+//! UUID: one byte length whatever the request asked for, nothing of the request in it,
+//! and nothing of how many MicroVMs the store has run before it.
 //!
 //! RULE: that one handle is what EVERY path speaks — the run's own answer, the read, the
 //! listing row and the `{microvmIdentifier}` path label in both forms the member
@@ -28,12 +27,13 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_lambdamicrovms_lambdamicrovms::state::{
-    FIRST_IMAGE_VERSION, MICROVM_ID_PREFIX, MINTED_TOKEN_WIDTH,
+    FIRST_IMAGE_VERSION, MICROVM_ID_PREFIX,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::microvm_lifecycle::{
-    as_uri_value, built_image, call, emulator, expected_microvm_arn, run_microvm,
+    as_uri_value, built_image, call, emulator, expected_microvm_arn, poll_until_microvm_state,
+    run_microvm,
 };
 
 /// The drawn half of `handle`: everything after the prefix the service publishes, or
@@ -43,26 +43,45 @@ fn drawn_half(handle: &str) -> Option<&str> {
 }
 
 /// Why `handle` is not a MicroVM handle of the form this service mints, or `None` when it
-/// is one: the published prefix, then exactly [`MINTED_TOKEN_WIDTH`] lowercase
-/// hexadecimal digits and nothing else — so a hyphen, an uppercase letter, a letter past
-/// `f` or a different width is a defect, and the whole handle stays inside the member's
-/// 1..256 length and its `^\S+$`-style no-whitespace reading.
+/// is one: the published prefix, then one lowercase hyphenated 8-4-4-4-12 UUID and
+/// nothing else — so a different group layout, an uppercase letter, a letter past `f` or
+/// a trailing character is a defect, and the whole handle stays inside the member's
+/// 1..256 length and its `^\S+$`-style no-whitespace reading. The group lengths, the
+/// version nibble `4` and the variant nibble (one of `8`, `9`, `a`, `b`) are RFC 4122's,
+/// the layout `service_common::uuid_from_random_bytes` writes.
 fn handle_defect(handle: &str) -> Option<String> {
     let Some(token) = drawn_half(handle) else {
         return Some(format!("it does not open with {MICROVM_ID_PREFIX:?}"));
     };
-    let width = token.chars().count();
-    if width != MINTED_TOKEN_WIDTH {
+    let groups: Vec<&str> = token.split('-').collect();
+    let lengths: Vec<usize> = groups.iter().map(|group| group.len()).collect();
+    if lengths != vec![8, 4, 4, 4, 12] {
         return Some(format!(
-            "its drawn half holds {width} characters rather than {MINTED_TOKEN_WIDTH}"
+            "its drawn half holds groups of {lengths:?} characters rather than [8, 4, 4, 4, 12]"
         ));
     }
-    token
+    if let Some(digit) = token
         .chars()
+        .filter(|digit| *digit != '-')
         .find(|digit| !matches!(digit, '0'..='9' | 'a'..='f'))
-        .map(|digit| {
-            format!("its drawn half carries {digit:?}, which is no lowercase hexadecimal digit")
-        })
+    {
+        return Some(format!(
+            "its drawn half carries {digit:?}, which is no lowercase hexadecimal digit"
+        ));
+    }
+    if !groups[2].starts_with('4') {
+        return Some(format!(
+            "its third group opens with {:?} rather than the version nibble '4'",
+            groups[2].chars().next()
+        ));
+    }
+    if !groups[3].starts_with(['8', '9', 'a', 'b']) {
+        return Some(format!(
+            "its fourth group opens with {:?}, which is no RFC 4122 variant nibble",
+            groups[3].chars().next()
+        ));
+    }
+    None
 }
 
 /// The `microvmId` of a 200 answer, asserted to be a handle of the minted form.
@@ -73,8 +92,8 @@ fn minted_handle(body: &Value, case: &str) -> String {
         .to_string();
     assert!(
         handle_defect(&handle).is_none(),
-        "case {case:?}: expected {MICROVM_ID_PREFIX:?} and {MINTED_TOKEN_WIDTH} lowercase \
-         hexadecimal digits, got {handle:?} ({})",
+        "case {case:?}: expected {MICROVM_ID_PREFIX:?} and one lowercase hyphenated \
+         8-4-4-4-12 UUID, got {handle:?} ({})",
         handle_defect(&handle).unwrap_or_default()
     );
     handle
@@ -266,4 +285,84 @@ async fn one_handle_addresses_the_microvm_through_every_path() {
         handed,
         "the listing pages the MicroVMs in the order they were run, got {handed:?}"
     );
+}
+
+/// `POST /2025-09-09/microvms/{microvmIdentifier}/{asked}` — the suspend and resume a
+/// caller asks for (`smithy_query(query="operation",operation="SuspendMicrovm,ResumeMicrovm")`,
+/// both with an EMPTY output, so the handle is read back through `GetMicrovm`).
+async fn transition(router: &MultiServiceRouter, identifier: &str, asked: &str) -> (u16, Value) {
+    call(
+        router,
+        "POST",
+        &format!("/2025-09-09/microvms/{}/{asked}", as_uri_value(identifier)),
+        None,
+    )
+    .await
+}
+
+/// RULE: the minted handle belongs to the MicroVM and not to the call that returned it,
+/// so the one value is reported unchanged in EVERY run state the MicroVM passes through —
+/// and it carries the minted form in each of them, which is what a client that stored the
+/// handle re-sends for the rest of the MicroVM's life.
+#[tokio::test]
+async fn one_handle_names_the_microvm_in_every_run_state_it_passes_through() {
+    let router = emulator();
+    let image_arn = built_image(&router, "handle-lifecycle").await;
+
+    let (status, answer) = run_microvm(&router, json!({"imageIdentifier": image_arn})).await;
+    assert_eq!(status, 200, "RunMicrovm got {status} {answer}");
+    let handle = minted_handle(&answer, "the launch");
+    assert_eq!(
+        answer["state"].as_str(),
+        Some("PENDING"),
+        "the launch answers the state it starts in, got {answer}"
+    );
+
+    // Rows: the run states this MicroVM reaches, in the order a client drives it there —
+    // the ones the clock owes on its own and the ones a call asks for. Source:
+    // `smithy_query(query="shape",shape="MicrovmState")`.
+    let rows: [(&str, Option<&str>); 4] = [
+        ("RUNNING", None),
+        ("SUSPENDED", Some("suspend")),
+        ("RUNNING", Some("resume")),
+        ("TERMINATED", Some("terminate")),
+    ];
+
+    for (state, asked) in rows {
+        let case = format!("the MicroVM in {state}");
+        match asked {
+            None => {}
+            Some("terminate") => {
+                let (status, body) = call(
+                    &router,
+                    "DELETE",
+                    &format!("/2025-09-09/microvms/{}", as_uri_value(&handle)),
+                    None,
+                )
+                .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: TerminateMicrovm got {status} {body}"
+                );
+            }
+            Some(asked) => {
+                let (status, body) = transition(&router, &handle, asked).await;
+                assert_eq!(status, 200, "case {case:?}: {asked} got {status} {body}");
+            }
+        }
+        // The CONDITION, looked at again until it holds: the state the call started is
+        // owed by the clock, never by how fast this host runs.
+        poll_until_microvm_state(&router, &case, &handle, state).await;
+
+        let (status, body) = get_microvm(&router, &handle).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetMicrovm got {status} {body}"
+        );
+        assert_eq!(
+            minted_handle(&body, &case),
+            handle,
+            "case {case:?}: the read reports the handle the launch minted, got {body}"
+        );
+    }
 }

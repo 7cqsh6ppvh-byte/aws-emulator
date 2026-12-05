@@ -30,7 +30,6 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 use service_com_amazonaws_lambdamicrovms_lambdamicrovms::state::{
     managed_base_image_arn, FIRST_IMAGE_VERSION, MANAGED_BASE_IMAGE_IDS, MICROVM_ID_PREFIX,
-    MINTED_TOKEN_WIDTH,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -338,18 +337,12 @@ async fn every_listing_row_of_every_page_carries_its_images_id() {
 }
 
 /// Whether `value` is the handle form this service mints for a resource it names by a
-/// short prefix: that prefix, then ONE UNBROKEN RUN of the fixed number of lowercase
-/// hexadecimal digits the service publishes as the drawn width of a handle
-/// (`state::MINTED_TOKEN_WIDTH`) — no hyphen-delimited groups, no counter and no
-/// whitespace. The prefix and the width are the ones the service publishes, read from it
-/// rather than spelled out here.
+/// kind prefix: that prefix, then one drawn identifier of the same lowercase hyphenated
+/// 8-4-4-4-12 form every other identity of this store is written in ([`is_minted_id`]) —
+/// no counter and no whitespace. The prefix is the one the service publishes, read from
+/// it rather than spelled out here.
 fn is_minted_handle(value: &str, prefix: &str) -> bool {
-    value.strip_prefix(prefix).is_some_and(|token| {
-        token.chars().count() == MINTED_TOKEN_WIDTH
-            && token
-                .chars()
-                .all(|digit| matches!(digit, '0'..='9' | 'a'..='f'))
-    })
+    value.strip_prefix(prefix).is_some_and(is_minted_id)
 }
 
 /// The drawn half of a minted handle: everything after its prefix.
@@ -431,8 +424,8 @@ async fn every_minted_handle_is_drawn_rather_than_counted() {
             .to_string();
         assert!(
             is_minted_handle(&microvm_id, MICROVM_ID_PREFIX),
-            "case {case}: expected {MICROVM_ID_PREFIX:?} and {MINTED_TOKEN_WIDTH} drawn \
-             hexadecimal digits, got {microvm_id:?}"
+            "case {case}: expected {MICROVM_ID_PREFIX:?} and one drawn 8-4-4-4-12 UUID, \
+             got {microvm_id:?}"
         );
         launched.push(microvm_id);
     }
@@ -446,13 +439,18 @@ async fn every_minted_handle_is_drawn_rather_than_counted() {
 
     // No DRAWN position of a minted identifier is fixed: a counter-rendered one leaves its
     // leading characters constant for every resource a store ever mints. The drawn half of
-    // a handle is one unbroken run of hexadecimal digits, so every one of its positions is
-    // drawn and none of them is allowed to stand still.
+    // a handle is one UUID, so every position the layout does not fix — the four hyphens
+    // at 8, 13, 18 and 23, the version nibble at 14 and the variant nibble at 19 (RFC
+    // 4122, the layout `is_minted_id` above checks) — is drawn and must not stand still.
+    const FIXED_UUID_POSITIONS: [usize; 6] = [8, 13, 14, 18, 19, 23];
     let drawn: Vec<String> = launched
         .iter()
         .map(|id| drawn_half(id, MICROVM_ID_PREFIX))
         .collect();
     for position in 0..drawn[0].chars().count() {
+        if FIXED_UUID_POSITIONS.contains(&position) {
+            continue;
+        }
         let seen: BTreeSet<Option<char>> =
             drawn.iter().map(|id| id.chars().nth(position)).collect();
         assert!(

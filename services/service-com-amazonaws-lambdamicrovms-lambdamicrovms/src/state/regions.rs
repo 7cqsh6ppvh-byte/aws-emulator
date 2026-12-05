@@ -41,7 +41,7 @@ pub struct RegionalStore {
     /// `imageArn` -> image `name`, so an identifier resolves by ARN or by name.
     pub arn_index: BTreeMap<String, String>,
     /// MicroVMs by `microvmId`. The id is DRAWN rather than counted
-    /// ([`crate::state::mint_prefixed_id`]), so it carries no ordering: the order
+    /// ([`crate::state::mint_microvm_id`]), so it carries no ordering: the order
     /// `ListMicrovms` pages through is each record's own creation sequence
     /// ([`Microvm::created_seq`], what [`ComAmazonawsLambdamicrovmsLambdamicrovmsState::microvms_in`]
     /// serves them in).
@@ -313,7 +313,7 @@ impl ComAmazonawsLambdamicrovmsLambdamicrovmsState {
     ///
     /// The order is the record's own creation sequence rather than the text of its
     /// `microvmId`, because an id this service mints is drawn rather than counted
-    /// ([`crate::state::mint_prefixed_id`]) and so carries no ordering.
+    /// ([`crate::state::mint_microvm_id`]) and so carries no ordering.
     pub fn microvms_in(&self, region: &str) -> impl Iterator<Item = &Microvm> {
         let mut microvms: Vec<&Microvm> = self
             .in_region(region)
