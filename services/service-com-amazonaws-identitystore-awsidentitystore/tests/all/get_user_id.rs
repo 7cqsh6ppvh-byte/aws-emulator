@@ -517,7 +517,10 @@ async fn resolving_a_user_id_persists_nothing() {
 /// type. The crate's kind renderer matches on the type alone, so a representative value
 /// of each one is what it is asked about — and the expected noun is therefore never
 /// written out in this suite.
-fn document_type_of(value: &Value) -> Document {
+///
+/// Shared with the suite of the SIBLING resolver of the same modelled union
+/// ([`crate::get_group_id`]), which holds that resolver to the same refusal.
+pub(crate) fn document_type_of(value: &Value) -> Document {
     match value {
         Value::Null => Document::Null,
         Value::Bool(flag) => Document::Bool(*flag),
@@ -531,7 +534,10 @@ fn document_type_of(value: &Value) -> Document {
 /// The `AttributeValue` values that are NOT the string a unique attribute holds: every
 /// JSON type other than a string, in two or more forms each, so what a refusal reports
 /// turns on the value's TYPE and not on its size, nesting, sign or truth.
-fn non_string_value_rows() -> Vec<(&'static str, Value)> {
+///
+/// Shared with [`crate::get_group_id`], so both resolvers of the union are driven with
+/// the same set of non-string values.
+pub(crate) fn non_string_value_rows() -> Vec<(&'static str, Value)> {
     vec![
         ("an empty array", json!([])),
         ("an array of one string", json!(["value"])),
@@ -549,7 +555,7 @@ fn non_string_value_rows() -> Vec<(&'static str, Value)> {
 
 /// The noun a refusal uses for the JSON type that arrived: the text after the clause's
 /// `got `, which is how a message that has to say what arrived ends.
-fn reported_kind(message: &str, case: &str) -> String {
+pub(crate) fn reported_kind(message: &str, case: &str) -> String {
     let (_, kind) = message.rsplit_once(", got ").unwrap_or_else(|| {
         panic!("case {case:?}: expected a message naming what arrived, got {message:?}")
     });

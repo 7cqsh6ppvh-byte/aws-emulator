@@ -32,8 +32,8 @@ use service_com_amazonaws_identitystore_awsidentitystore as identitystore;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    emulator, emulator_with_engine, ok, refused, string, with_store_mut, MISSING_STORE, NOT_FOUND,
-    STORE,
+    emulator, emulator_with_engine, error_message, ok, refused, string, with_store_mut,
+    MISSING_STORE, NOT_FOUND, STORE,
 };
 use crate::identity_store_lifecycle::{assert_resource_arn, assert_uuid};
 
@@ -722,4 +722,85 @@ async fn an_external_id_several_groups_carry_resolves_them_in_creation_order() {
             );
         }
     }
+}
+
+/// The `AttributePath` spellings the refusal below is driven with: SCIM attribute names
+/// are case-insensitive (RFC 7643 §2.1), so each of them names the one unique attribute
+/// that identifies a group, whose canonical spelling the message reports.
+const DISPLAY_NAME_PATH_SPELLINGS: &[&str] = &["displayName", "displayname", "DISPLAYNAME"];
+
+/// The canonical spelling of that attribute, as `GetGroupIdRequest$AlternateIdentifier`
+/// documents it ("the only valid path is displayName").
+const CANONICAL_DISPLAY_NAME_PATH: &str = "displayName";
+
+#[tokio::test]
+async fn a_non_string_attribute_value_is_refused_in_the_service_s_one_noun_for_that_json_type() {
+    let router = emulator();
+    let setup = "setup";
+    let (group_id, _) = create_group(&router, STORE, "kinds", setup).await;
+
+    // Rows differ along the JSON TYPE of the value and along the spelling of the path:
+    // the value rows are the sibling resolver's own ([`crate::get_user_id`]), so both
+    // resolvers of this modelled union are driven with the same set.
+    for (value_case, value) in crate::get_user_id::non_string_value_rows() {
+        // What this service calls the JSON type that arrived, asked of the crate's one
+        // renderer rather than spelled out here, so a refusal cannot answer a second
+        // noun for a type.
+        let expected_kind = identitystore::state::attribute_value_kind(
+            &crate::get_user_id::document_type_of(&value),
+        );
+
+        for sent_path in DISPLAY_NAME_PATH_SPELLINGS {
+            let case = format!("{value_case} sent as {sent_path}");
+            let refusal = get_group_id_refused(
+                &router,
+                STORE,
+                by_unique_attribute(sent_path, value.clone()),
+                400,
+                "ValidationException",
+                &case,
+            )
+            .await;
+            let message = error_message(&refusal);
+            let expected = format!(
+                "AlternateIdentifier.UniqueAttribute.AttributeValue must be a string for \
+                 AttributePath {CANONICAL_DISPLAY_NAME_PATH}, got {expected_kind}"
+            );
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected the refusal to read {expected:?}, got {message:?}"
+            );
+        }
+
+        // One JSON type, one noun, whichever resolver of this union refused: the user
+        // side reports the same type with the same word for the same request shape.
+        let case = format!("{value_case} sent to GetUserId");
+        let sibling = refused(
+            &router,
+            "GetUserId",
+            json!({
+                "IdentityStoreId": STORE,
+                "AlternateIdentifier": by_unique_attribute("userName", value.clone()),
+            }),
+            400,
+            "ValidationException",
+            &case,
+        )
+        .await;
+        let sibling_kind = crate::get_user_id::reported_kind(&error_message(&sibling), &case);
+        assert_eq!(
+            sibling_kind, expected_kind,
+            "case {case:?}: expected both resolvers to call that JSON type \
+             {expected_kind:?}, got {sibling_kind:?} from the user side"
+        );
+    }
+
+    // A string value still resolves, so none of those refusals changed what is stored.
+    let case = "after the refusals";
+    let resolved = get_group_id(&router, STORE, by_display_name("kinds"), case).await;
+    assert_eq!(
+        string(&resolved, "GroupId", case),
+        group_id,
+        "case {case:?}: expected the refusals to leave the group resolvable, got {resolved}"
+    );
 }

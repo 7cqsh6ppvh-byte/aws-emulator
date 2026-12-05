@@ -86,6 +86,12 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+// Which JSON type a document carries is the crate's ONE answer, in `crate::state`, so a
+// refusal that has to say what arrived instead of a usable value names that type with the
+// same noun here as in the sibling resolver of this union (`GetUserId`) and in the
+// attribute writes (`UpdateUser`, `UpdateGroup`).
+use crate::state::attribute_value_kind as kind;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -245,14 +251,18 @@ impl<'a> GroupLookup<'a> {
                     )));
                 }
                 // `DisplayName` is a string, so only a string value can match one. The
-                // value itself stays out of the message: it is `@sensitive`.
+                // refusal names the attribute it resolved and the JSON type that DID
+                // arrive — the same clause, in the same noun, as the sibling resolver of
+                // this union answers for the same request shape. The value itself stays
+                // out of the message: it is `@sensitive`.
                 match &attribute.attribute_value {
                     ::aws_smithy_types::Document::String(display_name) => {
                         Ok(Self::DisplayName(display_name))
                     }
-                    _ => Err(invalid(format!(
+                    other => Err(invalid(format!(
                         "AlternateIdentifier.UniqueAttribute.AttributeValue must be a string \
-                         for the {GROUP_UNIQUE_ATTRIBUTE_PATH} attribute"
+                         for AttributePath {GROUP_UNIQUE_ATTRIBUTE_PATH}, got {}",
+                        kind(other)
                     ))),
                 }
             }
