@@ -191,7 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     const NAME: &'static str = "GetTable";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::GET_TABLE_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::GET_TABLE_RECORD_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::GET_TABLE_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -234,34 +234,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .ok_or_else(no_such_table)?;
 
         Ok(GetTableOutput {
-            record: GetTableRecord {
-                name: table.name.clone(),
-                r#type: table.table_type.as_wire().to_string(),
-                table_arn: table.table_arn.clone(),
-                namespace: table.namespace.clone(),
-                namespace_id: Some(table.namespace_id.clone()),
-                version_token: table.version_token.clone(),
-                metadata_location: table.metadata_location.clone(),
-                warehouse_location: table.warehouse_location.clone(),
-                created_at: ::aws_smithy_types::DateTime::from(table.created_at),
-                created_by: table.created_by.clone(),
-                // The service that manages the table, as the record carries it: set on a
-                // table a service provisioned in the bucket on the account's behalf, and
-                // nothing for a table a caller created through this API. No table here is a
-                // replica, so the member that reports a managed table's replication carries
-                // nothing.
-                managed_by_service: table.managed_by_service.clone(),
-                modified_at: ::aws_smithy_types::DateTime::from(table.modified_at),
-                owner_account_id: table.owner_account_id.clone(),
-                format: table.format.as_wire().to_string(),
-                table_bucket_id: Some(table.table_bucket_id.clone()),
-                managed_table_information: None,
-            },
-            // The account that last modified the table, which a table nothing
-            // has modified since it was created carries none of: the member is
-            // answered from the first modification recorded on the record
-            // onwards.
+            name: table.name.clone(),
+            r#type: table.table_type.as_wire().to_string(),
+            table_arn: table.table_arn.clone(),
+            namespace: table.namespace.clone(),
+            namespace_id: Some(table.namespace_id.clone()),
+            version_token: table.version_token.clone(),
+            metadata_location: table.metadata_location.clone(),
+            warehouse_location: table.warehouse_location.clone(),
+            created_at: ::aws_smithy_types::DateTime::from(table.created_at),
+            created_by: table.created_by.clone(),
+            // The service that manages the table, as the record carries it: set on a
+            // table a service provisioned in the bucket on the account's behalf, and
+            // nothing for a table a caller created through this API. No table here is a
+            // replica, so the member that reports a managed table's replication carries
+            // nothing.
+            managed_by_service: table.managed_by_service.clone(),
+            modified_at: ::aws_smithy_types::DateTime::from(table.modified_at),
+            // The account that last modified the table, as the record carries
+            // it: the creating account on a table nothing has changed since its
+            // create, and the account of the last change from then on.
             modified_by: table.modified_by.clone(),
+            owner_account_id: table.owner_account_id.clone(),
+            format: table.format.as_wire().to_string(),
+            table_bucket_id: Some(table.table_bucket_id.clone()),
+            managed_table_information: None,
         })
     }
 }

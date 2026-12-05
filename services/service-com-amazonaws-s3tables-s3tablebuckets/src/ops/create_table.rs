@@ -967,11 +967,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             created_at: now,
             created_by: account.clone(),
             // A table that has not been changed since it was created was last
-            // modified when it was created, and no account has modified it: the
-            // member that names the modifying account is written by the first
-            // change made to the table.
+            // modified by its own creation: both the instant and the account
+            // stand at the create's until a change to the table records another.
             modified_at: now,
-            modified_by: None,
+            modified_by: account.clone(),
             owner_account_id: account,
             encryption,
             storage_class,

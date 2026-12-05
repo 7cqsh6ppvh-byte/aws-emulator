@@ -1163,12 +1163,13 @@ pub struct Table {
     pub created_at: SystemTime,
     pub created_by: String,
     pub modified_at: SystemTime,
-    /// The account that last MODIFIED the table, `None` on a table nothing has
-    /// modified since it was created: a table's modification is recorded when
-    /// one happens, so a reader can tell a table that has been changed from one
-    /// that still stands as created. Every handler that changes a table writes
-    /// it ([`Table::record_modification`]).
-    pub modified_by: Option<String>,
+    /// The account that last MODIFIED the table. A table nothing has changed
+    /// since it was created was last modified BY ITS CREATION, so this is the
+    /// creating account until a change records another — the same way
+    /// [`Table::modified_at`] stands at the instant of the create until one
+    /// does. Every handler that changes a table writes it
+    /// ([`Table::record_modification`]).
+    pub modified_by: String,
     pub owner_account_id: String,
     pub encryption: Option<BucketEncryption>,
     pub storage_class: Option<StorageClass>,
@@ -1227,7 +1228,7 @@ impl Table {
     /// table leaves the same two facts behind it.
     pub fn record_modification(&mut self, account: String, at: SystemTime) {
         self.modified_at = at;
-        self.modified_by = Some(account);
+        self.modified_by = account;
     }
 }
 

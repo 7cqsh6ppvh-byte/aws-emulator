@@ -6,28 +6,13 @@
 //! Each structure/union is declared exactly once across this service's `types/`
 //! modules, and `types/mod.rs` re-exports them all.
 //!
-//! # The one member this response answers conditionally
-//!
-//! `GetTableResponse$modifiedBy` is `@required` in the model, but S3 Tables puts
-//! it on the wire only once the table has actually been modified: a table that
-//! still stands as its create left it comes back WITHOUT the member, and it
-//! appears — carrying the modifying account — from the first change made to the
-//! table onwards. A member the generated struct declares is written on every
-//! response, and a `@required` member cannot be declared `Option`, so the
-//! response is split in two here:
-//!
-//! * [`GetTableRecord`] is generated from the shape with that one member in
-//!   `unsupported = [..]`, which keeps it out of the schema and so out of the
-//!   body the framework writes — every OTHER member stays model-derived;
-//! * [`GetTableOutput`], what the handler returns, carries that record beside
-//!   the account that last modified the table, and writes the member itself
-//!   when there is one.
+//! Every member the response shape marks `@required` is a plain (non-`Option`)
+//! field here, so the generated walk writes it on every success — including
+//! `modifiedBy`, the account that last modified the table, which a table
+//! nothing has changed since its create answers with its creating account.
 #![allow(unused_imports)]
 
 use super::*;
-
-use ::aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
-use ::aws_smithy_schema::{Schema, ShapeId, ShapeType};
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-s3tables-s3tablebuckets.json");
 
@@ -40,15 +25,9 @@ pub struct GetTableInput {
     pub table_arn: Option<String>,
 }
 
-/// Every member of `GetTableResponse` this service answers unconditionally —
-/// all of them but `modifiedBy`, which [`GetTableOutput`] writes when the table
-/// carries one.
-#[smithy_macros::smithy(
-    shape = "com.amazonaws.s3tables#GetTableResponse",
-    unsupported = ["modifiedBy"]
-)]
+#[smithy_macros::smithy(shape = "com.amazonaws.s3tables#GetTableResponse")]
 #[derive(Debug, Clone)]
-pub struct GetTableRecord {
+pub struct GetTableOutput {
     pub name: String,
     pub r#type: String,
     pub table_arn: String,
@@ -61,46 +40,11 @@ pub struct GetTableRecord {
     pub created_by: String,
     pub managed_by_service: Option<String>,
     pub modified_at: ::aws_smithy_types::DateTime,
+    pub modified_by: String,
     pub owner_account_id: String,
     pub format: String,
     pub table_bucket_id: Option<String>,
     pub managed_table_information: Option<ManagedTableInformation>,
-}
-
-/// The member schema of `GetTableResponse$modifiedBy`: the shape's own member,
-/// spelled here because the member is written by [`GetTableOutput`] rather than
-/// by the generated walk. Its index is one past the members
-/// [`GetTableRecord`] emits, so it names no other member's slot.
-static MODIFIED_BY_MEMBER: Schema = Schema::new_member(
-    ShapeId::from_static(
-        "com.amazonaws.s3tables#GetTableResponse$modifiedBy",
-        "com.amazonaws.s3tables",
-        "modifiedBy",
-    ),
-    ShapeType::String,
-    "modifiedBy",
-    16,
-);
-
-/// What `GetTable` answers with: the table's record, and the account that last
-/// modified the table when one has.
-#[derive(Debug, Clone)]
-pub struct GetTableOutput {
-    pub record: GetTableRecord,
-    /// The account that last MODIFIED the table, and `None` on a table nothing
-    /// has modified since it was created — in which case the member is left off
-    /// the response entirely rather than answered with the creating account.
-    pub modified_by: Option<String>,
-}
-
-impl SerializableStruct for GetTableOutput {
-    fn serialize_members(&self, serializer: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
-        self.record.serialize_members(serializer)?;
-        if let Some(account) = self.modified_by.as_deref() {
-            serializer.write_string(&MODIFIED_BY_MEMBER, account)?;
-        }
-        Ok(())
-    }
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.s3tables#ManagedTableInformation")]

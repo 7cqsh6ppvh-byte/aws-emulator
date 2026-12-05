@@ -349,9 +349,9 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
             created_at: now,
             created_by: account.clone(),
             // A table nothing has modified since it was created was last
-            // modified when it was created, and no account has modified it.
+            // modified by its own creation.
             modified_at: now,
-            modified_by: None,
+            modified_by: account.clone(),
             owner_account_id: account,
             // The table names no encryption of its own, so it is encrypted the way its
             // bucket is — the same thing a create that names none settles.
