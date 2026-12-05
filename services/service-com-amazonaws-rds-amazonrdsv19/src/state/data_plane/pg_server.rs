@@ -750,6 +750,55 @@ fn owner_oid(facts: &SessionFacts) -> Option<String> {
         .map(|_| (FIRST_USER_OID + RDS_ROLES.len() as i64).to_string())
 }
 
+/// The object identifier a relation a session CREATED is recorded as owned by: that session's
+/// own role — "the owner of an object … is normally the role that executed the creation
+/// statement" — which is the role that holds every privilege on it
+/// ([`super::pg_grants::relation_privilege_held`]).
+///
+/// The master user's own oid for a session whose role the catalog has no row for, which is
+/// what the instance's own objects belong to ([`owner_oid`]).
+fn creating_role_oid(database: &InstanceDatabase, facts: &SessionFacts) -> Option<String> {
+    let found = database
+        .execute_in(
+            facts.connection_id,
+            &facts.database,
+            "SELECT oid FROM pg_roles WHERE rolname = ?",
+            &[Some(facts.user.clone())],
+        )
+        .ok()?;
+    match found.rows.first().and_then(|row| row.first()) {
+        Some(super::sql_engine::Cell::Integer(oid)) => Some(oid.to_string()),
+        _ => owner_oid(facts),
+    }
+}
+
+/// Record the session's own role as the OWNER of the relation its statement just created.
+///
+/// Called after a create that SUCCEEDED, so the row it writes belongs to a relation the
+/// database now holds. A statement that created no relation this server can name records
+/// nothing, and the relations the instance comes with keep the owner the catalog seeds them
+/// with ([`owner_oid`]).
+pub fn record_relation_owner(
+    database: &InstanceDatabase,
+    facts: &SessionFacts,
+    tokens: &[sqlparser::tokenizer::Token],
+) -> Result<(), EngineError> {
+    let Some(created) = super::statement_shape::created_table(tokens) else {
+        return Ok(());
+    };
+    ensure_catalogs(database, &facts.database)?;
+    // The catalog row itself, which the seed above does not have for a relation created a
+    // moment ago.
+    refresh_relations(database, facts)?;
+    database.execute_in(
+        facts.connection_id,
+        &facts.database,
+        "UPDATE pg_class SET relowner = ? WHERE relname = ?",
+        &[creating_role_oid(database, facts), Some(created.table)],
+    )?;
+    Ok(())
+}
+
 /// Seed `pg_namespace` with the schemas every database has ([`SCHEMAS`]).
 ///
 /// Seeded rather than replaced: the access control list a `GRANT` wrote on a schema belongs
@@ -1243,6 +1292,11 @@ pub fn role_statement(
                     },
                 )],
             )?;
+            // The PASSWORD the statement named, recorded as the digests a login as this role
+            // is checked against ([`super::engine_logins`]).
+            if let Some(password) = role_password(tokens) {
+                database.logins().set(&name, &password)?;
+            }
         }
         "ALTER" => {
             if !exists {
@@ -1259,6 +1313,10 @@ pub fn role_statement(
                     ],
                 )?;
             }
+            // A role has ONE password at a time: the one this statement names replaces it.
+            if let Some(password) = role_password(tokens) {
+                database.logins().set(&name, &password)?;
+            }
         }
         _ => {
             if !exists {
@@ -1273,6 +1331,9 @@ pub fn role_statement(
                 "DELETE FROM pg_roles WHERE rolname = ?",
                 &[Some(name.clone())],
             )?;
+            // ... and the credential it authenticated with, so nothing authenticates as it
+            // afterwards.
+            database.logins().forget(&name);
         }
     }
     Ok(Some(StatementAnswer::new(tag, ResultSet::default())))
@@ -1441,6 +1502,30 @@ fn role_option(tokens: &[sqlparser::tokenizer::Token], option: &str) -> bool {
     })
 }
 
+/// The PASSWORD a `CREATE ROLE` / `ALTER ROLE` names, where it names one: the literal after
+/// its `PASSWORD` keyword, which is "the role's password" and what a login as that role is
+/// then admitted against ([`super::engine_logins`]).
+///
+/// `PASSWORD NULL` names none — PostgreSQL documents it as "setting the password to NULL",
+/// which no password can match — so such a statement leaves the role with no credential.
+fn role_password(tokens: &[sqlparser::tokenizer::Token]) -> Option<String> {
+    use sqlparser::tokenizer::Token;
+    let at = tokens.iter().position(|token| match token {
+        Token::Word(word) => {
+            word.quote_style.is_none() && word.value.eq_ignore_ascii_case("PASSWORD")
+        }
+        _ => false,
+    })?;
+    // The literal RIGHT AFTER the keyword, and nothing else: `PASSWORD NULL` names no
+    // password at all, and neither does a statement that carries the keyword alone.
+    match tokens.get(at + 1)? {
+        Token::SingleQuotedString(value) | Token::DoubleQuotedString(value) => {
+            Some(value.clone())
+        }
+        _ => None,
+    }
+}
+
 /// The PostgreSQL type each server function returns, which is the type the wire reports for
 /// a column produced by calling it — PostgreSQL's own `pg_proc.prorettype`, in the type
 /// names [`super::pg_wire`] maps to OIDs.
@@ -1469,6 +1554,10 @@ pub fn function_result_type(function: &str) -> Option<&'static str> {
         // and an interval shifts an instant.
         return Some(named);
     }
+    if let Some(named) = super::pg_sequences::function_result_type(function) {
+        // The SEQUENCE functions ([`super::pg_sequences`]), whose value is a `bigint`.
+        return Some(named);
+    }
     match function {
         "pg_postmaster_start_time" => Some("timestamptz"),
         "pg_is_in_recovery" => Some("boolean"),
@@ -1493,9 +1582,20 @@ pub fn function_result_type(function: &str) -> Option<&'static str> {
         // `to_regclass(text) → regclass` (PostgreSQL, "Object Identifier Types"), the type an
         // object identifier that denotes a relation is reported under.
         "to_regclass" => Some("regclass"),
+        // `gen_random_uuid () → uuid` — "returns a version 4 (random) UUID" (PostgreSQL,
+        // "UUID Functions"), which is the type the value it generates is reported under.
+        GENERATED_UUID_FUNCTION => Some("uuid"),
         _ => None,
     }
 }
+
+/// `gen_random_uuid()` — "returns a version 4 (random) UUID".
+///
+/// Built in from PostgreSQL 13 on ("the `gen_random_uuid()` function … is now included in the
+/// core server"), which is every release line an Amazon RDS for PostgreSQL instance runs, so
+/// every PostgreSQL session of this endpoint has it — including as the DEFAULT of a column,
+/// which is how a schema generates a UUID key.
+pub const GENERATED_UUID_FUNCTION: &str = "gen_random_uuid";
 
 /// The CATALOG-ACCESSOR functions this server defines: a function PostgreSQL answers out of
 /// one of its system catalogs, served as the lookup in that catalog that it IS.
@@ -1643,7 +1743,7 @@ fn has_role_lookup(user: &str, role: &str) -> String {
 /// connection), so a statement that calls one is planned and run by the engine like any
 /// other — and so a function this list does not carry is refused as undefined rather than
 /// silently answered.
-pub const SERVER_FUNCTIONS: [(&str, i32); 17] = [
+pub const SERVER_FUNCTIONS: [(&str, i32); 18] = [
     ("pg_postmaster_start_time", 0),
     ("pg_is_in_recovery", 0),
     ("pg_backend_pid", 0),
@@ -1681,6 +1781,9 @@ pub const SERVER_FUNCTIONS: [(&str, i32); 17] = [
     // what each of them measures (see the registration in `super::sql_engine`).
     ("length", 1),
     ("octet_length", 1),
+    // `gen_random_uuid()`, the server's own UUID generator; see
+    // [`GENERATED_UUID_FUNCTION`].
+    (GENERATED_UUID_FUNCTION, 0),
 ];
 
 /// The relation-size functions this server defines, each answered out of the relation

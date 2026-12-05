@@ -24,13 +24,11 @@
 //! Every statement here is the SERVER's rather than the engine's: MySQL's account grammar is
 //! not SQL the embedded engine parses, and the catalog it writes is this server's own.
 //!
-//! What is NOT here: the PASSWORD half of an account. An `IDENTIFIED BY '<password>'` names a
-//! password this server does not record and nothing admits a login against, because the only
-//! credentials this endpoint admits are the master user's own password
-//! ([`super::wire_session::admit`]) and an IAM authentication token — so an account created
-//! with a password of its own exists, holds its grants and is reported, and a login as it is
-//! refused. Serving such a login is a separate rule about how an engine stores and checks a
-//! password, which this module does not claim to implement.
+//! What is NOT here: the DIGESTS of an account's password. An `IDENTIFIED BY '<password>'`
+//! names a password this server records as the digests a login is checked against
+//! ([`super::engine_logins`]) rather than in this catalog, so no statement of either wire can
+//! read anything derived from it — and a login as such an account is admitted on them
+//! ([`super::wire_session::admit`]).
 
 use ::sqlparser::tokenizer::Token;
 
@@ -179,6 +177,11 @@ fn create_user(
                 statement.authentication.clone(),
             ],
         )?;
+        // The PASSWORD the statement named, recorded as the digests a login as this account
+        // is checked against ([`super::engine_logins`]).
+        if let Some(password) = &statement.password {
+            database.logins().set(&account.user, password)?;
+        }
     }
     Ok(StatementAnswer::new(
         "CREATE USER",
@@ -219,6 +222,10 @@ fn alter_user(
                 ],
             )?;
         }
+        // An account has ONE password at a time: the one this statement named replaces it.
+        if let Some(password) = &statement.password {
+            database.logins().set(&account.user, password)?;
+        }
     }
     Ok(StatementAnswer::new("ALTER USER", ResultSet::changed(0, 0)))
 }
@@ -253,6 +260,9 @@ fn drop_user(
             "DELETE FROM user_privileges WHERE GRANTEE = ?",
             &[Some(account.grantee())],
         )?;
+        // ... and the credential it authenticated with, so nothing authenticates as it
+        // afterwards.
+        database.logins().forget(&account.user);
     }
     Ok(StatementAnswer::new("DROP USER", ResultSet::changed(0, 0)))
 }
@@ -426,6 +436,84 @@ pub fn holds_account_for(database: &InstanceDatabase, user: &str) -> bool {
         .is_ok_and(|found| !found.rows.is_empty())
 }
 
+/// Whether the session's own account holds `privilege` on the table `table` of the database
+/// `database_name`, as the grant tables record it.
+///
+/// The rows are the ones granted to an account of that USER NAME, whatever host pattern it was
+/// created with, for the reason [`holds_account_for`] gives: no session of this endpoint has a
+/// client address to match a pattern against.
+///
+/// A grant COVERS a table when its `ON` clause names that table, the database the table is in,
+/// or every database (`*.*`) — which is how MySQL's grant scopes nest — and the privilege
+/// matches when the row names it or names `ALL PRIVILEGES`.
+///
+/// A READ, and nothing else; a server whose grant tables do not exist yet has granted nothing,
+/// which is what the unreadable case answers.
+#[must_use]
+pub fn privilege_held(
+    database: &InstanceDatabase,
+    facts: &SessionFacts,
+    privilege: &str,
+    database_name: &str,
+    table: &str,
+) -> bool {
+    let Ok(granted) = database.execute_in(
+        facts.connection_id,
+        ACCOUNT_DATABASE,
+        "SELECT GRANTEE, scope, PRIVILEGE_TYPE FROM user_privileges",
+        &[],
+    ) else {
+        return false;
+    };
+    granted.rows.iter().any(|row| {
+        let grantee = text(row.first());
+        let scope = text(row.get(1));
+        let held = text(row.get(2));
+        grantee_is(&grantee, &facts.user)
+            && (held.eq_ignore_ascii_case(privilege) || is_every_privilege(&held))
+            && scope_covers(&scope, database_name, table)
+    })
+}
+
+/// The privilege MySQL names "all privileges … at the specified access level", which holds
+/// every one of them.
+fn is_every_privilege(held: &str) -> bool {
+    held.eq_ignore_ascii_case("ALL") || held.eq_ignore_ascii_case("ALL PRIVILEGES")
+}
+
+/// Whether the `GRANTEE` value `grantee` (`'<user>'@'<host>'`) is an account of the user name
+/// `user`.
+fn grantee_is(grantee: &str, user: &str) -> bool {
+    grantee
+        .split_once('@')
+        .map(|(named, _)| named)
+        .unwrap_or(grantee)
+        .trim()
+        .trim_matches('\'')
+        == user
+}
+
+/// Whether the `ON` clause `scope` covers the table `table` of the database `database_name`.
+///
+/// The three levels MySQL grants at: `*.*` (every table of every database), `<database>.*`
+/// (every table of one) and `<database>.<table>` (one table) — and a clause naming a table
+/// alone, which MySQL reads as a table of the default database.
+fn scope_covers(scope: &str, database_name: &str, table: &str) -> bool {
+    let unquoted = |written: &str| written.trim().trim_matches(['`', '\'', '"']).to_string();
+    match scope.split_once('.') {
+        Some((schema, named)) => {
+            let schema = unquoted(schema);
+            let named = unquoted(named);
+            (schema == "*" || schema.eq_ignore_ascii_case(database_name))
+                && (named == "*" || named.eq_ignore_ascii_case(table))
+        }
+        None => {
+            let named = unquoted(scope);
+            named == "*" || named.eq_ignore_ascii_case(table)
+        }
+    }
+}
+
 /// Create the catalog tables if this instance has not held an account yet, in the system
 /// schema they belong to — which is created with them, as a MySQL server comes with it.
 fn ensure_catalogs(
@@ -568,6 +656,9 @@ struct UserStatement {
     plugin: Option<String>,
     /// What an `AS '<auth>'` carries, which is the `authentication_string` of the account.
     authentication: Option<String>,
+    /// The password an `IDENTIFIED BY '<password>'` names, which is what a login as the
+    /// account is admitted against ([`super::engine_logins`]).
+    password: Option<String>,
     if_not_exists: bool,
     if_exists: bool,
 }
@@ -577,12 +668,14 @@ struct UserStatement {
 ///
 /// An account is `'<user>'@'<host>'`, `<user>@<host>` or a bare `<user>` (whose host pattern
 /// is `%`, as MySQL gives it), written quoted or not; the plugin is the word after
-/// `IDENTIFIED WITH` and the authentication string is what follows `AS`.
+/// `IDENTIFIED WITH`, the authentication string is what follows `AS`, and the PASSWORD is what
+/// follows `IDENTIFIED BY`.
 fn parsed(session: &Account, tokens: &[Token]) -> UserStatement {
     let mut statement = UserStatement::default();
     let mut at_host = false;
     let mut after_with = false;
     let mut after_as = false;
+    let mut after_by = false;
     let mut in_accounts = true;
     for (position, token) in tokens.iter().enumerate() {
         let keyword = match token {
@@ -617,6 +710,11 @@ fn parsed(session: &Account, tokens: &[Token]) -> UserStatement {
                 after_as = true;
                 continue;
             }
+            // `IDENTIFIED BY '<password>'`: the password itself follows.
+            Some("BY") if !in_accounts => {
+                after_by = true;
+                continue;
+            }
             _ => {}
         }
         if let Some(host) = host_word(token) {
@@ -647,6 +745,11 @@ fn parsed(session: &Account, tokens: &[Token]) -> UserStatement {
         if after_as {
             statement.authentication = Some(value);
             after_as = false;
+            continue;
+        }
+        if after_by {
+            statement.password = Some(value);
+            after_by = false;
             continue;
         }
         if !in_accounts {

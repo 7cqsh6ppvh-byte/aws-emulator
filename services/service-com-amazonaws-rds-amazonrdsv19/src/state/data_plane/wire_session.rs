@@ -1221,11 +1221,13 @@ pub fn precheck(facts: &InstanceFacts, encrypted: bool) -> Result<(), LoginRefus
 /// before any credential is read, and the password is checked before the database is
 /// resolved (so a wrong password cannot be used to discover which databases exist).
 ///
-/// Two credentials authenticate a login. The MASTER USER's password, which the instance was
-/// created with, and — for an instance with IAM database authentication turned on — the
-/// AUTHENTICATION TOKEN a database user enabled for it presents in place of a password,
-/// which is what `iam` carries ([`IamLogin`]); a wire that serves no such login passes
-/// `None`.
+/// Two kinds of credential authenticate a login. The resource's own — the MASTER USER's
+/// password, which the instance was created with, and the AUTHENTICATION TOKEN a database user
+/// enabled for IAM database authentication presents in place of a password, which is what `iam`
+/// carries ([`IamLogin`]); a wire that serves no such login passes `None` — and the
+/// ENGINE's own: the password of a database user a session CREATED
+/// ([`super::engine_logins`]), which is read off `engine` and is what makes a least-privileged
+/// application user able to connect at all.
 pub fn admit(
     facts: &InstanceFacts,
     user: &str,
@@ -1233,6 +1235,7 @@ pub fn admit(
     encrypted: bool,
     proof: &PasswordProof<'_>,
     iam: Option<&IamLogin>,
+    engine: Option<&InstanceDatabase>,
 ) -> Result<String, LoginRefusal> {
     if !facts.is_available() {
         return Err(LoginRefusal::NotRunning {
@@ -1274,7 +1277,13 @@ pub fn admit(
         (Some(iam), PasswordProof::Cleartext(token)) => iam.admits(facts, user, token),
         _ => false,
     };
-    if !as_master && !as_iam_user {
+    // ... and a database user a session CREATED authenticates with its OWN password, which the
+    // engine recorded when the statement that created it named one
+    // ([`super::engine_logins`]). Only a credential this engine holds admits one, so a user
+    // the engine has none for is refused exactly as a wrong password is.
+    let as_database_user = !only_a_token_admits
+        && engine.is_some_and(|engine| engine.logins().admits(user, proof));
+    if !as_master && !as_iam_user && !as_database_user {
         return Err(LoginRefusal::AuthenticationFailed {
             user: user.to_string(),
             password_given: proof.password_given(),
@@ -1693,6 +1702,11 @@ pub struct SessionFacts {
     /// parameter change applied under it leaves it reading the zone it opened with while the
     /// sessions opened after the change read the new one.
     pub time_zone: String,
+    /// Whether the transaction this session has open is ABORTED: a statement of it failed, so
+    /// every later command of its block is refused until it ends
+    /// ([`super::pg_aborted_transaction`]). Shared with this session's own statements, like
+    /// the two session values above.
+    pub aborted: super::pg_aborted_transaction::AbortedTransaction,
 }
 
 impl SessionFacts {
@@ -2288,6 +2302,12 @@ pub fn run_statement(
             facts.diagnostics.record(error);
         }
     }
+    // ... and on the PostgreSQL wire, a statement that failed INSIDE a transaction block
+    // aborts that transaction: every later command of it is refused until it ends
+    // ([`super::pg_aborted_transaction`]).
+    if let Err(error) = &answer {
+        super::pg_aborted_transaction::note_failure(database, facts, error);
+    }
     answer
 }
 
@@ -2305,6 +2325,32 @@ pub fn run_statement(
 fn with_postgres_expressions(wire: EngineWire, stream: Vec<Token>) -> Vec<Token> {
     let written: String = stream.iter().map(ToString::to_string).collect();
     let Some(rewritten) = super::pg_expressions::postgres_expressions(wire, &written) else {
+        return stream;
+    };
+    statement_tokens(wire, &rewritten).unwrap_or(stream)
+}
+
+/// The statement with the MySQL FORMS the embedded engine has no grammar for written as the
+/// forms it reads ([`super::mysql_forms`]): the conflict clause of an insert, the pseudo-table
+/// of a constant select, the integer-division operator and an enumerated column type.
+///
+/// Read and written as the CLIENT's own statement, for the same reason
+/// [`with_postgres_expressions`] is, and tokenized again afterwards; a statement carrying none
+/// of the forms, and one whose rewriting does not tokenize, is handed on exactly as it was.
+fn with_mysql_forms(wire: EngineWire, stream: Vec<Token>) -> Vec<Token> {
+    let Some(rewritten) = super::mysql_forms::mysql_forms(wire, &stream) else {
+        return stream;
+    };
+    statement_tokens(wire, &rewritten).unwrap_or(stream)
+}
+
+/// The statement with the PostgreSQL DDL FORMS the embedded engine has no grammar for written
+/// as the forms it reads ([`super::pg_forms`]): a `SERIAL` column, and a function call as a
+/// column's `DEFAULT`.
+///
+/// Read and written as the CLIENT's own statement, exactly as the two passes beside it are.
+fn with_postgres_forms(wire: EngineWire, stream: Vec<Token>) -> Vec<Token> {
+    let Some(rewritten) = super::pg_forms::postgres_forms(wire, &stream) else {
         return stream;
     };
     statement_tokens(wire, &rewritten).unwrap_or(stream)
@@ -2410,6 +2456,15 @@ pub(super) fn run_statement_at(
         return Ok(StatementAnswer::new(String::new(), ResultSet::default()));
     }
     let words = leading_words(&tokens, 3);
+    // A session whose transaction is ABORTED serves no further command of that block: the
+    // statements that END it are served, and every other one is refused in PostgreSQL's own
+    // words for the condition ([`super::pg_aborted_transaction`]). Decided before anything
+    // else, because an aborted block runs nothing.
+    if let Some(answer) =
+        super::pg_aborted_transaction::in_an_aborted_transaction(database, facts, &words)?
+    {
+        return Ok(answer);
+    }
     // The session's diagnostics are the LAST statement's: this one replaces them, unless it
     // is one of the statements that READ the list ([`super::mysql_diagnostics`]).
     if facts.wire == EngineWire::MySql && !super::mysql_diagnostics::reads_the_list(&words) {
@@ -2456,6 +2511,11 @@ pub(super) fn run_statement_at(
         return Err(refusal);
     }
     if let Some(answer) = server_command(database, facts, &words, &tokens)? {
+        // A statement that ENDED the session's transaction leaves the next one usable,
+        // whatever this one did to it ([`super::pg_aborted_transaction`]).
+        if !database.in_transaction(facts.connection_id) {
+            super::pg_aborted_transaction::note_transaction_ended(facts);
+        }
         // The isolation level a transaction runs at belongs to THAT transaction: a `BEGIN`
         // that names one sets it for the transaction it opens, a `BEGIN` that names none
         // runs at the session's default, and ending the transaction puts the default back.
@@ -2477,6 +2537,13 @@ pub(super) fn run_statement_at(
             return Ok(answer);
         }
         if let Some(answer) = super::pg_server::role_statement(database, facts, &words, &tokens)? {
+            return Ok(answer);
+        }
+        // The SEQUENCE statements, whose objects are this engine's own generators rather than
+        // rows of one of its tables ([`super::pg_sequences`]).
+        if let Some(answer) =
+            super::pg_sequences::sequence_statement(database, facts, &words, &tokens)?
+        {
             return Ok(answer);
         }
         // `GRANT` and `REVOKE` change WHICH ROLE MAY DO WHAT, which is likewise the
@@ -2526,12 +2593,31 @@ pub(super) fn run_statement_at(
     super::mysql_server::refresh_catalogs(database, facts, &named)?;
     // Where the statement's own names put it, and the statement as the engine reads it.
     let (target, stream) = resolve_qualifiers(database, facts, &stream)?;
+    // WHETHER THIS SESSION MAY read or write the relations the statement names: a user the
+    // master created holds exactly the privileges it was granted, and a statement reaching a
+    // table it holds none on is refused in the words of its own engine
+    // ([`super::engine_privileges`]). Decided before the statement runs, so no row it would
+    // not be allowed to read or write is touched.
+    if let Some(refusal) = super::engine_privileges::refused_statement(
+        database,
+        facts,
+        &verb,
+        &target,
+        &relations_named(&tokens),
+    ) {
+        return Err(refusal);
+    }
     // A value a column of the table does not admit: in strict mode a MySQL server refuses the
     // statement in the words of the condition the value broke, and without it the statement
     // runs with the value the column DOES admit ([`super::mysql_strict_mode`]). Decided
     // before the statement runs, so no row a column would not hold reaches the storage behind
     // it.
     let fitted = super::mysql_strict_mode::fitted(database, facts, &target, sql)?;
+    // The PostgreSQL half of the same rule: a value a column of the table does not admit is
+    // refused in PostgreSQL's own words for the condition, since that server has no mode in
+    // which it adjusts one ([`super::pg_type_limits`]). Decided here, before the statement
+    // runs, so no row a column would not hold reaches the storage behind it.
+    super::pg_type_limits::refused_value(database, facts, &target, sql)?;
     let adjusted = match &fitted {
         Some(adjustment) => {
             let stream = statement_tokens(facts.wire, &adjustment.sql)?;
@@ -2541,6 +2627,8 @@ pub(super) fn run_statement_at(
     };
     let stream = adjusted.unwrap_or(stream);
     let stream = with_postgres_expressions(facts.wire, stream);
+    let stream = with_postgres_forms(facts.wire, stream);
+    let stream = with_mysql_forms(facts.wire, stream);
     let prepared = dialect::render_for_engine(facts, &stream);
     // The EXACT-DECIMAL arithmetic in it, computed exactly: a cast to `numeric` and the
     // operators over it are the engine's own decimal functions rather than its binary
@@ -2645,6 +2733,27 @@ pub(super) fn run_statement_at(
     // and only after it has: the columns recorded are the columns the table now has.
     if facts.wire == EngineWire::MySql && verb == "CREATE TABLE" {
         super::mysql_server::record_column_charsets(database, facts, &tokens)?;
+        // ... and the MEMBERS an enumerated column was declared with, for the same reason: the
+        // engine's own column grammar carries no enumerated type, so what the client declared
+        // is what a later write of that column is held to
+        // ([`super::mysql_enum`]).
+        super::mysql_enum::record_members(database, facts, &tokens)?;
+    }
+    // And a PostgreSQL `SERIAL` column brings its own SEQUENCE into being, which is what the
+    // default the engine was handed draws from ([`super::pg_forms`]): "`SERIAL` … will cause
+    // the sequence `<table>_<column>_seq` to be created". Only for a create that SUCCEEDED,
+    // and only after it has, so the generator belongs to a table the database now holds.
+    if facts.wire == EngineWire::Postgres && verb == "CREATE TABLE" {
+        for (table, column) in super::pg_forms::serial_columns(facts.wire, &tokens) {
+            database.sequences().create_implicit(
+                &target,
+                &super::pg_sequences::implicit_sequence_name(&table, &column),
+            )?;
+        }
+        // ... and the relation belongs to the role whose statement created it, which is the
+        // role that holds every privilege on it
+        // ([`super::pg_grants::relation_privilege_held`]).
+        super::pg_server::record_relation_owner(database, facts, &tokens)?;
     }
     Ok(StatementAnswer::new(verb, answer))
 }
@@ -2965,6 +3074,12 @@ pub fn server_view(facts: &SessionFacts) -> super::sql_engine::ServerView {
         // The zone the session's own local-time functions are rendered in, which its
         // engine's time-zone setting names ([`SessionFacts::time_zone`]).
         time_zone: facts.time_zone(),
+        // The generators a statement draws a sequence value from, and the database it draws
+        // them in, are installed by the ENGINE for every statement it runs
+        // ([`super::sql_engine::ServerView`]): what a session carries is the database it is
+        // on, which is the one its unqualified statements run in.
+        sequences: None,
+        database: facts.database.clone(),
     }
 }
 

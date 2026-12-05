@@ -93,7 +93,11 @@ fn other_familys_function(wire: EngineWire, function: &str) -> bool {
     }
     // The PostgreSQL SERVER functions, which no MySQL server has. `md5` is absent from this:
     // both families define it, under that name, over the same bytes.
-    wire == EngineWire::MySql && super::pg_server::is_postgres_only_function(function)
+    if wire == EngineWire::MySql && super::pg_server::is_postgres_only_function(function) {
+        return true;
+    }
+    // ... and the MySQL functions no PostgreSQL server has.
+    wire == EngineWire::Postgres && super::mysql_functions::is_mysql_only_function(function)
 }
 
 /// The system-variable reference a statement carries, as the client wrote it, or `None` where
@@ -221,6 +225,9 @@ fn render_at(facts: &SessionFacts, tokens: &[Token], depth: usize) -> String {
     // parenthesis after the keyword.
     let mut after_primary = false;
     let mut primary_key_at: Option<usize> = None;
+    // ... and WHERE the integer type word of the definition being emitted was emitted, carried
+    // along for the same reason ([`widen_to_rowid_type`]).
+    let mut integer_type_at: Option<usize> = None;
     while index < tokens.len() {
         let token = &tokens[index];
         let text = token.to_string();
@@ -230,6 +237,9 @@ fn render_at(facts: &SessionFacts, tokens: &[Token], depth: usize) -> String {
         // position carried above is forgotten rather than used against a shorter output.
         if primary_key_at.is_some_and(|at| at >= out.len()) {
             primary_key_at = None;
+        }
+        if integer_type_at.is_some_and(|at| at >= out.len()) {
+            integer_type_at = None;
         }
         // The column list is closed: the table is declared, and what follows is the
         // options.
@@ -312,7 +322,7 @@ fn render_at(facts: &SessionFacts, tokens: &[Token], depth: usize) -> String {
                 // KEYS come from a counter of its own, which the engine keeps for a column
                 // declared `AUTOINCREMENT`.
                 if facts.wire == EngineWire::MySql && lowered == "auto_increment" {
-                    widen_to_rowid_type(&mut out);
+                    widen_to_rowid_type(&mut out, integer_type_at.take());
                     // The PRIMARY KEY this definition has ALREADY declared, where it has one:
                     // the engine takes the counter as part of that key — "the value of an
                     // AUTO_INCREMENT column is not reused" after the row holding it is
@@ -426,9 +436,18 @@ fn render_at(facts: &SessionFacts, tokens: &[Token], depth: usize) -> String {
             Token::Comma | Token::LParen => {
                 after_primary = false;
                 primary_key_at = None;
+                integer_type_at = None;
                 // A definition that ended without the key it was waiting for declares no
                 // counter at all.
                 counter_pending = false;
+            }
+            Token::Word(word)
+                if MYSQL_INTEGER_TYPES
+                    .iter()
+                    .any(|known| word.value.eq_ignore_ascii_case(known)) =>
+            {
+                after_primary = false;
+                integer_type_at = out.len().checked_sub(1);
             }
             _ => after_primary = false,
         }
@@ -868,23 +887,25 @@ const MYSQL_INTEGER_TYPES: [&str; 6] = [
     "bigint",
 ];
 
-/// Declare the column being defined with the engine's rowid type, by rewriting the most
-/// recent integer type word that was emitted. A declaration with no integer type before the
-/// keyword is left alone — the engine then refuses it, as MySQL does.
-fn widen_to_rowid_type(out: &mut [String]) {
-    for piece in out.iter_mut().rev() {
-        if MYSQL_INTEGER_TYPES
-            .iter()
-            .any(|known| piece.eq_ignore_ascii_case(known))
-        {
-            *piece = "INTEGER".to_string();
-            return;
-        }
-        // Only the column currently being declared: a comma or an opening parenthesis ends
-        // the walk back, so one column's keyword never rewrites another's type.
-        if piece == "," || piece == "(" {
-            return;
-        }
+/// Declare the column being defined with the engine's rowid type, by rewriting the integer
+/// type word of that definition — `at`, the position the pass recorded for it in `out`. A
+/// declaration with no integer type before the keyword is left alone (`None`, or a position
+/// that no longer holds one): the engine then refuses it, as MySQL does.
+///
+/// The position is CARRIED by the pass rather than searched for, exactly as the position of a
+/// definition's `PRIMARY KEY` is ([`render_at`]): a declaration repeating the keyword would
+/// otherwise walk back over everything emitted since the opening parenthesis once per
+/// repetition, which is the SQUARE of the statement's length for a statement a client chooses
+/// the length of.
+fn widen_to_rowid_type(out: &mut [String], at: Option<usize>) {
+    let Some(piece) = at.and_then(|at| out.get_mut(at)) else {
+        return;
+    };
+    if MYSQL_INTEGER_TYPES
+        .iter()
+        .any(|known| piece.eq_ignore_ascii_case(known))
+    {
+        *piece = "INTEGER".to_string();
     }
 }
 
@@ -970,7 +991,11 @@ fn system_variable_name(tokens: &[Token], at: usize, suffix: &str) -> (String, u
 /// group (with the function name in front of it, where it is a call), or a single literal,
 /// placeholder or possibly qualified identifier. Taking exactly that keeps the rest of the
 /// statement — the operators and operands around it — as the client wrote it.
-fn take_operand(out: &mut Vec<String>) -> String {
+///
+/// `pub(super)` because the MySQL pass beside this one takes the LEFT operand of its own
+/// operator the same way ([`super::mysql_forms`]): one reading of what an operand is, rather
+/// than two.
+pub(super) fn take_operand(out: &mut Vec<String>) -> String {
     while out.last().is_some_and(|piece| piece.trim().is_empty()) {
         out.pop();
     }

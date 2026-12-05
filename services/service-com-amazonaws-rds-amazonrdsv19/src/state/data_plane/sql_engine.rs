@@ -205,6 +205,10 @@ pub enum EngineErrorKind {
     /// The statement would write and the session is on an endpoint that serves no writes:
     /// see [`super::read_only`].
     ReadOnlySqlTransaction,
+    /// A statement of this transaction already failed, so the transaction is aborted and
+    /// every later command of its block is refused: see
+    /// [`super::pg_aborted_transaction`].
+    InFailedTransaction,
     /// An object the statement would create is already there.
     DuplicateObject,
     /// The object the statement would remove is still in use, or something still depends
@@ -509,6 +513,18 @@ pub struct ServerView {
     /// rendered in ([`super::engine_time`]). Empty for one of the server's own statements,
     /// which belongs to no session and reads the clock in UTC.
     pub time_zone: String,
+    /// The SEQUENCE generators of the engine this statement runs on
+    /// ([`super::pg_sequences`]), shared with the sequence functions registered on every one of
+    /// its connections: the value `nextval` hands back is the generator's own, so it belongs to
+    /// the instance's state rather than to one statement.
+    ///
+    /// Installed by the engine itself for every statement it runs
+    /// ([`InstanceDatabase::in_one_statement`]), so no caller has to carry it; `None` only
+    /// outside any engine, where such a call has no generator to draw from.
+    pub sequences: Option<Arc<super::pg_sequences::SequenceStore>>,
+    /// The DATABASE this statement is running in, which is the namespace a sequence it names
+    /// belongs to. Installed with [`Self::sequences`], for the same reason.
+    pub database: String,
 }
 
 /// How many rows ONE statement's row ids are read for, which is how many rows it may take
@@ -570,6 +586,12 @@ pub struct InstanceDatabase {
     /// COPY of a database (a snapshot's, a transaction's working set), which nothing else
     /// addresses.
     volume: Option<::service_common::cluster_sql_volumes::ClusterVolume>,
+    /// The SEQUENCE generators this engine's databases hold, shared with the sequence
+    /// functions registered on every one of its connections; see [`super::pg_sequences`].
+    sequences: Arc<super::pg_sequences::SequenceStore>,
+    /// The CREDENTIALS the database users a session created authenticate with, which is what
+    /// admits their logins; see [`super::engine_logins`].
+    logins: Arc<super::engine_logins::LoginStore>,
 }
 
 /// The databases one instance holds.
@@ -633,7 +655,24 @@ impl InstanceDatabase {
                 |volume| Arc::clone(volume.locks()),
             ),
             volume,
+            sequences: Arc::new(super::pg_sequences::SequenceStore::default()),
+            logins: Arc::new(super::engine_logins::LoginStore::default()),
         })
+    }
+
+    /// The CREDENTIALS of the database users a session created on this engine
+    /// ([`super::engine_logins`]): what a `CREATE USER` / `CREATE ROLE` recorded, and what a
+    /// login as such a user is admitted against.
+    #[must_use]
+    pub fn logins(&self) -> &Arc<super::engine_logins::LoginStore> {
+        &self.logins
+    }
+
+    /// The SEQUENCE generators this engine's databases hold ([`super::pg_sequences`]): the
+    /// objects a `CREATE SEQUENCE` defines and a `SERIAL` column draws its keys from.
+    #[must_use]
+    pub fn sequences(&self) -> &Arc<super::pg_sequences::SequenceStore> {
+        &self.sequences
     }
 
     /// The backing the database `name` of this engine is held in, and `None` for a database
@@ -921,6 +960,10 @@ impl InstanceDatabase {
             let mut current = self.view.lock().unwrap_or_else(PoisonError::into_inner);
             *current = view.clone();
             current.deadline = Some(deadline);
+            // The generators and the database every statement of this engine draws a sequence
+            // value from, installed here so no caller has to carry them ([`ServerView`]).
+            current.sequences = Some(Arc::clone(&self.sequences));
+            current.database = database.to_string();
         }
         let conn = connection_for(
             &mut databases,
@@ -1404,6 +1447,10 @@ impl InstanceDatabase {
             let mut current = self.view.lock().unwrap_or_else(PoisonError::into_inner);
             *current = view.clone();
             current.deadline = Some(deadline);
+            // The generators and the database every statement of this engine draws a sequence
+            // value from, installed here so no caller has to carry them ([`ServerView`]).
+            current.sequences = Some(Arc::clone(&self.sequences));
+            current.database = database.to_string();
         }
         // The rows the statement asks for are the rows IT will see: a session inside a
         // transaction reads its own copy of the database, so the predicate runs there too.
@@ -1972,6 +2019,8 @@ fn open_confined_database(
     super::mysql_insert_id::register_insert_id_function(&conn, view)?;
     super::pg_numeric::register_numeric_functions(&conn)?;
     super::pg_expressions::register_expression_functions(&conn, view)?;
+    super::pg_sequences::register_sequence_functions(&conn, view)?;
+    super::mysql_functions::register_mysql_functions(&conn)?;
     super::exact_columns::register_exact_storage_function(&conn)?;
     Ok(conn)
 }
@@ -2451,6 +2500,29 @@ fn register_server_functions(
         |context| Ok(measured(context.get_raw(0), Measure::Bytes)),
     )
     .map_err(unavailable)?;
+
+    // `gen_random_uuid()` — "returns a version 4 (random) UUID", whose bytes are drawn from
+    // the operating system's own entropy and laid out by the maintained UUID crate, so the
+    // value is a UUID of that version and nothing about it is derived from the statement.
+    //
+    // Flagged INNOCUOUS, which is what lets a COLUMN DEFAULT call it: this connection runs
+    // with the engine's untrusted-schema setting on ([`open_confined_database`]), under which
+    // only a function marked so may be named in a schema structure — and generating a value
+    // reaches nothing outside the statement that asked for it.
+    conn.create_scalar_function(
+        super::pg_server::GENERATED_UUID_FUNCTION,
+        0,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS,
+        |_| {
+            let mut bytes = [0u8; 16];
+            ::getrandom::fill(&mut bytes)
+                .map_err(|error| rusqlite::Error::UserFunctionError(error.to_string().into()))?;
+            Ok(::uuid::Builder::from_random_bytes(bytes)
+                .into_uuid()
+                .to_string())
+        },
+    )
+    .map_err(unavailable)?;
     Ok(())
 }
 
@@ -2806,6 +2878,11 @@ fn named_class(message: &str) -> Option<EngineErrorKind> {
         || message.contains("no such index")
         || message.contains("no such view")
         || message.starts_with("unrecognized configuration parameter")
+        // A RELATION the statement names that the server holds none of, which is the sentence
+        // the sequence functions refuse an undefined generator with
+        // ([`super::pg_sequences`]): a sequence is a relation, and an undefined one is
+        // reported as such.
+        || (message.starts_with("relation \"") && message.ends_with("\" does not exist"))
     {
         return Some(EngineErrorKind::UndefinedObject);
     }
@@ -2927,8 +3004,10 @@ fn confine_to_the_instance(context: AuthContext<'_>) -> Authorization {
                 || super::pg_server::is_server_function(function_name)
                 || super::pg_numeric::is_engine_function(function_name)
                 || super::pg_expressions::is_engine_function(function_name)
+                || super::pg_sequences::is_engine_function(function_name)
                 || super::exact_columns::is_engine_function(function_name)
                 || super::engine_time::is_time_function(function_name)
+                || super::mysql_functions::is_engine_function(function_name)
                 || super::mysql_insert_id::is_mysql_only_function(function_name)
             {
                 Authorization::Allow

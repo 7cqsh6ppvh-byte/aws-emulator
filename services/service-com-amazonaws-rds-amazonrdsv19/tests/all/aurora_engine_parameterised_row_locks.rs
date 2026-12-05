@@ -391,8 +391,33 @@ async fn a_parameterised_nowait_is_refused_for_a_contended_row_and_granted_once_
         "case {case:?}: expected the engine's own lock condition, got {contended:?}"
     );
 
+    // That refusal ABORTED the client's transaction, as any statement error does on this
+    // engine: every later command of the block is refused until it ends.
+    let aborted = bound_column(
+        case,
+        &mut client,
+        &format!("SELECT n FROM {RELATION} WHERE id = $1"),
+        &["1"],
+    )
+    .await
+    .err()
+    .unwrap_or_else(|| {
+        panic!("case {case:?}: a command after a failed one in the same block must be refused")
+    });
+    assert_eq!(
+        (aborted.code.as_str(), aborted.message.as_str()),
+        (
+            "25P02",
+            "current transaction is aborted, commands ignored until end of transaction block"
+        ),
+        "case {case:?}: expected the aborted-transaction refusal, got {aborted:?}"
+    );
+
     // A PLAIN read of the contended row still reads its committed value: the other
-    // transaction's write is its own until it commits.
+    // transaction's write is its own until it commits. Taken in a fresh block, since the one
+    // the refusal aborted serves nothing further.
+    must_run(case, &mut client, "ROLLBACK").await;
+    must_run(case, &mut client, "BEGIN").await;
     let plain = bound_column(
         case,
         &mut client,

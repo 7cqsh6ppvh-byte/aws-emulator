@@ -90,6 +90,11 @@ pub mod constraint_names;
 // serves an instant's data from, and the engine work that records one.
 pub mod continuous_backup;
 pub mod dialect;
+/// The CREDENTIALS of the database users a session created, which is what admits their logins.
+pub mod engine_logins;
+/// Whether the session running a statement MAY read or write the relations it names, and the
+/// refusal a session that may not is answered with.
+pub mod engine_privileges;
 pub mod engine_s3_role;
 pub mod engine_time;
 /// What a column declared with an EXACT type holds: the digits the client wrote, carried
@@ -104,6 +109,15 @@ pub mod mysql_accounts;
 pub mod mysql_charsets;
 pub mod mysql_columns;
 pub mod mysql_diagnostics;
+/// The MEMBERS a MySQL enumerated column was declared with, and the values such a column
+/// admits.
+pub mod mysql_enum;
+/// The MySQL statement FORMS the embedded engine has no grammar for, written as the forms it
+/// reads.
+pub mod mysql_forms;
+/// The MySQL BUILT-IN FUNCTIONS the embedded engine does not define, computed by the engine
+/// through functions of this server's own.
+pub mod mysql_functions;
 pub mod mysql_insert_id;
 pub mod mysql_s3_load;
 pub mod mysql_server;
@@ -116,6 +130,10 @@ pub mod mysql_strict_mode;
 pub mod mysql_system_tables;
 pub mod mysql_wire;
 pub mod pg_aws_s3;
+/// The ABORTED transaction of a PostgreSQL session: what a statement that failed inside a
+/// transaction block leaves behind, and what every later command of that block is answered
+/// with.
+pub mod pg_aborted_transaction;
 pub mod pg_binary;
 pub mod pg_code_block;
 pub mod pg_copy;
@@ -123,13 +141,22 @@ pub mod pg_copy;
 /// quantified over an array, and the `interval` type with the arithmetic over it — computed by
 /// the engine through functions of this server's own.
 pub mod pg_expressions;
+/// The PostgreSQL DDL FORMS the embedded engine has no grammar for — a `SERIAL` column and a
+/// function call as a column's `DEFAULT` — written as the forms it reads.
+pub mod pg_forms;
 pub mod pg_grants;
 /// The SQL-standard `information_schema` views of a PostgreSQL database: what a driver, an
 /// ORM or a migration tool reads the shape of the database out of.
 pub mod pg_information_schema;
 pub mod pg_numeric;
 pub mod pg_server;
+/// The SEQUENCE objects of a PostgreSQL database: the generators `CREATE SEQUENCE` defines,
+/// the counters a `SERIAL` column is backed by, and the functions that draw from them.
+pub mod pg_sequences;
 pub mod pg_sessions;
+/// The values a PostgreSQL column admits, and the refusals a write of one it does not is
+/// answered with.
+pub mod pg_type_limits;
 pub mod pg_wire;
 /// WHERE a listener the core opened is PUBLISHED: the address it says that listener is
 /// dialable at, which is the host every endpoint member of this service carries.
@@ -148,6 +175,9 @@ pub mod row_locks;
 pub mod server_statements;
 pub mod session_transactions;
 pub mod sql_engine;
+/// The SHAPE of a statement's tokens, shared by the two passes that write one dialect's own
+/// forms as the forms the embedded engine reads.
+pub mod statement_shape;
 // The statement line an engine writes to its own log when its statement logging is on.
 pub mod statement_log;
 pub mod tls_probe;

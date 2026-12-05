@@ -243,6 +243,7 @@ async fn serve_session(
         tls.is_some(),
         &PasswordProof::Cleartext(&password),
         Some(&iam),
+        Some(&database_handle),
     ) {
         Ok(database) => database,
         Err(refusal) => {
@@ -284,6 +285,9 @@ async fn serve_session(
             EngineWire::Postgres,
             &facts.runtime,
         ),
+        // A fresh session's transaction is not aborted
+        // ([`super::pg_aborted_transaction`]).
+        aborted: super::pg_aborted_transaction::AbortedTransaction::default(),
     };
     // `max_connections` — "the maximum number of concurrent connections to the database
     // server" — is what a PostgreSQL server bounds its session table by, and it refuses the
@@ -1599,6 +1603,9 @@ fn sqlstate(kind: EngineErrorKind) -> &'static str {
         // `read_only_sql_transaction`: the statement would write on a session that serves
         // no writes.
         EngineErrorKind::ReadOnlySqlTransaction => super::read_only::POSTGRES_READ_ONLY_SQLSTATE,
+        // `in_failed_sql_transaction`: a statement of this transaction already failed, so its
+        // block serves no further command ([`super::pg_aborted_transaction`]).
+        EngineErrorKind::InFailedTransaction => "25P02",
         // `duplicate_object` and `object_in_use`: the general class of each, which a
         // statement whose own condition names a narrower one overrides
         // ([`EngineError::with_sqlstate`]).

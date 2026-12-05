@@ -253,6 +253,7 @@ async fn serve_session(
         tls.is_some(),
         &proof,
         Some(&iam),
+        Some(&database_handle),
     ) {
         Ok(database) => database,
         Err(refusal) => {
@@ -292,6 +293,9 @@ async fn serve_session(
         // The zone this session reads the clock in, as the instance's own `time_zone`
         // parameter stands NOW; see the PostgreSQL wire, which captures it the same way.
         time_zone: SessionFacts::opening_time_zone(EngineWire::MySql, &facts.runtime),
+        // A fresh session's transaction is not aborted; the rule is the other family's
+        // ([`super::pg_aborted_transaction`]).
+        aborted: super::pg_aborted_transaction::AbortedTransaction::default(),
     };
     // `max_connections` bounds the sessions a MySQL server holds at once too, and the
     // server refuses the connection that would exceed it.
@@ -1009,6 +1013,10 @@ pub fn statement_error(kind: EngineErrorKind) -> (u16, &'static str) {
         // `ER_OPTION_PREVENTS_STATEMENT`: the server's `read_only` setting permits no client
         // update, which is what a read-only endpoint's session is held to.
         EngineErrorKind::ReadOnlySqlTransaction => super::read_only::MYSQL_READ_ONLY_ERROR,
+        // `ER_UNKNOWN_ERROR`: a transaction whose statement failed is a rule of the OTHER
+        // family ([`super::pg_aborted_transaction`]), so a MySQL server has no number for it
+        // and nothing on this wire reports one.
+        EngineErrorKind::InFailedTransaction => (1105, "HY000"),
         // `ER_TABLE_EXISTS_ERROR` and `ER_ROW_IS_REFERENCED`: the general number of each
         // class, which a statement whose own condition names a narrower one overrides
         // ([`EngineError::with_mysql_error`]).

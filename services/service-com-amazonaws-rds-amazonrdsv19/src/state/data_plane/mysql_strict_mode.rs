@@ -96,13 +96,20 @@ pub fn fitted(
     // The CHARACTER SET each column of that table holds its text in, which is the other thing
     // a column admits a value by ([`super::mysql_charsets`]).
     let charsets = super::mysql_server::column_character_sets(database, facts, &written);
+    // ... and the MEMBERS an enumerated column was declared with, which are the only values
+    // such a column holds ([`super::mysql_enum`]).
+    let enumerated = super::mysql_enum::column_members(database, facts, &written);
     let mut warnings: Vec<(u16, String)> = Vec::new();
     written_values(&mut statement, &declared, |column, row, value| {
         let charset = charsets
             .iter()
             .find(|(named, _)| named.eq_ignore_ascii_case(&column.name))
             .map(|(_, charset)| charset.as_str());
-        let Some(does_not_fit) = does_not_fit(value, column, charset) else {
+        let members = enumerated
+            .iter()
+            .find(|(named, _)| named.eq_ignore_ascii_case(&column.name))
+            .map(|(_, members)| members.as_slice());
+        let Some(does_not_fit) = does_not_fit(value, column, charset, members) else {
             return Ok(());
         };
         if strict {
@@ -291,6 +298,10 @@ enum DoesNotFit {
     /// such character, as the refusal names them, and the value the column holds where the
     /// statement is not refused — the text with every character the set cannot hold replaced.
     OutsideTheCharacterSet { bytes: String, held: String },
+    /// Not one of the MEMBERS an enumerated column was declared with: the column holds the
+    /// empty string for such a value where the statement is not refused, which is the "special
+    /// error value" MySQL stores for one.
+    OutsideTheMembers,
 }
 
 impl DoesNotFit {
@@ -319,6 +330,14 @@ impl DoesNotFit {
                 self.sentence(column, row),
             )
             .with_mysql_error(1366, "HY000"),
+            // `ER_WARN_DATA_TRUNCATED`, which is the condition a value outside an enumerated
+            // column's own members takes: the same number the warning carries, reported as
+            // what it stopped.
+            Self::OutsideTheMembers => EngineError::new(
+                EngineErrorKind::DataError,
+                self.sentence(column, row),
+            )
+            .with_mysql_error(1265, "01000"),
         }
     }
 
@@ -327,7 +346,7 @@ impl DoesNotFit {
     /// `ER_WARN_DATA_OUT_OF_RANGE` for a number held to the type's range.
     fn warning(&self) -> u16 {
         match self {
-            Self::TooLong(_) => 1265,
+            Self::TooLong(_) | Self::OutsideTheMembers => 1265,
             Self::OutOfRange(_) => 1264,
             Self::OutsideTheCharacterSet { .. } => 1366,
         }
@@ -337,7 +356,7 @@ impl DoesNotFit {
     /// was given.
     fn sentence(&self, column: &DeclaredColumn, row: usize) -> String {
         match self {
-            Self::TooLong(_) => {
+            Self::TooLong(_) | Self::OutsideTheMembers => {
                 format!("Data truncated for column '{}' at row {row}", column.name)
             }
             Self::OutOfRange(_) => format!(
@@ -360,6 +379,13 @@ impl DoesNotFit {
             Self::TooLong(held) | Self::OutsideTheCharacterSet { held, .. } => {
                 if let Expr::Value(written) = value {
                     written.value = SqlValue::SingleQuotedString(held.clone());
+                }
+            }
+            // The "special error value" an enumerated column holds for a value outside its
+            // members, which is the empty string.
+            Self::OutsideTheMembers => {
+                if let Expr::Value(written) = value {
+                    written.value = SqlValue::SingleQuotedString(String::new());
                 }
             }
             // A negative number is written as the operator applied to a number, so the whole
@@ -391,6 +417,7 @@ fn does_not_fit(
     value: &Expr,
     column: &DeclaredColumn,
     charset: Option<&str>,
+    members: Option<&[String]>,
 ) -> Option<DoesNotFit> {
     // The column the engine generates keys for is declared to it as its own rowid type, so
     // its declaration no longer carries the width the client wrote: the engine's own bound on
@@ -408,6 +435,15 @@ fn does_not_fit(
                 held: super::mysql_charsets::held_in(charset, &written),
             });
         }
+    }
+    // An ENUMERATED column holds one of the members it was declared with, and nothing else:
+    // "if you insert an invalid value into an ENUM … the empty string is inserted instead as a
+    // special error value", which strict mode refuses rather than stores.
+    if let Some(members) = members {
+        if !super::mysql_enum::admits(members, &written) {
+            return Some(DoesNotFit::OutsideTheMembers);
+        }
+        return None;
     }
     match admits(&column.declared_type)? {
         Admits::Characters(length) => (written.chars().count() > length).then(|| {
@@ -632,7 +668,7 @@ mod tests {
         ];
         for (case, declared_type, written, row, expected) in rows {
             let column = column("label", declared_type);
-            let refusal = does_not_fit(&value(written), &column, None)
+            let refusal = does_not_fit(&value(written), &column, None, None)
                 .map(|condition| condition.refusal(&column, *row));
             let actual = refusal.as_ref().map(|refusal| {
                 (
@@ -724,7 +760,7 @@ mod tests {
         for (case, declared_type, written, expected) in rows {
             let column = column("label", declared_type);
             let mut value = value(written);
-            let condition = does_not_fit(&value, &column, None);
+            let condition = does_not_fit(&value, &column, None, None);
             let actual = condition.as_ref().map(|condition| {
                 condition.fit(&mut value);
                 (
@@ -806,7 +842,7 @@ mod tests {
         ];
         for (case, charset, written, row, expected) in rows {
             let value = one_written_value(written);
-            let refusal = does_not_fit(&value, &column, Some(charset))
+            let refusal = does_not_fit(&value, &column, Some(charset), None)
                 .map(|condition| condition.refusal(&column, *row));
             let actual = refusal.as_ref().map(|refusal| {
                 (
@@ -821,7 +857,7 @@ mod tests {
         }
         // Without strict mode the same write runs, with the text the column CAN hold.
         let mut value = one_written_value("'hi 😀 there'");
-        let condition = does_not_fit(&value, &column, Some("utf8mb3"))
+        let condition = does_not_fit(&value, &column, Some("utf8mb3"), None)
             .expect("the value carries a character the set has not got");
         condition.fit(&mut value);
         assert_eq!(

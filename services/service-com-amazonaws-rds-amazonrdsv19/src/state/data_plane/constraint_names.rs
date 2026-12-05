@@ -160,7 +160,15 @@ fn duplicate_entry(
     let Some(violated) = violated_constraint(database, target, &table, &columns) else {
         return error.clone();
     };
-    let Some(entry) = written_entry(sql, params, &columns) else {
+    let Some(entry) = duplicated_entry(
+        database,
+        facts,
+        target,
+        &table,
+        sql,
+        params,
+        &columns,
+    ) else {
         return error.clone();
     };
     let index = mysql_index_name(facts, &violated, &table, &columns);
@@ -230,15 +238,49 @@ fn qualifies_the_index_with_its_table(facts: &SessionFacts) -> bool {
         .is_some_and(|major| major >= MYSQL_QUALIFIED_INDEX_MAJOR_VERSION)
 }
 
-/// The value of the key `columns` in the row the refused statement tried to write, as MySQL
+/// The columns `table` was DECLARED with, in the order the declaration wrote them, as the
+/// engine's own catalog holds its definition.
+///
+/// That order is the order a row's values take in an `INSERT` that names no columns at all,
+/// which is how such a statement says which value it wrote for which column.
+fn declared_columns(database: &InstanceDatabase, target: &str, table: &str) -> Vec<String> {
+    let Some(Statement::CreateTable(created)) = create_statement(database, target, table) else {
+        return Vec::new();
+    };
+    created
+        .columns
+        .iter()
+        .map(|column| column.name.value.clone())
+        .collect()
+}
+
+/// The value of the key `columns` in the row the refused statement was refused FOR, as MySQL
 /// quotes it: the values of those columns, joined by `-` for a key over several of them.
 ///
-/// A statement that writes SEVERAL rows is one row of which was the duplicate: the one whose
-/// value the table already holds, which is what the refusal is about.
-fn written_entry(sql: &str, params: &[Option<String>], columns: &[String]) -> Option<String> {
+/// A statement that writes SEVERAL rows is refused for ONE of them — "the statement is
+/// aborted" at the first row whose key is already there — and which one that is is decided
+/// from the state the refusal left behind: the first row of the statement whose key value the
+/// TABLE ALREADY HOLDS, else the first row whose value an EARLIER row of the same statement
+/// wrote, which is the other way one statement can carry a duplicate.
+fn duplicated_entry(
+    database: &InstanceDatabase,
+    facts: &SessionFacts,
+    target: &str,
+    table: &str,
+    sql: &str,
+    params: &[Option<String>],
+    columns: &[String],
+) -> Option<String> {
     let statement = one_statement(sql)?;
     let rows: Vec<Vec<String>> = match &statement {
-        Statement::Insert(insert) => inserted_values(insert, params, columns),
+        Statement::Insert(insert) => inserted_values(
+            insert,
+            params,
+            columns,
+            // The table's own column order, which is what says where a value sits in a row of
+            // an `INSERT` that named no columns.
+            &declared_columns(database, target, table),
+        ),
         Statement::Update { assignments, .. } => {
             let mut row = Vec::new();
             for column in columns {
@@ -251,18 +293,80 @@ fn written_entry(sql: &str, params: &[Option<String>], columns: &[String]) -> Op
         }
         _ => return None,
     };
-    rows.into_iter()
-        .map(|row| row.join("-"))
-        .next_back()
+    let refused = refused_row(database, facts, target, table, columns, &rows);
+    rows.get(refused).map(|row| row.join("-"))
 }
+
+/// WHICH row of `rows` the statement was refused for; see [`duplicated_entry`].
+///
+/// The lookup is ONE statement per row over the key's own columns, bounded by
+/// [`MAX_ROWS_LOOKED_UP`]: naming the entry a refusal is about must not cost a query per row
+/// of however many rows a client sent. Past that bound, and where the table answers for none
+/// of them, the LAST row is the one named — which is the row a single-row statement, and a
+/// statement whose own rows carry the duplicate, was refused for.
+fn refused_row(
+    database: &InstanceDatabase,
+    facts: &SessionFacts,
+    target: &str,
+    table: &str,
+    columns: &[String],
+    rows: &[Vec<String>],
+) -> usize {
+    let last = rows.len().saturating_sub(1);
+    // A row whose value an EARLIER row of the same statement already wrote: the statement
+    // carries the duplicate itself, and the refusal is about the second of the two. ONE pass,
+    // with every row seen so far held in a set: a client chooses how many rows one statement
+    // carries, so naming the entry a refusal is about costs the rows themselves and never
+    // their square.
+    let mut seen: std::collections::HashSet<&Vec<String>> =
+        std::collections::HashSet::with_capacity(rows.len());
+    for (at, row) in rows.iter().enumerate() {
+        if !seen.insert(row) {
+            return at;
+        }
+    }
+    if rows.len() <= MAX_ROWS_LOOKED_UP {
+        let predicate = columns
+            .iter()
+            .map(|column| format!("\"{}\" = ?", column.replace('"', "\"\"")))
+            .collect::<Vec<String>>()
+            .join(" AND ");
+        let query = format!(
+            "SELECT 1 FROM \"{}\" WHERE {predicate}",
+            table.replace('"', "\"\"")
+        );
+        for (at, row) in rows.iter().enumerate() {
+            if row.len() != columns.len() {
+                continue;
+            }
+            let bound: Vec<Option<String>> = row.iter().cloned().map(Some).collect();
+            if database
+                .execute_in(facts.connection_id, target, &query, &bound)
+                .is_ok_and(|found| !found.rows.is_empty())
+            {
+                return at;
+            }
+        }
+    }
+    last
+}
+
+/// How many rows of one statement the table is asked about; see [`refused_row`].
+const MAX_ROWS_LOOKED_UP: usize = 64;
 
 /// The values of `columns` in each row an `INSERT` writes, in the order the rows were
 /// written. A row that does not name every one of those columns is left out: what it wrote
 /// for them is the table's own default, which the statement does not carry.
+///
+/// A statement that names NO columns writes a value for every column of the table, in the
+/// order the table declares them — "if you do not specify a list of column names … values for
+/// each column in the table must be provided" — so `declared` is the list such a statement
+/// writes under.
 fn inserted_values(
     insert: &Insert,
     params: &[Option<String>],
     columns: &[String],
+    declared: &[String],
 ) -> Vec<Vec<String>> {
     let Some(source) = &insert.source else {
         return Vec::new();
@@ -270,13 +374,20 @@ fn inserted_values(
     let SetExpr::Values(values) = source.body.as_ref() else {
         return Vec::new();
     };
+    let written: Vec<String> = match insert.columns.is_empty() {
+        true => declared.to_vec(),
+        false => insert
+            .columns
+            .iter()
+            .map(|named| named.value.clone())
+            .collect(),
+    };
     let positions: Option<Vec<usize>> = columns
         .iter()
         .map(|column| {
-            insert
-                .columns
+            written
                 .iter()
-                .position(|named| names_match(&named.value, column))
+                .position(|named| names_match(named, column))
         })
         .collect();
     let Some(positions) = positions else {

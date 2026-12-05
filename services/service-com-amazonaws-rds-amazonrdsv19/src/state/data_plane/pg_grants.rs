@@ -244,6 +244,67 @@ fn all_privileges(class: ObjectClass) -> Vec<char> {
         .collect()
 }
 
+/// Whether the session's own role holds `privilege` on the relation `relation`, as that
+/// object's own catalog row records it.
+///
+/// Two things carry a privilege on a relation, and PostgreSQL records both on the relation
+/// itself:
+///
+/// * its OWNER (`pg_class.relowner`) holds every privilege on it — "the owner … has all
+///   privileges on the object by default", which is why an object nobody has granted anything
+///   on carries no access control list at all;
+/// * every other role holds what the ACCESS CONTROL LIST (`pg_class.relacl`) grants it,
+///   whether as its own entry or as `PUBLIC`'s — "the special role name PUBLIC … always
+///   includes all roles".
+///
+/// A relation this server holds no catalog row for answers `true`: whether such a name is a
+/// relation at all is the engine's own condition to report, and not a privilege decision.
+///
+/// The catalog is brought up to date first, so the relations a session created are the
+/// relations the decision is taken over.
+#[must_use]
+pub fn relation_privilege_held(
+    database: &InstanceDatabase,
+    facts: &SessionFacts,
+    named: &str,
+    relation: &str,
+) -> bool {
+    let Some(letter) = privilege(named).map(|privilege| privilege.letter) else {
+        return true;
+    };
+    if super::pg_server::ensure_catalogs(database, &facts.database).is_err()
+        || super::pg_server::refresh_catalogs(database, facts, &["pg_class"]).is_err()
+    {
+        return true;
+    }
+    let Ok(found) = database.execute_in(
+        facts.connection_id,
+        &facts.database,
+        "SELECT c.relacl, r.rolname FROM pg_class AS c \
+           LEFT JOIN pg_roles AS r ON r.oid = c.relowner \
+         WHERE c.relname = ?",
+        &[Some(relation.to_string())],
+    ) else {
+        return true;
+    };
+    let Some(row) = found.rows.first() else {
+        return true;
+    };
+    // The OWNER holds every privilege on its own relation.
+    if matches!(row.get(1), Some(Cell::Text(owner)) if *owner == facts.user) {
+        return true;
+    }
+    let stored = match row.first() {
+        Some(Cell::Text(acl)) => Some(acl.clone()),
+        _ => None,
+    };
+    let list = AccessList::read(stored.as_deref());
+    list.entries.iter().any(|entry| {
+        (entry.grantee == facts.user || entry.grantee.is_empty())
+            && entry.privileges.contains(&letter)
+    })
+}
+
 /// Serve `GRANT` / `REVOKE` for a PostgreSQL session, or `None` for a statement that is
 /// neither — which is then the engine's to run.
 pub fn grant_statement(

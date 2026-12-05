@@ -44,6 +44,9 @@ use super::sql_engine::{EngineError, ServerView};
 
 /// `EXTRACT(<field> FROM <source>)`: one field of a timestamp or of an interval.
 pub mod extract;
+/// DATE arithmetic: `<date> + <integer>` and `<date> - <integer>`, the date shifted by that
+/// many days.
+pub mod date_arithmetic;
 /// The `interval` type: the value a PostgreSQL interval literal denotes, and the arithmetic
 /// over it.
 pub mod interval;
@@ -66,6 +69,7 @@ pub fn is_engine_function(function: &str) -> bool {
         || extract::is_extract_function(function)
         || timestamptz::is_timestamptz_function(function)
         || jsonb::is_jsonb_function(function)
+        || date_arithmetic::is_date_function(function)
 }
 
 /// The type the wire reports for a column one of those functions produced; `None` for a name
@@ -86,6 +90,9 @@ pub fn function_result_type(function: &str) -> Option<&'static str> {
     if let Some(named) = jsonb::function_result_type(function) {
         return Some(named);
     }
+    if let Some(named) = date_arithmetic::function_result_type(function) {
+        return Some(named);
+    }
     timestamptz::function_result_type(function)
 }
 
@@ -102,6 +109,7 @@ pub fn register_expression_functions(
     interval::register_interval_functions(conn)?;
     extract::register_extract_function(conn)?;
     jsonb::register_jsonb_functions(conn)?;
+    date_arithmetic::register_date_functions(conn)?;
     timestamptz::register_timestamptz_function(conn, view)
 }
 
@@ -204,6 +212,10 @@ impl Budget {
 /// statement, and `budget` is what the pass has left to spend.
 fn rewrite(expr: &mut Expr, budget: &mut Budget) {
     let written = quantified::rewritten(expr)
+        // The DATE operators come first among the arithmetic ones: `<date> + <integer>` is the
+        // date shifted by days ([`date_arithmetic`]), while the interval arithmetic below
+        // decides the `+` and `-` of an instant and a SPAN — which a whole number is not.
+        .or_else(|| date_arithmetic::rewritten(expr))
         .or_else(|| interval::rewritten(expr))
         .or_else(|| extract::rewritten(expr))
         .or_else(|| timestamptz::rewritten(expr))

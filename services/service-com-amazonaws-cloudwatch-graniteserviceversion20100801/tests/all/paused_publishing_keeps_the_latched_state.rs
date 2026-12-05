@@ -36,7 +36,9 @@
 
 use serde_json::{json, Value};
 
-use crate::harness::{build_router, graded_window_stamp, ok, wait_for_evaluation};
+use crate::harness::{
+    build_router, graded_window_stamp, ok, wait_for_evaluation, wait_for_period_room,
+};
 
 /// The customer namespace every row below publishes into.
 const NAMESPACE: &str = "Custom/PausedPublishing";
@@ -257,9 +259,24 @@ async fn publish(router: &::smithy_server_runtime::MultiServiceRouter, row: &Row
     .await;
 }
 
+/// The FINEST period any row above carries, and the room its windows need for this suite's
+/// publishes and its wait to land in the window each row stamped its datapoints relative to.
+///
+/// A datapoint belongs to the window its own time stamp puts it in, while the window an
+/// evaluation counts back FROM is the one that evaluation runs in: a boundary crossed between
+/// the publish and the evaluation puts every datapoint one window further back than the row
+/// placed it. Every coarser period here (30, 60) is a multiple of this one, so a window of
+/// this period with that much room left has at least as much left before any coarser boundary
+/// — which is why asking for room on the finest period pins the phase for every row.
+const FINEST_PERIOD: f64 = 10.0;
+const ROOM_FOR_THE_EVALUATION: f64 = 5.0;
+
 #[tokio::test]
 async fn an_alarm_keeps_what_its_newest_non_missing_datapoint_decided_while_nothing_publishes() {
     let router = build_router();
+    // Enough of the window left for the publishes below and for the wait that follows them, so
+    // the evaluation grades the windows the rows stamped their datapoints relative to.
+    wait_for_period_room(FINEST_PERIOD, ROOM_FOR_THE_EVALUATION).await;
     let mut names: Vec<String> = Vec::with_capacity(ROWS.len());
     for (index, row) in ROWS.iter().enumerate() {
         let name = format!("paused-{index}");
