@@ -513,12 +513,15 @@ async fn the_published_rows_are_not_a_function_of_the_size() {
          {baseline}/{maximum}"
     );
 
-    // The core counts a caller may configure: the size that holds the whole host publishes the
-    // one count it takes its cores all at once in, while the size below it publishes every
-    // count up to its default.
+    // The core counts a caller may configure: the size that holds both of its host's processor
+    // sockets publishes the counts of two cores per socket upward, in steps of the sockets,
+    // while the size below it — one socket — publishes every count up to its default.
     for (instance_type, expected) in [
-        ("c7i.48xlarge", vec![96_i64]),
-        ("c7i.24xlarge", (1..=48).collect()),
+        (
+            "c7i.48xlarge",
+            (2..=48_i64).map(|step| step * 2).collect::<Vec<_>>(),
+        ),
+        ("c7i.24xlarge", (1..=48).collect::<Vec<_>>()),
     ] {
         let case = instance_type;
         let body = described(case, &router, instance_type).await;

@@ -282,6 +282,11 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ebs(325, 2_500, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
+        // The share of the host's dedicated 50 Gigabit this size's vCPUs carry, which the `Up
+        // to` of its column does not name: the host carries that figure across the 128 vCPUs of
+        // the size that holds its whole share, so a size sustains 0.390625 Gigabit per vCPU and
+        // the published column truncates it to three decimals.
+        .network_bandwidth(0.39, GENOA_COMPUTE_BURST_GBPS)
         .interfaces(2)
         .ipv4_per_interface(4)
         .processor("AMD", GENOA_SUSTAINED_GHZ)
@@ -294,6 +299,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ebs(650, 3_600, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(0.781, GENOA_COMPUTE_BURST_GBPS)
         .processor("AMD", GENOA_SUSTAINED_GHZ)
         .ena_srd(false)
         .flexible_ena_queues(false)
@@ -304,6 +310,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ebs(1_250, 6_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(1.562, GENOA_COMPUTE_BURST_GBPS)
         .processor("AMD", GENOA_SUSTAINED_GHZ)
         .ena_srd(false)
         .flexible_ena_queues(false)
@@ -314,6 +321,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ebs(2_500, 12_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(3.125, GENOA_COMPUTE_BURST_GBPS)
         .processor("AMD", GENOA_SUSTAINED_GHZ)
         .ena_srd(false)
         .flexible_ena_queues(false)
@@ -325,6 +333,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ebs(5_000, 20_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(6.25, GENOA_COMPUTE_BURST_GBPS)
         .processor("AMD", GENOA_SUSTAINED_GHZ)
         .ena_srd(false)
         .flexible_ena_queues(false)
@@ -377,6 +386,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ebs(40_000, 160_000, 40_000, 160_000)
         .dedicated_ebs_attachments(88)
         .network("50 Gigabit")
+        .ena_queues(WIDEST_VIRTUALIZED_ENA_QUEUES)
         .processor("AMD", GENOA_SUSTAINED_GHZ)
         .flexible_ena_queues(false)
         .secondary_network(false)
@@ -387,6 +397,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ebs(40_000, 240_000, 40_000, 240_000)
         .dedicated_ebs_attachments(128)
         .network("50 Gigabit")
+        .ena_queues(WIDEST_VIRTUALIZED_ENA_QUEUES)
         .efa(1)
         .processor("AMD", GENOA_SUSTAINED_GHZ)
         .flexible_ena_queues(false)
@@ -397,6 +408,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ebs(40_000, 240_000, 40_000, 240_000)
         .dedicated_ebs_attachments(79)
         .network("50 Gigabit")
+        .ena_queues(WIDEST_VIRTUALIZED_ENA_QUEUES)
         .efa(1)
         .processor("AMD", GENOA_SUSTAINED_GHZ)
         .ena_srd(true)
@@ -919,6 +931,11 @@ const MILAN_COMPUTE_BURST_GBPS: f64 = 12.5;
 /// adapter that host's network card carries, which every size built on it publishes whatever
 /// its vCPUs.
 const FIRST_EPYC_ENA_QUEUES_PER_INTERFACE: i32 = 8;
+
+/// The Gigabit a size of the 4th generation AMD EPYC compute optimized family below its host's
+/// dedicated share can REACH, on the same terms as [`MILAN_COMPUTE_BURST_GBPS`]: the one
+/// ceiling the `Up to` of every such size's published column names.
+const GENOA_COMPUTE_BURST_GBPS: f64 = 12.5;
 
 /// "The network performance" every size of the AMD burstable family publishes: the sizes share
 /// one host's adapter, so the column reads the same at every step of the ladder.

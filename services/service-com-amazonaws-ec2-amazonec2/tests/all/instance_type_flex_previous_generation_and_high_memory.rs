@@ -525,7 +525,7 @@ async fn published_lists_are_the_types_own() {
         (
             "c7i-flex.2xlarge",
             vec!["processorInfo", "supportedFeatures"],
-            vec!["nested-virtualization"],
+            vec!["nested-virtualization", "metal-compatibility"],
         ),
         (
             "c7i-flex.2xlarge",

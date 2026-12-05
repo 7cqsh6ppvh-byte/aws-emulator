@@ -67,7 +67,7 @@ mod xen_storage_optimized_rows;
 /// A size with dedicated bandwidth publishes its sustained figure as both its baseline and
 /// its maximum; a size below the family's dedicated row publishes a baseline it bursts above
 /// up to that maximum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PublishedEbsPerformance {
     /// The bandwidth the type sustains, in HALVES of an Mbps.
     ///
@@ -86,6 +86,16 @@ pub struct PublishedEbsPerformance {
     pub maximum_bandwidth_mbps: i32,
     /// The I/O operations per second it can reach.
     pub maximum_iops: i32,
+    /// The sustained bandwidth in MEGABYTES per second, as the published table's MB/s column
+    /// writes it, where that column is NOT the Mbps one in the other unit.
+    ///
+    /// The two readings of a sustained figure that carries a FRACTION of an Mbps do not divide
+    /// into each other: the integer `baselineBandwidthInMbps` member reports the whole Mbps
+    /// below it, while `baselineThroughputInMBps` carries the published megabytes of the whole
+    /// figure. A row whose figure is a whole half of an Mbps needs no such column — the halves
+    /// above carry it exactly, and the megabytes follow from them — so this is set only where
+    /// the published megabytes are finer than that.
+    pub baseline_throughput_m_bps: Option<f64>,
 }
 
 /// The halves of an Mbps in one Mbps, the unit
@@ -119,13 +129,22 @@ impl PublishedEbsPerformance {
         let megabytes = |mbps: i32| f64::from(mbps) / EBS_MEGABITS_PER_MEGABYTE;
         EbsOptimizedInfo {
             baseline_bandwidth_in_mbps: Some(Self::whole_mbps(self.baseline_bandwidth_half_mbps)),
-            baseline_throughput_in_m_bps: Some(Self::megabytes_of_halves(
-                self.baseline_bandwidth_half_mbps,
-            )),
+            baseline_throughput_in_m_bps: Some(self.baseline_megabytes()),
             baseline_iops: Some(self.baseline_iops),
             maximum_bandwidth_in_mbps: Some(self.maximum_bandwidth_mbps),
             maximum_throughput_in_m_bps: Some(megabytes(self.maximum_bandwidth_mbps)),
             maximum_iops: Some(self.maximum_iops),
+        }
+    }
+
+    /// The megabytes per second of this row's sustained bandwidth, as the published MB/s column
+    /// writes it: the published megabytes where the row carries them
+    /// ([`PublishedEbsPerformance::baseline_throughput_m_bps`]), and else the halves of an Mbps
+    /// it holds, in the other unit.
+    fn baseline_megabytes(self) -> f64 {
+        match self.baseline_throughput_m_bps {
+            Some(megabytes) => megabytes,
+            None => Self::megabytes_of_halves(self.baseline_bandwidth_half_mbps),
         }
     }
 
@@ -713,7 +732,25 @@ impl PublishedInstanceTypeFacts {
             baseline_iops,
             maximum_bandwidth_mbps,
             maximum_iops,
+            baseline_throughput_m_bps: None,
         });
+        self
+    }
+
+    /// The published MB/s column of a row whose sustained bandwidth carries a FRACTION of an
+    /// Mbps: the integer `baselineBandwidthInMbps` member reports the whole Mbps below that
+    /// figure, so the megabytes it publishes are not those of the figure that member reports
+    /// and the row carries them as published.
+    const fn ebs_baseline_throughput(mut self, megabytes_per_second: f64) -> Self {
+        if let Some(performance) = self.ebs_performance {
+            self.ebs_performance = Some(PublishedEbsPerformance {
+                baseline_bandwidth_half_mbps: performance.baseline_bandwidth_half_mbps,
+                baseline_iops: performance.baseline_iops,
+                maximum_bandwidth_mbps: performance.maximum_bandwidth_mbps,
+                maximum_iops: performance.maximum_iops,
+                baseline_throughput_m_bps: Some(megabytes_per_second),
+            });
+        }
         self
     }
 
@@ -1138,6 +1175,32 @@ const EBS_AND_INSTANCE_STORE_ROOT_DEVICES: &[&str] = &["ebs", "instance-store"];
 /// the guest, which is what a type offered nested virtualization publishes.
 const NESTED_VIRTUALIZATION: &[&str] = &["nested-virtualization"];
 
+/// The processor features a VIRTUALIZED size of a seventh generation Intel family publishes:
+/// the hypervisor its processor runs inside the guest, and the compatibility of that guest with
+/// the bare metal size of the same host, which a size holding the host with no hypervisor under
+/// it does not publish.
+const NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY: &[&str] =
+    &["nested-virtualization", "metal-compatibility"];
+
+/// The bandwidth, in Gbps, a size of a seventh generation Intel compute optimized family below
+/// its host's dedicated share can REACH: the one ceiling the `Up to` of such a size's published
+/// column names, whatever share of the host it sustains under it.
+const SEVENTH_GENERATION_INTEL_BURST_GBPS: f64 = 12.5;
+
+/// The ENA queues each interface of a `flex` size is given by default
+/// (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): HALF the count the family's full-share
+/// sibling of the same size is given — the way every other figure a `flex` size is guaranteed
+/// is half that sibling's — so the sizes whose sibling reaches the per-vCPU ceiling of eight
+/// publish four, and the two narrowest sizes half of their own vCPUs.
+const FLEX_ENA_QUEUES_PER_INTERFACE: i32 = 4;
+
+/// The queues the narrowest `flex` size is given on those terms: half the two its full-share
+/// sibling publishes.
+const FLEX_NARROWEST_ENA_QUEUES_PER_INTERFACE: i32 = 1;
+
+/// And half the four the size above it publishes.
+const FLEX_SECOND_ENA_QUEUES_PER_INTERFACE: i32 = 2;
+
 /// The `BootModeType` value of a type offered the legacy BIOS boot mode alone, which is what a
 /// bare metal size of an x86 family publishes.
 const LEGACY_BIOS_BOOT_MODE: &[&str] = &["legacy-bios"];
@@ -1167,6 +1230,27 @@ const NEWEST_GENERATION_GRAVITON_SUSTAINED_GHZ: f64 = 3.3;
 /// WHOLE host is given by default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the
 /// published count of the adapter that host's network card carries.
 const NEWEST_GENERATION_GRAVITON_ENA_QUEUES: i32 = 32;
+
+/// The ENA queues each interface of a bare metal size of a newer AWS Graviton host is given by
+/// default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): such an instance runs with no
+/// hypervisor between it and the host's network card, so its interfaces are given the queues
+/// that card's adapter holds rather than the per-vCPU share a virtualized size of the same
+/// hardware is given — the count AWS publishes for a bare metal size whatever width of its host
+/// that size holds.
+const GRAVITON4_FULL_ENA_QUEUES: i32 = 32;
+
+/// The ENA queues each interface of a size on the 200 Gigabit AWS Graviton3E network optimized
+/// host is given by default once its vCPUs pass that count: the queues that host's adapter
+/// holds, far above the ceiling an ordinary adapter of the generation hands an interface — the
+/// count every size of the family from the `8xlarge` up publishes, and the bare metal size,
+/// whose guest drives that adapter directly, with them.
+const NETWORK_OPTIMIZED_GRAVITON_ENA_QUEUES: i32 = 32;
+
+/// The ENA queues each interface of a size that holds at least 128 vCPUs of a seventh or eighth
+/// generation host is given by default: twice the ceiling the per-vCPU default stops at, which
+/// is the count AWS publishes for the widest virtualized sizes of such a host and for its bare
+/// metal size of the same width.
+const WIDEST_VIRTUALIZED_ENA_QUEUES: i32 = 16;
 
 /// The network interfaces a size that holds a whole host of the newest hardware generation can
 /// have attached, and the private IPv4 addresses each of them takes: the figures the published
@@ -1244,6 +1328,23 @@ const GRAVITON3_COMPUTE_NARROW_BURST_GBPS: f64 = 12.5;
 /// And the higher ceiling the two sizes above them name, on the same terms: a published
 /// ceiling is a figure of the size's own row rather than one the family shares.
 const GRAVITON3_COMPUTE_WIDE_BURST_GBPS: f64 = 15.0;
+
+/// The bandwidth, in Gbps, the NARROW sizes of an AWS Graviton4 compute optimized family can
+/// REACH, on the same terms as [`GRAVITON3_COMPUTE_NARROW_BURST_GBPS`]: the ceiling the `Up to`
+/// of the three smallest sizes' published column names.
+const GRAVITON4_COMPUTE_NARROW_BURST_GBPS: f64 = 12.5;
+
+/// And the higher ceiling the two sizes above them name, on the same terms.
+const GRAVITON4_COMPUTE_WIDE_BURST_GBPS: f64 = 15.0;
+
+/// The step the published core counts of a size whose cores sit on TWO processor sockets go up
+/// in (`VCpuInfo$ValidCores`): such a size takes its cores one per socket, so its published
+/// counts are the multiples of the sockets rather than every count up to its default.
+const TWO_SOCKET_CORE_STEP: i32 = 2;
+
+/// And the smallest count such a size publishes: its published list starts at two cores per
+/// socket rather than at one.
+const TWO_SOCKET_MINIMUM_CORES: i32 = 4;
 
 /// The sustained all-core frequency, in GHz, of the Intel Xeon 6 processor the eighth
 /// generation Intel families are built on — shared by the burstable and the compute families
@@ -1538,6 +1639,11 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(315, 2_500, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
+        // The share of the host's 30 Gigabit this size sustains under that ceiling, which the
+        // `Up to` of its column does not name: the share grows with the size's vCPUs up to the
+        // one that carries the whole figure, and the published column truncates it to three
+        // decimals.
+        .network_bandwidth(0.52, GRAVITON4_COMPUTE_NARROW_BURST_GBPS)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .interfaces(2)
         .ipv4_per_interface(4)
@@ -1551,6 +1657,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(630, 3_600, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(0.937, GRAVITON4_COMPUTE_NARROW_BURST_GBPS)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .processor("AWS", 2.8)
         .ena_srd(false)
@@ -1563,6 +1670,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(1_250, 6_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(1.875, GRAVITON4_COMPUTE_NARROW_BURST_GBPS)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .processor("AWS", 2.8)
         .ena_srd(false)
@@ -1574,6 +1682,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(2_500, 12_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 15 Gigabit")
+        .network_bandwidth(3.75, GRAVITON4_COMPUTE_WIDE_BURST_GBPS)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .processor("AWS", 2.8)
         .ena_srd(false)
@@ -1585,6 +1694,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(5_000, 20_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 15 Gigabit")
+        .network_bandwidth(7.5, GRAVITON4_COMPUTE_WIDE_BURST_GBPS)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .processor("AWS", 2.8)
         .ena_srd(false)
@@ -1634,10 +1744,14 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .flexible_ena_queues(false)
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("c8g.48xlarge")
-        .cores_in_steps_of(192)
+        // The size holds both of its host's processor sockets, so it takes its cores one per
+        // socket from two cores on each.
+        .cores_in_steps_of(TWO_SOCKET_CORE_STEP)
+        .cores_from(TWO_SOCKET_MINIMUM_CORES)
         .ebs(40_000, 240_000, 40_000, 240_000)
         .dedicated_ebs_attachments(128)
         .network("50 Gigabit")
+        .ena_queues(WIDEST_VIRTUALIZED_ENA_QUEUES)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .efa(1)
         .processor("AWS", 2.7)
@@ -1649,6 +1763,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(30_000, 120_000, 30_000, 120_000)
         .dedicated_ebs_attachments(39)
         .network("40 Gigabit")
+        .ena_queues(GRAVITON4_FULL_ENA_QUEUES)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .efa(1)
         .processor("AWS", 2.8)
@@ -1663,6 +1778,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(40_000, 240_000, 40_000, 240_000)
         .dedicated_ebs_attachments(79)
         .network("50 Gigabit")
+        .ena_queues(GRAVITON4_FULL_ENA_QUEUES)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .efa(1)
         .processor("AWS", 2.7)
@@ -1685,6 +1801,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_ebs_attachments(32)
         .instance_store(1, 59)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(0.52, GRAVITON4_COMPUTE_NARROW_BURST_GBPS)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .interfaces(2)
         .ipv4_per_interface(4)
@@ -1700,6 +1817,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_ebs_attachments(32)
         .instance_store(1, 118)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(0.937, GRAVITON4_COMPUTE_NARROW_BURST_GBPS)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .processor("AWS", 2.8)
         .ena_srd(false)
@@ -1714,6 +1832,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_ebs_attachments(32)
         .instance_store(1, 237)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(1.875, GRAVITON4_COMPUTE_NARROW_BURST_GBPS)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .processor("AWS", 2.8)
         .ena_srd(false)
@@ -1727,6 +1846,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_ebs_attachments(32)
         .instance_store(1, 474)
         .network("Up to 15 Gigabit")
+        .network_bandwidth(3.75, GRAVITON4_COMPUTE_WIDE_BURST_GBPS)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .processor("AWS", 2.8)
         .ena_srd(false)
@@ -1740,6 +1860,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_ebs_attachments(32)
         .instance_store(1, 950)
         .network("Up to 15 Gigabit")
+        .network_bandwidth(7.5, GRAVITON4_COMPUTE_WIDE_BURST_GBPS)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .processor("AWS", 2.8)
         .ena_srd(false)
@@ -1798,11 +1919,13 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .flexible_ena_queues(false)
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("c8gd.48xlarge")
-        .cores_in_steps_of(192)
+        .cores_in_steps_of(TWO_SOCKET_CORE_STEP)
+        .cores_from(TWO_SOCKET_MINIMUM_CORES)
         .ebs(40_000, 240_000, 40_000, 240_000)
         .dedicated_ebs_attachments(128)
         .instance_store(6, 1_900)
         .network("50 Gigabit")
+        .ena_queues(WIDEST_VIRTUALIZED_ENA_QUEUES)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .efa(1)
         .processor("AWS", 2.7)
@@ -1816,6 +1939,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_ebs_attachments(39)
         .instance_store(3, 1_900)
         .network("40 Gigabit")
+        .ena_queues(GRAVITON4_FULL_ENA_QUEUES)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .efa(1)
         .processor("AWS", 2.8)
@@ -1830,6 +1954,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_ebs_attachments(79)
         .instance_store(6, 1_900)
         .network("50 Gigabit")
+        .ena_queues(GRAVITON4_FULL_ENA_QUEUES)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .efa(1)
         .processor("AWS", 2.7)
@@ -2396,62 +2521,77 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // carries the family's whole dedicated share and on the bare metal size, and the hardware
     // generation takes no configurable ENA queue count and no interface attachment from a
     // secondary network, with no local PTP hardware clock while reboot migration IS offered.
+    // Because the local data of an instance store cannot be carried over to another host, no
+    // size of the family is offered reboot migration or CloudWatch action based recovery, the
+    // bare metal one included — while the PTP hardware clock of this hardware generation is
+    // offered on every size.
     PublishedInstanceTypeFacts::of("c7gd.medium")
         .ebs(315, 2_500, 10_000, 40_000)
         .instance_store(1, 59)
         .network("Up to 12.5 Gigabit")
+        // The share of the host's 30 Gigabit this size sustains under that ceiling, which the
+        // `Up to` of its column does not name.
+        .network_bandwidth(0.52, GRAVITON3_COMPUTE_NARROW_BURST_GBPS)
         .interfaces(2)
         .ipv4_per_interface(4)
         .efa(0)
         .ena_srd(false)
         .flexible_ena_queues(false)
         .processor("AWS", 2.6)
-        .host_features(true, false)
+        .host_features(false, true)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c7gd.large")
         .ebs(630, 3_600, 10_000, 40_000)
         .instance_store(1, 118)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(0.937, GRAVITON3_COMPUTE_NARROW_BURST_GBPS)
         .efa(0)
         .ena_srd(false)
         .flexible_ena_queues(false)
         .nitro_enclaves(true)
         .processor("AWS", 2.6)
-        .host_features(true, false)
+        .host_features(false, true)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c7gd.xlarge")
         .ebs(1_250, 6_000, 10_000, 40_000)
+        // The sustained bandwidth of this row carries a fraction of an Mbps, so its two readings
+        // do not divide into each other: the integer Mbps member reports the whole 1,250 below
+        // the figure while the MB/s one publishes the megabytes of the whole figure.
+        .ebs_baseline_throughput(156.25039999999998)
         .instance_store(1, 237)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(1.876, GRAVITON3_COMPUTE_NARROW_BURST_GBPS)
         .efa(0)
         .ena_srd(false)
         .flexible_ena_queues(false)
         .processor("AWS", 2.6)
-        .host_features(true, false)
+        .host_features(false, true)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c7gd.2xlarge")
         .ebs(2_500, 12_000, 10_000, 40_000)
-        .instance_store(1, 475)
+        .instance_store(1, 474)
         .network("Up to 15 Gigabit")
+        .network_bandwidth(3.75, GRAVITON3_COMPUTE_WIDE_BURST_GBPS)
         .efa(0)
         .ena_srd(false)
         .flexible_ena_queues(false)
         .processor("AWS", 2.6)
-        .host_features(true, false)
+        .host_features(false, true)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c7gd.4xlarge")
         .ebs(5_000, 20_000, 10_000, 40_000)
         .instance_store(1, 950)
         .network("Up to 15 Gigabit")
+        .network_bandwidth(7.5, GRAVITON3_COMPUTE_WIDE_BURST_GBPS)
         .efa(0)
         .ena_srd(false)
         .flexible_ena_queues(false)
         .processor("AWS", 2.6)
-        .host_features(true, false)
+        .host_features(false, true)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c7gd.8xlarge")
@@ -2462,7 +2602,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ena_srd(false)
         .flexible_ena_queues(false)
         .processor("AWS", 2.6)
-        .host_features(true, false)
+        .host_features(false, true)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c7gd.12xlarge")
@@ -2472,7 +2612,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .efa(0)
         .flexible_ena_queues(false)
         .processor("AWS", 2.6)
-        .host_features(true, false)
+        .host_features(false, true)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c7gd.16xlarge")
@@ -2482,7 +2622,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .efa(1)
         .flexible_ena_queues(false)
         .processor("AWS", 2.6)
-        .host_features(true, false)
+        .host_features(false, true)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c7gd.metal")
@@ -2493,8 +2633,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .efa(1)
         .ena_srd(true)
         .processor("AWS", 2.6)
-        .auto_recovery(true)
-        .host_features(true, false)
+        .auto_recovery(false)
+        .host_features(false, true)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0),
     // C7gn — compute optimized built for the NETWORK, on AWS Graviton3E at a sustained 2.6 GHz
@@ -2522,6 +2662,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c7gn.medium")
         .ebs(521, 2_083, 10_000, 40_000)
         .network("Up to 25 Gigabit")
+        // The share of the host's 200 Gigabit this size sustains under that ceiling, which the
+        // `Up to` of its column does not name: the host carries that figure across the 64 vCPUs
+        // of the size that holds it whole, so a size sustains 3.125 Gigabit per vCPU.
+        .network_bandwidth(3.125, 25.0)
         .interfaces(2)
         .ipv4_per_interface(4)
         .ena_srd(false)
@@ -2535,6 +2679,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c7gn.large")
         .ebs(1_042, 4_167, 10_000, 40_000)
         .network("Up to 30 Gigabit")
+        .network_bandwidth(6.25, 30.0)
         .ena_srd(false)
         .flexible_ena_queues(false)
         .nitro_enclaves(false)
@@ -2546,6 +2691,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c7gn.xlarge")
         .ebs(2_083, 8_333, 10_000, 40_000)
         .network("Up to 40 Gigabit")
+        .network_bandwidth(12.5, 40.0)
         .ena_srd(false)
         .flexible_ena_queues(false)
         .nitro_enclaves(false)
@@ -2557,6 +2703,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c7gn.2xlarge")
         .ebs(4_167, 16_667, 10_000, 40_000)
         .network("Up to 50 Gigabit")
+        .network_bandwidth(25.0, 50.0)
         .ena_srd(false)
         .flexible_ena_queues(false)
         .nitro_enclaves(false)
@@ -2568,6 +2715,9 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c7gn.4xlarge")
         .ebs(8_333, 33_333, 10_000, 40_000)
         .network("50 Gigabit")
+        // A queue per vCPU, which this host's adapter hands out up to the count its own rows
+        // publish — well above the ceiling an ordinary adapter of the generation stops at.
+        .ena_queues(16)
         .flexible_ena_queues(false)
         .nitro_enclaves(false)
         .processor("AWS", 2.6)
@@ -2578,6 +2728,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c7gn.8xlarge")
         .ebs(16_667, 66_667, 20_000, 80_000)
         .network("100 Gigabit")
+        .ena_queues(NETWORK_OPTIMIZED_GRAVITON_ENA_QUEUES)
         .flexible_ena_queues(false)
         .nitro_enclaves(false)
         .processor("AWS", 2.6)
@@ -2588,6 +2739,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c7gn.12xlarge")
         .ebs(25_000, 100_000, 30_000, 120_000)
         .network("150 Gigabit")
+        .ena_queues(NETWORK_OPTIMIZED_GRAVITON_ENA_QUEUES)
         .flexible_ena_queues(false)
         .nitro_enclaves(false)
         .processor("AWS", 2.6)
@@ -2598,6 +2750,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c7gn.16xlarge")
         .ebs(33_333, 133_333, 40_000, 160_000)
         .network("200 Gigabit")
+        .ena_queues(NETWORK_OPTIMIZED_GRAVITON_ENA_QUEUES)
         .flexible_ena_queues(false)
         .nitro_enclaves(false)
         .processor("AWS", 2.6)
@@ -2609,6 +2762,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(33_333, 133_333, 40_000, 160_000)
         .ebs_attachments(31)
         .network("200 Gigabit")
+        .ena_queues(NETWORK_OPTIMIZED_GRAVITON_ENA_QUEUES)
         .ena_srd(true)
         .flexible_ena_queues(false)
         .nitro_enclaves(false)
@@ -2649,8 +2803,13 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(650, 3_600, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
+        // The share of the host's dedicated 50 Gigabit this size's vCPUs carry, which the `Up
+        // to` of its column does not name: the host carries that figure across the 128 vCPUs of
+        // the size whose share reaches it, so a size sustains 0.390625 Gigabit per vCPU and the
+        // published column truncates it to three decimals.
+        .network_bandwidth(0.781, SEVENTH_GENERATION_INTEL_BURST_GBPS)
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
@@ -2659,8 +2818,9 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(1_250, 6_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(1.562, SEVENTH_GENERATION_INTEL_BURST_GBPS)
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
@@ -2669,8 +2829,9 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(2_500, 12_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(3.125, SEVENTH_GENERATION_INTEL_BURST_GBPS)
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
@@ -2679,8 +2840,9 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(5_000, 20_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(6.25, SEVENTH_GENERATION_INTEL_BURST_GBPS)
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
@@ -2690,7 +2852,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_ebs_attachments(32)
         .network("12.5 Gigabit")
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .ena_srd(false)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
@@ -2700,7 +2862,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_ebs_attachments(32)
         .network("18.75 Gigabit")
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
         .flexible_ena_queues(false),
@@ -2709,7 +2871,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_ebs_attachments(48)
         .network("25 Gigabit")
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
         .flexible_ena_queues(false),
@@ -2718,19 +2880,23 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_ebs_attachments(64)
         .network("37.5 Gigabit")
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .dedicated_hosts(false)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
         .flexible_ena_queues(false),
     PublishedInstanceTypeFacts::of("c7i.48xlarge")
-        .cores_in_steps_of(96)
+        // The size holds both of its host's processor sockets, so it takes its cores one per
+        // socket from two cores on each.
+        .cores_in_steps_of(TWO_SOCKET_CORE_STEP)
+        .cores_from(TWO_SOCKET_MINIMUM_CORES)
         .ebs(40_000, 240_000, 40_000, 240_000)
         .dedicated_ebs_attachments(128)
         .network("50 Gigabit")
+        .ena_queues(WIDEST_VIRTUALIZED_ENA_QUEUES)
         .efa(1)
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .dedicated_hosts(false)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
@@ -2753,6 +2919,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(40_000, 240_000, 40_000, 240_000)
         .dedicated_ebs_attachments(79)
         .network("50 Gigabit")
+        .ena_queues(WIDEST_VIRTUALIZED_ENA_QUEUES)
         .efa(1)
         .processor("Intel", 3.2)
         .ena_srd(true)
@@ -4284,8 +4451,13 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs_in_half_mbps(625, 2_500, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
+        // HALF the share of the host its C7i sibling of the same size sustains, the way every
+        // other guaranteed figure of this family is half that sibling's: what the `flex` changes
+        // is what the size is guaranteed, not the ceiling it can reach.
+        .network_bandwidth(0.39, SEVENTH_GENERATION_INTEL_BURST_GBPS)
+        .ena_queues(FLEX_NARROWEST_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .dedicated_hosts(false)
         .nitro_enclaves(false)
         .placement_strategies(PARTITION_AND_SPREAD_STRATEGIES)
@@ -4297,8 +4469,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(625, 3_600, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(0.781, SEVENTH_GENERATION_INTEL_BURST_GBPS)
+        .ena_queues(FLEX_SECOND_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .dedicated_hosts(false)
         .nitro_enclaves(false)
         .placement_strategies(PARTITION_AND_SPREAD_STRATEGIES)
@@ -4310,8 +4484,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(1_250, 6_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(1.562, SEVENTH_GENERATION_INTEL_BURST_GBPS)
+        .ena_queues(FLEX_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .dedicated_hosts(false)
         .nitro_enclaves(false)
         .placement_strategies(PARTITION_AND_SPREAD_STRATEGIES)
@@ -4323,8 +4499,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(2_500, 12_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(3.125, SEVENTH_GENERATION_INTEL_BURST_GBPS)
+        .ena_queues(FLEX_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .dedicated_hosts(false)
         .nitro_enclaves(false)
         .placement_strategies(PARTITION_AND_SPREAD_STRATEGIES)
@@ -4336,8 +4514,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(5_000, 20_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(6.25, SEVENTH_GENERATION_INTEL_BURST_GBPS)
+        .ena_queues(FLEX_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .dedicated_hosts(false)
         .nitro_enclaves(false)
         .placement_strategies(PARTITION_AND_SPREAD_STRATEGIES)
@@ -4349,8 +4529,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(7_500, 30_000, 15_000, 60_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 18.75 Gigabit")
+        .network_bandwidth(9.375, 18.75)
+        .ena_queues(FLEX_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .dedicated_hosts(false)
         .nitro_enclaves(false)
         .placement_strategies(PARTITION_AND_SPREAD_STRATEGIES)
@@ -4362,8 +4544,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(10_000, 40_000, 20_000, 80_000)
         .dedicated_ebs_attachments(48)
         .network("Up to 25 Gigabit")
+        .network_bandwidth(12.5, 25.0)
+        .ena_queues(FLEX_ENA_QUEUES_PER_INTERFACE)
         .processor("Intel", 3.2)
-        .processor_features(NESTED_VIRTUALIZATION)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
         .dedicated_hosts(false)
         .nitro_enclaves(false)
         .placement_strategies(PARTITION_AND_SPREAD_STRATEGIES)

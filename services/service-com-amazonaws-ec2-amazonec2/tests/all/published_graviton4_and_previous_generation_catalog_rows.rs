@@ -566,11 +566,11 @@ async fn published_rows_report_the_lists_of_the_type() {
         );
     }
 
-    // The core counts a type can be configured with are its own: the size that holds the
-    // whole host takes its cores all at once, a size whose cores sit on two processor sockets
-    // takes them one per socket, and a size on one socket takes any count up to its default.
+    // The core counts a type can be configured with are its own: a size whose cores sit on two
+    // processor sockets publishes the counts of two cores per socket upward, in steps of the
+    // sockets, and a size on one socket takes any count up to its default.
     for (instance_type, expected) in [
-        ("c8g.48xlarge", vec![192]),
+        ("c8g.48xlarge", (2..=96).map(|step| step * 2).collect()),
         ("m7i.48xlarge", vec![96]),
         ("r3.8xlarge", (1..=8).map(|step| step * 2).collect()),
         ("c8g.large", vec![1, 2]),

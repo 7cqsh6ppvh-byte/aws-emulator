@@ -125,7 +125,7 @@ async fn local_nvme_family_rows_are_served_per_instance_type() {
             instance_type: "c7gd.2xlarge",
             ebs: (2_500.0, 12_000.0, 10_000.0, 40_000.0),
             network_performance: "Up to 15 Gigabit",
-            instance_store: Some((1, 475, 475)),
+            instance_store: Some((1, 474, 474)),
             maximum_ebs_attachments: 26,
         },
         LocalNvmeRow {

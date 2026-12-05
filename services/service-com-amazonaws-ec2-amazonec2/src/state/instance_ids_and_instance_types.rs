@@ -3270,9 +3270,10 @@ pub(super) fn network_performance(baseline_centi: i64, peak_centi: i64) -> Strin
 /// whichever family and whichever size, rather than a per-type published count.
 pub(super) const PRE_ENA_QUEUES_PER_INTERFACE: i32 = 1;
 
-/// The fewest ENA queues one interface is given by default: the adapter presents a queue pair
-/// to a guest however few vCPUs it has, so even a one-vCPU size is given this many.
-pub(super) const MIN_ENA_QUEUES_PER_INTERFACE: i32 = 2;
+/// The fewest ENA queues one interface is given by default: the adapter hands an interface a
+/// queue per vCPU, so a ONE-vCPU size is given a single queue — the count AWS publishes for
+/// every such size.
+pub(super) const MIN_ENA_QUEUES_PER_INTERFACE: i32 = 1;
 
 /// The most ENA queues one interface is given by DEFAULT: the queues the adapter hands an
 /// interface without being reconfigured, which is where the per-vCPU count below stops
@@ -3281,7 +3282,7 @@ pub(super) const MIN_ENA_QUEUES_PER_INTERFACE: i32 = 2;
 pub(super) const MAX_DEFAULT_ENA_QUEUES_PER_INTERFACE: i32 = 8;
 
 /// The ENA queues one interface of an ENA type the catalog publishes no count for is given by
-/// default: a queue pair per vCPU, never fewer than [`MIN_ENA_QUEUES_PER_INTERFACE`] and never
+/// default: a queue per vCPU, never fewer than [`MIN_ENA_QUEUES_PER_INTERFACE`] and never
 /// more than the [`MAX_DEFAULT_ENA_QUEUES_PER_INTERFACE`] the adapter hands out by default.
 ///
 /// AWS reports the member for EVERY instance type, so it is answered for every type rather
