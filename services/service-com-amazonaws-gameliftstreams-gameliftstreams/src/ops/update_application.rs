@@ -329,8 +329,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .await;
             if answered == crate::state::log_destination::LogDestination::Unwritable {
-                return Err(UpdateApplicationErrorModeled::AccessDeniedException(
-                    crate::state::log_output_uri_access_denied(),
+                // A destination this service cannot write to is a value of the request the
+                // caller has to correct — not a permission of the caller's own identity — so
+                // it is the operation's client-input refusal and not its 403.
+                return Err(UpdateApplicationErrorModeled::ValidationException(
+                    crate::state::log_output_uri_write_not_permitted(),
                 )
                 .into());
             }

@@ -701,18 +701,25 @@ pub fn log_settings_set_independently() -> ValidationException {
 ///
 /// "The log bucket must have permissions that give Amazon GameLift Streams access to
 /// write the log files" (`ApplicationLogOutputUri`), and the service performs that
-/// write itself, so a bucket whose permissions the object store answers do not admit
-/// it is a permission the caller has to correct rather than a value outside a
-/// constraint: it is answered with the modelled `AccessDeniedException` ("You don't
-/// have the required permissions to access this Amazon GameLift Streams resource.
-/// Correct the permissions before you try again."), worded like this service's other
-/// denial of an Amazon S3 location ([`source_uri_access_denied`]) — the action that
-/// was denied, and otherwise fixed.
-pub fn log_output_uri_access_denied() -> AccessDeniedException {
-    AccessDeniedException {
-        message: with_internal_id(
-            "Access was denied for s3:PutObject action on the specified log output URI",
-        ),
+/// write itself — so a destination whose bucket does not admit THIS SERVICE's write is
+/// a value of the request the caller has to correct, not a permission of the CALLER's
+/// own identity: it is answered with the modelled client-input error
+/// `ValidationException` ("One or more parameter values in the request fail to satisfy
+/// the specified constraints. Correct the invalid parameter values before retrying the
+/// request.") rather than with `AccessDeniedException`, which is the model's
+/// caller-identity error. The sentence names the service principal a log-bucket policy
+/// grants to and the Amazon S3 action it has to grant — both this service's own, taken
+/// from the single place the grant is asked about
+/// ([`log_destination`]) — and is otherwise fixed, carrying the per-request suffix
+/// every handler-side message of this service ends in.
+pub fn log_output_uri_write_not_permitted() -> ValidationException {
+    ValidationException {
+        message: with_internal_id(format!(
+            "The '{principal}' service does not have permission to perform {action} actions \
+             at the specified output URI",
+            principal = log_destination::SERVICE_PRINCIPAL,
+            action = log_destination::LOG_FILE_WRITE,
+        )),
     }
 }
 

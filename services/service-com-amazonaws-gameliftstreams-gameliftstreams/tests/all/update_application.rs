@@ -26,7 +26,8 @@
 //!   write the log files" (`ApplicationLogOutputUri`), so a destination whose bucket the
 //!   object store answers nothing opens to this service — it carries no policy, there is no
 //!   such bucket, or the policy in force denies the write — is refused with the modelled
-//!   `AccessDeniedException` (403) and nothing is stored. Those cases go through a router
+//!   `ValidationException` (400), naming the service principal and the Amazon S3 action a
+//!   log-bucket policy has to grant, and nothing is stored. Those cases go through a router
 //!   that mounts this service beside this emulator's own Amazon S3 on ONE engine, so the
 //!   policies they are judged against are real ones, staged through Amazon S3's own API.
 
@@ -51,8 +52,11 @@ const SET_INDEPENDENTLY: &str = "'ApplicationLogOutputUri' and 'ApplicationLogPa
                                  empty";
 
 /// The message AWS refuses a log destination this service may not write to with, likewise.
-const WRITE_DENIED: &str =
-    "Access was denied for s3:PutObject action on the specified log output URI";
+/// The service principal and the action are this service's own, so the whole sentence is
+/// fixed text for the error class.
+const WRITE_DENIED: &str = "The 'gameliftstreams.amazonaws.com' service does not have \
+                            permission to perform s3:PutObject actions at the specified \
+                            output URI";
 
 /// The wire error code of an error body (`__type`), or the empty string.
 fn error_code(body: &Value) -> String {
@@ -796,7 +800,8 @@ async fn a_log_destination_is_configured_only_where_its_bucket_opens_to_the_writ
     )
     .await;
 
-    // (case, the destination the update configures, the status it must be answered with)
+    // (case, the destination the update configures, the status it must be answered with:
+    // 400, the operation's client-input refusal, where the destination is not writable)
     let rows: Vec<(&str, String, u16)> = vec![
         (
             "a bucket carrying the documented grant",
@@ -811,12 +816,12 @@ async fn a_log_destination_is_configured_only_where_its_bucket_opens_to_the_writ
         (
             "a bucket carrying no policy at all",
             format!("s3://{unpolicied}/logs/"),
-            403,
+            400,
         ),
         (
             "a bucket the object store does not hold",
             format!("s3://{absent}/logs/"),
-            403,
+            400,
         ),
         (
             "a policy in force that denies this service nothing",
@@ -831,12 +836,12 @@ async fn a_log_destination_is_configured_only_where_its_bucket_opens_to_the_writ
         (
             "a policy that allows and denies the write",
             format!("s3://{denied}/logs/"),
-            403,
+            400,
         ),
         (
             "a deny scoped to the prefix the destination names",
             format!("s3://{prefixed}/logs/"),
-            403,
+            400,
         ),
         (
             "a deny scoped to another prefix of the same bucket",
@@ -882,8 +887,8 @@ async fn a_log_destination_is_configured_only_where_its_bucket_opens_to_the_writ
             assert_refused(
                 status,
                 &answered,
-                403,
-                "AccessDeniedException",
+                400,
+                "ValidationException",
                 WRITE_DENIED,
                 case,
             );
@@ -988,9 +993,167 @@ async fn an_update_that_configures_no_destination_asks_nothing_of_a_bucket() {
     assert_refused(
         status,
         &refused,
-        403,
-        "AccessDeniedException",
+        400,
+        "ValidationException",
         WRITE_DENIED,
         "the grant removed",
+    );
+}
+
+/// RULE: a destination whose bucket does not admit THIS SERVICE's log write is a value of
+/// the request the caller has to correct, so it is refused with the operation's client-input
+/// error — `ValidationException` (400), "One or more parameter values in the request fail to
+/// satisfy the specified constraints" — and never with its caller-identity
+/// `AccessDeniedException` (403), whose 403 a caller would read as its OWN principal lacking
+/// `UpdateApplication`. The sentence names the service principal a log-bucket policy grants
+/// to and the Amazon S3 action it has to grant, both this service's own
+/// (`smithy_query(query="doc", shape="UpdateApplicationInput",
+/// member="ApplicationLogOutputUri")`: "The log bucket must have permissions that give
+/// Amazon GameLift Streams access to write the log files"), so it carries no value of the
+/// request and the same sentence answers every such destination. Attaching the documented
+/// bucket policy and resending the IDENTICAL update is accepted, which is what makes this
+/// refusal the retry-while-the-policy-propagates class rather than a permanent denial.
+///
+/// The rows differ along what the rule generalises over: the form of the destination the
+/// member admits (the bucket root with and without its slash, a prefix with and without a
+/// trailing slash, a nested prefix), the paths collected alongside it, and the way the
+/// bucket fails to admit the write (no policy at all, a policy that denies it, no such
+/// bucket).
+#[tokio::test]
+async fn an_unwritable_destination_is_refused_as_a_bad_value_and_taken_once_granted() {
+    let router = emulator_with_staged_content().await;
+    let source = staged_source_uri();
+
+    let unpolicied = "gls-retried-unpolicied";
+    let denied = "gls-retried-denied";
+    stage_log_bucket(&router, unpolicied, None).await;
+    stage_log_bucket(
+        &router,
+        denied,
+        Some(policy(vec![statement(
+            "Deny",
+            "gameliftstreams.amazonaws.com",
+            &["s3:PutObject"],
+            &[format!("arn:aws:s3:::{denied}/*")],
+        )])),
+    )
+    .await;
+
+    // (case, the destination the update configures, the paths collected into it)
+    let rows: Vec<(&str, String, Vec<&str>)> = vec![
+        (
+            "no policy, the bucket root",
+            format!("s3://{unpolicied}"),
+            vec!["diagnostics/"],
+        ),
+        (
+            "no policy, the bucket root with its slash",
+            format!("s3://{unpolicied}/"),
+            vec!["diagnostics/", "logs/game.log"],
+        ),
+        (
+            "no policy, a prefix without a trailing slash",
+            format!("s3://{unpolicied}/streams"),
+            vec!["diagnostics/"],
+        ),
+        (
+            "no policy, a nested prefix",
+            format!("s3://{unpolicied}/streams/diagnostics/"),
+            vec!["logs/game.log"],
+        ),
+        (
+            "a policy that denies the write",
+            format!("s3://{denied}/streams"),
+            vec!["diagnostics/"],
+        ),
+        (
+            "a bucket the object store does not hold",
+            "s3://gls-retried-absent/streams".to_string(),
+            vec!["diagnostics/"],
+        ),
+    ];
+
+    for (index, (case, destination, paths)) in rows.into_iter().enumerate() {
+        let created = create_application(
+            &router,
+            &format!("unwritable-destination-{index}"),
+            Some(&source),
+            &[],
+            None,
+        )
+        .await;
+        let id = text(&created, "/Id", case);
+        let (status, refused) = update_application(
+            &router,
+            &id,
+            json!({
+                "ApplicationLogPaths": paths,
+                "ApplicationLogOutputUri": destination.clone(),
+            }),
+        )
+        .await;
+        assert_refused(
+            status,
+            &refused,
+            400,
+            "ValidationException",
+            WRITE_DENIED,
+            case,
+        );
+        let read = get_application(&router, &id, case).await;
+        assert_eq!(
+            log_settings(&read),
+            (Vec::new(), None),
+            "case {case:?} ({destination}): a refused update stores nothing, got {read}"
+        );
+    }
+
+    // The documented bucket policy is then attached to the bucket that carried none, and
+    // the IDENTICAL update that was refused is accepted and read back.
+    let created = create_application(&router, "granted-after-refusal", Some(&source), &[], None)
+        .await;
+    let id = text(&created, "/Id", "the policy attached after the refusal");
+    let destination = format!("s3://{unpolicied}/streams");
+    let request = json!({
+        "ApplicationLogPaths": ["diagnostics/"],
+        "ApplicationLogOutputUri": destination.clone(),
+    });
+    let (status, refused) = update_application(&router, &id, request.clone()).await;
+    assert_refused(
+        status,
+        &refused,
+        400,
+        "ValidationException",
+        WRITE_DENIED,
+        "before the policy is attached",
+    );
+    let attached = s3(&router)
+        .put_bucket_policy()
+        .bucket(unpolicied)
+        .policy(documented_log_grant(unpolicied))
+        .send()
+        .await;
+    assert!(
+        attached.is_ok(),
+        "Amazon S3 must attach the documented grant of {unpolicied}, got {attached:?}"
+    );
+    let (status, accepted) = update_application(&router, &id, request).await;
+    assert_eq!(
+        status, 200,
+        "the identical update, once the grant is in force: expected 200, got {status} {accepted}"
+    );
+    assert_eq!(
+        log_settings(&accepted),
+        (
+            vec!["diagnostics/".to_string()],
+            Some(destination.clone())
+        ),
+        "the accepted update answers the configured log settings, got {accepted}"
+    );
+    let read = get_application(&router, &id, "the policy attached after the refusal").await;
+    assert_eq!(
+        log_settings(&read),
+        (vec!["diagnostics/".to_string()], Some(destination)),
+        "the stored log settings are what a later read reports, got {read}"
     );
 }

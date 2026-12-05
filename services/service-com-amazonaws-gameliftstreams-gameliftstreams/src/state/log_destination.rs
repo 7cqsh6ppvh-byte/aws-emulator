@@ -39,11 +39,17 @@
 use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
 
 /// The Amazon S3 action this service performs on a log bucket: the upload of one log file.
-const LOG_FILE_WRITE: &str = "s3:PutObject";
+///
+/// The refusal a destination that does not admit it carries names this same action
+/// ([`crate::state::log_output_uri_write_not_permitted`]), so what is asked about and what the
+/// caller is told are one value.
+pub(crate) const LOG_FILE_WRITE: &str = "s3:PutObject";
 
 /// The service principal a bucket policy opens a log bucket to Amazon GameLift Streams by
 /// naming, which is this service's own SigV4 signing name under the AWS service domain.
-const SERVICE_PRINCIPAL: &str = "gameliftstreams.amazonaws.com";
+///
+/// Named by the refusal as well, for the same reason as [`LOG_FILE_WRITE`].
+pub(crate) const SERVICE_PRINCIPAL: &str = "gameliftstreams.amazonaws.com";
 
 /// The resource a grant to a service principal is scoped to: the ARN of the resource the
 /// service makes the call on behalf of, which for a log write is the application being
