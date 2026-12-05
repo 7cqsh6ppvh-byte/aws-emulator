@@ -1024,7 +1024,10 @@ async fn a_server_timestamp_read_delivers_a_fragment_received_after_the_requeste
     );
 
     // The log is in capture order, so the fragment the service received LAST — number 2,
-    // captured ten seconds earlier — is the one at index 0.
+    // captured ten seconds earlier — is the one at index 0, while the payload answers that
+    // run in the order this operation documents for the stream it returns: by fragment
+    // number.
+    let answered_media: Vec<Vec<u8>> = stored.iter().rev().cloned().collect();
     let whole = harness
         .get_media(
             stream_name,
@@ -1038,12 +1041,13 @@ async fn a_server_timestamp_read_delivers_a_fragment_received_after_the_requeste
         whole.status().as_u16(),
         error_code(&whole)
     );
-    let held = delivered("read the whole log", whole.body(), &stored);
+    let held = delivered("read the whole log", whole.body(), &answered_media);
     let order = numbers_of(&held);
     assert_eq!(
         order,
-        vec!["2".to_string(), "1".to_string()],
-        "case \"read the whole log\": expected the later-received fragment first, got {order:?}"
+        vec!["1".to_string(), "2".to_string()],
+        "case \"read the whole log\": expected the chunks in fragment-number order, got \
+         {order:?}"
     );
     let newest_server = held
         .iter()
@@ -1095,12 +1099,12 @@ async fn a_server_timestamp_read_delivers_a_fragment_received_after_the_requeste
     let got = delivered(
         "SERVER_TIMESTAMP at the first session's instant",
         response.body(),
-        &stored,
+        &answered_media,
     );
     let numbers = numbers_of(&got);
     assert_eq!(
         numbers,
-        vec!["2".to_string(), "1".to_string()],
+        vec!["1".to_string(), "2".to_string()],
         "case \"SERVER_TIMESTAMP at the first session's instant\": every fragment received at \
          or after {first_received} must be delivered, got {numbers:?}"
     );
@@ -1127,7 +1131,7 @@ async fn a_server_timestamp_read_delivers_a_fragment_received_after_the_requeste
     let later_numbers = numbers_of(&delivered(
         "SERVER_TIMESTAMP at the newest instant",
         later.body(),
-        &stored,
+        &answered_media,
     ));
     assert_eq!(
         later_numbers, numbers,

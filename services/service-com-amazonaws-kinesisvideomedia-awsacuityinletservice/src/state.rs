@@ -70,7 +70,11 @@ pub struct MediaStream {
     /// The content type `GetMedia` reports for this stream's media.
     pub content_type: String,
     /// The fragments this log still holds, oldest first. `GetMedia` emits a contiguous
-    /// run of these, so the index of a fragment in this vector IS the stream cursor.
+    /// run of these, so the index of a fragment in this vector IS the stream cursor —
+    /// WHICH chunks a read delivers. The order they are written into that read's payload
+    /// is the one `GetMedia` documents for the stream it returns, by fragment number
+    /// ([`crate::ops::get_media`]), which this order is not whenever a session named
+    /// instants an earlier one already covered.
     ///
     /// The ingest plane ([`crate::service::put_media`]) keeps it so within one session —
     /// a Cluster captured before the one that connection submitted ahead of it is refused

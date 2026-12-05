@@ -2090,6 +2090,12 @@ fn same_token(held: &str, presented: &str) -> bool {
 /// Order two fragment numbers the way ingestion order does: numerically when
 /// both are decimal (the model's `^[0-9]+$`), lexicographically otherwise, so a
 /// non-decimal number still sorts deterministically instead of panicking.
+///
+/// The stream's LIVE read plane orders the same numbers the same way, where it
+/// answers a session's chunks in the order `GetMedia` documents for them
+/// (`service_com_amazonaws_kinesisvideomedia_awsacuityinletservice`'s
+/// `fragment_number_order`): one stream's numbering is one order, so if either of
+/// the two is ever changed the other has to change with it.
 fn numeric_order(a: &str, b: &str) -> std::cmp::Ordering {
     match (a.parse::<u128>(), b.parse::<u128>()) {
         (Ok(a), Ok(b)) => a.cmp(&b),

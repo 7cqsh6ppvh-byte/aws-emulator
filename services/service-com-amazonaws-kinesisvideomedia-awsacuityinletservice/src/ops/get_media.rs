@@ -3,10 +3,11 @@
 //! @op GetMedia
 //!
 //! Reads a contiguous run of a stream's persisted chunks and answers them as the
-//! response payload, framed the way Kinesis Video Streams frames them: each stored
-//! chunk is followed by the Matroska `Tags` element carrying that chunk's
-//! `AWS_KINESISVIDEO_*` metadata, including the continuation token that resumes the
-//! stream immediately after it.
+//! response payload, in the order this operation states for the stream it returns — by
+//! fragment number — framed the way Kinesis Video Streams frames
+//! them: each stored chunk is followed by the Matroska `Tags` element carrying that
+//! chunk's `AWS_KINESISVIDEO_*` metadata, including the continuation token that resumes
+//! the stream with the chunks of the session that follow it.
 //!
 //! Nothing here is canned: every byte of the payload, every fragment number and
 //! timestamp, and every continuation token come from [`crate::state`], which the
@@ -450,6 +451,63 @@ fn cursor_from_stamp(
         .unwrap_or(0)
 }
 
+/// The order the chunks of one session are WRITTEN into the payload: the offsets into
+/// `run`, the contiguous slice of the log the session delivers, ordered by the fragment
+/// number each of those chunks carries.
+///
+/// The returned stream's order is the operation's own: "Kinesis Video Streams then returns
+/// a stream of chunks in order by fragment number." WHICH chunks a session delivers is a
+/// contiguous run of the log the cursor names, and the log is held in one order only — by
+/// the instant the producer captured each fragment at
+/// ([`crate::state::MediaStream::fragments`]) — so the run's index order is not the
+/// numbering's wherever a producer session names instants an earlier one already covered.
+/// The payload is therefore written in this order and not in the order the run sits in the
+/// log, so a client stitching chunks by the documented ordering reads them as the
+/// documentation states.
+///
+/// A stable sort, so two chunks whose numbers compare equal — which the stream's own
+/// numbering never mints, since a number names one chunk of a stream for its whole
+/// lifetime — keep the order the log holds them in rather than an arbitrary one.
+fn delivery_order(run: &[crate::state::Fragment]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..run.len()).collect();
+    order.sort_by(|left, right| {
+        fragment_number_order(
+            &run[*left].fragment_number,
+            &run[*right].fragment_number,
+        )
+    });
+    order
+}
+
+/// Order two fragment numbers as the stream's numbering orders them: by the VALUE of the
+/// decimal number each spells.
+///
+/// A fragment number is a decimal string of up to 128 digits (the modelled
+/// `FragmentNumberString`, `^[0-9]+$`), which is wider than any integer type this platform
+/// has, so the spellings are compared by how many significant digits each carries and then
+/// byte by byte — which for decimal text is numeric order. Any other text is compared as
+/// it stands, so the result is a total order over whatever a log holds rather than a
+/// panic.
+///
+/// The stream's ARCHIVE read plane orders the same numbers the same way, for the same
+/// reason, where it holds its own fragments in ingestion order
+/// (`service_com_amazonaws_kinesisvideoarchivedmedia_awsacuityreader`'s `numeric_order`):
+/// one stream's numbering is one order, so if either of the two is ever changed the other
+/// has to change with it.
+fn fragment_number_order(left: &str, right: &str) -> std::cmp::Ordering {
+    fn digits(number: &str) -> Option<&str> {
+        (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| number.trim_start_matches('0'))
+    }
+    match (digits(left), digits(right)) {
+        (Some(left), Some(right)) => left
+            .len()
+            .cmp(&right.len())
+            .then_with(|| left.cmp(right)),
+        _ => left.cmp(right),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Chunk framing: the Matroska `Tags` element Kinesis Video Streams adds to each
 // chunk it returns.
@@ -669,6 +727,9 @@ struct ResolvedSession {
     chunks: usize,
     /// The media bytes of those chunks, for the response buffer's allocation.
     bytes: usize,
+    /// The order those chunks are written into the payload: offsets into the run the
+    /// session delivers, in fragment-number order ([`delivery_order`]).
+    order: Vec<usize>,
 }
 
 /// The `GetMedia` operation.
@@ -819,6 +880,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             start,
             chunks,
             bytes,
+            order,
         } = {
             // The stream is the Kinesis Video Streams control plane's resource, so it
             // is resolved in that registry in the shared engine; this store holds only
@@ -961,6 +1023,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     chunks += 1;
                 }
             }
+            // The order those chunks are written into the payload: the documented order of
+            // the returned stream, which the run's own index order is not whenever a
+            // producer session named instants an earlier one already covered.
+            let order = match start {
+                SessionStart::At(start) => {
+                    delivery_order(&fragments[start..start.saturating_add(chunks)])
+                }
+                SessionStart::Stopped(_) => Vec::new(),
+            };
             ResolvedSession {
                 stream_name: stream.name.clone(),
                 stream_arn: stream.arn.clone(),
@@ -970,6 +1041,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 start,
                 chunks,
                 bytes,
+                order,
             }
         };
 
@@ -997,13 +1069,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // One continuation token per emitted chunk, each resuming immediately after
-        // the chunk that carries it — which is what makes two sequential calls
-        // neither repeat nor skip a fragment. The cursor is recorded on the stream's own
-        // log, which moves it with the fragments every later write shifts, so it keeps
-        // naming that chunk's successor however the log is written to in between.
-        let tokens: Vec<String> = (0..chunks)
-            .map(|offset| store.record_continuation(&stream_arn, stream_id, start + offset + 1))
+        // One continuation token per emitted chunk, each resuming with the chunks of this
+        // session the client has not been handed yet — which is what makes two sequential
+        // calls deliver every chunk of the stream between them. A cursor names ONE position
+        // in the log, and the chunks a session has left can sit either side of the ones it
+        // already delivered once the two orders disagree, so the token a chunk carries names
+        // the LOWEST log position still to deliver after it: everything the session had left
+        // is then delivered by the read that resumes there, at the cost of repeating a chunk
+        // that sits behind it in the log — which is the safe side of "get the next chunk
+        // where the last request terminated", since a repeated chunk is media the client
+        // already has while a skipped one is media no read would ever hand it. The token the
+        // last chunk carries resumes past the whole run, where a session that delivered
+        // everything stops. Where the delivered order IS the log's own — every read of a log
+        // a single in-order producer wrote — that position is the one right after the chunk
+        // itself, so such a session repeats nothing.
+        //
+        // The cursor is recorded on the stream's own log, which moves it with the fragments
+        // every later write shifts, so it keeps naming that fragment however the log is
+        // written to in between.
+        //
+        // Walked once from the end of the run, so each chunk's resume position is the
+        // running lowest offset of the chunks behind it in the delivered order.
+        let mut resume_positions = vec![chunks; order.len()];
+        let mut lowest_left = chunks;
+        for delivered in (0..order.len()).rev() {
+            resume_positions[delivered] = lowest_left;
+            lowest_left = lowest_left.min(order[delivered]);
+        }
+        let tokens: Vec<String> = resume_positions
+            .iter()
+            .map(|resume_at| {
+                store.record_continuation(&stream_arn, stream_id, start.saturating_add(*resume_at))
+            })
             .collect();
 
         // The payload: each stored chunk verbatim, followed by its own `Tags` element.
@@ -1023,7 +1120,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             "the stream and its cursor were resolved from this same locked store"
         );
         if let Some(fragments) = emitted {
-            for (fragment, token) in fragments.iter().zip(&tokens) {
+            for (offset, token) in order.iter().zip(&tokens) {
+                let Some(fragment) = fragments.get(*offset) else {
+                    debug_assert!(
+                        false,
+                        "the delivery order indexes the run it was computed from"
+                    );
+                    continue;
+                };
                 let server_millis = crate::state::epoch_millis(fragment.server_timestamp);
                 payload.extend_from_slice(&fragment.chunk);
                 payload.extend_from_slice(&kvs_tags_element(

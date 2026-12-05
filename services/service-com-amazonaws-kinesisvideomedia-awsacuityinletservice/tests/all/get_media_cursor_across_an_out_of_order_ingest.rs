@@ -6,8 +6,9 @@
 //!
 //! > A continuation token names a position in ONE stream's fragment log — the first
 //! > fragment still to deliver — so the session a client resumes with it delivers exactly
-//! > the chunks that follow the chunk whose framing carried the token, in the log's own
-//! > order: it repeats none the earlier session already delivered and skips none between
+//! > the chunks that follow the chunk whose framing carried the token in the log, answered
+//! > in the order this operation documents for the stream it returns, by fragment number:
+//! > it repeats none the earlier session already delivered and skips none between
 //! > them (`GetMediaOutput$Payload`: "In the event your GetMedia call terminates, you can
 //! > use this continuation token in your next request to get the next chunk where the last
 //! > request terminated"). Every mutation of the log moves the token with it, because a
@@ -38,7 +39,16 @@ use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice as media;
 use media::ops::get_media::ID_TAGS;
 
 use crate::control_plane_stream_reads::{error_code, status, Harness};
-use crate::get_media::{read_kvs_tags, split_payload};
+use crate::get_media::{in_fragment_number_order, read_kvs_tags, split_payload};
+
+/// `numbers`, in the order a `GetMedia` payload answers the chunks carrying them: by
+/// fragment number ([`in_fragment_number_order`]).
+fn answered_in_number_order(numbers: &[String]) -> Vec<String> {
+    in_fragment_number_order(numbers)
+        .into_iter()
+        .map(|at| numbers[at].clone())
+        .collect()
+}
 
 /// The epoch instant every capture instant in this suite is laid out from.
 const BASE_MILLIS: u64 = 1_761_000_000_000;
@@ -247,10 +257,13 @@ async fn a_cursor_keeps_naming_its_fragment_across_an_out_of_order_ingest() {
         // instant in the order they were received (a stable sort of the receive order).
         let mut log_order = captured.clone();
         log_order.sort_by_key(|(_, offset)| *offset);
-        let expected_order: Vec<String> = log_order
+        let in_the_log: Vec<String> = log_order
             .iter()
             .map(|(number, _)| number.to_string())
             .collect();
+        // And the order a payload answers that run in: by fragment number, which is the
+        // order `GetMedia` documents for the stream it returns.
+        let expected_order: Vec<String> = answered_in_number_order(&in_the_log);
         let whole = harness.get_media(&addressing, earliest()).await;
         assert_eq!(
             status(&whole),
@@ -262,19 +275,21 @@ async fn a_cursor_keeps_naming_its_fragment_across_an_out_of_order_ingest() {
         let answered = delivered_fragment_numbers(whole.body());
         assert_eq!(
             answered, expected_order,
-            "case {case:?}: expected the log in capture order {expected_order:?}, got {answered:?}"
+            "case {case:?}: expected the log answered in fragment-number order \
+             {expected_order:?}, got {answered:?}"
         );
 
         // Every token the first read handed out still names its own fragment: the session it
-        // resumes delivers the chunks after that one, and nothing else.
+        // resumes delivers the chunks that follow that one IN THE LOG — the run a cursor
+        // names — and nothing else, answered in fragment-number order.
         for (own_number, token) in &cursors {
-            let resumes_after = expected_order
+            let resumes_after = in_the_log
                 .iter()
                 .position(|number| number == own_number)
                 .unwrap_or_else(|| {
                     panic!("case {case:?}: the log must still hold fragment {own_number}")
                 });
-            let expected: Vec<String> = expected_order[resumes_after + 1..].to_vec();
+            let expected: Vec<String> = answered_in_number_order(&in_the_log[resumes_after + 1..]);
             let resumed = harness.get_media(&addressing, continuation(token)).await;
             assert_eq!(
                 status(&resumed),

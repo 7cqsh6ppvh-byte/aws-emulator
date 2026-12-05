@@ -315,6 +315,25 @@ pub(crate) fn split_payload(
     chunks
 }
 
+/// The indexes of `numbers` in the order a `GetMedia` payload delivers the chunks
+/// carrying them: by the VALUE of each decimal fragment number, which is the order the
+/// operation documents for the stream it returns ("Kinesis Video Streams then returns a
+/// stream of chunks in order by fragment number").
+///
+/// `pub(crate)` so every suite of this target reads a payload's order the one way. The
+/// media log a read serves is held in capture order, which is not that order for a stream
+/// a reconnecting producer wrote, so a suite that knows the log's own order maps it
+/// through this to get the order the payload must carry.
+///
+/// Reads a number as a `u128`, which every number a suite of this target seeds fits in;
+/// the handler compares the modelled 128-DIGIT width instead, so an oracle for numbers
+/// past `u128` would have to compare them by significant digits as it does.
+pub(crate) fn in_fragment_number_order(numbers: &[String]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..numbers.len()).collect();
+    order.sort_by_key(|at| numbers[*at].parse::<u128>().unwrap_or(u128::MAX));
+    order
+}
+
 /// The fragment numbers a payload delivered, read out of the chunks' own MKV tags.
 fn delivered_fragment_numbers(case: &str, payload: &[u8], expected: &[usize]) -> Vec<String> {
     let media: Vec<&[u8]> = expected.iter().map(|index| CHUNKS[*index]).collect();

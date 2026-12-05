@@ -8,13 +8,15 @@
 //! > `NOW` starts the session with the chunk the service received most recently — the
 //! > fragment carrying the GREATEST server timestamp the log holds, whatever index the
 //! > log's own (capture) order puts it at — resolved like any other cursor a stamp names:
-//! > the session begins at the lowest index of the fragments carrying that stamp and runs
-//! > contiguously to the end of the log, so the chunk it begins with reports no
-//! > milliseconds behind the latest chunk on the stream
+//! > the session's run begins at the lowest index of the fragments carrying that stamp and
+//! > runs contiguously to the end of the log, so the chunk that IS the latest chunk on the
+//! > stream reports no milliseconds behind it
 //! > (`StartSelector$StartSelectorType`: "NOW - Start with the latest chunk on the
 //! > stream."; `GetMediaOutput$Payload`'s `AWS_KINESISVIDEO_MILLIS_BEHIND_NOW`: "how far
 //! > behind the chunk returned in the response is from the latest chunk on the stream").
-//! > It is therefore the same cursor a `SERVER_TIMESTAMP` read at that instant resolves.
+//! > It is therefore the same cursor a `SERVER_TIMESTAMP` read at that instant resolves,
+//! > and that run is answered in the order this operation documents for the stream it
+//! > returns: by fragment number.
 //!
 //! The rows span what the rule generalises over: how much media the log holds (none, one
 //! chunk, two, three), WHERE the chunk received most recently sits in the log's capture
@@ -163,8 +165,9 @@ struct Row {
     /// fragment, in receive order — so the fragment numbers the writes mint are 1, 2, 3 …
     /// down this list, while the log holds them in capture order.
     received: &'static [(u64, u64)],
-    /// The fragment numbers the `NOW` read must deliver, in order — written out per row
-    /// rather than computed, so the table is its own oracle.
+    /// The fragment numbers the `NOW` read must deliver, in the order the payload carries
+    /// them — by fragment number — written out per row rather than computed, so the table
+    /// is its own oracle.
     delivered: &'static [usize],
 }
 
@@ -191,31 +194,31 @@ fn rows() -> Vec<Row> {
         Row {
             case: "the chunk received last was captured before everything held",
             received: &[(20_000, 10_000), (10_000, 20_000)],
-            delivered: &[2, 1],
+            delivered: &[1, 2],
         },
         Row {
             case: "the chunk received last was captured between two chunks held",
             received: &[(10_000, 10_000), (30_000, 20_000), (20_000, 30_000)],
-            delivered: &[3, 2],
+            delivered: &[2, 3],
         },
         Row {
             case: "receive order is the reverse of capture order",
             received: &[(30_000, 10_000), (20_000, 20_000), (10_000, 30_000)],
-            delivered: &[3, 2, 1],
+            delivered: &[1, 2, 3],
         },
         Row {
             case: "two chunks share the newest receive instant, as one ingest session stamps them",
             received: &[(10_000, 10_000), (30_000, 20_000), (20_000, 20_000)],
-            delivered: &[3, 2],
+            delivered: &[2, 3],
         },
     ]
 }
 
-/// RULE: a `NOW` read starts the session with the chunk the service received most recently
-/// — the greatest server timestamp the log carries, at whatever index capture order puts
-/// it — and runs contiguously to the end of the log, so the chunk it starts with reports no
-/// milliseconds behind the latest chunk on the stream. The same cursor a `SERVER_TIMESTAMP`
-/// read at that instant resolves.
+/// RULE: a `NOW` read's session covers the chunk the service received most recently — the
+/// greatest server timestamp the log carries, at whatever index capture order puts it — and
+/// the run of the log from there, answered in fragment-number order, so the chunk that IS
+/// the latest chunk on the stream reports no milliseconds behind it. The same cursor a
+/// `SERVER_TIMESTAMP` read at that instant resolves.
 #[tokio::test]
 async fn now_starts_at_the_chunk_the_service_received_most_recently() {
     for (index, row) in rows().into_iter().enumerate() {
@@ -273,21 +276,25 @@ async fn now_starts_at_the_chunk_the_service_received_most_recently() {
             .map(|(_, receive_offset)| *receive_offset)
             .max()
             .unwrap_or_default();
-        let first = got.first().expect("a delivered chunk");
+        // The chunk that IS the latest chunk on the stream reports no milliseconds behind
+        // it, and the payload answers the run by fragment number, so that chunk — minted
+        // when the service received it, after every other chunk of this run — is the last
+        // one the payload carries.
+        let latest = got.last().expect("a delivered chunk");
         assert_eq!(
-            first.server_millis,
+            latest.server_millis,
             BASE_MILLIS + newest_receive,
-            "case {case:?}: the session must start with the chunk received most recently \
-             (at {}), got fragment {} received at {}",
+            "case {case:?}: the session must carry the chunk received most recently \
+             (at {}) as its highest-numbered chunk, got fragment {} received at {}",
             BASE_MILLIS + newest_receive,
-            first.number,
-            first.server_millis
+            latest.number,
+            latest.server_millis
         );
         assert_eq!(
-            first.millis_behind_now, 0,
-            "case {case:?}: the chunk NOW started with IS the latest chunk on the stream, so \
-             it must report 0 ms behind it, got {}",
-            first.millis_behind_now
+            latest.millis_behind_now, 0,
+            "case {case:?}: the chunk received most recently IS the latest chunk on the \
+             stream, so it must report 0 ms behind it, got {}",
+            latest.millis_behind_now
         );
         // And every chunk the session carries reports its own distance from that instant.
         for framing in &got {
@@ -360,8 +367,9 @@ async fn put_media(
 
 /// RULE, through the real ingest plane: a reconnecting producer session may name capture
 /// instants an earlier session already covered, so the fragment the service received LAST
-/// can sit at a lower index than one it received earlier — and a `NOW` read still starts
-/// with that last-received chunk, which reports 0 ms behind the latest chunk on the stream.
+/// can sit at a lower index than one it received earlier — and a `NOW` read still covers
+/// that last-received chunk, which reports 0 ms behind the latest chunk on the stream,
+/// with the run answered in fragment-number order.
 #[tokio::test]
 async fn now_starts_at_the_chunk_a_reconnecting_producer_sent_last() {
     let harness = Harness::new();
@@ -397,7 +405,8 @@ async fn now_starts_at_the_chunk_a_reconnecting_producer_sent_last() {
     }
 
     // The log the two sessions left, in its own (capture) order: the fragment received
-    // last was captured first, so it is the one at index 0.
+    // last was captured first, so it is the one at index 0 — and the payload answers that
+    // run in fragment-number order, so its chunks come the other way round.
     let held = stored_chunks(&harness, &arn);
     assert_eq!(
         held.len(),
@@ -405,6 +414,7 @@ async fn now_starts_at_the_chunk_a_reconnecting_producer_sent_last() {
         "case \"two producer sessions\": expected two persisted fragments, got {}",
         held.len()
     );
+    let answered_media: Vec<Vec<u8>> = held.iter().rev().cloned().collect();
 
     let response = harness
         .get_media(&serde_json::json!({ "StreamName": name }), now())
@@ -416,30 +426,36 @@ async fn now_starts_at_the_chunk_a_reconnecting_producer_sent_last() {
         status(&response),
         error_code(&response)
     );
-    let got = delivered("NOW after the reconnecting session", response.body(), &held);
+    let got = delivered(
+        "NOW after the reconnecting session",
+        response.body(),
+        &answered_media,
+    );
     let numbers = numbers_of(&got);
     assert_eq!(
         numbers,
-        vec!["2".to_string(), "1".to_string()],
-        "case \"NOW after the reconnecting session\": the session must start with the \
-         fragment the service received last (2) and run to the end of the log, got {numbers:?}"
+        vec!["1".to_string(), "2".to_string()],
+        "case \"NOW after the reconnecting session\": the session must cover the fragment \
+         the service received last (2) and the run of the log from it, answered in \
+         fragment-number order, got {numbers:?}"
     );
-    let first = got.first().expect("a delivered chunk");
     let newest_received = got
         .iter()
         .map(|framing| framing.server_millis)
         .max()
         .unwrap_or_default();
+    let latest = got.last().expect("a delivered chunk");
     assert_eq!(
-        first.server_millis, newest_received,
-        "case \"NOW after the reconnecting session\": the chunk the read starts with must be \
-         the one received most recently (at {newest_received}), got fragment {} received at {}",
-        first.number, first.server_millis
+        latest.server_millis, newest_received,
+        "case \"NOW after the reconnecting session\": the chunk the service received most \
+         recently (at {newest_received}) carries the stream's newest fragment number, so it \
+         is the last chunk the payload carries, got fragment {} received at {}",
+        latest.number, latest.server_millis
     );
     assert_eq!(
-        first.millis_behind_now, 0,
-        "case \"NOW after the reconnecting session\": the chunk NOW started with IS the \
-         latest chunk on the stream, so it must report 0 ms behind it, got {}",
-        first.millis_behind_now
+        latest.millis_behind_now, 0,
+        "case \"NOW after the reconnecting session\": the chunk received most recently IS \
+         the latest chunk on the stream, so it must report 0 ms behind it, got {}",
+        latest.millis_behind_now
     );
 }

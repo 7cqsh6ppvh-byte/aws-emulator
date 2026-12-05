@@ -30,7 +30,7 @@ use service_com_amazonaws_kinesisvideo_kinesisvideo_20170930 as control_plane;
 use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice as media;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::get_media::split_payload;
+use crate::get_media::{in_fragment_number_order, split_payload};
 use crate::put_media_ingest::{cluster, ingest_headers, Container};
 
 /// The signing region every request in this suite uses.
@@ -580,7 +580,9 @@ struct Read {
 /// requested instant and delivers every chunk after it, so no fragment stamped at or
 /// after that instant is left undelivered — which holds because a session naming instants
 /// the log already covers has its fragments placed at those instants, leaving the log in
-/// capture order.
+/// capture order. WHICH chunks that run holds is the log's order; the order they are
+/// answered in is the one `GetMedia` documents for the stream it returns, by fragment
+/// number, which capture order is not for a log a second session wrote into.
 #[tokio::test]
 async fn a_timestamp_selector_delivers_every_chunk_at_or_after_the_requested_instant() {
     const STREAM: &str = "log-order-read-back";
@@ -671,9 +673,14 @@ async fn a_timestamp_selector_delivers_every_chunk_at_or_after_the_requested_ins
             text(&response)
         );
 
-        let expected_media: Vec<&[u8]> = held[read.expected_start..]
+        // The run the cursor names, in the order the payload must carry it: the chunks of
+        // that run ordered by fragment number.
+        let run = &held[read.expected_start..];
+        let run_numbers: Vec<String> = run.iter().map(|(number, _, _)| number.clone()).collect();
+        let answered_order = in_fragment_number_order(&run_numbers);
+        let expected_media: Vec<&[u8]> = answered_order
             .iter()
-            .map(|(_, _, chunk)| chunk.as_slice())
+            .map(|at| run[*at].2.as_slice())
             .collect();
         let chunks = split_payload(case, response.body(), &expected_media);
         let delivered: Vec<(String, u64)> = chunks
@@ -688,9 +695,9 @@ async fn a_timestamp_selector_delivers_every_chunk_at_or_after_the_requested_ins
                 )
             })
             .collect();
-        let expected: Vec<(String, u64)> = held[read.expected_start..]
+        let expected: Vec<(String, u64)> = answered_order
             .iter()
-            .map(|(number, millis, _)| (number.clone(), *millis))
+            .map(|at| (run[*at].0.clone(), run[*at].1))
             .collect();
         assert_eq!(
             delivered, expected,

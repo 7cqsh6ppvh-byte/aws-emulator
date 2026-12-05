@@ -37,7 +37,7 @@ use service_com_amazonaws_kinesisvideoarchivedmedia_awsacuityreader as archived_
 use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice as media;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::get_media::split_payload;
+use crate::get_media::{in_fragment_number_order, split_payload};
 use crate::put_media_ingest::{cluster, cluster_of_frame_bytes, ingest_headers, Container};
 
 /// The signing region every request in this suite uses.
@@ -483,7 +483,14 @@ async fn the_fragment_an_ingest_just_stored_survives_the_count_ceiling() {
             text(&served)
         );
         let chunks_after: Vec<Vec<u8>> = after.iter().map(|(_, chunk)| chunk.clone()).collect();
-        let served_numbers: Vec<String> = delivered(case, served.body(), &chunks_after)
+        // The media of that log in the order a payload answers it: by fragment number,
+        // which the log's own (capture) order is not once a reconnecting session has
+        // written into it.
+        let answered_after: Vec<Vec<u8>> = in_fragment_number_order(&numbers)
+            .iter()
+            .map(|at| chunks_after[*at].clone())
+            .collect();
+        let served_numbers: Vec<String> = delivered(case, served.body(), &answered_after)
             .into_iter()
             .map(|(number, _)| number)
             .collect();
@@ -536,7 +543,15 @@ async fn the_fragment_an_ingest_just_stored_survives_the_count_ceiling() {
                     numbers.last()
                 )
             });
-        let first_resumed = delivered(case, resumed.body(), &chunks_after[at..])
+        // The run that cursor names, answered in fragment-number order: the fragment the
+        // cursor resumes at is the lowest-numbered of that run, since what the
+        // reconnecting session added carries the stream's newest number.
+        let run_numbers: Vec<String> = numbers[at..].to_vec();
+        let answered_run: Vec<Vec<u8>> = in_fragment_number_order(&run_numbers)
+            .iter()
+            .map(|offset| chunks_after[at + *offset].clone())
+            .collect();
+        let first_resumed = delivered(case, resumed.body(), &answered_run)
             .first()
             .map(|(number, _)| number.clone())
             .unwrap_or_default();
