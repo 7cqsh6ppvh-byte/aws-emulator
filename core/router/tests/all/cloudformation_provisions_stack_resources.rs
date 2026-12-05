@@ -507,10 +507,10 @@ const ROWS: &[Row] = &[
                     },
                     "Scope": { "Value": { "Fn::Sub": "${AWS::AccountId}:${AWS::Region}:${AWS::StackName}" } },
                     // An output whose value no intrinsic here can resolve is ABSENT, not
-                    // invented: a `Fn::Select` past the end of the list it selects from has
+                    // invented: a `Ref` to the pseudo parameter that stands for NO value has
                     // no value to report. (An `Fn::ImportValue` of a name nothing exports is
                     // not such a value — it fails the whole deployment.)
-                    "Imported": { "Value": { "Fn::Select": ["3", ["a", "b"]] } }
+                    "Imported": { "Value": { "Ref": "AWS::NoValue" } }
                 }
             })
             .to_string()

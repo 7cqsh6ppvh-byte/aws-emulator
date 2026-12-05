@@ -452,6 +452,18 @@ fn expand_at(
         // "The change set ID of the nested change set": written onto the parent's own change,
         // which is what a caller recurses with.
         change.nested_change_set_id = Some(change_set_id.clone());
+        // Whether the child's own plan would install the very document that child already
+        // holds beside its resources, read exactly as the root change set's is: what an
+        // execution installs is the whole template, not only its `Resources` section
+        // ([`template::same_document_beside_resources`]).
+        let deploys_the_same_document = stack
+            .template_body
+            .as_deref()
+            .and_then(|body| stack.processed_template.body(body))
+            .zip(child.processed.body(&child.body))
+            .is_some_and(|(in_force, deploying)| {
+                template::same_document_beside_resources(in_force, deploying)
+            });
         nested.push(record(
             parent,
             &stack.stack_id,
@@ -461,6 +473,7 @@ fn expand_at(
             change_set_name,
             child,
             child_changes,
+            deploys_the_same_document,
             now,
         ));
     }
@@ -484,6 +497,7 @@ fn record(
     change_set_name: String,
     child: &PlannedChild,
     changes: Vec<StoredResourceChange>,
+    deploys_the_same_document: bool,
     now: ::std::time::SystemTime,
 ) -> StoredChangeSet {
     let settles_to = match child.processed.unavailable_reason() {
@@ -493,7 +507,7 @@ fn record(
                 "The template's transforms could not be applied: {reason}"
             )),
         ),
-        None if changes.is_empty() => (
+        None if changes.is_empty() && deploys_the_same_document => (
             change_set_status::FAILED,
             Some(super::NO_CHANGES_REASON.to_string()),
         ),

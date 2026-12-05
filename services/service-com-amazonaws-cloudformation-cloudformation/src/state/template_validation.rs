@@ -44,6 +44,9 @@
 //!   map that section does not declare at all is reported for the missing map; this is the
 //!   one rule decided by EVALUATING the lookup, so only a body submitted for deployment is
 //!   held to it;
+//! * an `Fn::Select` whose index is past the end of the list it selects from selects nothing,
+//!   and is refused for that index — decided by EVALUATING the selection, like the lookup
+//!   above, so again only a body submitted for deployment is held to it;
 //! * an output's `Export.Name` is fixed from the template and the values in force, so one
 //!   computed from a resource, from a value another stack exports or from the Region's
 //!   Availability Zones is refused, naming the output that declared it;
@@ -123,7 +126,8 @@ enum Pass {
     /// decides on its own. What a `Mappings` lookup resolves to is not among them — "validates
     /// a specified template" is a verdict on the template's form and its own declarations, and
     /// CloudFormation does not evaluate the template's intrinsics to give it, so a lookup this
-    /// body makes is left to the operation that deploys it.
+    /// body makes — and the element a selection of its reads — is left to the operation that
+    /// deploys it.
     Validated,
 }
 
@@ -220,6 +224,12 @@ fn pass(
             region,
         };
         if let Some(message) = mapping_refusal(&template, &resolved) {
+            return Some(message);
+        }
+        // ...and so is the element an `Fn::Select` reads: which element stands at the index it
+        // names is decided by the list that selection really has, over the values this request
+        // puts in force ([`selection_refusal`]).
+        if let Some(message) = selection_refusal(&template, &resolved) {
             return Some(message);
         }
     }
@@ -1200,6 +1210,190 @@ fn static_text(
                                 static_text(default, mappings, resolved, depth + 1)
                             }),
                     }
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fn::Select: the element a selection really reads
+// ---------------------------------------------------------------------------
+
+/// The function that reads ONE element out of a list, as a template names it.
+const FN_SELECT: &str = "Fn::Select";
+
+/// The function that makes a list out of one string, whose length a selection can be read
+/// off.
+const FN_SPLIT: &str = "Fn::Split";
+
+/// How a selection past the end of its list is refused: "Fn::Select returns a single object
+/// from a list of objects by index", and an index no element stands at selects nothing.
+///
+/// Fixed text — the function's name, the two spaces after it, and the rest of the sentence —
+/// around one variable part: the index the template asked for, taken from the template.
+fn cannot_select_nonexistent_value(index: usize) -> String {
+    format!("Template error: Fn::Select  cannot select nonexistent value at index {index}")
+}
+
+/// `Some(message)` for an `Fn::Select` that reads past the END of the list it selects from,
+/// where the template and the request fix both the index and that list's length.
+///
+/// Only a selection the DOCUMENT and the REQUEST decide is checked, exactly as the `Mappings`
+/// lookups are: an index or a list an expression this rule cannot resolve supplies is left to
+/// the deployment, and so is a selection inside an `Fn::If`, whose branch a condition chooses
+/// and whose unselected half is never evaluated at all ([`selection_in`]).
+fn selection_refusal(template: &Template, resolved: &Resolution<'_>) -> Option<String> {
+    sections(template).find_map(|(_, node)| selection_in(&node, template, resolved, 0))
+}
+
+/// [`selection_refusal`] over one node.
+///
+/// An `Fn::If` node is not walked INTO: which of its two values the deployment evaluates is
+/// the condition's to decide, and a selection in the half it does not choose is no part of the
+/// document that deploys — so such a selection is left to the deployment rather than refused
+/// here.
+fn selection_in(
+    node: &Value,
+    template: &Template,
+    resolved: &Resolution<'_>,
+    depth: usize,
+) -> Option<String> {
+    if depth > template::MAX_TEMPLATE_DEPTH {
+        return None;
+    }
+    match node {
+        Value::Array(items) => items
+            .iter()
+            .find_map(|item| selection_in(item, template, resolved, depth + 1)),
+        Value::Object(members) => {
+            if members.len() == 1 && members.contains_key(template::FN_IF) {
+                return None;
+            }
+            for (key, member) in members {
+                if key == FN_SELECT {
+                    if let Some(message) =
+                        selected_index_refusal(member, template, resolved, depth)
+                    {
+                        return Some(message);
+                    }
+                }
+                if let Some(message) = selection_in(member, template, resolved, depth + 1) {
+                    return Some(message);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// `Some(message)` when ONE `Fn::Select` names an index past the end of its list.
+///
+/// `None` for anything this rule does not decide: an argument that is not the documented
+/// `[index, [objects]]` pair (its arity is reported by the rule that owns arity), an index that
+/// is no non-negative whole number (which selects no element at all, and is that function's own
+/// rule), and a list whose length neither the document nor the request fixes
+/// ([`selected_list_length`]).
+fn selected_index_refusal(
+    argument: &Value,
+    template: &Template,
+    resolved: &Resolution<'_>,
+    depth: usize,
+) -> Option<String> {
+    let [index, values] = match argument.as_array()?.as_slice() {
+        [index, values] => [index, values],
+        _ => return None,
+    };
+    let index: usize = static_text(index, &template.mappings, resolved, depth)?
+        .trim()
+        .parse()
+        .ok()?;
+    let length = selected_list_length(values, template, resolved, depth)?;
+    (index >= length).then(|| cannot_select_nonexistent_value(index))
+}
+
+/// How many elements the list an `Fn::Select` reads from HAS, where the template and the
+/// request fix that, and `None` for a list something else decides.
+///
+/// The lists a selection's length can be read off are the ones the document states and the
+/// ones the documented list-valued functions produce: a literal array, an `Fn::Split` whose
+/// delimiter and source both resolve, the Availability Zones of a Region `Fn::GetAZs` lists
+/// (the one table this tree keeps them in, [`template::availability_zones`]), a `Ref` to a
+/// parameter declared with a LIST type (whose value in force is "an array of literal strings
+/// that are separated by commas"), and a `Mappings` entry that is itself a list ("the value
+/// can be a String or a List of Strings").
+fn selected_list_length(
+    value: &Value,
+    template: &Template,
+    resolved: &Resolution<'_>,
+    depth: usize,
+) -> Option<usize> {
+    if depth > template::MAX_TEMPLATE_DEPTH {
+        return None;
+    }
+    match value {
+        Value::Array(items) => Some(items.len()),
+        Value::Object(members) if members.len() == 1 => {
+            let (name, argument) = members.iter().next()?;
+            match name.as_str() {
+                // "Fn::Split splits a string into a list of string values": [delimiter,
+                // string]. An empty delimiter splits nothing.
+                FN_SPLIT => {
+                    let parts = argument.as_array()?;
+                    let [delimiter, source] = match parts.as_slice() {
+                        [delimiter, source] => [delimiter, source],
+                        _ => return None,
+                    };
+                    let delimiter =
+                        static_text(delimiter, &template.mappings, resolved, depth + 1)?;
+                    let source = static_text(source, &template.mappings, resolved, depth + 1)?;
+                    (!delimiter.is_empty())
+                        .then(|| source.split(delimiter.as_str()).count())
+                }
+                // "Fn::GetAZs returns an array that lists Availability Zones for a specified
+                // Region … you can specify "" (empty string) … to get all Availability Zones
+                // for the Region the stack is created in."
+                template::FN_GET_AZS => {
+                    let requested = if argument.is_null() {
+                        String::new()
+                    } else {
+                        static_text(argument, &template.mappings, resolved, depth + 1)?
+                    };
+                    let region = if requested.is_empty() {
+                        resolved.region
+                    } else {
+                        requested.as_str()
+                    };
+                    Some(template::availability_zones(region).len())
+                }
+                // A `Ref` to a parameter declared with a list type resolves to that list.
+                "Ref" => {
+                    let name = argument.as_str()?;
+                    let declared = template
+                        .parameters
+                        .iter()
+                        .find(|parameter| parameter.key == name)?;
+                    if !template::is_list_type(declared.declared_type.as_deref()) {
+                        return None;
+                    }
+                    Some(resolved.value_of(name)?.split(',').count())
+                }
+                // "The value can be a String or a List of Strings", and a list-valued entry
+                // is what a selection reads an element out of.
+                template::FN_FIND_IN_MAP => {
+                    let keys = argument.as_array()?;
+                    if keys.len() < 3 {
+                        return None;
+                    }
+                    let map = static_text(&keys[0], &template.mappings, resolved, depth + 1)?;
+                    let top = static_text(&keys[1], &template.mappings, resolved, depth + 1)?;
+                    let second = static_text(&keys[2], &template.mappings, resolved, depth + 1)?;
+                    found_in(&template.mappings, &map, &top, &second)?
+                        .as_array()
+                        .map(Vec::len)
                 }
                 _ => None,
             }

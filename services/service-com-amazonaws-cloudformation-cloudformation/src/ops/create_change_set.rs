@@ -855,7 +855,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             None => {
                 if !creates_the_stack {
-                    // An UPDATE change set compares against a stack that exists.
+                    // An UPDATE change set compares against a stack that exists. A stack id
+                    // resolves a stack whose deletion has COMPLETED too, and that is not a
+                    // stack that was never there: the plan is refused on the STATUS that
+                    // stack is in — the refusal every status an update cannot be deployed
+                    // from answers ([`crate::state::status_takes_an_update`]) — rather than
+                    // as an id that names nothing.
+                    if let Some(retired) = store.resolve(&region, &input.stack_name) {
+                        return Err(crate::scaffolded::Scaffolded::validation_error(
+                            crate::state::stack_cannot_be_updated(
+                                &retired.stack_id,
+                                &retired.status,
+                            ),
+                        ));
+                    }
                     return Err(crate::scaffolded::Scaffolded::validation_error(
                         crate::state::changed_stack_does_not_exist(&input.stack_name),
                     ));
@@ -1471,6 +1484,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // Whether this change set would install nothing the stack does not already hold:
+        // "the submitted information didn't contain changes" is the answer for a plan that
+        // would leave the stack exactly as it stands, so what is weighed is the SUBMITTED
+        // INFORMATION against what is in force — the same reading `UpdateStack` gives its own
+        // no-op refusal ("No updates are to be performed.").
+        //
+        // Its resource half is the plan computed above, resource by resource. The rest is
+        // weighed here: the document the execution would install BESIDE its resources — its
+        // outputs and the exports they publish among them, which no plan reports
+        // ([`crate::state::template::same_document_beside_resources`]) — the parameter set it
+        // would deploy with, the tags it would put in force and the Amazon SNS topics it would
+        // associate. A revision differing in any of them installs something new, previewed
+        // with no resource change where none of the stack's resources move; and a stack
+        // holding no document yet (one a CREATE change set brought into existence) is left by
+        // every revision in a state it was not in.
+        let submits_nothing_new = previous_template
+            .as_deref()
+            .and_then(|body| previous_processed.body(body))
+            .zip(processed_body.as_deref())
+            .is_some_and(|(in_force, deploying)| {
+                crate::state::template::same_document_beside_resources(in_force, deploying)
+            })
+            && parameters == previous_parameters
+            && tags == previous_tags
+            && notification_arns == previous_notification_arns;
         // "CloudFormation starts creating the change set": it is answered CREATE_PENDING
         // and settles once the clock makes the terminal status due. A change set that would
         // change nothing settles to FAILED instead, with the reason CloudFormation gives —
@@ -1535,7 +1573,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     early_validation::RESOURCE_EXISTENCE_CHECK,
                 ])),
             ),
-            None if changes.is_empty() => (
+            None if changes.is_empty() && submits_nothing_new => (
                 change_set_status::FAILED,
                 execution_status::UNAVAILABLE,
                 Some(crate::state::NO_CHANGES_REASON.to_string()),

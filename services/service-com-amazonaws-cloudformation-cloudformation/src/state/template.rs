@@ -1203,6 +1203,42 @@ pub(crate) fn document(body: &str) -> Option<Value> {
     document_within(body, super::TEMPLATE_MAX_BYTES)
 }
 
+/// Whether two bodies are the same template document BESIDE their `Resources` section — every
+/// other section of it: the outputs and the exports they publish, the description, the
+/// metadata, the mappings, the conditions and the parameter declarations.
+///
+/// What a stack HOLDS is the whole document, and the operation that deploys a revision installs
+/// all of it. The `Resources` half of that question is what a change PLAN answers, resource by
+/// resource, over the resources the stack really carries; this is the REST, which no plan
+/// reports — so the two together say whether a revision would leave the stack exactly as it
+/// stands, which is what tells a change set that installs something new from the one
+/// CloudFormation answers "didn't contain changes" ([`crate::state::NO_CHANGES_REASON`]).
+///
+/// The two bodies are compared as the documents they SPELL rather than as text, so the same
+/// document written with different whitespace, member order or spelling (JSON or YAML) is the
+/// same document — and as the text the store HOLDS, so a body differing only in codepoints
+/// that store cannot hold is the same template here as it is to `UpdateStack`
+/// ([`super::ascii_text_eq`]). A body this reader cannot read is compared as that text alone:
+/// nothing can be said about the document it spells.
+pub fn same_document_beside_resources(left: &str, right: &str) -> bool {
+    if super::ascii_text_eq(left, right) {
+        return true;
+    }
+    match (document(left), document(right)) {
+        (Some(left), Some(right)) => beside_resources(left) == beside_resources(right),
+        _ => false,
+    }
+}
+
+/// One read document without its `Resources` section, which is the half a change plan answers
+/// for.
+fn beside_resources(mut document: Value) -> Value {
+    if let Some(sections) = document.as_object_mut() {
+        sections.remove(RESOURCES_SECTION);
+    }
+    document
+}
+
 /// [`document`] under the caller's OWN ceiling on the body.
 ///
 /// The reader is the one reading of this format in the emulator, and a template body is the
@@ -3783,7 +3819,7 @@ fn intrinsic(
 /// letters are not always the first letters of the alphabet. It is the same table EC2's
 /// own `availability_zones_in_region` reports from, so the zones a template reads here are
 /// the zones `DescribeAvailabilityZones` lists for that Region.
-fn availability_zones(region: &str) -> Vec<String> {
+pub(crate) fn availability_zones(region: &str) -> Vec<String> {
     ::service_common::aws_availability_zones::availability_zones(region)
 }
 
@@ -4105,7 +4141,7 @@ fn reference(name: &str, scope: &Scope<'_>) -> Option<Resolved> {
 
 /// Whether a declared parameter type carries a LIST of values: `CommaDelimitedList`, or
 /// any of the `List<…>` types ("List<Number>", "List<AWS::EC2::Subnet::Id>", …).
-fn is_list_type(declared_type: Option<&str>) -> bool {
+pub(crate) fn is_list_type(declared_type: Option<&str>) -> bool {
     declared_type.is_some_and(|declared| {
         declared == COMMA_DELIMITED_LIST || declared.starts_with("List<")
     })

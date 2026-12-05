@@ -37,7 +37,9 @@
 //! within a Region", so a deployment that would publish a name another live stack already
 //! publishes is FAILED ([`StoredStack::conflicting_export`]) rather than carried out — again
 //! a `StackStatusReason` and not a refusal of the request, because the operation is accepted
-//! and it is the deployment that cannot be carried through.
+//! and it is the deployment that cannot be carried through. So is a deployment that would
+//! publish an export carrying NO VALUE ([`blank_export_reason`]), decided at the same stage
+//! and for the same reason: what an importer imports is the value, and there is none.
 
 use std::collections::BTreeMap;
 
@@ -127,6 +129,24 @@ pub fn already_exported_reason(export_name: &str, exporting_stack_name: &str) ->
         "Export with name {export_name} is already exported by stack \
          {exporting_stack_name}."
     )
+}
+
+/// The `StackStatusReason` of a deployment whose output declares an `Export` name for a value
+/// that resolves to NOTHING — the empty string.
+///
+/// An export is the handle other stacks import BY, and what they import is the VALUE it
+/// publishes: an export carrying no value hands every importing stack nothing while consuming
+/// the name, and the failure then surfaces in those stacks rather than in the one that
+/// published it. So CloudFormation does not publish it: the operation is failed and rolled
+/// back, exactly as the two rules below fail one — a `StackStatusReason` rather than a refusal
+/// of the request, because the request was valid and it is the deployment that cannot be
+/// carried through.
+///
+/// Fixed text around one variable part, the export name the template declares, read off that
+/// template; the sentence names the export as [`already_exported_reason`] does, both being
+/// diagnostics about the name a deployment would publish.
+pub fn blank_export_reason(export_name: &str) -> String {
+    format!("Export with name {export_name} cannot have an empty value.")
 }
 
 /// The exported output values one stack publishes, keyed by export name: an output of this
@@ -292,15 +312,36 @@ impl StoredStack {
         })
     }
 
-    /// What CloudFormation cannot carry a deployment of this stack through for, of the two
-    /// rules about the exports it would PUBLISH: a name another live stack of the Region
-    /// already publishes ([`Self::conflicting_export_by`]), and an exported value another
-    /// live stack still imports that this deployment would withdraw
-    /// ([`Self::in_use_export_withdrawn_by`]). `None` where both hold.
+    /// The export the DEPLOYMENT IN FLIGHT would publish with NO VALUE, as the reason that
+    /// failure carries, or `None` when every name it declares carries one.
     ///
-    /// One reading, because both rules are decided at the same stage — where the deployment
-    /// would install its exports — and a deployment either rule stops is one that is NOT
-    /// carried through, so the two are asked together and the first answer is the reason the
+    /// The counterpart of [`Self::conflicting_export`] over the same stage's exports, and the
+    /// one place that rule is written ([`blank_export_reason`] says why a blank export is not
+    /// published). One name is reported, the first in export-name order, which is the one
+    /// index this service keeps them in.
+    pub fn blank_export(&self) -> Option<String> {
+        let deployment = self.pending_deployment.as_ref()?;
+        self.blank_export_by(&published(&deployment.outputs))
+    }
+
+    /// [`Self::blank_export`] over the exports `deploying` says the deployment would publish,
+    /// rather than over the ones its record currently carries.
+    pub fn blank_export_by(&self, deploying: &BTreeMap<String, String>) -> Option<String> {
+        deploying.iter().find_map(|(export_name, value)| {
+            value.is_empty().then(|| blank_export_reason(export_name))
+        })
+    }
+
+    /// What CloudFormation cannot carry a deployment of this stack through for, of the three
+    /// rules about the exports it would PUBLISH: an export carrying no value at all
+    /// ([`Self::blank_export_by`]), a name another live stack of the Region already publishes
+    /// ([`Self::conflicting_export_by`]), and an exported value another live stack still
+    /// imports that this deployment would withdraw ([`Self::in_use_export_withdrawn_by`]).
+    /// `None` where all three hold.
+    ///
+    /// One reading, because the rules are decided at the same stage — where the deployment
+    /// would install its exports — and a deployment any of them stops is one that is NOT
+    /// carried through, so they are asked together and the first answer is the reason the
     /// operation reports.
     pub fn export_publication_refusal(
         &self,
@@ -308,7 +349,8 @@ impl StoredStack {
         publishers: &BTreeMap<String, ExportingStack>,
         importers: &BTreeMap<String, Vec<ImportingStack>>,
     ) -> Option<String> {
-        self.conflicting_export_by(deploying, publishers)
+        self.blank_export_by(deploying)
+            .or_else(|| self.conflicting_export_by(deploying, publishers))
             .or_else(|| {
                 self.in_use_export_withdrawn_by(deploying, importers).map(
                     |(export_name, importing_stack_name)| {

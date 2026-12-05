@@ -30,7 +30,8 @@
 //! ([`::service_common::validation_message::aws_validation_refusal_over_elements_stating`]);
 //! what is this service's own is the ORDER its own validator lists an enum's value set in
 //! ([`super::enum_value_set_in_the_services_own_order`] states the same order for a clause
-//! about a plain member), and the list itself, which no violation carries and only the
+//! about a plain member, and [`CAPABILITY_VALUE_SET`] the one for the enum this model reaches
+//! only as a list ELEMENT), and the list itself, which no violation carries and only the
 //! request can answer ([`::service_common::validation::refusing_violations_with_lists`]).
 //!
 //! ## Where they are applied
@@ -196,9 +197,48 @@ fn the_tag_cap_this_service_states_itself(violations: &[Violation]) -> Option<Re
     })
 }
 
+/// `Capability`, in the order CloudFormation's OWN input validation lists its value set: the
+/// macro acknowledgement first, then the two IAM ones, the narrower before the broader.
+///
+/// It is not the order the model declares the enum in
+/// (`smithy_query(query="shape", shape="Capability")` gives
+/// `[CAPABILITY_IAM, CAPABILITY_NAMED_IAM, CAPABILITY_AUTO_EXPAND]`) and it is not a sort of
+/// the values either — so a value outside the set is stated from THIS order rather than from
+/// the declaration. The set itself is the model's, value for value.
+///
+/// Stated HERE rather than beside the service's other re-ordered value sets
+/// ([`super::stated_value_set`], which is about a clause at a PLAIN member) because this enum
+/// is reached only as a list ELEMENT: the one member of this model targeting it is the
+/// `Capabilities` list a deploying operation takes, so the clause this module states is the
+/// only clause it can appear in.
+const CAPABILITY_VALUE_SET: &[&str] = &[
+    crate::state::CAPABILITY_AUTO_EXPAND,
+    crate::state::template::CAPABILITY_NAMED_IAM,
+    crate::state::template::CAPABILITY_IAM,
+];
+
+/// The value set this service STATES for the enum whose modelled values are `allowed`, where
+/// that enum is one it does not state as the model declares it: the service's shared reading
+/// first ([`super::stated_value_set`]), then the element-only enum above.
+///
+/// Matched as a SET, exactly as the shared reading matches its own entries, so the order the
+/// values reached the clause in does not enter into it. `None` for an enum whose declared set
+/// IS what the refusal states.
+fn element_value_set(allowed: &[String]) -> Option<&'static [&'static str]> {
+    if let Some(stated) = super::stated_value_set(allowed) {
+        return Some(stated);
+    }
+    let modelled = crate::ops::types::CAPABILITY_VALUES;
+    (modelled.len() == allowed.len()
+        && allowed
+            .iter()
+            .all(|value| modelled.contains(&value.as_str())))
+    .then_some(CAPABILITY_VALUE_SET)
+}
+
 /// The requirement a clause stated at `collection` nests: the element shape's whole declared
 /// constraint set, with an enum's value set as this SERVICE states it
-/// ([`super::stated_value_set`]).
+/// ([`element_value_set`]).
 ///
 /// The set itself is the one the shared reading of the schema produces
 /// ([`element_constraint_set`]) — the model's, constraint for constraint — and only an enum's
@@ -214,7 +254,7 @@ fn element_set_as_the_service_states_it(
         .map(|kind| {
             let kind = match kind {
                 ViolationKind::EnumValue(values) => {
-                    match super::stated_value_set(&values) {
+                    match element_value_set(&values) {
                         Some(stated) => ViolationKind::EnumValue(
                             stated.iter().map(|value| (*value).to_string()).collect(),
                         ),

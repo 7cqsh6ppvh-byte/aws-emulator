@@ -1302,16 +1302,17 @@ fn output_cases() -> Vec<OutputCase> {
         OutputCase {
             case: "outputs this service cannot evaluate are reported without a value",
             stack_name: "unresolved",
-            // Two expressions that resolve to no value: a `Fn::Select` past the end of the
-            // list it selects from, and a `Ref` to the pseudo parameter that stands for no
-            // value. (An `Fn::ImportValue` of a name nothing exports is NOT one of them — it
-            // fails the whole deployment, which `unresolvable_imports.rs` pins.)
-            template: r#"{"Outputs":{"Selected":{"Value":{"Fn::Select":["3",["a","b"]]}},
+            // Two expressions that resolve to no value: a `Fn::Join` over a list carrying the
+            // pseudo parameter that stands for no value — which leaves the join nothing to
+            // build — and a `Ref` to that pseudo parameter on its own. (An `Fn::ImportValue`
+            // of a name nothing exports is NOT one of them — it fails the whole deployment,
+            // which `unresolvable_imports.rs` pins.)
+            template: r#"{"Outputs":{"Joined":{"Value":{"Fn::Join":["-",["a",{"Ref":"AWS::NoValue"}]]}},
                    "Missing":{"Value":{"Ref":"AWS::NoValue"}}}}"#
                 .to_string(),
             parameters: vec![],
             expected: vec![
-                ("Selected", Expected::NoValue),
+                ("Joined", Expected::NoValue),
                 ("Missing", Expected::NoValue),
             ],
         },

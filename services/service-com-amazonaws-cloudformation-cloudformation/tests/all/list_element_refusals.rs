@@ -7,8 +7,8 @@
 //! quotes the value that member holds — the whole list, as the request sent it, neither
 //! sorted nor deduplicated — and states the element shape's own constraint nested inside
 //! `Member must satisfy constraint: [ … ]`. An enum's value set is listed in the order
-//! CloudFormation's own validator lists it, which for `StackStatus` is neither the model's
-//! declaration order nor a sorted one.
+//! CloudFormation's own validator lists it, which for `StackStatus` and for `Capability` is
+//! neither the model's declaration order nor a sorted one.
 //!
 //! The rows differ along what the rule generalises over: WHICH list member the request
 //! carries (the status filter of a read, the capabilities of a deployment), how many of its
@@ -32,10 +32,12 @@ const STACK_STATUS_SET: &str = "REVIEW_IN_PROGRESS, CREATE_FAILED, UPDATE_ROLLBA
                                 UPDATE_COMPLETE_CLEANUP_IN_PROGRESS, CREATE_COMPLETE, \
                                 IMPORT_ROLLBACK_FAILED, UPDATE_ROLLBACK_COMPLETE";
 
-/// `Capability`, in the order the model declares it: a set this service's own refusals do not
-/// re-order, so the clause lists it as declared.
-/// Source: `smithy_query(query="shape", shape="Capability")`.
-const CAPABILITY_SET: &str = "CAPABILITY_IAM, CAPABILITY_NAMED_IAM, CAPABILITY_AUTO_EXPAND";
+/// `Capability`, in the order CloudFormation's own input validation lists its value set: the
+/// macro acknowledgement first, then the two IAM ones, the narrower before the broader — which
+/// is neither the model's declaration order nor a sorted one.
+/// Source: the service's own refusal of an unmodelled capability value, which this suite is
+/// the wire-level reading of (`crate::service`'s `CAPABILITY_VALUE_SET`).
+const CAPABILITY_SET: &str = "CAPABILITY_AUTO_EXPAND, CAPABILITY_NAMED_IAM, CAPABILITY_IAM";
 
 /// The whole refusal one bad list is answered with.
 fn expected_message(list: &[&str], path: &str, value_set: &str) -> String {

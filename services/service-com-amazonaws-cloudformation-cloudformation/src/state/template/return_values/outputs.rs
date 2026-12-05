@@ -57,10 +57,7 @@ pub fn evaluate_outputs(
 ) -> Vec<StoredOutput> {
     let mut outputs = Vec::with_capacity(template.outputs.len());
     for declared in &template.outputs {
-        let reported = declared.condition.as_deref().is_none_or(|condition| {
-            condition_holds(condition, scope, 0, budget).unwrap_or(true)
-        });
-        if !reported {
+        if !is_declared_output_reported(declared, scope, budget) {
             continue;
         }
         outputs.push(StoredOutput {
@@ -74,6 +71,25 @@ pub fn evaluate_outputs(
         });
     }
     outputs
+}
+
+/// Whether one declared output is an output the stack HAS: unconditional unless the
+/// declaration names a `Condition`, and then exactly when that condition evaluates TRUE
+/// ("output values that are conditionally created").
+///
+/// A condition this module cannot evaluate leaves the output reported, the same answer a
+/// RESOURCE whose condition cannot be evaluated gets ([`is_created`]): dropping a declaration
+/// the template makes would be a worse answer than keeping one a false condition would have
+/// excluded. One reader, so what the outputs a deployment publishes and what the cross-stack
+/// references it really makes are decided by cannot disagree.
+pub(crate) fn is_declared_output_reported(
+    declared: &DeclaredOutput,
+    scope: &Scope<'_>,
+    budget: &mut Budget,
+) -> bool {
+    declared.condition.as_deref().is_none_or(|condition| {
+        condition_holds(condition, scope, 0, budget).unwrap_or(true)
+    })
 }
 
 /// Every export name a template IMPORTS: the resolved argument of each `Fn::ImportValue`
@@ -91,6 +107,12 @@ pub fn evaluate_outputs(
 /// one it could not ([`super::StoredStack::unresolved_cross_stack_failure`]), which is the one
 /// the template names first — the index the names also feed is keyed by name, so the order
 /// is nothing to it.
+///
+/// Only what the deployment really EVALUATES is walked: a resource a false `Condition`
+/// excludes ([`is_created`]) and an output a false one excludes
+/// ([`is_declared_output_reported`]) are no part of the deployment, and neither is the branch
+/// an `Fn::If` does not select ([`collect_imports`]) — so an import none of them reaches is
+/// never resolved, exactly as the document CloudFormation deploys never reaches it.
 pub fn imported_export_names(
     template: &Template,
     scope: &Scope<'_>,
@@ -98,9 +120,15 @@ pub fn imported_export_names(
 ) -> Vec<String> {
     let mut found = Vec::new();
     for resource in &template.resources {
+        if !is_created(resource, scope, budget) {
+            continue;
+        }
         collect_imports(&resource.declaration, scope, 0, budget, &mut found);
     }
     for output in &template.outputs {
+        if !is_declared_output_reported(output, scope, budget) {
+            continue;
+        }
         collect_imports(&output.value, scope, 0, budget, &mut found);
         if let Some(export_name) = &output.export_name {
             collect_imports(export_name, scope, 0, budget, &mut found);
@@ -113,6 +141,13 @@ pub fn imported_export_names(
 /// deployment's depth limit and its shared budget: ONE pass over the node, whatever the
 /// document carries. A name already collected is not collected twice, so the walk answers
 /// each imported name once, at the position it was first named.
+///
+/// "Fn::If returns one value if the specified condition evaluates to true and another value if
+/// the specified condition evaluates to false": the value the condition does NOT select is no
+/// part of what the deployment evaluates, so this walk descends into the selected branch
+/// alone ([`chosen_branch`], the one reader of that choice). A condition this module cannot
+/// decide selects no branch, and then both are walked — the same answer every other
+/// undecidable condition gets.
 pub(crate) fn collect_imports(
     value: &Value,
     scope: &Scope<'_>,
@@ -130,6 +165,10 @@ pub(crate) fn collect_imports(
             }
         }
         Value::Object(members) => {
+            if let Some(chosen) = selected_branch(members, scope, depth, budget) {
+                collect_imports(chosen, scope, depth + 1, budget, found);
+                return;
+            }
             for (name, argument) in members {
                 if name == FN_IMPORT_VALUE {
                     if let Some(export_name) = text(argument, scope, depth + 1, budget) {
@@ -145,6 +184,22 @@ pub(crate) fn collect_imports(
     }
 }
 
+/// The branch an `Fn::If` node SELECTS, for a walk that must read only what the deployment
+/// evaluates, or `None` for a node that is no `Fn::If` and for one whose condition this
+/// module cannot decide — where the caller reads the node as it stands.
+fn selected_branch<'a>(
+    members: &'a ::serde_json::Map<String, Value>,
+    scope: &Scope<'_>,
+    depth: usize,
+    budget: &mut Budget,
+) -> Option<&'a Value> {
+    if members.len() != 1 {
+        return None;
+    }
+    let argument = members.get(FN_IF)?;
+    chosen_branch(argument, scope, depth + 1, budget)
+}
+
 /// Every other stack's output a template READS with an `Fn::GetStackOutput`, as the pair
 /// (stack, output key) each reference resolves to, in the order the template declares them
 /// and without repeats.
@@ -158,6 +213,10 @@ pub(crate) fn collect_imports(
 ///
 /// DECLARATION ORDER, for the reason [`imported_export_names`] is in it: a deployment that
 /// cannot resolve one reports the FIRST it could not.
+///
+/// Only what the deployment really evaluates is walked, for the reason
+/// [`imported_export_names`] states: an excluded declaration and the branch an `Fn::If` does
+/// not select are no part of the document it deploys.
 pub fn stack_output_reads(
     template: &Template,
     scope: &Scope<'_>,
@@ -165,9 +224,15 @@ pub fn stack_output_reads(
 ) -> Vec<crate::state::stack_outputs::Reference> {
     let mut found = Vec::new();
     for resource in &template.resources {
+        if !is_created(resource, scope, budget) {
+            continue;
+        }
         collect_stack_output_reads(&resource.declaration, scope, 0, budget, &mut found);
     }
     for output in &template.outputs {
+        if !is_declared_output_reported(output, scope, budget) {
+            continue;
+        }
         collect_stack_output_reads(&output.value, scope, 0, budget, &mut found);
         if let Some(export_name) = &output.export_name {
             collect_stack_output_reads(export_name, scope, 0, budget, &mut found);
@@ -196,6 +261,10 @@ pub(super) fn collect_stack_output_reads(
             }
         }
         Value::Object(members) => {
+            if let Some(chosen) = selected_branch(members, scope, depth, budget) {
+                collect_stack_output_reads(chosen, scope, depth + 1, budget, found);
+                return;
+            }
             for (name, argument) in members {
                 if name == crate::state::stack_outputs::FN_GET_STACK_OUTPUT {
                     if let Some(reference) =

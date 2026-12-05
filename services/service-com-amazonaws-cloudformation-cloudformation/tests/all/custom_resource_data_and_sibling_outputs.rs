@@ -11,7 +11,7 @@
 //! settled stack's outputs raises on, so an output's value is part of the contract a template
 //! publishes rather than a best effort. Every output these rows declare names something the
 //! stack HAS; an output whose expression resolves to nothing at all (`Ref` of `AWS::NoValue`,
-//! an `Fn::Select` past the end of its list) is reported with its key and no value, which
+//! an `Fn::Join` over a list carrying it) is reported with its key and no value, which
 //! `stack_outputs.rs` pins.
 //!
 //! Every row drives the emulator through its own wire: the stack operations over

@@ -702,13 +702,31 @@ pub fn conclude(
         }
         None => Vec::new(),
     };
+    // Whether the expanded document is the very one the stack already holds beside its
+    // resources, read exactly as the submitting operation reads it: what an execution installs
+    // is the whole template, not only its `Resources` section
+    // ([`template::same_document_beside_resources`]).
+    let deploys_the_same_document = store
+        .stacks
+        .iter()
+        .find(|stack| stack.stack_id == stack_id)
+        .and_then(|stack| {
+            stack
+                .template_body
+                .as_deref()
+                .and_then(|body| stack.processed_template.body(body))
+        })
+        .zip(processed.body(&produced))
+        .is_some_and(|(in_force, deploying)| {
+            template::same_document_beside_resources(in_force, deploying)
+        });
     let settled = match &failure {
         Some(reason) => (
             change_set_status::FAILED,
             execution_status::UNAVAILABLE,
             Some(reason.clone()),
         ),
-        None if changes.is_empty() => (
+        None if changes.is_empty() && deploys_the_same_document => (
             change_set_status::FAILED,
             execution_status::UNAVAILABLE,
             Some(super::NO_CHANGES_REASON.to_string()),

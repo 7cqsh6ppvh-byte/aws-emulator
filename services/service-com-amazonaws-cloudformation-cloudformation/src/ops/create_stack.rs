@@ -1268,13 +1268,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // cannot carry through: its OUTPUTS are evaluated and its exports installed when
             // the create completes, so an output reading an attribute the type it names does
             // not publish ([`crate::state::StoredStack::unknown_output_attribute_failure`]),
-            // and an export name another live stack of the Region already publishes, fail it
+            // an export carrying no value at all
+            // ([`crate::state::StoredStack::blank_export`]), and an export name another live
+            // stack of the Region already publishes, fail it
             // HERE — after the walk, with what the create made in place — rather than at the
             // request, which was perfectly valid. The failed create then rolls back, taking
             // the resources it had made down again.
             let failure = materialised
                 .failure
                 .or_else(|| stack.unknown_output_attribute_failure())
+                .or_else(|| stack.blank_export())
                 .or_else(|| stack.conflicting_export(&publishers));
             match failure {
                 None => None,

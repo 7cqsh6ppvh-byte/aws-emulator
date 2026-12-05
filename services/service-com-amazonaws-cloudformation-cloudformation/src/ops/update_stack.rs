@@ -677,14 +677,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::changed_stack_does_not_exist(&input.stack_name),
                 )
             };
+            // A stack id resolves a stack whose deletion has COMPLETED too, and such a
+            // stack is not a stack that was never there: it is refused on the STATUS it is
+            // in, by the one gate below that weighs every status an update cannot be
+            // deployed from ([`crate::state::status_takes_an_update`]), so nothing here
+            // filters it out.
             let previous = store
                 .resolve(&request_region, &input.stack_name)
                 .ok_or_else(not_found)?;
-            // A stack id resolves a deleted stack too, but a deleted stack cannot be
-            // updated.
-            if !previous.is_live() {
-                return Err(not_found());
-            }
             // "A unique identifier for this UpdateStack request": a token an operation on
             // this stack already claimed names THAT operation, so presenting it for this
             // one is the duplicate submission the modelled `TokenAlreadyExistsException`
@@ -1209,7 +1209,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let hooks = store.activated_hooks(&request_region);
             let stack = store
                 .resolve_mut(&request_region, &input.stack_name)
-                .filter(|stack| stack.is_live())
                 .ok_or_else(|| {
                     crate::scaffolded::Scaffolded::validation_error(
                         crate::state::changed_stack_does_not_exist(&input.stack_name),
