@@ -65,3 +65,51 @@ Corroborating emulator code read while clustering (citations only, not a patch):
    -> Observe 'creating' on every read; it never becomes 'available' and never reaches a terminal failure status.
 4. Because step 3 never completes, the instance's PerformanceInsightsEnabled / DbiResourceId are never read and no pi.GetResourceMetrics, pi.ListAvailableResourceMetrics or pi.ListAvailableResourceDimensions call is ever made.
 5. Re-replay the three checks in trace_ids to confirm the fix: each must get past _source_instance and then exercise its pi assertions.
+
+## Resolution: cause 1 DECLINED — the lifecycle converges; the three waits never observe it
+
+Closed WITHOUT a behaviour change, because the reported defect is not one, and this cause has
+already been adjudicated for these same three replay keys: it is Cause 1 of
+`issues/things-that-now-work/20261127T145356Z-pi-5-net-new-causes-a-performance-insights.md`,
+which declined it on the analysis below, and it is the symptom
+`issues/things-that-now-work/20261203T030017Z-pi-getresourcemetrics-listavailableresourcedimensions-and-listavailableresourcemetrics-page-their-answers.md`
+deliberately did not re-file. The same analysis closed
+`issues/things-that-now-work/20261127T094259Z-neptunedata-a-neptune-writer-db-instance-never-reaches-dbinstancestatus.md`,
+whose checks wait on this same status.
+
+An accepted `CreateDBInstance` is answered in the transient `creating` status and converges to
+`available` on the service's own clock, with no call of the caller's but a report:
+`services/service-com-amazonaws-rds-amazonrdsv19/src/ops/create_db_instance.rs` stores the owed
+transition (`crate::state::provisioning_to(DB_INSTANCE_STATUS_AVAILABLE, …)` with its due
+instant on the record, so nothing sleeps),
+`ComAmazonawsRdsAmazonrdsv19State::settle_due_transitions` materialises at the top of every
+handler what the clock already owed, and `DbInstanceRecord::settle` applies it. Nothing about
+this create shape gates it: the subnet group, the VPC security group, `StorageType`,
+`EnablePerformanceInsights` and `PerformanceInsightsRetentionPeriod` are settings of the
+instance, not inputs to the transition.
+
+That is pinned end to end over the recorded flow — an Amazon EC2 VPC, its subnets and a
+security group, a caller-created DB subnet group, then the PI-enabled instance — by
+`core/router/tests/all/pi_source_db_instance_reaches_available.rs` (a table over the create
+shapes, including the recorded `gp2` + retention 7 mysql one) and, added with this report, by
+`core/router/tests/all/pi_source_instance_converges_through_any_report.rs`, which spans the
+REPORT the client polls with: a describe by identifier, one scoped by `db-instance-id`, one
+scoped by `dbi-resource-id`, and the region-wide report all settle the same owed transition,
+after which the settled instance keeps its minted `DbiResourceId` and the three Performance
+Insights reads these checks were going to make (`GetResourceMetrics`,
+`ListAvailableResourceMetrics`, `ListAvailableResourceDimensions`) are served for it.
+
+The three replay keys fail on their own wait window, not on a status the emulator withholds.
+Each check computes that window as the lesser of its ~1500 s ceiling and its own remaining
+per-CHECK budget less a reserve (600 s for these three), and the second term is what runs out:
+with the emulator's transition span charged at 300 ms all three read `creating`, while with it
+forced to 0 ms all three got past the wait — they do not poll again. Only a ZERO provisioning
+span would satisfy their single poll, which is not AWS behaviour (a new DB instance is never
+reported available to the first read) and would delete the transient window this emulator's
+other suites pin. Sibling pi checks of the same suite that reach their wait with budget to
+spare do observe `available`: `pi.describe-dimension-keys-sorted-by-load-descending`, in the
+very run this report quotes, got its instance to `available` and failed later, at the data-plane
+connect owned by
+`issues/things-that-do-not-work/20261120T153000Z-pi-rds-the-published-db-instance-endpoint-is-unreachable-from-the-replay-client.md`.
+The pagination divergence the three would have met next has since been fixed, so their own
+window is all that stands between them and a verdict.

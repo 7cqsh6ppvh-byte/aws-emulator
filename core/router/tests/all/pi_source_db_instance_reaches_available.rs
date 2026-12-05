@@ -52,7 +52,12 @@ use crate::rds_cluster_lifecycle_calls::{
 const PI_TARGET_PREFIX: &str = "PerformanceInsightsv20180227";
 
 /// The TRANSIENT status a create of a DB instance is answered in.
-const CREATING: &str = "creating";
+///
+/// `pub(crate)` with the three helpers below, which the sibling suite
+/// [`crate::pi_source_instance_converges_through_any_report`] drives the same recorded flow
+/// through: one placement, one Performance Insights call and one transient status for both,
+/// rather than a second copy of each.
+pub(crate) const CREATING: &str = "creating";
 
 /// The class and the allocation every instance below is ordered in — the shape a
 /// Performance Insights client provisions its source instance with.
@@ -119,7 +124,7 @@ const SOURCE_CASES: &[SourceCase] = &[
 ];
 
 /// One Amazon EC2 call that must be served, answered with its XML body.
-async fn ec2(
+pub(crate) async fn ec2(
     router: &MultiServiceRouter,
     case: &str,
     action: &str,
@@ -134,7 +139,11 @@ async fn ec2(
 }
 
 /// One Performance Insights call, answered with the HTTP status and the parsed body.
-async fn pi(router: &MultiServiceRouter, operation: &str, input: Value) -> (u16, Value) {
+pub(crate) async fn pi(
+    router: &MultiServiceRouter,
+    operation: &str,
+    input: Value,
+) -> (u16, Value) {
     let request = ::http::Request::builder()
         .method("POST")
         .uri("/")
@@ -168,15 +177,19 @@ fn error_message(body: &Value) -> String {
 
 /// Where a source instance is placed: the DB subnet group over the subnets Amazon EC2
 /// allocated, and the security group the instance belongs to.
-struct Placement {
-    subnet_group: String,
-    security_group: String,
+pub(crate) struct Placement {
+    pub(crate) subnet_group: String,
+    pub(crate) security_group: String,
 }
 
 /// Allocate that placement for one row: a VPC, one subnet per Availability Zone, a security
 /// group, and a DB subnet group over the subnets — the prerequisites the recorded flow
 /// creates before the instance.
-async fn allocate_placement(router: &MultiServiceRouter, case: &str, index: usize) -> Placement {
+pub(crate) async fn allocate_placement(
+    router: &MultiServiceRouter,
+    case: &str,
+    index: usize,
+) -> Placement {
     let cidr = format!("10.{}.0.0/16", 60 + index);
     let vpc_id = element(
         &ec2(router, case, "CreateVpc", &[("CidrBlock", cidr.as_str())]).await,
