@@ -28,15 +28,19 @@
 //! on its own and reports the outcome per entry — the entries it applied beside the entries
 //! it could not, each under the modelled `ErrorCode` for why
 //! ([`CustomVocabularyBatchOutcome`],
+//! [`ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State::create_custom_vocabulary_items`],
 //! [`ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State::delete_custom_vocabulary_items`],
 //! [`ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State::update_custom_vocabulary_items`]).
+//! A custom vocabulary has no create of its own in this API, so a batch CREATE is the other
+//! way one comes into being: it brings the vocabulary of a locale that held none into being
+//! around the phrases it creates ([`CustomVocabulary::created`]).
 //!
 //! The map is BOUNDED by the locales the store may hold, and each vocabulary by
 //! [`CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA`] phrases, so a caller cannot grow either
 //! without end.
 
 use super::*;
-use crate::ops::types::{CustomVocabularyItem, FailedCustomVocabularyItem};
+use crate::ops::types::{CustomVocabularyItem, FailedCustomVocabularyItem, NewCustomVocabularyItem};
 
 /// The file inside an archive that carries a locale's custom vocabulary: the document this
 /// service writes the locale's phrases to, beside the other definition documents of the
@@ -62,6 +66,11 @@ pub const CUSTOM_VOCABULARY_STATUS_IMPORTING: &str = "Importing";
 /// See [`CUSTOM_VOCABULARY_STATUS_IMPORTING`]: the status of a vocabulary that can be used,
 /// which is what a completed import leaves behind.
 pub const CUSTOM_VOCABULARY_STATUS_READY: &str = "Ready";
+/// See [`CUSTOM_VOCABULARY_STATUS_IMPORTING`]: the status of a vocabulary Amazon Lex is
+/// still creating, which is what a batch that created the first phrases of a locale leaves
+/// behind — nothing else in this API brings a custom vocabulary into being except an import,
+/// which reports [`CUSTOM_VOCABULARY_STATUS_IMPORTING`] instead.
+pub const CUSTOM_VOCABULARY_STATUS_CREATING: &str = "Creating";
 
 /// How long after the import that created it a locale's vocabulary becomes
 /// [`CUSTOM_VOCABULARY_STATUS_READY`].
@@ -142,18 +151,29 @@ pub fn failed_custom_vocabulary_item(
 /// ([`ERROR_CODE_RESOURCE_DOES_NOT_EXIST`], [`ERROR_CODE_DUPLICATE_INPUT`]).
 #[must_use]
 pub fn custom_vocabulary_item_missing_reason(item_id: &str) -> String {
-    custom_vocabulary_entry_reason("delete", item_id, "since it does not exist.")
+    custom_vocabulary_entry_reason(
+        CUSTOM_VOCABULARY_BATCH_DELETE,
+        CUSTOM_VOCABULARY_ENTRY_NAMED_BY_ID,
+        item_id,
+        "since it does not exist.",
+    )
 }
 
 /// How this service words ONE entry of a batch over the items of a locale's custom vocabulary
-/// that it could not apply: the fixed `Failed to <what the batch does> resource with id: `,
-/// the id the request carried for that entry, and the clause stating why.
+/// that it could not apply: the fixed `Failed to <what the batch does> resource with <what
+/// names the entry>: `, the value the request carried to name that entry, and the clause
+/// stating why.
 ///
 /// One sentence shape for every batch over a vocabulary's items and every reason an entry of
 /// one could not be applied, so a caller reading an entry of `errors` sees which of its
 /// entries failed and why; WHICH condition held is what the entry's `errorCode` carries.
-fn custom_vocabulary_entry_reason(verb: &str, item_id: &str, because: &str) -> String {
-    format!("Failed to {verb} resource with id: {item_id} {because}")
+fn custom_vocabulary_entry_reason(
+    verb: &str,
+    names: &str,
+    named: &str,
+    because: &str,
+) -> String {
+    format!("Failed to {verb} resource with {names}: {named} {because}")
 }
 
 /// Why an entry of a batch UPDATE could not be applied: the locale's custom vocabulary holds
@@ -166,7 +186,12 @@ fn custom_vocabulary_entry_reason(verb: &str, item_id: &str, because: &str) -> S
 /// ([`custom_vocabulary_entry_reason`]).
 #[must_use]
 pub fn custom_vocabulary_item_not_updatable_reason(item_id: &str) -> String {
-    custom_vocabulary_entry_reason("update", item_id, "because it does not exist.")
+    custom_vocabulary_entry_reason(
+        CUSTOM_VOCABULARY_BATCH_UPDATE,
+        CUSTOM_VOCABULARY_ENTRY_NAMED_BY_ID,
+        item_id,
+        "because it does not exist.",
+    )
 }
 
 /// Why an entry of a batch UPDATE could not be applied: an earlier entry of the SAME request
@@ -176,9 +201,59 @@ pub fn custom_vocabulary_item_not_updatable_reason(item_id: &str) -> String {
 #[must_use]
 pub fn custom_vocabulary_item_repeated_reason(item_id: &str) -> String {
     custom_vocabulary_entry_reason(
-        "update",
+        CUSTOM_VOCABULARY_BATCH_UPDATE,
+        CUSTOM_VOCABULARY_ENTRY_NAMED_BY_ID,
         item_id,
         "because it is duplicated in the request.",
+    )
+}
+
+/// How a batch CREATE names the entry it reports an error against.
+///
+/// Every other batch over a vocabulary's items names an entry by the `itemId` the request
+/// carried for it, but a CREATE entry carries none — the id is minted for the item the entry
+/// creates — so what names the entry is the phrase it carries, as the JSON document stating
+/// it: `{"phrase":"<phrase>"}`. It is written through the JSON serializer rather than by
+/// hand, so a phrase holding a quote or a backslash is still one document.
+#[must_use]
+pub fn custom_vocabulary_created_entry_id(phrase: &str) -> String {
+    ::serde_json::json!({ "phrase": phrase }).to_string()
+}
+
+/// How this service words ONE entry of a batch CREATE it could not apply: the one sentence
+/// shape of every batch over a vocabulary's items ([`custom_vocabulary_entry_reason`]), with
+/// the entry named by its PHRASE ([`custom_vocabulary_created_entry_id`]) in place of the id
+/// a create entry does not carry.
+fn custom_vocabulary_created_entry_reason(phrase: &str, because: &str) -> String {
+    custom_vocabulary_entry_reason(
+        CUSTOM_VOCABULARY_BATCH_CREATE,
+        CUSTOM_VOCABULARY_ENTRY_NAMED_BY_PHRASE,
+        &custom_vocabulary_created_entry_id(phrase),
+        because,
+    )
+}
+
+/// Why an entry of a batch CREATE could not be applied: the vocabulary already holds the
+/// phrase the entry carries, the condition the modelled
+/// [`ERROR_CODE_RESOURCE_ALREADY_EXISTS`] names. A vocabulary holds one phrase once, so the
+/// clause states that the resource the entry would create is already there.
+///
+/// The fixed text is `Failed to create resource with phrase: ` and ` because it already
+/// exists.`, and the only variable part is the entry the request carried
+/// ([`custom_vocabulary_created_entry_id`]).
+#[must_use]
+pub fn custom_vocabulary_phrase_exists_reason(phrase: &str) -> String {
+    custom_vocabulary_created_entry_reason(phrase, "because it already exists.")
+}
+
+/// Why an entry of a batch CREATE could not be applied: more than one entry of the SAME
+/// request carries that phrase, the condition the modelled [`ERROR_CODE_DUPLICATE_INPUT`]
+/// names. A create entry carries no id, so what the request repeats is the entry itself.
+#[must_use]
+pub fn custom_vocabulary_phrase_repeated_reason(phrase: &str) -> String {
+    custom_vocabulary_created_entry_reason(
+        phrase,
+        "because the input list contains a duplicate of this phrase.",
     )
 }
 
@@ -188,10 +263,43 @@ pub fn custom_vocabulary_item_repeated_reason(item_id: &str) -> String {
 #[must_use]
 pub fn custom_vocabulary_phrase_taken_reason(item_id: &str, phrase: &str) -> String {
     custom_vocabulary_entry_reason(
-        "update",
+        CUSTOM_VOCABULARY_BATCH_UPDATE,
+        CUSTOM_VOCABULARY_ENTRY_NAMED_BY_ID,
         item_id,
         &format!("because the phrase {phrase} already exists."),
     )
+}
+
+/// What names the entry a batch reports an error against, in the sentence stating it: the
+/// `itemId` the request carried, which is what every batch over the items of a vocabulary
+/// names an entry by except a CREATE.
+pub const CUSTOM_VOCABULARY_ENTRY_NAMED_BY_ID: &str = "id";
+
+/// What names the entry a batch CREATE reports an error against: the phrase it carried, there
+/// being no id until the item is created. See [`custom_vocabulary_created_entry_id`].
+pub const CUSTOM_VOCABULARY_ENTRY_NAMED_BY_PHRASE: &str = "phrase";
+
+/// What a batch CREATE over the items of a locale's custom vocabulary does, in the sentence
+/// it states for an entry it could not apply ([`custom_vocabulary_entry_reason`]).
+pub const CUSTOM_VOCABULARY_BATCH_CREATE: &str = "create";
+
+/// What a batch UPDATE over them does. See [`CUSTOM_VOCABULARY_BATCH_CREATE`].
+pub const CUSTOM_VOCABULARY_BATCH_UPDATE: &str = "update";
+
+/// What a batch DELETE over them does. See [`CUSTOM_VOCABULARY_BATCH_CREATE`].
+pub const CUSTOM_VOCABULARY_BATCH_DELETE: &str = "delete";
+
+/// Why a batch CREATE over the items of a locale's custom vocabulary could not be applied at
+/// all — the conditions that are about the REQUEST rather than about one of its entries, so
+/// the call answers the modelled error for them and writes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomVocabularyCreateRefused {
+    /// The bot, bot version and locale the request names is not a locale this control plane
+    /// holds, so there is nothing to attach a custom vocabulary to.
+    LocaleMissing,
+    /// The phrases the request would add would take the locale's vocabulary past
+    /// [`CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA`].
+    Quota,
 }
 
 /// One locale's custom vocabulary, as an import created it and the custom-vocabulary reads
@@ -241,6 +349,40 @@ impl CustomVocabulary {
             failure_reasons: Vec::new(),
         });
         vocabulary
+    }
+
+    /// The vocabulary a batch CREATE brings into being for a locale that held none: the
+    /// phrases the batch created, [`CUSTOM_VOCABULARY_STATUS_CREATING`] from the call that
+    /// created them, with the [`CUSTOM_VOCABULARY_STATUS_READY`] the clock owes due
+    /// [`CUSTOM_VOCABULARY_BECOMES_READY_AFTER`] later.
+    ///
+    /// The phrases themselves are there as the call returns — they are what it answers and
+    /// what the vocabulary reads then serve — so what the span covers is the vocabulary
+    /// reaching the status AWS documents as the one it can be used under. Nothing sleeps
+    /// for it.
+    #[must_use]
+    pub fn created(
+        bot_id: &str,
+        bot_version: &str,
+        locale_id: &str,
+        items: Vec<CustomVocabularyItem>,
+        now: SystemTime,
+    ) -> Self {
+        Self {
+            bot_id: bot_id.to_string(),
+            bot_version: bot_version.to_string(),
+            locale_id: locale_id.to_string(),
+            status: CUSTOM_VOCABULARY_STATUS_CREATING.to_string(),
+            items,
+            creation_date_time: now,
+            last_updated_date_time: now,
+            pending_status: Some(PendingJobStatus {
+                status: CUSTOM_VOCABULARY_STATUS_READY.to_string(),
+                due: Instant::now() + CUSTOM_VOCABULARY_BECOMES_READY_AFTER,
+                due_at: now + CUSTOM_VOCABULARY_BECOMES_READY_AFTER,
+                failure_reasons: Vec::new(),
+            }),
+        }
     }
 
     /// Apply the status transition the clock has already made due, if any — the same
@@ -451,6 +593,141 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             vocabulary.last_updated_date_time = now;
         }
         Some(outcome)
+    }
+
+    /// Create the phrases `entries` carries in the custom vocabulary of one locale, and
+    /// answer what each entry did — a locale this control plane does not hold, and a request
+    /// that would take the locale's vocabulary past its quota, being the two conditions the
+    /// call answers a modelled error for ([`CustomVocabularyCreateRefused`]).
+    ///
+    /// A custom vocabulary has no create of its own in this API, so creating the first
+    /// phrases of a locale is what brings its vocabulary into being
+    /// ([`CustomVocabulary::created`]); a locale that already holds one has the phrases added
+    /// to what it holds.
+    ///
+    /// Each entry is applied on its own, the way a batch UPDATE and a batch DELETE over the
+    /// same vocabulary are ([`Self::update_custom_vocabulary_items`],
+    /// [`Self::delete_custom_vocabulary_items`]): the phrase is created under an `itemId`
+    /// minted here and reported under the items the batch applied. A vocabulary holds one
+    /// phrase once — the modelled `phrase` is "the unique phrase for the custom vocabulary
+    /// item" — so an entry whose phrase is already taken creates nothing and is reported
+    /// under the modelled `ErrorCode` for why: a phrase the vocabulary already holds under
+    /// [`ERROR_CODE_RESOURCE_ALREADY_EXISTS`], and a phrase MORE THAN ONE entry of the same
+    /// request carries under [`ERROR_CODE_DUPLICATE_INPUT`] — for EVERY entry carrying it,
+    /// because a batch cannot pick which copy of a repeated phrase the caller meant, so such
+    /// a phrase is created for none of them. Nothing else about the vocabulary changes for an
+    /// entry that was refused, so a request whose every entry fails leaves it exactly as it
+    /// was.
+    ///
+    /// A refused entry is named by its phrase rather than by an `itemId`
+    /// ([`custom_vocabulary_created_entry_id`]), because a create entry carries no id.
+    pub fn create_custom_vocabulary_items(
+        &mut self,
+        bot_id: &str,
+        bot_version: &str,
+        locale_id: &str,
+        entries: &[NewCustomVocabularyItem],
+        now: SystemTime,
+    ) -> Result<CustomVocabularyBatchOutcome, CustomVocabularyCreateRefused> {
+        if !self.bot_locale_exists(bot_id, bot_version, locale_id) {
+            return Err(CustomVocabularyCreateRefused::LocaleMissing);
+        }
+        let key = bot_locale_key(bot_id, bot_version, locale_id);
+        // The items are built up as a list of their own and written back once, because
+        // minting an id reaches the store the vocabulary itself lives in. The transition the
+        // clock owes a vocabulary already there is due whether or not anybody called, so it
+        // is materialised here as every other read and write of one does.
+        let mut items: Vec<CustomVocabularyItem> = match self.custom_vocabularies.get_mut(&key) {
+            Some(held) => {
+                held.settle();
+                held.items.clone()
+            }
+            None => Vec::new(),
+        };
+        // How many entries of the request carry each phrase, counted before anything is
+        // applied: a phrase MORE THAN ONE entry carries is the duplicate input the modelled
+        // `ErrorCode` names, and a batch cannot pick which of those entries the caller meant,
+        // so such a phrase is created for none of them and reported once.
+        let mut carried: ::std::collections::HashMap<&str, usize> =
+            ::std::collections::HashMap::new();
+        for entry in entries {
+            *carried.entry(entry.phrase.as_str()).or_default() += 1;
+        }
+        // The phrases the request would add are counted BEFORE anything is written, so a
+        // request past the per-locale quota costs the quota error and leaves the vocabulary
+        // as it was: the caller never holds the ids a partial create would have minted. A
+        // phrase the request repeats adds nothing, so it is not counted.
+        let adding = carried
+            .iter()
+            .filter(|(phrase, carried)| {
+                **carried == 1 && !items.iter().any(|held| held.phrase == **phrase)
+            })
+            .count();
+        if items.len() + adding > CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA {
+            return Err(CustomVocabularyCreateRefused::Quota);
+        }
+        let mut outcome = CustomVocabularyBatchOutcome::default();
+        // The phrases already reported under `errors`, so a phrase the request repeats is
+        // reported ONCE however many entries carry it.
+        let mut reported: ::std::collections::HashSet<&str> = ::std::collections::HashSet::new();
+        // One walk of the vocabulary per entry: the modelled list carries at most ten entries
+        // and a vocabulary at most [`CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA`] phrases, so
+        // the work one request can ask for is bounded by that product.
+        for entry in entries {
+            // A phrase the request repeats, and a phrase the vocabulary already holds, are
+            // both that phrase being taken: a vocabulary holds one phrase once, and the
+            // modelled `phrase` is "the unique phrase for the custom vocabulary item".
+            let repeated = carried.get(entry.phrase.as_str()).copied().unwrap_or(0) > 1;
+            if repeated || items.iter().any(|held| held.phrase == entry.phrase) {
+                if !reported.insert(entry.phrase.as_str()) {
+                    continue;
+                }
+                let (error_code, reason) = if repeated {
+                    (
+                        ERROR_CODE_DUPLICATE_INPUT,
+                        custom_vocabulary_phrase_repeated_reason(&entry.phrase),
+                    )
+                } else {
+                    (
+                        ERROR_CODE_RESOURCE_ALREADY_EXISTS,
+                        custom_vocabulary_phrase_exists_reason(&entry.phrase),
+                    )
+                };
+                outcome.errors.push(failed_custom_vocabulary_item(
+                    &custom_vocabulary_created_entry_id(&entry.phrase),
+                    error_code,
+                    reason,
+                ));
+                continue;
+            }
+            let item_id = self.mint_custom_vocabulary_item_id(&items);
+            let item = CustomVocabularyItem {
+                item_id,
+                phrase: entry.phrase.clone(),
+                weight: entry.weight,
+                display_as: entry.display_as.clone(),
+            };
+            items.push(item.clone());
+            outcome.resources.push(item);
+        }
+        if outcome.resources.is_empty() {
+            // Nothing was created, so a locale that held no vocabulary still holds none and
+            // the one a locale did hold is left as it was, timestamp included.
+            return Ok(outcome);
+        }
+        match self.custom_vocabularies.get_mut(&key) {
+            Some(vocabulary) => {
+                vocabulary.items = items;
+                vocabulary.last_updated_date_time = now;
+            }
+            None => {
+                self.custom_vocabularies.insert(
+                    key,
+                    CustomVocabulary::created(bot_id, bot_version, locale_id, items, now),
+                );
+            }
+        }
+        Ok(outcome)
     }
 
     /// Import `rows` — the phrases the uploaded file carried, already read — into the locale

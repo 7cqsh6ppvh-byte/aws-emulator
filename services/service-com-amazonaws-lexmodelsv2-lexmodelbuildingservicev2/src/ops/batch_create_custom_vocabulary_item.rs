@@ -1,15 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchCreateCustomVocabularyItem
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchCreateCustomVocabularyItem`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchCreateCustomVocabularyItem::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Creates the phrases the request's list carries in the custom vocabulary of one bot
+//! locale, in [`crate::state`], and reports the outcome ENTRY BY ENTRY: every entry is
+//! applied on its own, the phrase it carries is created under an `itemId` this control plane
+//! mints, and the items as created are served back under `resources`. A custom vocabulary
+//! has no create of its own in this API, so creating the first phrases of a locale is what
+//! brings its vocabulary into being; a locale that already holds one has the phrases added
+//! to what it holds.
+//!
+//! A vocabulary holds one phrase once, so an entry whose phrase is already taken creates
+//! nothing and is served under `errors` with the modelled `ErrorCode` for why — a phrase the
+//! vocabulary already holds as [`crate::state::ERROR_CODE_RESOURCE_ALREADY_EXISTS`], and a
+//! phrase MORE THAN ONE entry of the same request carries as
+//! [`crate::state::ERROR_CODE_DUPLICATE_INPUT`], once for that phrase and created for none of
+//! its entries. The entry is named by the phrase it carried rather than by an `itemId`, which
+//! a create entry does not carry ([`crate::state::custom_vocabulary_created_entry_id`]). So
+//! one entry that cannot be applied costs that entry and nothing else, the call itself
+//! succeeds, and a request whose every entry fails changes nothing.
+//!
+//! What it created is what `ListCustomVocabularyItems` then serves and what
+//! `DescribeCustomVocabularyMetadata` reports the status of. A bot, bot version and locale
+//! this control plane does not hold is the resource it cannot find
+//! ([`crate::state::RESOURCE_NOT_FOUND_MESSAGE`]), and a request that would take the locale's
+//! vocabulary past [`crate::state::CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA`] phrases is the
+//! modelled quota error; neither creates anything.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +182,66 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchCreateCustomVocabularyItem` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchCreateCustomVocabularyItemErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchCreateCustomVocabularyItem"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            BatchCreateCustomVocabularyItemErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the Lex Models V2 store is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        let mut store = state.lock();
+        // The modelled `CreateCustomVocabularyItemsList` carries 1..10 entries and every
+        // entry's `phrase` is required, so reaching here means the request names at least
+        // one phrase to create.
+        let outcome = store
+            .create_custom_vocabulary_items(
+                &input.bot_id,
+                &input.bot_version,
+                &input.locale_id,
+                &input.custom_vocabulary_item_list,
+                ::std::time::SystemTime::now(),
+            )
+            .map_err(|refused| match refused {
+                crate::state::CustomVocabularyCreateRefused::LocaleMissing => {
+                    BatchCreateCustomVocabularyItemErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            // The sentence this service states for a request naming a
+                            // resource it does not hold, whatever the resource and whatever
+                            // identified it.
+                            message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                        },
+                    )
+                }
+                crate::state::CustomVocabularyCreateRefused::Quota => {
+                    BatchCreateCustomVocabularyItemErrorModeled::ServiceQuotaExceededException(
+                        ServiceQuotaExceededException {
+                            message: Some(format!(
+                                "You have reached the quota of {} custom vocabulary items for \
+                                 locale {} of bot {} version {}; delete an item or request a \
+                                 quota increase",
+                                crate::state::CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA,
+                                input.locale_id,
+                                input.bot_id,
+                                input.bot_version
+                            )),
+                        },
+                    )
+                }
+            })?;
+
+        Ok(BatchCreateCustomVocabularyItemOutput {
+            bot_id: Some(input.bot_id),
+            bot_version: Some(input.bot_version),
+            locale_id: Some(input.locale_id),
+            // Both lists are reported, an empty one included: a batch answers what every
+            // entry of the request did, so a caller reads the entries that failed off
+            // `errors` whether or not any did.
+            resources: Some(outcome.resources),
+            errors: Some(outcome.errors),
+        })
     }
 }
+

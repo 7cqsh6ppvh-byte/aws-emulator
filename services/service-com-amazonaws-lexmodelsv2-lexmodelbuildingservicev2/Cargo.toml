@@ -40,6 +40,8 @@ csv = "1"
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# `automod` declares one module per `tests/all/<name>.rs` from `tests/all/main.rs`.
+automod = { workspace = true }
 sha2 = { workspace = true }
 # `zip` reads back the archive an export assembled, as a client that downloaded it does.
 zip = { version = "9", default-features = false, features = ["deflate"] }
