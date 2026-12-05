@@ -666,15 +666,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // A channel ARN whose account segment is another account's is refused by the
-        // authorization gate in FRONT of this operation (see
-        // [`crate::service::authorization`]), which answers it before the channel is looked
-        // up: a resource of another account is reachable from no document of this one, and
-        // the refusal names the action and the resource without stating whether such a
-        // channel is registered here. So nothing of that fault is decided below, and the
-        // modelled `ChannelInsufficientPermission` keeps the fault the model documents it
-        // for — a channel this service RESOLVED whose registered owner is another account,
-        // which is what a bare-id reference reaches.
+        // Ownership, decided from the account the REFERENCE itself names, before the
+        // channel is looked up: the model declares `ChannelInsufficientPermission` for "The
+        // caller's account ID must be the same as the channel owner's account ID.", and a
+        // full ARN carries the owner's account in its own account segment. So the fault is
+        // stated for every ARN of another account, whether or not a channel of that name is
+        // registered here, and the answer discloses nothing about the registry — the
+        // sentence has no slot for a caller value. The gate in front of this operation
+        // decides only what IAM decides (whether the caller's own policies grant the
+        // action), so a cross-account reference reaches this refusal rather than an
+        // authorization denial under a shape this service's model does not declare.
+        if matches!(
+            &channel_ref,
+            crate::state::ChannelRef::Arn(arn)
+                if arn.account_id != ::engine::emulator_account_id()
+        ) {
+            record_access(
+                ctx,
+                &input.channel_arn,
+                CHANNEL_INSUFFICIENT_PERMISSION_CODE,
+                "the channel ARN names an account other than the caller's",
+            );
+            return Err(channel_not_owned());
+        }
 
         // Per-event validation is PURE (it reads only the request), so it runs before
         // the state lock is taken: the digest and the JSON parse of a caller-sized
@@ -695,20 +709,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // Ownership, for a reference that carried no account of its own: `channelArn` is
-        // documented as "The ARN or ID (the ARN suffix) of a channel", and the bare-id
-        // form names no account for the authorization gate to read a cross-account
-        // request off, so a registration owned by another account is refused here on what
-        // the STORE holds — which is the fault the model documents
-        // `ChannelInsufficientPermission` for. A reference that DOES name another account
-        // never reaches this point: the gate in front of this operation denies it (see
-        // [`crate::service::authorization`]).
+        // Ownership again, for a reference that carried no account of its own: `channelArn`
+        // is documented as "The ARN or ID (the ARN suffix) of a channel", and the bare-id
+        // form names no account, so what the registration it resolved to is OWNED by is the
+        // only thing that decides the same fault — answered as the same shape, with the same
+        // sentence, so one fault cannot reach callers as two error classes. A reference that
+        // named another account was already refused above, before this lookup.
         if channel.owner_account_id != ::engine::emulator_account_id() {
             record_access(
                 ctx,
                 &input.channel_arn,
                 CHANNEL_INSUFFICIENT_PERMISSION_CODE,
-                "the channel is owned by another account",
+                "the registered channel is owned by another account",
             );
             return Err(channel_not_owned());
         }

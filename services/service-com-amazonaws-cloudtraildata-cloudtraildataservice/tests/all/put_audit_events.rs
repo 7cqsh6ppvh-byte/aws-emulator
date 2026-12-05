@@ -1005,9 +1005,9 @@ async fn repeated_event_ids_fail_the_whole_request() {
 
 /// Ownership and the channel's external id: a channel whose resource policy includes an
 /// external id requires the request to carry exactly that value, and a channel ARN in
-/// another account is not the caller's to ingest into — which the authorization gate in
-/// front of this operation denies on the ARN's own account segment, before the
-/// registration is read at all (the table spanning that rule lives in
+/// another account is not the caller's to ingest into — which this operation refuses under
+/// the error its model declares for that fault, decided on the ARN's own account segment
+/// before the registration is read at all (the table spanning that rule lives in
 /// `tests/all/channel_arn_refusals.rs`).
 #[tokio::test]
 async fn ownership_and_external_id_decide_permission() {
@@ -1061,21 +1061,22 @@ async fn ownership_and_external_id_decide_permission() {
             400,
             "ChannelInsufficientPermission",
         ),
-        // A channel ARN in another ACCOUNT never reaches this service: the authorization
-        // layer in front of it denies the call, naming the action and the resource.
+        // A channel ARN in another ACCOUNT is refused on the ARN's own account segment,
+        // under the shape the model declares for that fault, whatever else the request
+        // carries.
         (
             "a channel in another account",
             &foreign,
             None,
-            403,
-            "AccessDeniedException",
+            400,
+            "ChannelInsufficientPermission",
         ),
         (
             "a channel in another account, external id sent",
             &foreign,
             Some("secret-123"),
-            403,
-            "AccessDeniedException",
+            400,
+            "ChannelInsufficientPermission",
         ),
     ];
 

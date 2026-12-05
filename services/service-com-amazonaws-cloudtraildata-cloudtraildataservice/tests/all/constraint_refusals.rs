@@ -625,9 +625,9 @@ async fn every_answered_request_emits_one_access_record() {
             registered: false,
             external_id: None,
             events: vec![ev("evt-1", GOOD_EVENT)],
-            status: 403,
-            code: "AccessDeniedException",
-            outcome: "AccessDeniedException",
+            status: 400,
+            code: "ChannelInsufficientPermission",
+            outcome: "ChannelInsufficientPermission",
         },
     ];
 
