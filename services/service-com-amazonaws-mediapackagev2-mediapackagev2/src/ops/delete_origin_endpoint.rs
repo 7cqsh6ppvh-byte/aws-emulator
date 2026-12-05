@@ -11,6 +11,11 @@
 //! policy and its harvest jobs, neither of which is addressable except through the
 //! endpoint's own path.
 //!
+//! Because it is the one path that DESTROYS harvest jobs, what the clock already owed them
+//! is settled before the removal (`crate::state::harvest_export::settle_due_harvests`), so
+//! the export a job whose window has ended owes its destination is carried out at the
+//! instant the clock made it due rather than only if somebody read the job first.
+//!
 //! `handle` below is the implementation; `crate::state` holds the store it writes.
 //!
 //! ## Shape of an operation
@@ -167,6 +172,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // This delete destroys the endpoint's harvest jobs, so what the clock already owed
+        // each of them is materialised FIRST: the due status change, and the export a job
+        // whose scheduled window has ended owes its destination. Each was owed at that
+        // instant whether or not this delete arrived, so the objects a harvest produces are
+        // in the destination its submission named either way, and never decided by whether
+        // some caller happened to report the job before the delete. It is done before this
+        // service's store is held because carrying an export out reaches the object store's
+        // own front door, exactly as the sibling writer on this resource does it
+        // (`crate::ops::update_origin_endpoint`).
+        let now = crate::state::now();
+        crate::state::harvest_export::settle_due_harvests(
+            &*self.engine,
+            ctx,
+            crate::state::harvest_export::HarvestScope::endpoint(
+                &region,
+                &input.channel_group_name,
+                &input.channel_name,
+                &input.origin_endpoint_name,
+            ),
+            now,
+        )
+        .await;
         let mut store = state.lock();
 
         // `@idempotent`: the operation's promise is that the endpoint is gone when it
