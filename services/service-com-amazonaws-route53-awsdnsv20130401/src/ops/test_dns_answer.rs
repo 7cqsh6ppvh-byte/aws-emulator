@@ -110,9 +110,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::state::client_location::{self, ClientLocation};
 use crate::state::zone_tree;
 use crate::state::{
-    authoritative_dns::name_server_address, canonical_dns_name, dns_name_address, name_is_in_zone,
-    no_such_hosted_zone, normalize_zone_id, ComAmazonawsRoute53Awsdnsv20130401State, ServedPlanes,
-    StoredHealthCheck, StoredZone,
+    authoritative_dns::name_server_address, canonical_dns_name, dns_name_address, dnssec_answers,
+    geo_proximity, name_is_in_zone, no_such_hosted_zone, normalize_zone_id,
+    ComAmazonawsRoute53Awsdnsv20130401State, ServedPlanes, StoredHealthCheck, StoredZone,
 };
 
 /// The transport the simulated query is answered over (`TransportProtocol`).
@@ -321,8 +321,8 @@ fn query_origin(input: &TestDNSAnswerInput) -> QueryOrigin {
 }
 
 /// The same reading over the three facts themselves, for a query that reaches a
-/// name server of this emulator over the wire rather than through this operation
-/// ([`crate::state::authoritative_dns`]): there the resolver is the client whose
+/// name server of this emulator through another path than this operation
+/// ([`crate::state::group_answer`]): there the resolver is the client whose
 /// datagram arrived, and it names no client subnet of its own.
 ///
 /// One rule in one place, so a query the checking tool simulates and a query a
@@ -344,6 +344,44 @@ pub(crate) fn origin_of(
             None => resolver_ip.and_then(client_location::locate_address),
         },
     }
+}
+
+/// Where a query that reached a name server of this emulator OVER THE WIRE comes
+/// from, which is what the two facts such a query carries say about its origin:
+/// the CLIENT SUBNET the resolver stated in the query's own EDNS(0) option
+/// ([`dnssec_answers::ClientSubnet`]) and the REGION the client that carried the
+/// query sits in, as its carrier states it
+/// ([`::service_common::authoritative_dns::Querier`]).
+///
+/// The same two things the operation's own inputs state, read off a real message
+/// instead: "the IPv4 or IPv6 address of a client in the applicable location" is
+/// what a resolver passes on in that option (RFC 7871 § 1), so a query a resolver
+/// really asked on behalf of a client subnet is placed exactly where the checking
+/// tool places a simulated one ([`origin_of`]). A query that states no client
+/// subnet places nowhere geographically — nothing on the wire says where its
+/// client is — and the Region is what a policy routing by Region is left to read.
+pub(crate) fn wire_origin(
+    client_subnet: Option<dnssec_answers::ClientSubnet>,
+    querier_region: Option<&str>,
+) -> QueryOrigin {
+    QueryOrigin {
+        resolver_region: querier_region.and_then(modelled_region),
+        location: client_subnet
+            .and_then(|subnet| client_location::locate_subnet(subnet.address, subnet.prefix_bits)),
+    }
+}
+
+/// `region` as the modelled Region it names, and `None` for a value naming none.
+///
+/// `ResourceRecordSet$Region` is an enum of the Amazon EC2 Regions a record set
+/// may be routed to ([`RESOURCE_RECORD_SET_REGION_VALUES`]), so a Region a query
+/// came from is kept only when it is one of them: a value outside that set names
+/// no Region any record set of a zone can route a query to.
+fn modelled_region(region: &str) -> Option<&'static str> {
+    RESOURCE_RECORD_SET_REGION_VALUES
+        .iter()
+        .copied()
+        .find(|value| value.eq_ignore_ascii_case(region))
 }
 
 /// How specifically one geolocation record set's location covers the origin of
@@ -523,9 +561,13 @@ fn weighted_member<'a>(group: &[&'a ResourceRecordSet]) -> Option<&'a ResourceRe
 ///   Region answers from its first member;
 /// * IP-based — the member for the default location, the same role `*` plays for
 ///   a geolocation group ([`DEFAULT_CIDR_LOCATION`]);
-/// * geoproximity, and a group that carries no policy member at all — the first
-///   record set at that name and type, since a group with no rule to apply has
-///   nothing to choose between its members by.
+/// * geoproximity — the member whose place is NEAREST the querier, bias applied
+///   ([`geo_proximity::nearest_member`]), where the querier is at the published
+///   location of the Region the query came from;
+/// * a group that carries no policy member at all, and a geoproximity group
+///   neither the querier nor any member of which can be placed — the first record
+///   set at that name and type, since a group with no rule to apply has nothing to
+///   choose between its members by.
 pub(crate) fn answering_members<'a>(
     store: &ComAmazonawsRoute53Awsdnsv20130401State,
     group: &[&'a ResourceRecordSet],
@@ -577,6 +619,17 @@ pub(crate) fn answering_members<'a>(
                 .as_ref()
                 .is_some_and(|config| config.location_name == DEFAULT_CIDR_LOCATION)
         }));
+    }
+    if group
+        .iter()
+        .any(|record| record.geo_proximity_location.is_some())
+    {
+        let querier = origin
+            .resolver_region
+            .and_then(geo_proximity::region_place);
+        if let Some(nearest) = geo_proximity::nearest_member(group, querier) {
+            return one(Some(nearest));
+        }
     }
     one(group.first().copied())
 }

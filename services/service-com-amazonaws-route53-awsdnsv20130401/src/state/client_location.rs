@@ -39,7 +39,7 @@
 //! Nothing here is ever contacted: an address in the table is only ever compared,
 //! as a number, against an address a request carried.
 
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 
 /// The widest IPv4 prefix there is: an address is 32 bits, so a mask may name at
 /// most that many of them (`EDNS0ClientSubnetMask`'s own documentation: "IPv4:
@@ -108,8 +108,11 @@ const REGISTERED_BLOCKS: &[(&str, u32, &str, &str)] = &[
     ("24.0.0.0", 12, "NA", "US"),       // Comcast Cable Communications
     ("149.112.121.0", 24, "NA", "CA"),  // Canadian Internet Registration Authority
     // Oceania (APNIC).
+    ("1.0.0.0", 24, "OC", "AU"),        // APNIC Research and Development
+    ("1.1.1.0", 24, "OC", "AU"),        // APNIC Research and Development
     ("1.128.0.0", 11, "OC", "AU"),      // Telstra
     ("139.130.0.0", 16, "OC", "AU"),    // Telstra
+    ("202.12.29.0", 24, "OC", "AU"),    // APNIC Pty Ltd, Brisbane
     // South America (LACNIC).
     ("200.160.0.0", 20, "SA", "BR"),    // Núcleo de Informação e Coordenação do Ponto BR
     // Africa (AFRINIC).
@@ -171,9 +174,25 @@ pub fn locate_client_subnet(address: &str, mask: Option<&str>) -> Option<ClientL
     let address = address.parse::<Ipv4Addr>().ok()?;
     let bits = mask
         .and_then(|mask| mask.parse::<u32>().ok())
-        .unwrap_or(DEFAULT_IPV4_CLIENT_SUBNET_MASK)
-        .min(IPV4_BITS);
-    locate(Ipv4Addr::from(mask_to(u32::from(address), bits)))
+        .unwrap_or(DEFAULT_IPV4_CLIENT_SUBNET_MASK);
+    locate_subnet(IpAddr::V4(address), bits)
+}
+
+/// The location the client subnet `address`/`bits` appears to be in, read off the subnet itself
+/// rather than off text — the form a resolver states a client subnet in on the wire (RFC 7871
+/// § 6's `ADDRESS` and `SOURCE PREFIX-LENGTH`).
+///
+/// The same reading [`locate_client_subnet`] makes of the pair a request names, so a query the
+/// checking tool simulates from a client subnet and a query a resolver really asked on behalf of
+/// the same subnet place alike. Only IPv4 is placed, for the reason given there.
+pub fn locate_subnet(address: IpAddr, bits: u32) -> Option<ClientLocation> {
+    let IpAddr::V4(address) = address else {
+        return None;
+    };
+    locate(Ipv4Addr::from(mask_to(
+        u32::from(address),
+        bits.min(IPV4_BITS),
+    )))
 }
 
 /// The location the single address `address` appears to be in — a resolver's own

@@ -34,7 +34,7 @@
 
 use std::sync::Arc;
 
-use service_common::authoritative_dns::{AuthoritativeDnsPlane, DNS_PORT};
+use service_common::authoritative_dns::{AuthoritativeDnsPlane, Querier, DNS_PORT};
 use simple_dns::rdata::RData;
 use simple_dns::{Name, Packet, PacketFlag, Question, QCLASS, QTYPE, RCODE, TYPE};
 use smithy_server_runtime::MultiServiceRouter;
@@ -295,7 +295,7 @@ pub(crate) fn asked(
         panic!("case {case:?}: the published name server {host:?} must resolve to an address")
     });
     let reply = plane
-        .reply(address, DNS_PORT, &query(name, kind, edns))
+        .reply(address, DNS_PORT, &query(name, kind, edns), &Querier::nowhere())
         .unwrap_or_else(|| {
             panic!("case {case:?}: the server at {address} must answer the query for {name:?}")
         });

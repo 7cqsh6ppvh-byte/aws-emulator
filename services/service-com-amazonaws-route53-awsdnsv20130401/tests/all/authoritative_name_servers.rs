@@ -26,7 +26,7 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
-use service_common::authoritative_dns::{AuthoritativeDnsPlane, DNS_PORT};
+use service_common::authoritative_dns::{AuthoritativeDnsPlane, Querier, DNS_PORT};
 use simple_dns::rdata::RData;
 use simple_dns::{Name, Packet, PacketFlag, Question, QCLASS, QTYPE, RCODE, TYPE};
 use smithy_server_runtime::MultiServiceRouter;
@@ -226,7 +226,7 @@ fn asked(
         "case {case:?}: {host:?} must answer DNS at {address} on port {DNS_PORT}"
     );
     let reply = plane
-        .reply(address, DNS_PORT, &query(name, kind))
+        .reply(address, DNS_PORT, &query(name, kind), &Querier::nowhere())
         .unwrap_or_else(|| {
             panic!("case {case:?}: the server at {address} must answer the query for {name:?}")
         });

@@ -1144,6 +1144,7 @@ impl Session {
                 served: served.as_ref(),
                 inside: inside.as_ref(),
                 api: Some(&api),
+                region: Some(access.region()),
             },
             &access.runtime(),
             verb,

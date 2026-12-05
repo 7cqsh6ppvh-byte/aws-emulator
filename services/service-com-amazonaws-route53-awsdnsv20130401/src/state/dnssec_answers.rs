@@ -36,9 +36,10 @@
 //! carries ([`opt_answer`]).
 
 use ::std::borrow::Cow;
+use ::std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use ::std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ::simple_dns::rdata::{RData, DNSKEY, OPT, RRSIG};
+use ::simple_dns::rdata::{RData, DNSKEY, OPT, OPTCode, RRSIG};
 use ::simple_dns::{Name, ResourceRecord, CLASS};
 
 use super::{dns_wire_name, signing_key, StoredZone, SIGNING_KEY_STATUS_ACTIVE};
@@ -50,6 +51,22 @@ pub const DNSKEY_TYPE_CODE: u16 = 48;
 /// The type code of an `OPT` pseudo-record, the EDNS(0) record a query carries
 /// its DO bit in (RFC 6891 § 6.1.1).
 const OPT_TYPE_CODE: u16 = 41;
+
+/// The EDNS(0) option code of the CLIENT SUBNET a resolver states a query is
+/// asked on behalf of: "OPTION-CODE, 2 octets … 8" (RFC 7871 § 6).
+const CLIENT_SUBNET_OPTION_CODE: u16 = 8;
+
+/// How many octets of a client-subnet option stand ahead of the address itself:
+/// the address family, the source prefix length and the scope prefix length
+/// (RFC 7871 § 6).
+const CLIENT_SUBNET_HEAD_OCTETS: usize = 4;
+
+/// The `FAMILY` of an IPv4 client subnet: "1 for IPv4" (RFC 7871 § 6, the IANA
+/// address family numbers).
+const CLIENT_SUBNET_FAMILY_IPV4: u16 = 1;
+
+/// The `FAMILY` of an IPv6 client subnet: "2 for IPv6" (same registry).
+const CLIENT_SUBNET_FAMILY_IPV6: u16 = 2;
 
 /// The `flags` of the ZONE-SIGNING key a signing zone publishes beside its
 /// key-signing keys: the Zone Key bit alone (RFC 4034 § 2.1.1), where a KSK sets
@@ -114,6 +131,25 @@ const COMPRESSION_MASK: u8 = 0b1100_0000;
 /// spinning.
 const MAX_NAME_LABELS: usize = 128;
 
+/// The CLIENT SUBNET a resolver states one query is asked on behalf of (RFC 7871
+/// § 6): "the IP address of the client", truncated to the bits the resolver chose
+/// to pass on.
+///
+/// It is what places a query a RESOLVER asked: the address a datagram arrives
+/// from is the resolver's own, and a resolver that knows where its client is says
+/// so in this option — which is the same fact `TestDNSAnswer`'s
+/// `EDNS0ClientSubnetIP`/`EDNS0ClientSubnetMask` name for a simulated query, so
+/// the two are placed through one reading
+/// ([`super::client_location::locate_subnet`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientSubnet {
+    /// The subnet's own address, as the option carries it: the octets of the
+    /// prefix, with everything below it zero.
+    pub address: IpAddr,
+    /// How many bits of that address the resolver named (`SOURCE PREFIX-LENGTH`).
+    pub prefix_bits: u32,
+}
+
 /// What one query's EDNS(0) OPT record says.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EdnsRequest {
@@ -124,6 +160,9 @@ pub struct EdnsRequest {
     /// Whether that record set the DO bit, which is the resolver asking for the
     /// signatures of a signed zone ([`DNSSEC_OK`]).
     pub dnssec_ok: bool,
+    /// The client subnet that record stated the query is asked on behalf of, and
+    /// `None` for a query that stated none ([`ClientSubnet`]).
+    pub client_subnet: Option<ClientSubnet>,
 }
 
 /// What the query `message` says about EDNS(0), read off its own octets.
@@ -164,14 +203,78 @@ fn opt_in_message(message: &[u8]) -> Option<EdnsRequest> {
             // other record carries its TTL (RFC 6891 § 6.1.3).
             let flags = message.get(after_name.checked_add(4)?..after_name.checked_add(8)?)?;
             let flags = u32::from_be_bytes([flags[0], flags[1], flags[2], flags[3]]);
+            // Its RDATA is the options the resolver sent, each one code, length
+            // and value (RFC 6891 § 6.1.2).
+            let length = message.get(after_name.checked_add(8)?..after_name.checked_add(10)?)?;
+            let length = usize::from(u16::from_be_bytes([length[0], length[1]]));
+            let from = after_name.checked_add(RECORD_TAIL_OCTETS)?;
+            let options = message.get(from..from.checked_add(length)?)?;
             return Some(EdnsRequest {
                 present: true,
                 dnssec_ok: flags & DNSSEC_OK != 0,
+                client_subnet: client_subnet_option(options),
             });
         }
         at = skip_record(message, at)?;
     }
     None
+}
+
+/// The CLIENT SUBNET stated among the EDNS(0) `options` of one OPT record, or
+/// `None` where they state none.
+///
+/// The options are read in order — "OPTION-CODE… OPTION-LENGTH… OPTION-DATA"
+/// (RFC 6891 § 6.1.2) — and the first client subnet among them is the one the
+/// query is asked on behalf of. Its value is "FAMILY, 2 octets… SOURCE
+/// PREFIX-LENGTH, 1 octet… SCOPE PREFIX-LENGTH, 1 octet… ADDRESS, variable
+/// number of octets" (RFC 7871 § 6), where the address carries only the octets
+/// the prefix covers — "truncated to the number of bits indicated by the SOURCE
+/// PREFIX-LENGTH field" — so the octets it does carry are read into an address of
+/// its own family and the rest stay zero.
+///
+/// An option whose length does not fit what is left, and a family this reader
+/// knows no address form of, state no client subnet at all — the same answer as a
+/// query that stated none.
+fn client_subnet_option(options: &[u8]) -> Option<ClientSubnet> {
+    let mut at = 0_usize;
+    while let Some(head) = options.get(at..at.checked_add(4)?) {
+        let code = u16::from_be_bytes([head[0], head[1]]);
+        let length = usize::from(u16::from_be_bytes([head[2], head[3]]));
+        let from = at.checked_add(4)?;
+        let value = options.get(from..from.checked_add(length)?)?;
+        if code == CLIENT_SUBNET_OPTION_CODE {
+            return stated_client_subnet(value);
+        }
+        at = from.checked_add(length)?;
+    }
+    None
+}
+
+/// The client subnet one client-subnet option's own value states (RFC 7871 § 6).
+fn stated_client_subnet(value: &[u8]) -> Option<ClientSubnet> {
+    let head = value.get(..CLIENT_SUBNET_HEAD_OCTETS)?;
+    let family = u16::from_be_bytes([head[0], head[1]]);
+    let prefix_bits = u32::from(head[2]);
+    let carried = value.get(CLIENT_SUBNET_HEAD_OCTETS..)?;
+    let address = match family {
+        CLIENT_SUBNET_FAMILY_IPV4 => {
+            let mut octets = [0_u8; 4];
+            let taken = carried.len().min(octets.len());
+            octets[..taken].copy_from_slice(&carried[..taken]);
+            IpAddr::V4(Ipv4Addr::from(octets))
+        }
+        CLIENT_SUBNET_FAMILY_IPV6 => {
+            let mut octets = [0_u8; 16];
+            let taken = carried.len().min(octets.len());
+            octets[..taken].copy_from_slice(&carried[..taken]);
+            IpAddr::V6(Ipv6Addr::from(octets))
+        }
+        _unknown_family => return None,
+    };
+    Some(ClientSubnet {
+        address,
+        prefix_bits,
+    })
 }
 
 /// Where the name starting at `at` in `message` ends.
@@ -204,25 +307,66 @@ fn skip_record(message: &[u8], at: usize) -> Option<usize> {
 /// for a query that carried no OPT record of its own (RFC 6891 § 6.1.1).
 ///
 /// It echoes the DO bit the query set, which is how a resolver reads that the
-/// server understood its DNSSEC request (RFC 3225 § 3), and advertises this
-/// server's own payload size ([`ADVERTISED_UDP_PAYLOAD`]).
+/// server understood its DNSSEC request (RFC 3225 § 3), advertises this server's
+/// own payload size ([`ADVERTISED_UDP_PAYLOAD`]), and echoes the CLIENT SUBNET
+/// the query stated ([`echoed_client_subnet`]).
 #[must_use]
 pub fn opt_answer(request: EdnsRequest) -> Option<ResourceRecord<'static>> {
     if !request.present {
         return None;
     }
     let flags = if request.dnssec_ok { DNSSEC_OK } else { 0 };
+    let opt_codes = request
+        .client_subnet
+        .map(|subnet| {
+            vec![OPTCode {
+                code: CLIENT_SUBNET_OPTION_CODE,
+                data: Cow::Owned(echoed_client_subnet(subnet)),
+            }]
+        })
+        .unwrap_or_default();
     Some(ResourceRecord::new(
         // An OPT record's owner name is the root (RFC 6891 § 6.1.2).
         Name::new(".").ok()?.into_owned(),
         CLASS::IN,
         flags,
         RData::OPT(OPT {
-            opt_codes: Vec::new(),
+            opt_codes,
             udp_packet_size: ADVERTISED_UDP_PAYLOAD,
             version: EDNS_VERSION,
         }),
     ))
+}
+
+/// The value of the client-subnet option a reply to a query stating `subnet`
+/// carries.
+///
+/// "Both requestors and responders MUST … the ECS option … in the response"
+/// (RFC 7871 § 7.3): the `FAMILY` and `SOURCE PREFIX-LENGTH` are the ones the
+/// resolver sent, and so is the `ADDRESS` — the octets of that prefix, "truncated
+/// to the number of bits indicated by the SOURCE PREFIX-LENGTH field" (§ 6), so a
+/// resolver can see that the server read the very subnet it passed on.
+///
+/// `SCOPE PREFIX-LENGTH` is "the longest prefix length of the client address that
+/// would produce the same answer", and this server reads the whole of the subnet
+/// the resolver stated when it places a query ([`super::client_location`]): the
+/// answer is the one that subnet gets, so the scope is the source prefix itself,
+/// which tells the resolver to serve that answer to that subnet and to ask again
+/// for any other.
+fn echoed_client_subnet(subnet: ClientSubnet) -> Vec<u8> {
+    let (family, octets) = match subnet.address {
+        IpAddr::V4(address) => (CLIENT_SUBNET_FAMILY_IPV4, address.octets().to_vec()),
+        IpAddr::V6(address) => (CLIENT_SUBNET_FAMILY_IPV6, address.octets().to_vec()),
+    };
+    let bits = u8::try_from(subnet.prefix_bits).unwrap_or(u8::MAX);
+    // As many octets as the prefix covers: the eighth bit of an octet is covered
+    // by the eighth bit of the prefix, so a prefix of 24 bits carries three.
+    let carried = usize::from(bits).div_ceil(8).min(octets.len());
+    let mut value = family.to_be_bytes().to_vec();
+    value.push(bits);
+    value.push(bits);
+    value.extend_from_slice(&octets[..carried]);
+    value
 }
 
 /// One key of the set a signing zone publishes at its apex.
@@ -584,8 +728,147 @@ mod tests {
         record
     }
 
-    /// RULE: a query's DO bit is read off its OPT record, and a query carrying
-    /// no OPT record asks for no signatures.
+    /// One OPT record carrying `options` as its RDATA, which is where a resolver
+    /// states the client subnet a query is asked on behalf of.
+    fn opt_record_with(options: &[u8]) -> Vec<u8> {
+        let mut record = vec![0u8];
+        record.extend_from_slice(&OPT_TYPE_CODE.to_be_bytes());
+        record.extend_from_slice(&1232u16.to_be_bytes());
+        record.extend_from_slice(&0u32.to_be_bytes());
+        record.extend_from_slice(
+            &u16::try_from(options.len())
+                .expect("the rows carry short options")
+                .to_be_bytes(),
+        );
+        record.extend_from_slice(options);
+        record
+    }
+
+    /// One EDNS(0) option: its code, its length and its value.
+    fn option(code: u16, value: &[u8]) -> Vec<u8> {
+        let mut written = code.to_be_bytes().to_vec();
+        written.extend_from_slice(
+            &u16::try_from(value.len())
+                .expect("the rows carry short options")
+                .to_be_bytes(),
+        );
+        written.extend_from_slice(value);
+        written
+    }
+
+    /// One client-subnet option's value: the family, the source and scope prefix
+    /// lengths, and the octets of the prefix (RFC 7871 § 6).
+    fn client_subnet(family: u16, prefix_bits: u8, address: &[u8]) -> Vec<u8> {
+        let mut value = family.to_be_bytes().to_vec();
+        value.push(prefix_bits);
+        value.push(0);
+        value.extend_from_slice(address);
+        value
+    }
+
+    /// RULE: the client subnet a query is asked on behalf of is read off the
+    /// client-subnet option of its own OPT record, address and prefix alike, and
+    /// a query that states none is asked on behalf of no subnet.
+    ///
+    /// The rows span what the rule generalises over: no OPT record, an OPT record
+    /// with no options, an IPv4 prefix of several widths, an IPv6 prefix, the
+    /// option standing behind another option, and values no subnet can be read
+    /// out of.
+    #[test]
+    fn the_client_subnet_is_read_off_the_queries_own_opt_record() {
+        // (case, the query's octets, the subnet it states)
+        let rows: Vec<(&str, Vec<u8>, Option<ClientSubnet>)> = vec![
+            ("no OPT record at all", query(&[]), None),
+            ("an OPT record with no options", query(&[opt_record(0)]), None),
+            (
+                "an IPv4 /24",
+                query(&[opt_record_with(&option(
+                    CLIENT_SUBNET_OPTION_CODE,
+                    &client_subnet(CLIENT_SUBNET_FAMILY_IPV4, 24, &[193, 0, 0]),
+                ))]),
+                Some(ClientSubnet {
+                    address: IpAddr::V4(Ipv4Addr::new(193, 0, 0, 0)),
+                    prefix_bits: 24,
+                }),
+            ),
+            (
+                "an IPv4 /32, every octet carried",
+                query(&[opt_record_with(&option(
+                    CLIENT_SUBNET_OPTION_CODE,
+                    &client_subnet(CLIENT_SUBNET_FAMILY_IPV4, 32, &[8, 8, 8, 8]),
+                ))]),
+                Some(ClientSubnet {
+                    address: IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)),
+                    prefix_bits: 32,
+                }),
+            ),
+            (
+                "an IPv4 /0, no octet carried",
+                query(&[opt_record_with(&option(
+                    CLIENT_SUBNET_OPTION_CODE,
+                    &client_subnet(CLIENT_SUBNET_FAMILY_IPV4, 0, &[]),
+                ))]),
+                Some(ClientSubnet {
+                    address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+                    prefix_bits: 0,
+                }),
+            ),
+            (
+                "an IPv6 /32",
+                query(&[opt_record_with(&option(
+                    CLIENT_SUBNET_OPTION_CODE,
+                    &client_subnet(CLIENT_SUBNET_FAMILY_IPV6, 32, &[0x20, 0x01, 0x0d, 0xb8]),
+                ))]),
+                Some(ClientSubnet {
+                    address: IpAddr::V6(Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 0)),
+                    prefix_bits: 32,
+                }),
+            ),
+            (
+                "the option behind another option",
+                query(&[opt_record_with(
+                    &[
+                        option(3, b"a cookie"),
+                        option(
+                            CLIENT_SUBNET_OPTION_CODE,
+                            &client_subnet(CLIENT_SUBNET_FAMILY_IPV4, 16, &[217, 0]),
+                        ),
+                    ]
+                    .concat(),
+                )]),
+                Some(ClientSubnet {
+                    address: IpAddr::V4(Ipv4Addr::new(217, 0, 0, 0)),
+                    prefix_bits: 16,
+                }),
+            ),
+            (
+                "a family no address form is known for",
+                query(&[opt_record_with(&option(
+                    CLIENT_SUBNET_OPTION_CODE,
+                    &client_subnet(777, 24, &[193, 0, 0]),
+                ))]),
+                None,
+            ),
+            (
+                "an option whose length runs past the record",
+                query(&[opt_record_with(&[
+                    CLIENT_SUBNET_OPTION_CODE.to_be_bytes().as_slice(),
+                    64u16.to_be_bytes().as_slice(),
+                    &[0, 1, 24, 0],
+                ]
+                .concat())]),
+                None,
+            ),
+        ];
+        for (case, message, expected) in rows {
+            let read = edns_request(&message).client_subnet;
+            assert_eq!(
+                read, expected,
+                "case {case:?}: expected {expected:?}, got {read:?}"
+            );
+        }
+    }
+
     ///
     /// The rows span what the rule generalises over: no OPT record at all, one
     /// with no flags set, one with the DO bit set, one with another extended

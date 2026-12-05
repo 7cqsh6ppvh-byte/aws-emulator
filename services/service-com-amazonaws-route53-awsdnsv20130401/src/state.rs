@@ -47,6 +47,10 @@ pub mod client_location;
 /// is what `ListGeoLocations` reports and `GetGeoLocation` resolves.
 pub mod geo_location;
 
+/// How far a geoproximity record set's resource is from the querier, which is
+/// what a geoproximity routing group is answered by.
+pub mod geo_proximity;
+
 /// The CloudWatch alarm an alarm-reading health check monitors, as the reported
 /// health check carries it.
 pub mod monitored_alarm;

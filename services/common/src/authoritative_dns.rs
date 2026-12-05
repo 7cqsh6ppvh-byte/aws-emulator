@@ -40,6 +40,49 @@ use std::sync::Arc;
 /// The port a name server answers at, which is the port DNS is served at (`domain`, 53).
 pub const DNS_PORT: u16 = 53;
 
+/// WHERE the client that carried one query to a name server of this emulator sits, as the
+/// component that carried it knows.
+///
+/// A name server answers some queries by the geographic origin of the query rather than by the
+/// name alone, and the origin of a query a resolver really asked is NOT in the message: a
+/// resolver states a client subnet in the message only when it has one to state, and otherwise
+/// the only thing that knows where the client is, is whatever carried its datagram. A function
+/// this emulator runs sits in the Region it was invoked in, so its own carrier is what can say
+/// so; a carrier that knows nothing about its client says nothing ([`Querier::nowhere`]), which
+/// is the position every query was in before one could.
+///
+/// Owned rather than borrowed: a query carried on a CONNECTION is answered by a task that
+/// outlives the call that opened it ([`AuthoritativeDnsPlane::carry_connection`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Querier {
+    /// The Amazon Web Services Region the client sits in, and `None` where the carrier knows of
+    /// none.
+    region: Option<String>,
+}
+
+impl Querier {
+    /// A client the carrier knows nothing about, which is what a query carries no origin of.
+    #[must_use]
+    pub fn nowhere() -> Self {
+        Self::default()
+    }
+
+    /// A client sitting in `region`, which is a Region name and is empty for none.
+    #[must_use]
+    pub fn in_region(region: &str) -> Self {
+        Self {
+            region: (!region.is_empty()).then(|| region.to_string()),
+        }
+    }
+
+    /// The Region this client sits in, and `None` for one that sits in no Region the carrier
+    /// knows.
+    #[must_use]
+    pub fn region(&self) -> Option<&str> {
+        self.region.as_deref()
+    }
+}
+
 /// The service that owns the authoritative DNS of this emulator's public hosted zones, as the
 /// components that carry a query to their name servers reach it.
 ///
@@ -59,7 +102,10 @@ pub trait AuthoritativeDns: Send + Sync + 'static {
     /// The reply the name server at `server`:`port` answers the DNS message `query` with, and
     /// `None` when nothing comes back: an address and port no name server of this emulator
     /// answers at, and a message that carries no readable query.
-    fn reply(&self, server: IpAddr, port: u16, query: &[u8]) -> Option<Vec<u8>>;
+    ///
+    /// `from` is where the client that carried this query sits ([`Querier`]), which is what a
+    /// routing policy that answers by the origin of a query is read against.
+    fn reply(&self, server: IpAddr, port: u16, query: &[u8], from: &Querier) -> Option<Vec<u8>>;
 }
 
 /// One engine's registered plane.
@@ -146,9 +192,15 @@ impl AuthoritativeDnsPlane {
     /// The plane is cloned out of the record first, for the reason
     /// [`Self::name_server_addresses`]'s is.
     #[must_use]
-    pub fn reply(&self, server: IpAddr, port: u16, query: &[u8]) -> Option<Vec<u8>> {
+    pub fn reply(
+        &self,
+        server: IpAddr,
+        port: u16,
+        query: &[u8],
+        from: &Querier,
+    ) -> Option<Vec<u8>> {
         let plane = self.0.lock().plane.clone()?;
-        plane.reply(server, port, query)
+        plane.reply(server, port, query, from)
     }
 
     /// Answer DNS on `wire` for as long as the client holds it open: the queries a client carries
@@ -166,8 +218,13 @@ impl AuthoritativeDnsPlane {
     /// reports; a message nothing answers at all ends it the same way, because a connection
     /// carries no way to say nothing. Every bound on it belongs to the caller, plus the two-byte
     /// prefix, which cannot frame a message longer than it can count.
-    pub async fn carry_connection<S>(&self, server: IpAddr, port: u16, wire: &mut S)
-    where
+    pub async fn carry_connection<S>(
+        &self,
+        server: IpAddr,
+        port: u16,
+        from: &Querier,
+        wire: &mut S,
+    ) where
         S: ::tokio::io::AsyncRead + ::tokio::io::AsyncWrite + Unpin + ?Sized,
     {
         use ::tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -180,7 +237,7 @@ impl AuthoritativeDnsPlane {
             if !query.is_empty() && wire.read_exact(&mut query).await.is_err() {
                 return;
             }
-            let Some(answer) = self.reply(server, port, &query) else {
+            let Some(answer) = self.reply(server, port, &query, from) else {
                 return;
             };
             let Ok(length) = u16::try_from(answer.len()) else {
@@ -224,7 +281,7 @@ mod tests {
             server == self.address && port == DNS_PORT
         }
 
-        fn reply(&self, server: IpAddr, port: u16, query: &[u8]) -> Option<Vec<u8>> {
+        fn reply(&self, server: IpAddr, port: u16, query: &[u8], _from: &Querier) -> Option<Vec<u8>> {
             self.answers_at(server, port).then(|| query.to_vec())
         }
     }
@@ -245,7 +302,7 @@ mod tests {
             "an engine with no plane recorded answers DNS nowhere"
         );
         assert_eq!(
-            register.reply(address, DNS_PORT, b"a query"),
+            register.reply(address, DNS_PORT, b"a query", &Querier::nowhere()),
             None,
             "an engine with no plane recorded answers no query"
         );
@@ -279,10 +336,38 @@ mod tests {
             "a port no name server answers at is answered by nothing"
         );
         assert_eq!(
-            register.reply(address, DNS_PORT, b"a query"),
+            register.reply(address, DNS_PORT, b"a query", &Querier::in_region("us-west-2")),
             Some(b"a query".to_vec()),
             "a query to the published address is answered by the recorded plane"
         );
+    }
+
+    /// RULE: a querier states the Region its carrier knows it sits in, and a carrier that knows
+    /// of none states none.
+    #[test]
+    fn a_querier_states_the_region_its_carrier_knows() {
+        // (case, what the carrier knows, the Region the querier states)
+        let rows: &[(&str, Querier, Option<&str>)] = &[
+            ("a carrier that knows nothing", Querier::nowhere(), None),
+            ("a carrier that knows of no Region", Querier::in_region(""), None),
+            (
+                "a carrier whose client sits in a Region",
+                Querier::in_region("eu-central-1"),
+                Some("eu-central-1"),
+            ),
+            (
+                "a client of another Region",
+                Querier::in_region("ap-southeast-2"),
+                Some("ap-southeast-2"),
+            ),
+        ];
+        for (case, querier, expected) in rows {
+            let stated = querier.region();
+            assert_eq!(
+                stated, *expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
     }
 
     /// RULE: the record is ENGINE-scoped, so a plane recorded on one engine answers nothing on
@@ -306,7 +391,7 @@ mod tests {
             "the other engine publishes no name server of its own"
         );
         assert_eq!(
-            elsewhere.reply(address, DNS_PORT, b"a query"),
+            elsewhere.reply(address, DNS_PORT, b"a query", &Querier::nowhere()),
             None,
             "the other engine answers no query at that address"
         );
@@ -331,7 +416,9 @@ mod tests {
             use ::tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
             let (mut client, mut served) = ::tokio::io::duplex(4096);
             let serving = ::tokio::spawn(async move {
-                register.carry_connection(address, DNS_PORT, &mut served).await;
+                register
+                    .carry_connection(address, DNS_PORT, &Querier::nowhere(), &mut served)
+                    .await;
             });
             for query in [b"first".as_slice(), b"second-query".as_slice()] {
                 let length = u16::try_from(query.len()).expect("a short query");

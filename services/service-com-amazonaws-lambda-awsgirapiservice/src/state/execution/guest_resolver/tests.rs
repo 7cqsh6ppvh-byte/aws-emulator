@@ -7,7 +7,7 @@ use ::std::net::IpAddr;
 
 use super::super::vpc_network::tests::two_subnet_attachment;
 use super::{addresses_of, resolution_of};
-use ::service_common::authoritative_dns::{AuthoritativeDns, AuthoritativeDnsPlane, DNS_PORT};
+use ::service_common::authoritative_dns::{AuthoritativeDns, AuthoritativeDnsPlane, Querier, DNS_PORT};
 use ::service_common::vpc_dns_firewall::{FirewallDecision, VpcQueryFilter, VpcQueryFilters};
 
 /// The addresses `rendered` spells, as the rows below state what a name must resolve to.
@@ -327,7 +327,13 @@ impl AuthoritativeDns for PublishedNameServers {
         server == self.address && port == DNS_PORT
     }
 
-    fn reply(&self, _server: IpAddr, _port: u16, _query: &[u8]) -> Option<Vec<u8>> {
+    fn reply(
+        &self,
+        _server: IpAddr,
+        _port: u16,
+        _query: &[u8],
+        _from: &Querier,
+    ) -> Option<Vec<u8>> {
         None
     }
 }

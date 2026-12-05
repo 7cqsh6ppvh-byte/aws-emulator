@@ -65,7 +65,7 @@ use ::std::time::{Duration, Instant};
 use ::base64::Engine as _;
 use ::emulator_server::ListenerConn;
 use ::serde_json::{json, Value};
-use ::service_common::authoritative_dns::AuthoritativeDnsPlane;
+use ::service_common::authoritative_dns::{AuthoritativeDnsPlane, Querier};
 use ::service_common::dialable_data_planes::{DialablePlanes, Dialed};
 use ::service_common::vpc_private_dns::{QueryAdmission, PROTOCOL_TCP};
 use ::tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -606,6 +606,12 @@ pub struct Reachable<'a> {
     /// library opens to a service's endpoint host. `None` for a run with no seam into this
     /// emulator, which reaches no service at all.
     pub api: Option<&'a super::guest_service_endpoint::ApiEndpoint>,
+    /// The Region this invocation runs in, which is WHERE the client that a call of this seam
+    /// makes sits: a function is invoked in one Region and its own traffic leaves from there,
+    /// so a name server answering by the geographic origin of a query is told this
+    /// ([`::service_common::authoritative_dns::Querier`]). `None` for a run with no seam into
+    /// this emulator, which sits in no Region of it.
+    pub region: Option<&'a str>,
 }
 
 /// Written by hand rather than derived: the registers inside carry no useful `Debug`, and what is
@@ -618,6 +624,7 @@ impl ::std::fmt::Debug for Reachable<'_> {
             .field("served", &self.served.is_some())
             .field("inside", &self.inside.is_some())
             .field("api", &self.api.is_some())
+            .field("region", &self.region)
             .finish()
     }
 }
@@ -902,7 +909,9 @@ impl Sockets {
             held.datagrams += 1;
         }
         let answered = match (name_server, destination) {
-            (Some((server, served)), _addressed) => served.reply(server, port, &payload),
+            (Some((server, served)), _addressed) => {
+                served.reply(server, port, &payload, &querier(reach))
+            }
             (None, Some(::std::net::IpAddr::V4(destination))) => reach
                 .inside
                 .and_then(|inside| inside.dns_reply(destination, port, &payload)),
@@ -1226,10 +1235,11 @@ fn dns_connection(
     {
         let (client_end, server_end) = ::tokio::io::duplex(DNS_PIPE_BYTES);
         let answering = served.clone();
+        let asking = querier(reach);
         let serving = runtime.spawn(async move {
             let mut server_end = server_end;
             answering
-                .carry_connection(address, port, &mut server_end)
+                .carry_connection(address, port, &asking, &mut server_end)
                 .await;
         });
         return Some(Ok((
@@ -1269,6 +1279,17 @@ fn dns_connection(
 /// is reported to the guest under, the client end the guest is handed, and the task answering
 /// the other end.
 type ServedConnection = (String, ListenerConn, ::tokio::task::JoinHandle<()>);
+
+/// WHERE the client that this invocation's socket call is made by sits, as the name servers of
+/// this emulator are told it ([`::service_common::authoritative_dns::Querier`]).
+///
+/// A function runs in the Region it was invoked in, so a query its own code carries comes from a
+/// client in that Region — which is what a record set that routes by the geographic origin of a
+/// query is read against. A run with no seam into this emulator sits in no Region of it, and then
+/// nothing is stated.
+fn querier(reach: Reachable<'_>) -> Querier {
+    reach.region.map_or_else(Querier::nowhere, Querier::in_region)
+}
 
 /// What a connection to an address NO plane of this emulator answers at comes to, as a host
 /// answers it, read off the address the destination RESOLVES to
@@ -2369,6 +2390,9 @@ mod tests {
     struct OneNameServer {
         /// The address it answers DNS at.
         address: ::std::net::IpAddr,
+        /// The Region of the client each query it answered was carried on behalf of, as the
+        /// carrier stated it ([`::service_common::authoritative_dns::Querier`]).
+        asked_from: Mutex<Vec<Option<String>>>,
     }
 
     impl ::service_common::authoritative_dns::AuthoritativeDns for OneNameServer {
@@ -2389,8 +2413,15 @@ mod tests {
             server: ::std::net::IpAddr,
             port: u16,
             query: &[u8],
+            from: &Querier,
         ) -> Option<Vec<u8>> {
-            self.answers_at(server, port).then(|| query.to_vec())
+            self.answers_at(server, port).then(|| {
+                self.asked_from
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(from.region().map(str::to_string));
+                query.to_vec()
+            })
         }
     }
 
@@ -2401,14 +2432,20 @@ mod tests {
     ///
     /// The rows differ along what the datagram is addressed to: the published name-server host,
     /// the address it resolves to, another port of that same address, and an address of this
-    /// machine no name server answers at — which is still refused.
+    /// machine no name server answers at — which is still refused. Each query the server does
+    /// answer is carried on behalf of a client in the Region the invocation runs in.
     #[tokio::test]
     async fn a_query_to_a_name_server_of_this_emulator_is_answered() {
         let engine = ::engine::InMemoryEngine::new();
         let served = ::service_common::authoritative_dns::AuthoritativeDnsPlane::of(&engine)
             .expect("the engine vends the register");
         let address = ::std::net::IpAddr::V4(::std::net::Ipv4Addr::LOCALHOST);
-        served.registering(::std::sync::Arc::new(OneNameServer { address }));
+        let answering: ::std::sync::Arc<OneNameServer> = ::std::sync::Arc::new(OneNameServer {
+            address,
+            asked_from: Mutex::new(Vec::new()),
+        });
+        served.registering(answering.clone());
+        let running_in = "eu-west-3";
         let sockets = Sockets::default();
         let runtime = Handle::current();
         let carried = ::base64::engine::general_purpose::STANDARD.encode(b"a query");
@@ -2436,6 +2473,7 @@ mod tests {
             let delivered = sockets.answered(
                 Reachable {
                     served: Some(&served),
+                    region: Some(running_in),
                     ..Reachable::default()
                 },
                 &runtime,
@@ -2473,5 +2511,16 @@ mod tests {
                 );
             }
         }
+        let asked_from = answering
+            .asked_from
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert_eq!(
+            asked_from,
+            vec![Some(running_in.to_string()); 2],
+            "each query the server answered was carried for a client of the invocation's own \
+             Region, got {asked_from:?}"
+        );
     }
 }

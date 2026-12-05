@@ -23,7 +23,10 @@
 //! It is recorded in the register the components that CARRY such a query ask
 //! ([`::service_common::authoritative_dns`]), so a client running inside this emulator reaches
 //! the name servers of a zone without this service holding a socket of its own: a datagram or a
-//! connection its carrier hands over is answered here, out of the live store.
+//! connection its carrier hands over is answered here, out of the live store. The carrier also
+//! states WHERE the client that asked sits ([`Querier`]), which — beside the client subnet the
+//! resolver stated in the query itself — is what a record set routing by the geographic origin of
+//! a query is answered by ([`wire_origin`]).
 //!
 //! What this is NOT is a resolver: a name server is authoritative for the zones it holds and
 //! recurses for nothing, so a query for a name under no public zone of this account is REFUSED
@@ -40,7 +43,9 @@
 use ::std::net::{IpAddr, Ipv4Addr};
 use ::std::sync::Arc;
 
-use ::service_common::authoritative_dns::{AuthoritativeDns, AuthoritativeDnsPlane, DNS_PORT};
+use ::service_common::authoritative_dns::{
+    AuthoritativeDns, AuthoritativeDnsPlane, Querier, DNS_PORT,
+};
 use ::service_common::dns_record_wire::{
     record_type_keyword, resource_record, write_response_code, RESPONSE_NAME_ERROR,
     RESPONSE_NOT_IMPLEMENTED, RESPONSE_NO_ERROR, RESPONSE_REFUSED,
@@ -48,7 +53,7 @@ use ::service_common::dns_record_wire::{
 use ::service_com_amazonaws_kms_trentservice as kms;
 use ::simple_dns::{Packet, PacketFlag, Question, ResourceRecord, QTYPE, TYPE};
 
-use crate::ops::test_dns_answer::{answered_records, origin_of, AnsweredValue, QueryOrigin};
+use crate::ops::test_dns_answer::{answered_records, wire_origin, AnsweredValue, QueryOrigin};
 
 use super::{
     canonical_dns_name, dns_sort_key, dnssec_answers, name_is_in_zone, signing_key,
@@ -234,7 +239,13 @@ impl AuthoritativeDns for AuthoritativeZones {
         publishes_a_name_server(&store, |host| name_server_address(host) == server)
     }
 
-    fn reply(&self, server: IpAddr, port: u16, query: &[u8]) -> Option<Vec<u8>> {
+    fn reply(
+        &self,
+        server: IpAddr,
+        port: u16,
+        query: &[u8],
+        from: &Querier,
+    ) -> Option<Vec<u8>> {
         if !self.answers_at(server, port) {
             return None;
         }
@@ -253,9 +264,9 @@ impl AuthoritativeDns for AuthoritativeZones {
         let mut to_sign: Vec<dnssec_answers::PendingSignature> = Vec::new();
         let store = self.zones.lock();
         // Where the query came from, as the one reading of a query's origin this service makes
-        // ([`origin_of`]): a resolver that asked over the wire names no client subnet of its
-        // own, and its address is the client's.
-        let origin = origin_of(None, None, None);
+        // ([`wire_origin`]): the client subnet the resolver stated in the query's own EDNS(0)
+        // option, and the Region the client that carried the query sits in.
+        let origin = wire_origin(edns.client_subnet, from.region());
         for question in &asked.questions {
             reply.questions.push(question.clone());
             let answered = answered_question(&store, question, origin, edns.dnssec_ok, &self.served);

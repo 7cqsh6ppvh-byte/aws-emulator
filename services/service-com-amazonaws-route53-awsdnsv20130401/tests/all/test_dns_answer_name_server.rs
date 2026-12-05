@@ -25,7 +25,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use service_com_amazonaws_route53_awsdnsv20130401::state::authoritative_dns::name_server_address;
-use service_common::authoritative_dns::{AuthoritativeDnsPlane, DNS_PORT};
+use service_common::authoritative_dns::{AuthoritativeDnsPlane, Querier, DNS_PORT};
 use simple_dns::rdata::RData;
 use simple_dns::{Name, Packet, Question, QCLASS, QTYPE, TYPE};
 use smithy_server_runtime::MultiServiceRouter;
@@ -424,7 +424,12 @@ async fn the_reported_name_server_answers_the_same_query_on_the_wire() {
         );
 
         let wire = served_at
-            .reply(answering, DNS_PORT, &query(row.name, asked_type(row.rr_type)))
+            .reply(
+                answering,
+                DNS_PORT,
+                &query(row.name, asked_type(row.rr_type)),
+                &Querier::nowhere(),
+            )
             .unwrap_or_else(|| {
                 panic!("case {case:?}: the server at {answering} must answer the same query")
             });
