@@ -41,3 +41,33 @@ Actual (emulator): the queue yields no message matching that predicate in either
 4. Push a minimal single-layer image to R with initiate_layer_upload / upload_layer_part / complete_layer_upload / put_image; poll sqs.receive_message on Q — nothing should arrive (no target).
 5. sqs.set_queue_attributes(QueueUrl=Q, Attributes={"Policy": <allow events.amazonaws.com sqs:SendMessage with aws:SourceArn = the rule ARN>}) and events.put_targets(Rule=N, Targets=[{"Id":"t1","Arn":<queue arn>}]).
 6. Push a second, distinct image to R and poll sqs.receive_message on Q for a body with detail-type "ECR Image Scan" and detail.image-digest equal to the second push's digest: on AWS the event arrives with detail.scan-status "FAILED" and detail.repository-name R; against the emulator no message ever arrives and the poll exhausts its budget.
+
+## Resolution
+
+The cause as stated — "pushing an image to a repository created with
+`imageScanningConfiguration.scanOnPush=true` never produces a scan-completion notification" —
+is not what this code base does, and has not been since the first resolution of this same
+replay key (`issues/things-that-now-work/20261029T174654Z-cloudwatch-ecr-ecs-an-ecr-image-push-and.md`,
+re-confirmed by `issues/things-that-now-work/20261114T165735Z-cloudwatch-ecr-ecs-ecr-scan-on-push-emits-no-ecr-image.md`).
+A push into a repository that scanning is configured for on push starts the same basic scan
+`StartImageScan` starts (`src/state/scan_events.rs`, armed by `src/ops/put_image.rs`), and the run
+that reaches its terminal status is announced once on the account's default event bus as source
+`aws.ecr` / detail-type `ECR Image Scan`, read back out of the stored run; EventBridge routes it to
+the targets the matching rules hold, and the queue's own document decides the send.
+
+What this change adds is the one axis of the recorded check that no suite reached: the LONG POLL.
+The recorded check watches the queue with `ReceiveMessage(..., WaitTimeSeconds=…)` — the statement
+the replay key names — so the announcement has to reach a consumer whose call was ALREADY WAITING
+when the delivery happened, which is what
+`core/router/tests/all/ecr_scan_announcement_reaches_a_waiting_queue_consumer.rs` holds the
+assembled emulator to, over a table of the ways a consumer asks (no wait, the shortest wait, the
+longest wait a receive may name, and the wait the queue itself carries), with the images pushed
+through the raw layer-upload sequence so each run ends `FAILED` as the recording shows, plus the
+negative half on a waiting consumer (a rule holding no target delivers nowhere).
+
+REMAINING DIVERGENCE, unchanged from both earlier resolutions: the recorded unit still ends
+"Check timed out after 60.0s" and no wire call of it diverges. The check's own absence leg polls
+the queue for 200 s and its positive leg for 240 s, so it is cut off inside `sqs.receive_message`
+before either of its assertions is reached, whatever the emulator answers — the replay harness's
+whole budget is 60 s. The behaviour the check would assert is the one this suite, the two sibling
+router suites and the ECR crate's own `scan_on_push.rs` hold the emulator to.
