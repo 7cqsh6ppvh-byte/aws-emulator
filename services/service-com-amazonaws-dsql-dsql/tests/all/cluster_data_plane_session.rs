@@ -24,6 +24,7 @@
 //! conflicts and the features it does not implement — over the same
 //! [`login`]/[`PostgresSession`] client and the same [`Cluster`].
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -708,6 +709,9 @@ impl PostgresSession {
 
 /// Open a session on the cluster endpoint at `port`, as libpq does: the optional
 /// `SSLRequest` first, then the startup message, then the password.
+///
+/// Dialled on the loopback interface the core binds its listeners on; [`login_at`] is the
+/// same client pointed at the HOST a reply published for the cluster.
 pub(crate) async fn login(
     case: &str,
     port: u16,
@@ -716,10 +720,41 @@ pub(crate) async fn login(
     password: &str,
     database: Option<&str>,
 ) -> Result<PostgresSession, Refusal> {
-    let stream = TcpStream::connect(("127.0.0.1", port))
+    login_at(case, "127.0.0.1", port, transport, user, password, database).await
+}
+
+/// [`login`] against the HOST a reply announced for the cluster: a client takes the
+/// published host and dials it, which is what a published connection endpoint is for.
+///
+/// A published endpoint is an address of this EMULATOR'S OWN, so the host a reply names has
+/// to be the loopback interface the core binds its listeners on — asserted here against the
+/// address the connection is then opened on, so this client dials this process and nothing
+/// else, and a reply that published anything else fails the case.
+pub(crate) async fn login_at(
+    case: &str,
+    host: &str,
+    port: u16,
+    transport: Transport,
+    user: &str,
+    password: &str,
+    database: Option<&str>,
+) -> Result<PostgresSession, Refusal> {
+    let published: IpAddr = host.parse().unwrap_or_else(|_| {
+        panic!(
+            "case {case}: a published endpoint must be an address this emulator is reached \
+             at, got {host:?}"
+        )
+    });
+    assert_eq!(
+        published,
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        "case {case}: a published endpoint must name the loopback interface the core binds \
+         its listeners on, got {host:?}"
+    );
+    let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
         .await
         .unwrap_or_else(|error| {
-            panic!("case {case}: the published endpoint's port {port} must accept a connection, got {error}")
+            panic!("case {case}: the published endpoint {host}:{port} must accept a connection, got {error}")
         });
     let mut conn: Client = Box::new(stream);
     if transport == Transport::Tls {

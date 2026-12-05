@@ -84,7 +84,16 @@ impl Dsql {
     /// the emulator is served on one — and therefore the address every value a handler
     /// announces for a client to dial has to name.
     pub fn served_at(region: &str, base: &str) -> Self {
-        let mut emulator = Self::in_region(region);
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        Self::sharing_at(&engine, region, base)
+    }
+
+    /// Another view of an EXISTING store, signed for `region`, whose own endpoint is
+    /// `base` ([`Self::sharing`] and [`Self::served_at`] at once): a suite that asserts an
+    /// announced address against the LISTENER the store holds open for a resource needs
+    /// both the base this emulator is served at and the store the plane is held on.
+    pub fn sharing_at(engine: &Arc<engine::InMemoryEngine>, region: &str, base: &str) -> Self {
+        let mut emulator = Self::sharing(engine, region);
         emulator.router.set_url_base(
             smithy_server_runtime::EndpointUrl::parse(base)
                 .unwrap_or_else(|| panic!("{base:?} is a usable endpoint base")),

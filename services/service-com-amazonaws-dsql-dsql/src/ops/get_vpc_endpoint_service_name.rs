@@ -11,11 +11,10 @@
 //! The endpoint service's NAME is DERIVED from the persisted cluster — its region and
 //! the endpoint-service suffix it was minted with — through
 //! [`crate::state::vpc_endpoint_service_name`], so two reads of one cluster agree and a
-//! read invents nothing. The VPC connection ENDPOINT beside it is composed from that same
-//! stored cluster ([`crate::state::cluster_vpc_endpoint`]): the cluster's identifier, the
-//! endpoint service in front of it and the cluster's region, under the zone this emulator
-//! announces its own names in — so the host names the cluster whose private access path it
-//! is, and resolves back to this process.
+//! read invents nothing. The VPC connection ENDPOINT beside it is the address this emulator
+//! answers that cluster's PostgreSQL data plane at ([`crate::state::cluster_vpc_endpoint`]),
+//! read off the listener the store holds open for the cluster — so a client that takes the
+//! member and connects reaches that cluster's engine, which is the member's whole purpose.
 //!
 //! ## Shape of an operation
 //!
@@ -194,22 +193,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carries a well-formed ARN, so the request's region is only a fallback.
         let region = crate::state::resource_region(&cluster.arn, &request_region);
 
+        // "The VPC connection endpoint for the cluster": the PRIVATE access path to this
+        // one cluster, so the address this emulator ANSWERS that cluster at — the host the
+        // core bound its own PostgreSQL listener on, read off the plane the store holds
+        // beside the cluster record. A cluster whose listener this emulator could not open
+        // reports none of its own, and is announced where this process answers
+        // (`crate::state::cluster_vpc_endpoint`).
+        let served_plane_host = state
+            .cluster_planes
+            .get(&input.identifier)
+            .map(|plane| plane.served_endpoint().address.clone());
+
         Ok(GetVpcEndpointServiceNameOutput {
             service_name: crate::state::vpc_endpoint_service_name(
                 &region,
                 &cluster.vpc_endpoint_service_suffix,
             ),
-            // "The VPC connection endpoint for the cluster": the PRIVATE access path to
-            // this one cluster, which has a name of its own — the cluster's identifier,
-            // the endpoint service in front of it and the cluster's Region — composed from
-            // the stored cluster under the zone this emulator announces its own names in
-            // (`crate::state::cluster_vpc_endpoint`), so the host names the cluster and
-            // still leads back to this process.
             cluster_vpc_endpoint: Some(crate::state::cluster_vpc_endpoint(
                 ctx,
-                &cluster.identifier,
-                &cluster.vpc_endpoint_service_suffix,
-                &region,
+                served_plane_host.as_deref(),
             )),
         })
     }
