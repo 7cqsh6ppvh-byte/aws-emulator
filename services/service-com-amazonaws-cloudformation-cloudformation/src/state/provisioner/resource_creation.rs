@@ -1237,6 +1237,23 @@ impl Provisioner {
                 ))
                 .await
             }
+            // Each of the five Amazon SES API v2 types that publishes `Tags` publishes it as
+            // the `[{Key, Value}]` list its create's own `Tags` member takes, so each resource
+            // a stack creates carries the tags CloudFormation gives it beside the ones its
+            // declaration asks for; an event destination is a child of a configuration set and
+            // the account's VDM configuration is a setting, so neither publishes a `Tags`
+            // property and neither create takes one. Boxed, as the arms that reach a service
+            // through another of this emulator's own are.
+            Self::SesV2Resource(resource_kind) => {
+                Box::pin(create_ses_v2_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
             // Every `AWS::IVS::*` real-time type publishes `Tags` as the `[{Key, Value}]` list
             // CloudFormation spells a tag set with, while each create of that service takes a
             // tag MAP of its own — so each resource a stack creates carries the tags

@@ -1652,6 +1652,19 @@ pub(super) enum Provisioner {
     /// names which of the five the declaration is, so the one set of arms serves them all
     /// ([`ses_mail_manager`]).
     MailManagerResource(ses_mail_manager::Resource),
+    /// The six resources of the Amazon SES API v2 control plane a template declares: the event
+    /// destination `CreateConfigurationSetEventDestination` adds to a configuration set, the
+    /// contact list `CreateContactList` makes, the dedicated IP pool `CreateDedicatedIpPool`
+    /// makes, the multi-region endpoint `CreateMultiRegionEndpoint` makes, the tenant
+    /// `CreateTenant` makes and the account's VDM configuration `PutAccountVdmAttributes`
+    /// writes, each removed by that API's own `Delete…` — and the VDM configuration by the
+    /// same `Put…` switching the facility back off, since the account always has one.
+    /// Everything about their identities is the DECLARATION's: each is addressed by the name
+    /// it was created under (an event destination by its own name beside the set that holds
+    /// it), and the VDM configuration is the account's singleton. Each value names which of
+    /// the six the declaration is, so the one set of arms serves them all
+    /// ([`ses_v2_resources`]).
+    SesV2Resource(ses_v2_resources::Resource),
     /// The five `AWS::IVS::*` real-time resources the Amazon IVS real-time (stages) control
     /// plane makes: the transcoding settings `CreateEncoderConfiguration` makes, the signing
     /// key `ImportPublicKey` records, the stage `CreateStage` makes, the ingest endpoint
@@ -2598,6 +2611,11 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
             .or_else(|| {
                 mail_manager_provisioner_for(resource_type)
                     .map(Provisioner::MailManagerResource)
+            })
+            // The six Amazon SES API v2 types are catalogued beside their own arms the same
+            // way ([`ses_v2_resources`]).
+            .or_else(|| {
+                ses_v2_provisioner_for(resource_type).map(Provisioner::SesV2Resource)
             })
             .or_else(|| {
                 ivs_realtime_provisioner_for(resource_type)
@@ -3626,6 +3644,15 @@ impl Provisioner {
                 ))
                 .await
             }
+            // Each delete addresses the Amazon SES v2 resource by the name it was created
+            // under — this resource's physical id — with the whole record passed because an
+            // event destination is addressed by the configuration set its declaration names
+            // beside that name, and the account's VDM configuration is switched back off
+            // rather than taken away. Boxed, as the arms that reach a service through another
+            // of this emulator's own are.
+            Self::SesV2Resource(resource_kind) => {
+                Box::pin(delete_ses_v2_resource(ctx, region, resource_kind, resource)).await
+            }
             // Each delete addresses the real-time resource by the ARN that service minted for
             // it, which is this resource's physical id. Boxed, as the arms that reach a
             // service through another of this emulator's own are.
@@ -4205,6 +4232,14 @@ mod ses_email_identities;
 /// resource-type names, the error code its providers re-class and the identity of the service
 /// they call live beside those arms.
 pub(in crate::state) mod ses_mail_manager;
+/// The Amazon SES API v2 arms: the six resources of that control plane an
+/// `AWS::SES::ConfigurationSetEventDestination`, `AWS::SES::ContactList`,
+/// `AWS::SES::DedicatedIpPool`, `AWS::SES::MultiRegionEndpoint`, `AWS::SES::Tenant` and
+/// `AWS::SES::VdmAttributes` declare. Visible to the rest of this service's state because
+/// this family's own resource-type names and the properties three of those types take their
+/// NAME from live beside those arms, and the registry of recognised types, the naming rules
+/// and the pre-deployment property validation key their entries by them.
+pub(in crate::state) mod ses_v2_resources;
 /// The Amazon IVS REAL-TIME arms: the five `AWS::IVS::*` resources of the real-time (stages)
 /// control plane. Visible to the rest of this service's state because this family's own
 /// resource-type names and the identity of the service they call live beside those arms.
@@ -4486,6 +4521,7 @@ use s3_table_buckets::*;
 use platform_services::*;
 use ses_email_identities::*;
 use ses_mail_manager::*;
+use ses_v2_resources::*;
 use ivs_realtime::*;
 use mediapackagev2_resources::*;
 use xray_groups::*;

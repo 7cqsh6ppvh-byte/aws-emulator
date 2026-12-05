@@ -1112,6 +1112,15 @@ impl Provisioner {
             Self::EcsClusterCapacityProviderAssociations => {
                 cluster_capacity_providers_removal(ctx, region, physical_resource_id).await
             }
+            // `DeleteMultiRegionEndpoint` answers the endpoint `DELETING` and that service
+            // goes on reporting it while the endpoint is torn down, so it is still there when
+            // the delete answers and the deletion is finished once that service no longer
+            // holds it ([`ses_v2_resources::multi_region_endpoint_removal`]). Boxed, as the
+            // arms that reach a service through another of this emulator's own are.
+            Self::SesV2Resource(ses_v2_resources::Resource::MultiRegionEndpoint) => {
+                Box::pin(multi_region_endpoint_removal(ctx, region, physical_resource_id))
+                    .await
+            }
             // `DeletePermission` answers with the managed permission still reported, in the
             // status it is being deleted in — that call's own `permissionStatus` is what it
             // answers — so the permission is still there when the delete answers and the

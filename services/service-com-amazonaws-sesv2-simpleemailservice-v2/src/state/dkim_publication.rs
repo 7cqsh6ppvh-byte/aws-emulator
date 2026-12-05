@@ -74,7 +74,14 @@ const DKIM_KEY_LABEL: &str = "_domainkey";
 
 /// The host an Easy DKIM token's CNAME points AT: SES publishes the public key for the
 /// token under this name, so the record's value is `<token>.dkim.amazonses.com`.
-const DKIM_PUBLICATION_HOST: &str = "dkim.amazonses.com";
+///
+/// This is also the zone a read of the identity REPORTS as its `SigningHostedZone` — "the
+/// hosted zone where Amazon SES publishes the DKIM public key TXT records for this email
+/// identity", whose documented use is exactly the record this module looks for
+/// (`selector1._domainkey.yourdomain.com CNAME selector1.<SigningHostedZone>`) — so the zone
+/// a client is told to point its records at and the zone the search expects them to point at
+/// are one value ([`super::EmailIdentityRecord::dkim_attributes`]).
+pub const DKIM_PUBLICATION_HOST: &str = "dkim.amazonses.com";
 
 /// Bring every identity waiting on its published DKIM records into agreement with the
 /// account's DNS at `now`, and carry a verification this surface has moved into the

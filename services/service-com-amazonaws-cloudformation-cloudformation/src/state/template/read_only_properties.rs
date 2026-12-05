@@ -221,6 +221,30 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
             "SubscriptionCreationTime",
         ],
     },
+    // `AWS::SES::MultiRegionEndpoint`: the three values the Amazon SES API v2 ANSWERS for an
+    // endpoint and no member of `CreateMultiRegionEndpoint` accepts — the `EndpointId` that
+    // service drew for it, the provisioning `Status` it reports it in, and the instant it made
+    // it.
+    ReadOnlyProperties {
+        resource_type: crate::state::provisioner::ses_v2_resources::SES_MULTI_REGION_ENDPOINT,
+        read_only: &["CreatedTimestamp", "EndpointId", "Status"],
+    },
+    // `AWS::SES::ConfigurationSetEventDestination`: the destination's own `Id`, which is the
+    // name it was created under — what the type's `Ref` returns — rather than a member of
+    // `CreateConfigurationSetEventDestination`.
+    ReadOnlyProperties {
+        resource_type:
+            crate::state::provisioner::ses_v2_resources::SES_CONFIGURATION_SET_EVENT_DESTINATION,
+        read_only: &["Id"],
+    },
+    // `AWS::SES::VdmAttributes`: the identifier of the account's own VDM configuration, which
+    // names the account rather than being a member of `PutAccountVdmAttributes`.
+    ReadOnlyProperties {
+        resource_type: crate::state::provisioner::ses_v2_resources::SES_VDM_ATTRIBUTES,
+        read_only: &[
+            crate::state::provisioner::ses_v2_resources::VDM_ATTRIBUTES_RESOURCE_ID_ATTRIBUTE,
+        ],
+    },
 ];
 
 /// The one read-only property the `AWS::SecretsManager::*` types above publish.

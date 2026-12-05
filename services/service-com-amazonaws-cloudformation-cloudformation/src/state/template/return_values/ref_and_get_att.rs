@@ -33,6 +33,9 @@ mod arc_zonal_shift;
 /// resources of, and the three STUDIO types — carried in a file of their own for the same
 /// reason.
 mod sagemaker_identities;
+/// The account's own Amazon SES Virtual Deliverability Manager configuration row, carried in a
+/// file of its own for the same reason.
+mod ses_v2_resources;
 
 use crate::state::provisioner::agentcore_estate_resource_of;
 // The Amazon Bedrock AgentCore GATEWAY TARGET's property and attribute names, which live
@@ -4971,6 +4974,12 @@ pub(crate) fn return_values(
             );
             attributes.insert(KINESIS_CONSUMER_NAME_ATTRIBUTE.to_string(), name.to_string());
             (consumer_arn, attributes)
+        }
+        // The account's own Amazon SES Virtual Deliverability Manager configuration: a
+        // SINGLETON of the account the call is signed for, identified by the account rather
+        // than by any name a declaration states ([`ses_v2_resources`]).
+        crate::state::provisioner::ses_v2_resources::SES_VDM_ATTRIBUTES => {
+            ses_v2_resources::vdm_attributes_return_values(attributes)
         }
         _ => (name.to_string(), attributes),
     }

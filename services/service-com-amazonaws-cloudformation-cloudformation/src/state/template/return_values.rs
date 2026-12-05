@@ -237,6 +237,11 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         ],
         S3VECTORS_VECTOR_BUCKET => &["VectorBucketArn"],
         S3VECTORS_INDEX => &["IndexArn"],
+        // The account's own Amazon SES Virtual Deliverability Manager configuration publishes
+        // the single read-only identifier that names it, which is also what its `Ref` returns.
+        crate::state::provisioner::ses_v2_resources::SES_VDM_ATTRIBUTES => {
+            &[crate::state::provisioner::ses_v2_resources::VDM_ATTRIBUTES_RESOURCE_ID_ATTRIBUTE]
+        }
         "AWS::DynamoDB::Table" => &["Arn", "StreamArn"],
         // The same type declared for a group of Regions publishes the table's own `TableId`
         // beside them.

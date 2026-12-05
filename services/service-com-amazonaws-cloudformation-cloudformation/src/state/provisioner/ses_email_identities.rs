@@ -159,9 +159,88 @@ pub(super) async fn create_ses_email_identity(
         }
     }
     // "Ref returns the email identity", which is the physical id the identity was created
-    // under, and the `Fn::GetAtt` attributes of the type are the Easy DKIM tokens this
-    // emulator publishes no return value for.
-    Ok(Created::default())
+    // under, and the `Fn::GetAtt` attributes of the type are the Easy DKIM CNAME records the
+    // owning service publishes for it — read off that service's own report of the identity
+    // this arm just created ([`dkim_record_attributes`]).
+    let reported = call_rest_json(
+        ctx,
+        SESV2_SIGNING_NAME,
+        region,
+        "GET",
+        &identity_uri(&identity),
+        None,
+    )
+    .await?;
+    Ok(Created::attributes(dkim_record_attributes(
+        &identity, &reported,
+    )))
+}
+
+/// The number of Easy DKIM CNAME records an identity's owner publishes, and so the number of
+/// name/value pairs the type publishes as `Fn::GetAtt` attributes: three
+/// (`DkimDNSTokenName1`…`3` beside `DkimDNSTokenValue1`…`3`), which is the token set Amazon SES
+/// draws for a domain ("add the three CNAME records to your domain's DNS configuration").
+const DKIM_RECORDS: usize = 3;
+
+/// The attribute names the type publishes each record's host and target under, numbered from
+/// one.
+const DKIM_RECORD_NAME_PREFIX: &str = "DkimDNSTokenName";
+const DKIM_RECORD_VALUE_PREFIX: &str = "DkimDNSTokenValue";
+
+/// The members the owning service reports an identity's Easy DKIM setup in: the token set its
+/// owner publishes records for, and the zone those records point INTO
+/// (`smithy_query(query="shape", shape="DkimAttributes")`: `Tokens`, `SigningHostedZone`).
+const DKIM_ATTRIBUTES_MEMBER: &str = "DkimAttributes";
+const DKIM_TOKENS_MEMBER: &str = "Tokens";
+const DKIM_SIGNING_HOSTED_ZONE_MEMBER: &str = "SigningHostedZone";
+
+/// The label an identity's DKIM key records sit under, from the DKIM standard's `_domainkey`
+/// subdomain — which is where the record for one token is published, and so what the record's
+/// HOST is built from.
+const DKIM_KEY_LABEL: &str = "_domainkey";
+
+/// The Easy DKIM CNAME records the type publishes for the identity `identity`, as the
+/// `Fn::GetAtt` attributes a stack reads them off it with: one name/value pair per token the
+/// owning service reports for the identity, numbered from one.
+///
+/// The form is the one that service publishes for the setup it reports
+/// (`<token>._domainkey.<domain>` pointing at `<token>.<SigningHostedZone>`, the zone "customers
+/// must reference when configuring their CNAME records for DKIM authentication"), so a client
+/// that publishes what the stack's outputs name publishes exactly the records that service then
+/// looks for. Both halves come from that service's own report: the tokens are its to draw and
+/// the zone its to publish, so neither is composed here.
+///
+/// An identity that reports no token set — an email ADDRESS, which has no DNS record to publish
+/// — contributes no attribute, and a report carrying no zone contributes no VALUE: an attribute
+/// is published only where the value it carries is one that service really reported.
+fn dkim_record_attributes(identity: &str, reported: &Value) -> BTreeMap<String, String> {
+    let mut attributes = BTreeMap::new();
+    let Some(dkim) = reported.get(DKIM_ATTRIBUTES_MEMBER) else {
+        return attributes;
+    };
+    let zone = reported_text(dkim, DKIM_SIGNING_HOSTED_ZONE_MEMBER);
+    let tokens = dkim
+        .get(DKIM_TOKENS_MEMBER)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for (index, token) in tokens.iter().take(DKIM_RECORDS).enumerate() {
+        let Some(token) = token.as_str().filter(|token| !token.is_empty()) else {
+            continue;
+        };
+        let numbered = index + 1;
+        attributes.insert(
+            format!("{DKIM_RECORD_NAME_PREFIX}{numbered}"),
+            format!("{token}.{DKIM_KEY_LABEL}.{identity}"),
+        );
+        if let Some(zone) = &zone {
+            attributes.insert(
+                format!("{DKIM_RECORD_VALUE_PREFIX}{numbered}"),
+                format!("{token}.{zone}"),
+            );
+        }
+    }
+    attributes
 }
 
 /// Delete the email identity a stack created, addressed by its own text — this resource's

@@ -268,6 +268,53 @@ pub const PATTERNED_PROPERTIES: &[PatternedProperty] = &[
         property: &["TrackName"],
         pattern: r"^[a-zA-Z0-9_]+$",
     },
+    // The Amazon SES API v2 types, each property held to the form its own registry schema
+    // states for it.
+    //
+    // `AWS::SES::DedicatedIpPool`'s `ScalingMode` is `CreateDedicatedIpPool$ScalingMode`, "the
+    // type of scaling mode", whose two values that API publishes as an enum (`STANDARD`,
+    // `MANAGED`) and whose type's schema states as the alternation below — so a value outside
+    // it is one no pool could be created with, and what a declaration is told about is the
+    // schema's own spelling.
+    PatternedProperty {
+        resource_type: crate::state::provisioner::ses_v2_resources::SES_DEDICATED_IP_POOL,
+        property: &["ScalingMode"],
+        pattern: r"^(STANDARD|MANAGED)$",
+    },
+    // `AWS::SES::Tenant`'s `TenantName` is `CreateTenant$TenantName`, "the name of a tenant",
+    // which "can contain up to 64 alphanumeric characters, including letters, numbers, hyphens
+    // (-) and underscores (_) only" — the alphabet this type's schema states as the row below.
+    PatternedProperty {
+        resource_type: crate::state::provisioner::ses_v2_resources::SES_TENANT,
+        property: &["TenantName"],
+        pattern: r"^[\w\-_]+$",
+    },
+    // `AWS::SES::MultiRegionEndpoint`'s `EndpointName` is
+    // `CreateMultiRegionEndpoint$EndpointName`, "the name of the multi-region endpoint
+    // (global-endpoint)", over the very alphabet that member publishes
+    // (`@pattern("^[\w\-_]+$")` with `@length(1..64)`, the bound being a constraint class this
+    // stage does not judge).
+    PatternedProperty {
+        resource_type: crate::state::provisioner::ses_v2_resources::SES_MULTI_REGION_ENDPOINT,
+        property: &["EndpointName"],
+        pattern: r"^[\w\-_]+$",
+    },
+    // `AWS::SES::VdmAttributes`' two settings are the `FeatureStatus` members of
+    // `PutAccountVdmAttributes$VdmAttributes` — `DashboardAttributes.EngagementMetrics` and
+    // `GuardianAttributes.OptimizedSharedDelivery`, each "one of the following: ENABLED …
+    // DISABLED" — which this type's schema states as the UNANCHORED alternation below, the
+    // text a refusal of either quotes. Each row names the CHAIN down to the judged member,
+    // which is the path the refusal reports it at.
+    PatternedProperty {
+        resource_type: crate::state::provisioner::ses_v2_resources::SES_VDM_ATTRIBUTES,
+        property: &["DashboardAttributes", "EngagementMetrics"],
+        pattern: "ENABLED|DISABLED",
+    },
+    PatternedProperty {
+        resource_type: crate::state::provisioner::ses_v2_resources::SES_VDM_ATTRIBUTES,
+        property: &["GuardianAttributes", "OptimizedSharedDelivery"],
+        pattern: "ENABLED|DISABLED",
+    },
     // `AWS::RedshiftServerless::Snapshot` has no row: `CreateSnapshot` publishes no pattern for
     // either of the names it takes (`namespaceName`, `snapshotName` are plain strings in that
     // model), so there is no published form a declaration of that type could be held to here.

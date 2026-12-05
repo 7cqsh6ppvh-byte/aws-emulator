@@ -657,9 +657,17 @@ impl EmailIdentityRecord {
             // An identity with no DKIM configuration has no token set at all,
             // rather than an empty one.
             tokens: (!self.dkim.tokens.is_empty()).then(|| self.dkim.tokens.clone()),
-            // SES reports the publishing hosted zone only for identities whose
-            // records it publishes itself; nothing here configures one.
-            signing_hosted_zone: None,
+            // "The hosted zone where Amazon SES publishes the DKIM public key TXT
+            // records for this email identity": SES publishes those keys only for a
+            // setup whose key pair it generated and whose token set it drew — Easy
+            // DKIM — so the zone is reported for exactly those identities and for no
+            // other. The zone is the one the CNAME of every token of that setup points
+            // at ([`super::dkim_publication::DKIM_PUBLICATION_HOST`]), which is what
+            // makes the records a client is told to publish and the records the
+            // publication search looks for one set rather than two.
+            signing_hosted_zone: (self.dkim.origin == DkimOrigin::AwsSes
+                && !self.dkim.tokens.is_empty())
+                .then(|| super::dkim_publication::DKIM_PUBLICATION_HOST.to_string()),
             signing_attributes_origin: Some(self.dkim.origin.as_str().to_string()),
             // "[Easy DKIM] The key length of the future DKIM key pair to be
             // generated": the length SES would generate this identity's next pair

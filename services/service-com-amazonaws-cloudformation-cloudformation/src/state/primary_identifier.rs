@@ -544,6 +544,13 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // service minted, and an activation by the ARN of the CA it activates.
         ACMPCA_CERTIFICATE_AUTHORITY | ACMPCA_CERTIFICATE => "Arn",
         ACMPCA_CERTIFICATE_AUTHORITY_ACTIVATION => "CertificateAuthorityArn",
+        // The account's own Amazon SES Virtual Deliverability Manager configuration is
+        // identified by the single read-only identifier the type publishes, which names the
+        // ACCOUNT the configuration belongs to: there is one such configuration per account,
+        // and the type states no name property at all.
+        crate::state::provisioner::ses_v2_resources::SES_VDM_ATTRIBUTES => {
+            crate::state::provisioner::ses_v2_resources::VDM_ATTRIBUTES_RESOURCE_ID_ATTRIBUTE
+        }
         _ => return None,
     };
     Some(identifier)

@@ -1391,6 +1391,27 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
         crate::state::provisioning::iot_provisioning_resources::IOT_ROLE_ALIAS => {
             Some("RoleAlias")
         }
+        // The Amazon SES API v2 spells three of its resources' name members with the
+        // resource's own noun rather than with the CloudFormation type's last segment:
+        // `CreateDedicatedIpPool` takes a `PoolName`, `CreateMultiRegionEndpoint` an
+        // `EndpointName` and `CreateConfigurationSetEventDestination` an
+        // `EventDestinationName` — each `@required`, each the handle every later call on the
+        // resource takes, and each what its type's `Ref` returns. The types' last segments are
+        // `DedicatedIpPool`, `MultiRegionEndpoint` and `ConfigurationSetEventDestination`, so
+        // neither the `<Type>Name` convention nor plain `Name` finds any of them, and a
+        // generated `<stack>-<logical id>-<unique id>` would name no resource that service
+        // holds. (`AWS::SES::ContactList`'s `ContactListName` and `AWS::SES::Tenant`'s
+        // `TenantName` ARE the convention, and `AWS::SES::VdmAttributes` names no resource at
+        // all — it is the account's own configuration.)
+        crate::state::provisioner::ses_v2_resources::SES_DEDICATED_IP_POOL => {
+            Some(crate::state::provisioner::ses_v2_resources::POOL_NAME_PROPERTY)
+        }
+        crate::state::provisioner::ses_v2_resources::SES_MULTI_REGION_ENDPOINT => {
+            Some(crate::state::provisioner::ses_v2_resources::ENDPOINT_NAME_PROPERTY)
+        }
+        crate::state::provisioner::ses_v2_resources::SES_CONFIGURATION_SET_EVENT_DESTINATION => {
+            Some(crate::state::provisioner::ses_v2_resources::EVENT_DESTINATION_NAME_PROPERTY)
+        }
         // A monitoring subscription is identified by the DISTRIBUTION it is made on: every
         // call on one binds that `DistributionId` as its URI label, CloudFront mints no
         // identifier for the subscription itself, and a distribution has at most one — so the
@@ -1619,6 +1640,21 @@ pub(super) fn declared_name_path(resource_type: &str) -> Option<&'static [&'stat
     match resource_type {
         GLUE_DATABASE => Some(&["DatabaseInput", "Name"]),
         GLUE_TABLE => Some(&["TableInput", "Name"]),
+        // `AWS::SES::ConfigurationSetEventDestination` states the destination's name as the
+        // `Name` INSIDE its `EventDestination` property — the type's own syntax publishes that
+        // property and `ConfigurationSetName`, and nothing else — while the owning API takes
+        // the name beside the destination definition, as
+        // `CreateConfigurationSetEventDestination$EventDestinationName`. That name is what the
+        // destination is created under, what
+        // `GetConfigurationSetEventDestinations` reports it as and what the type's `Ref`
+        // returns ("Ref returns the event destination id"), so it is the physical id: a
+        // generated `<stack>-<logical id>-<unique id>` would name no destination the
+        // declaration asked for. A declaration stating the name through the
+        // `EventDestinationName` property the registry schema publishes beside it is read by
+        // [`declared_name_property`] instead; either names the same destination.
+        crate::state::provisioner::ses_v2_resources::SES_CONFIGURATION_SET_EVENT_DESTINATION => {
+            Some(&["EventDestination", "Name"])
+        }
         _ => None,
     }
 }

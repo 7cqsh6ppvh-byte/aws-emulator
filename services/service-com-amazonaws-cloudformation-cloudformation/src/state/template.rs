@@ -3457,6 +3457,11 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     SES_MAILMANAGER_RELAY,
     SES_MAILMANAGER_RULE_SET,
     SES_MAILMANAGER_TRAFFIC_POLICY,
+    // The account's own Amazon SES Virtual Deliverability Manager configuration, publishing the
+    // single read-only identifier that names it — the one return value of the six Amazon SES
+    // API v2 types these naming rules compute, since the other five are named by their own
+    // declarations.
+    crate::state::provisioner::ses_v2_resources::SES_VDM_ATTRIBUTES,
     // The five Amazon IVS real-time types: each publishes the ARN that service minted for
     // the resource, and a public key, a stage and an ingest configuration the read-only
     // values that service decides beside it.

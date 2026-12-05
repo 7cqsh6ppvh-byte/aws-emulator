@@ -975,6 +975,12 @@ impl Provisioner {
                 ))
                 .await
             }
+            // That service's own read of the Amazon SES v2 resource the declaration addresses —
+            // its `Get…` of the one kind the declaration is. Boxed, as the arms that reach a
+            // service through another of this emulator's own are.
+            Self::SesV2Resource(resource_kind) => {
+                Box::pin(describe_ses_v2_resource(ctx, region, resource_kind, resource)).await
+            }
             // That service's own read of the real-time resource this physical id names — its
             // `Get…` of the one kind the declaration is. Boxed, as the arms that reach a
             // service through another of this emulator's own are.

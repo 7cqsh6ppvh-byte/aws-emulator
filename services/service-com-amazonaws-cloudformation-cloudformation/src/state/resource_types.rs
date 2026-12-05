@@ -110,6 +110,10 @@ use super::provisioner::ssm_maintenance_windows::{
 use super::provisioner::ssm_ops_items::SSM_OPS_ITEM;
 use super::provisioner::ssm_resource_policies::SSM_RESOURCE_POLICY;
 use super::provisioner::ssm_service_settings::SSM_SERVICE_SETTING;
+use super::provisioner::ses_v2_resources::{
+    SES_CONFIGURATION_SET_EVENT_DESTINATION, SES_CONTACT_LIST, SES_DEDICATED_IP_POOL,
+    SES_MULTI_REGION_ENDPOINT, SES_TENANT, SES_VDM_ATTRIBUTES,
+};
 use super::provisioner::synthetics_resources::{SYNTHETICS_CANARY, SYNTHETICS_GROUP};
 use super::provisioning::sagemaker_studio::SAGEMAKER_SPACE;
 use super::provisioning::ec2_ipam::{EC2_IPAM, EC2_IPAM_POOL, EC2_IPAM_SCOPE};
@@ -1211,6 +1215,15 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::S3Vectors::VectorBucket",
     // Amazon SES
     "AWS::SES::ConfigurationSet",
+    // The six resources of that service's API v2 a template declares, each created in the
+    // control plane that owns it (`super::provisioner::ses_v2_resources`):
+    // `CreateConfigurationSetEventDestination` on the set that holds the destination,
+    // `CreateContactList`, `CreateDedicatedIpPool`, `CreateMultiRegionEndpoint`,
+    // `CreateTenant`, and the `PutAccountVdmAttributes` that writes the account's own VDM
+    // configuration.
+    SES_CONFIGURATION_SET_EVENT_DESTINATION,
+    SES_CONTACT_LIST,
+    SES_DEDICATED_IP_POOL,
     // The email identity is created in the owning service (`super::provisioner`), through
     // that service's own `CreateEmailIdentity`.
     SES_EMAIL_IDENTITY,
@@ -1222,9 +1235,12 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     SES_MAILMANAGER_RELAY,
     SES_MAILMANAGER_RULE_SET,
     SES_MAILMANAGER_TRAFFIC_POLICY,
+    SES_MULTI_REGION_ENDPOINT,
     "AWS::SES::ReceiptRule",
     "AWS::SES::ReceiptRuleSet",
     "AWS::SES::Template",
+    SES_TENANT,
+    SES_VDM_ATTRIBUTES,
     // Amazon SNS
     "AWS::SNS::Subscription",
     "AWS::SNS::Topic",

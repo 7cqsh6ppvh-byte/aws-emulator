@@ -1669,7 +1669,8 @@ impl ComAmazonawsSesv2SimpleemailserviceV2State {
     /// resource TYPE and then the id the resource is held under — an email identity as
     /// `identity/<identity>` (the form [`identity_arn`] mints), a contact list as
     /// `contact-list/<name>`, a configuration set as `configuration-set/<name>`, an
-    /// email template as `template/<name>` (the form [`email_template_arn`] mints) and a
+    /// email template as `template/<name>` (the form [`email_template_arn`] mints), a
+    /// multi-region endpoint as `multi-region-endpoint/<name>` and a
     /// tenant as `tenant/<name>/<id>` (the form [`tenant_arn`] mints) — so the type
     /// picks the table and the id picks the record within it. An identity resolves
     /// through [`identity_key`], so an ARN spelling the domain part in another case
@@ -1728,6 +1729,13 @@ impl ComAmazonawsSesv2SimpleemailserviceV2State {
                 .dedicated_ip_pools
                 .get(resource_id)
                 .map(DedicatedIpPoolRecord::tag_list),
+            // An endpoint is managed only from its PRIMARY region, which is the region
+            // the call executes in, so the table is keyed by that region beside the
+            // name the ARN carries ([`Self::multi_region_endpoints`]).
+            "multi-region-endpoint" => self
+                .multi_region_endpoints
+                .get(&(scope.region.clone(), resource_id.to_string()))
+                .map(MultiRegionEndpointRecord::tag_list),
             _ => None,
         }
     }
@@ -1790,6 +1798,10 @@ impl ComAmazonawsSesv2SimpleemailserviceV2State {
                 .dedicated_ip_pools
                 .get_mut(resource_id)
                 .map(|pool| &mut pool.tags),
+            "multi-region-endpoint" => self
+                .multi_region_endpoints
+                .get_mut(&(scope.region.clone(), resource_id.to_string()))
+                .map(|endpoint| &mut endpoint.tags),
             _ => None,
         }
     }
@@ -3158,6 +3170,19 @@ impl MultiRegionEndpointRecord {
         self.regions()
             .into_iter()
             .map(|region| crate::ops::types::Route { region })
+            .collect()
+    }
+
+    /// The modelled `TagList` view of this record's tags, which the tagging surface
+    /// reports for the ARN that addresses the endpoint
+    /// (`multi-region-endpoint/<name>`).
+    pub fn tag_list(&self) -> Vec<crate::ops::types::Tag> {
+        self.tags
+            .iter()
+            .map(|(key, value)| crate::ops::types::Tag {
+                key: key.clone(),
+                value: value.clone(),
+            })
             .collect()
     }
 
