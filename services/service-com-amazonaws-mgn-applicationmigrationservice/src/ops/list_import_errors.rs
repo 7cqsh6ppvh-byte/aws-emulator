@@ -11,8 +11,11 @@
 //! still being placed.
 //!
 //! Application Migration Service is account-scoped, so this operation — which models
-//! `UninitializedAccountException` — refuses with it while the account is uninitialized; an
-//! `importID` the account holds no import under is the modelled `ValidationException`.
+//! `UninitializedAccountException` — refuses with it while the account is uninitialized. An
+//! `importID` the account holds no import under addresses a resource that does not exist, so
+//! it is answered with this service's `ResourceNotFoundException` (HTTP 404) naming the id in
+//! `resourceId` and the kind in `resourceType`, the one wording this service states a missing
+//! resource an operation named by its typed id with.
 //!
 //! ## Shape of an operation
 //!
@@ -87,15 +90,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 // to construct until the model says otherwise.
 // `extra_errors` widens the accepted set with a shape the SERVICE models but this
 // operation does not list: `InternalServerException` (HTTP 500) is the only honest
-// answer when the engine carries no store for this service.
+// answer when the engine carries no store for this service, and
+// `ResourceNotFoundException` (HTTP 404) is what an `importID` naming no import of the
+// account is answered with — the service declares the shape, this operation's error list
+// does not name it, and the recorded answer for that request is its 404.
 #[smithy_macros::operation_error(
     "com.amazonaws.mgn#ListImportErrors",
-    extra_errors = ["InternalServerException"]
+    extra_errors = ["InternalServerException", "ResourceNotFoundException"]
 )]
 #[derive(Debug)]
 pub enum ListImportErrorsErrorModeled {
     UninitializedAccountException(UninitializedAccountException),
     ValidationException(ValidationException),
+    ResourceNotFoundException(ResourceNotFoundException),
     InternalServerException(InternalServerException),
 }
 
@@ -193,13 +200,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An `importID` the account holds no import under addresses nothing this listing
         // could report, so the request is refused rather than answered with an empty page
-        // that would read as an import that ran cleanly.
+        // that would read as an import that ran cleanly — and the refusal says WHAT was
+        // missing, the import the id named, rather than that the request was invalid.
         let items = store
             .import_of(&account, &input.import_id)
             .map(|import| import.error_shapes(now))
             .ok_or_else(|| {
-                ListImportErrorsErrorModeled::ValidationException(
-                    crate::state::validation_failed(),
+                ListImportErrorsErrorModeled::ResourceNotFoundException(
+                    crate::state::import_not_found(&input.import_id),
                 )
             })?;
 

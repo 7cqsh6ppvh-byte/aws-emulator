@@ -104,3 +104,44 @@ Cause 2 — fixture mgn-inventory-export-import-request-validation-rejected, ste
 6. Emulator answers HTTP 400 / UninitializedAccountException / "Account not initialized"; AWS answers HTTP 404 with __type com.amazon.mgn#ResourceNotFoundException, message "Import with Id: '<importID>' was not found", resourceId = that importID and resourceType = "Import".
 
 7. After the fix, re-replay BOTH mgn-account-bootstrap#task#1 and mgn-inventory-export-import-request-validation-rejected#task#4; both must pass before closing.
+
+## Resolution (Cause 2 of 2 fixed; Cause 1 of 2 declined for the replayed instance)
+
+Cause 2 is FIXED, and with it the whole wire form of this service's failures.
+
+An operation that ADDRESSES a resource of this service by its typed id now answers an id the
+account holds no such resource under with `ResourceNotFoundException` — HTTP 404, the sentence
+naming the kind and the id, `resourceId` the id the request asked for and `resourceType` that
+kind — instead of a refusal about the request being invalid. `ListImportErrors` is the one
+operation of this service that addresses an import that way and was still answering the
+`ValidationException` for it; the refusal is worded through the one helper this service composes
+that sentence with, so an import's not-found reads exactly as an application's, a wave's or a
+template's does. The account-initialization gate the cause's first half is about already passes
+for the account this emulator serves, so the handler body is reached.
+
+A failure of this service also names its error SHAPE in the two forms its wire carries, which is
+what the recorded bodies of both causes show: the bare shape NAME in the `x-amzn-errortype`
+header a restJson1 client resolves the shape from, and the FULLY QUALIFIED shape id in the
+body's `__type`, under the namespace this service's own front end declares its shapes in
+(`com.amazon.mgn`, not the published model's namespace). A shape no model declares — the
+framework's synthetic ones — keeps the name it was rendered with.
+
+Cause 1 is DECLINED for the REPLAYED instance, on the same grounds the earlier report of that
+same step was closed on (`20261129T034215Z-mgn-initializeservice-always-answers-204-and-never-serializes--r2.md`):
+the recorded 400 is a fact about the recorded account and identity, whose service-linked role and
+instance profiles could not be created there, while the replayed call establishes all three in
+the IAM this emulator serves, and the model's own success code for an initialization that
+succeeded is 204. The failure path itself exists and is exercised: every condition that does make
+the establishment fail is answered with the modelled `ValidationException` — HTTP 400,
+`x-amzn-errortype: ValidationException`, the body's `__type`, the modelled `reason` and the
+sentence naming which resources could not be created — framed with that body's own
+`content-length`, which is the key this cluster carries. The replay key
+`mgn|InitializeService|4xx->2xx|$headers.content-length` therefore remains unmatched by design.
+
+Tests: `tests/all/import_not_found_refusal.rs`, a table over the `importID` class — the
+alphabet's digits, its lower- and upper-case letters, a mixture, and an id one character off the
+one the account holds — asserting the status, the error-type header, the sentence, `resourceId`
+and `resourceType`, beside the id the account does hold, which is served; plus a second table
+over three error classes of one operation (not-found, validation, uninitialized account) pinning
+both forms the shape is named in. A unit table in `src/service/wire.rs` pins which shapes are
+named in the wire namespace and which keep the name they were rendered with.

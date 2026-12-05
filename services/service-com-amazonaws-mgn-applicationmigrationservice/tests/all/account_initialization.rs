@@ -387,9 +387,13 @@ fn seeded_instance_profile(
     }
 }
 
-/// The `__type` of an answer's error body, which restJson1 resolves the error shape from.
+/// The error SHAPE an answer's error body names in its `__type`: this service's wire names it
+/// as a fully qualified shape id, and the shape's name is the text after the namespace.
 fn error_code(body: &Value) -> &str {
-    body["__type"].as_str().unwrap_or("<no __type>")
+    let discriminator = body["__type"].as_str().unwrap_or("<no __type>");
+    discriminator
+        .rsplit_once('#')
+        .map_or(discriminator, |(_namespace, name)| name)
 }
 
 /// Assert that `answer` is the modelled refusal carrying `expected_message`: the status,

@@ -675,30 +675,40 @@ async fn an_idempotent_replay_is_about_the_first_import() {
         "a replay starts no second import, got {listed:?}"
     );
 
-    // A cursor and an id this service never issued are refused rather than served.
-    let rows: &[(&str, &str, Value)] = &[
+    // A cursor and an id this service never issued are refused rather than served: the
+    // cursor is a value of the request this service will not act on, while the id ADDRESSES
+    // a resource the account holds none of, so each row states the refusal it is answered
+    // with.
+    let rows: &[(&str, &str, Value, u16, &str, String)] = &[
         (
             "a nextToken this service never issued",
             "ListImports",
             json!({"nextToken": "not-a-token-this-service-issued"}),
+            400,
+            "ValidationException",
+            "Validation failed".to_string(),
         ),
         (
             "an importID no import was started under",
             "ListImportErrors",
             json!({"importID": "import-00000000000000000"}),
+            404,
+            "ResourceNotFoundException",
+            "Import with Id: 'import-00000000000000000' was not found".to_string(),
         ),
     ];
-    for (case, operation, request) in rows {
+    for (case, operation, request, expected_status, expected_code, expected_message) in rows {
         let (status, body) = emulator.call(operation, request).await;
         assert_eq!(
             (status, error_code(&body)),
-            (400, "ValidationException"),
-            "case {case:?}: expected 400 ValidationException, got {status} with {body:?}"
+            (*expected_status, *expected_code),
+            "case {case:?}: expected {expected_status} {expected_code}, got {status} with \
+             {body:?}"
         );
         assert_eq!(
             body["message"].as_str(),
-            Some("Validation failed"),
-            "case {case:?}: expected this service's fixed sentence, got {:?}",
+            Some(expected_message.as_str()),
+            "case {case:?}: expected the sentence {expected_message:?}, got {:?}",
             body["message"]
         );
     }
@@ -958,7 +968,7 @@ async fn the_import_flow_runs_once_the_served_account_is_initialized() {
             "ListImportErrors, an id nothing holds",
             "ListImportErrors",
             json!({"importID": "import-00000000000000000"}),
-            400,
+            404,
             false,
         ),
         (

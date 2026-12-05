@@ -782,6 +782,17 @@ const IDEMPOTENT_ARGUMENTS_INCONSISTENT_MESSAGE: &str =
     "Arguments on this idempotent request are inconsistent with arguments used in previous \
      request(s).";
 
+/// The refusal for an `importID` the account holds no import under: the resource the request
+/// addressed does not exist, which is the `ResourceNotFoundException` (HTTP 404) this service
+/// words a missing resource an operation named by its TYPED ID with.
+///
+/// Worded through [`resource_not_found`], the one place this service composes that sentence,
+/// so the id the request asked for is reported in `resourceId` and the kind in
+/// `resourceType` ([`IMPORT_RESOURCE_TYPE`]) exactly as it is for every other kind.
+pub fn import_not_found(import_id: &str) -> ResourceNotFoundException {
+    resource_not_found(IMPORT_RESOURCE_TYPE, import_id)
+}
+
 /// The modelled refusal for an account already holding [`IMPORT_QUOTA`] imports, so no
 /// further one can be recorded.
 pub fn import_quota_exceeded(account_id: &str) -> ServiceQuotaExceededException {

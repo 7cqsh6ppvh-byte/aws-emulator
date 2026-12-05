@@ -254,8 +254,16 @@ fn ids_of(list: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The error SHAPE an answer's body names in its `__type`.
+///
+/// This service's wire names the shape there as a FULLY QUALIFIED shape id (see the crate's
+/// `service::wire`), and the shape's name is the text after the namespace — which is what a
+/// client resolves the shape from, and what every row below names.
 pub(crate) fn error_code(body: &Value) -> &str {
-    body["__type"].as_str().unwrap_or("<no __type>")
+    let discriminator = body["__type"].as_str().unwrap_or("<no __type>");
+    discriminator
+        .rsplit_once('#')
+        .map_or(discriminator, |(_namespace, name)| name)
 }
 
 /// Assert that `store` holds no initialization of the emulator account, taking one back out

@@ -41,6 +41,13 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 //!
+//! ## How a failure names its error shape
+//!
+//! In two forms, which [`wire`] states: the bare shape NAME in the `x-amzn-errortype`
+//! header a `restJson1` client resolves the shape from, and the fully qualified shape id in
+//! the body's `__type`. [`ServerProtocol::serialize_error`] below is where both are stated,
+//! that being the one place every modelled failure of this service passes through.
+//!
 //! ## How an answer that carries no content is framed
 //!
 //! The operations whose success carries no entity — the two tag mutations, whose output is
@@ -69,6 +76,11 @@
 /// state, so an identity the account's policies do not grant the action to is refused
 /// before the account-initialization gate and before every quota.
 pub mod authorization;
+
+/// How a failure of this service names its error SHAPE: the bare name in the error-type
+/// header a `restJson1` client resolves the shape from, and the fully qualified shape id in
+/// the body's `__type`. See that module's own docs.
+mod wire;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::Schema;
@@ -224,13 +236,18 @@ impl<Eng: Send + Sync + 'static> ServerProtocol for EmulatedService<Eng> {
         error_code: &str,
         http_status: u16,
     ) -> Result<RtResponse, ProtocolError> {
-        // Every modelled failure of this service answers a 4xx or 5xx carrying its error
-        // envelope, so nothing on this path is emptied; the call is made on both paths
-        // rather than leaving one of them framed differently from the other.
+        // The envelope is the model's protocol's own; what this service states is the FORM
+        // each of the two places a failure names its error shape in carries — the fully
+        // qualified shape id in the body, the bare shape name in the header (see [`wire`]).
+        let rendered = wire::error_shape_id(error_schema, error_code);
         let mut response = self
             .entry
             .protocol()
-            .serialize_error(error, error_schema, error_code, http_status)?;
+            .serialize_error(error, error_schema, &rendered, http_status)?;
+        wire::state_the_bare_shape_in_the_header(&mut response, &rendered);
+        // Every modelled failure of this service answers a 4xx or 5xx carrying its error
+        // envelope, so nothing on this path is emptied; the call is made on both paths
+        // rather than leaving one of them framed differently from the other.
         frame_empty_answer(&mut response);
         Ok(response)
     }
