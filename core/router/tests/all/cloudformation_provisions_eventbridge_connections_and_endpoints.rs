@@ -398,7 +398,7 @@ const ROWS: &[Row] = &[
                 "    Properties:",
                 "      ArchiveName: events-bus-record",
                 "      Description: everything the bus routes",
-                "      EventSourceArn: !GetAtt Bus.Arn",
+                "      SourceArn: !GetAtt Bus.Arn",
                 "      RetentionDays: 7",
                 "      EventPattern:",
                 "        source:",
@@ -798,7 +798,7 @@ const REFUSED: &[Refused] = &[
                         "Type": "AWS::Events::Archive",
                         "Properties": {
                             "ArchiveName": "events-orphan-archive",
-                            "EventSourceArn": UNKNOWN_BUS_ARN
+                            "SourceArn": UNKNOWN_BUS_ARN
                         }
                     }
                 }

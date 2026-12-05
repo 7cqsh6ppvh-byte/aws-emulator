@@ -540,22 +540,33 @@ fn declared_statement(properties: &Value) -> Option<Value> {
 /// The `AWS::Events::Archive` properties `CreateArchive` takes under the SAME member name.
 ///
 /// Source: AWS's CloudFormation resource reference for the type against
-/// `smithy_query(operation="CreateArchive")` — `Description`, `EventSourceArn`,
-/// `KmsKeyIdentifier` and `RetentionDays` are spelled identically on both sides. The two
-/// properties NOT here are the two that are not passed straight through: `ArchiveName`, which
-/// CloudFormation decides and which is this resource's physical id, and `EventPattern`, which
-/// the type declares as a template DOCUMENT while the request takes the JSON TEXT of one.
-pub(super) const EVENTS_ARCHIVE_MEMBERS: &[&str] = &[
-    "Description",
-    "EventSourceArn",
-    "KmsKeyIdentifier",
-    "RetentionDays",
-];
+/// `smithy_query(operation="CreateArchive")` — `Description`, `KmsKeyIdentifier` and
+/// `RetentionDays` are spelled identically on both sides. The three properties NOT here are
+/// the three that are not passed straight through: `ArchiveName`, which CloudFormation decides
+/// and which is this resource's physical id, `EventPattern`, which the type declares as a
+/// template DOCUMENT while the request takes the JSON TEXT of one, and the bus the archive
+/// records, which the type publishes as [`EVENTS_ARCHIVE_SOURCE_PROPERTY`] and that call takes
+/// under a name of its own.
+pub(super) const EVENTS_ARCHIVE_MEMBERS: &[&str] =
+    &["Description", "KmsKeyIdentifier", "RetentionDays"];
 
-/// Those of them `UpdateArchive` takes (`smithy_query(operation="UpdateArchive")`): every one
-/// but `EventSourceArn`, the bus the archive records, which that call takes no member for — so
-/// a declaration restating it asks for a different archive
-/// ([`super::template::replacement_properties`]).
+/// The property an `AWS::Events::Archive` names the bus it records under, and the
+/// `CreateArchive` member that bus reaches EventBridge as.
+///
+/// The two spellings differ: the resource reference for the type publishes `SourceArn` ("The
+/// ARN of the event bus that sends events to the archive"), while that call takes the same ARN
+/// as `EventSourceArn` (`smithy_query(operation="CreateArchive")`), so the provider is what
+/// translates one into the other — a declaration's `SourceArn` passed through unchanged would
+/// reach that call as no member at all, which is a create refused for a missing required
+/// member rather than an archive.
+pub(super) const EVENTS_ARCHIVE_SOURCE_PROPERTY: &str = "SourceArn";
+
+/// The `CreateArchive` member [`EVENTS_ARCHIVE_SOURCE_PROPERTY`] is sent as.
+pub(super) const EVENTS_ARCHIVE_SOURCE_MEMBER: &str = "EventSourceArn";
+
+/// Those of them `UpdateArchive` takes (`smithy_query(operation="UpdateArchive")`): all three.
+/// The bus the archive records is a member of no such call — so a declaration restating it
+/// asks for a different archive ([`super::template::replacement_properties`]).
 pub(super) const EVENTS_ARCHIVE_UPDATED_MEMBERS: &[&str] =
     &["Description", "KmsKeyIdentifier", "RetentionDays"];
 
@@ -567,9 +578,9 @@ pub(super) const EVENTS_ARCHIVE_UPDATED_MEMBERS: &[&str] =
 /// archive is created under exactly the name the stack reports for it; the `ArchiveArn` the
 /// create answers is the archive's real identity.
 ///
-/// A declaration whose `EventSourceArn` names a bus EventBridge does not hold is refused by
-/// that service itself, and that refusal is what fails the resource — never an archive
-/// reported as created for a bus that does not exist.
+/// A declaration whose source ARN names a bus EventBridge does not hold is refused by that
+/// service itself, and that refusal is what fails the resource — never an archive reported as
+/// created for a bus that does not exist.
 pub(super) async fn create_archive(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -582,6 +593,8 @@ pub(super) async fn create_archive(
         &resource.physical_resource_id,
         &resource.properties,
         EVENTS_ARCHIVE_MEMBERS,
+        // The bus the archive records is a member of the CREATE alone.
+        true,
     )
     .await?;
     Ok(Created::attributes(reported_attributes(
@@ -606,6 +619,8 @@ pub(super) async fn update_archive(
         &resource.physical_resource_id,
         declared,
         EVENTS_ARCHIVE_UPDATED_MEMBERS,
+        // `UpdateArchive` takes no member for the bus an archive records.
+        false,
     )
     .await?;
     Ok(Some(Created::attributes(reported_attributes(
@@ -662,7 +677,13 @@ pub(super) async fn describe_archive(
                 ("ArchiveName", "ArchiveName"),
                 ("Description", "Description"),
                 ("EventPattern", "EventPattern"),
-                ("EventSourceArn", "EventSourceArn"),
+                // The bus the archive records, under the name the TYPE publishes it as
+                // ([`EVENTS_ARCHIVE_SOURCE_PROPERTY`]), so the comparison is the declaration
+                // against what EventBridge really holds.
+                (
+                    EVENTS_ARCHIVE_SOURCE_PROPERTY,
+                    EVENTS_ARCHIVE_SOURCE_MEMBER,
+                ),
                 ("KmsKeyIdentifier", "KmsKeyIdentifier"),
                 ("RetentionDays", "RetentionDays"),
             ],
@@ -671,7 +692,8 @@ pub(super) async fn describe_archive(
 }
 
 /// One archive write for one declaration: the members `operation` takes under their own names
-/// (`members`), with the `ArchiveName` CloudFormation decided set on the way out.
+/// (`members`), the bus the archive records where that call takes one (`with_source`), and the
+/// `ArchiveName` CloudFormation decided set on the way out.
 ///
 /// The ONE place a declaration of this type becomes a request, so the create and the in-place
 /// update cannot configure two different archives out of one declaration.
@@ -682,6 +704,7 @@ async fn put_archive(
     name: &str,
     properties: &Value,
     members: &[&str],
+    with_source: bool,
 ) -> Result<Value, Refusal> {
     let mut request = declared_members(properties, members);
     // The type declares `EventPattern` as a document ("Json"), while the request takes the
@@ -689,6 +712,14 @@ async fn put_archive(
     // under ([`super::network_and_delivery`]).
     if let Some(pattern) = properties.get("EventPattern").and_then(document_text) {
         request.insert("EventPattern".to_string(), Value::String(pattern));
+    }
+    // The bus the archive records reaches that call under ITS name for the ARN, not the
+    // type's ([`EVENTS_ARCHIVE_SOURCE_PROPERTY`]) — and only where the call takes one at all
+    // (`with_source`), so an update sends no bus.
+    if with_source {
+        if let Some(source) = properties.get(EVENTS_ARCHIVE_SOURCE_PROPERTY) {
+            request.insert(EVENTS_ARCHIVE_SOURCE_MEMBER.to_string(), source.clone());
+        }
     }
     request.insert("ArchiveName".to_string(), Value::String(name.to_string()));
     call_events(ctx, region, operation, &Value::Object(request)).await

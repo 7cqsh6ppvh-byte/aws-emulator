@@ -506,7 +506,9 @@ fn rows() -> Vec<Row> {
                         "Type": "AWS::Events::Archive",
                         "Properties": {
                             "ArchiveName": "events-reason-orphan-archive",
-                            "EventSourceArn": format!(
+                            // The type names the bus it records `SourceArn`; `CreateArchive`
+                            // takes the same ARN as `EventSourceArn`.
+                            "SourceArn": format!(
                                 "arn:aws:events:us-west-2:000000000000:event-bus/{UNKNOWN_BUS}"
                             )
                         }
