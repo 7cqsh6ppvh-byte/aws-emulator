@@ -68,14 +68,16 @@ pub const SERVERLESS_READER_PORT_OFFSET: i32 = 1;
 /// * it is the port a client's SECURITY GROUP rule guarding that role names, which is what the
 ///   rules on a cache's groups are read against on every connection
 ///   ([`cache_data_plane::node_admission`]);
-/// * it is what a cache this emulator serves NO data plane for publishes beside the name
-///   ElastiCache's own DNS zone would give it — a Memcached cache, whose clients speak another
-///   protocol — because there the pair is a name rather than a socket.
+/// * it is the `Port` BOTH endpoints of such a cache publish — the one beside the name
+///   ElastiCache's own DNS zone would give a cache this emulator serves no wire for, and the one
+///   beside the address of a cache it does serve, where the endpoint's own address in the
+///   loopback block tells the two roles and the caches of the account apart and the register of
+///   the planes this emulator serves is what a connection to that pair is accepted through
+///   ([`cache_data_plane::serve_serverless_cache`]).
 ///
-/// What it is NOT is the port a SERVED cache publishes: an endpoint is an address a connection
-/// to the resource is ACCEPTED at, and a connection is accepted only at the port the core
-/// assigned the socket serving that role, so that is the port such a cache's endpoint carries
-/// ([`cache_data_plane::serve_serverless_cache`]).
+/// What it is NOT is a port this process ever binds: the core owns the port range its listeners
+/// are bound in, and the port the core assigned a socket is this run's, while what a client is
+/// told the cache engine is listening on is the engine's and the same on every boot.
 #[must_use]
 pub fn serverless_endpoint_ports(engine: &str) -> (i32, i32) {
     let engine = engine.to_ascii_lowercase();
@@ -720,9 +722,8 @@ pub struct ServerlessCacheRecord {
     pub endpoint_address: String,
     pub reader_endpoint_address: String,
     /// The port the cache's WRITER endpoint (`ServerlessCache$Endpoint`) answers on: the port
-    /// of the socket serving that role, or — for a cache this emulator serves no data plane
-    /// for — the port the engine behind a serverless cache listens on for writes
-    /// ([`serverless_endpoint_ports`]).
+    /// the engine behind a serverless cache listens on for writes
+    /// ([`serverless_endpoint_ports`]), whether or not this emulator serves the cache's wire.
     pub endpoint_port: i32,
     /// The port the cache's READER endpoint answers on, read the same way as
     /// [`endpoint_port`](Self::endpoint_port) for the read role.
@@ -810,13 +811,14 @@ impl ServerlessCacheRecord {
     /// `serverless` label, the Region and the service's DNS suffix. The
     /// reader endpoint is the same name with the `-ro` (read-only) suffix.
     ///
-    /// Only a cache this emulator opens no sockets for keeps these names, and
-    /// WHICH address such a cache publishes is the subject of its own open issue
-    /// (`issues/things-that-do-not-work/20261123T180239Z-elasticache-serverless-cache-publishes-per-run-listener-ports.md`),
-    /// together with the ports: the two endpoints of one cache, and the
-    /// endpoints of two caches of the account, have to stay distinct, which the
-    /// address a cluster publishes ([`CacheClusterRecord::configuration_endpoint_address`])
-    /// does not provide on its own.
+    /// Only a cache this emulator opens no sockets for keeps these names: one it
+    /// serves is published at an address of its own in the loopback block those
+    /// sockets are dialable on
+    /// ([`cache_data_plane::serve_serverless_cache`]), because an address a
+    /// client is handed has to be one the cache answers at. Either way the two
+    /// endpoints of one cache, and the endpoints of two caches of the account,
+    /// stay distinct, which is what the per-cache token above and the `-ro`
+    /// suffix provide here.
     pub(super) fn endpoint_addresses(name: &str, dns_token: &str, region: &str) -> (String, String) {
         (
             format!("{name}-{dns_token}.serverless.{region}.cache.amazonaws.com"),

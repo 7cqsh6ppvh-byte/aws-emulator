@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! That the endpoint a SERVERLESS cache publishes is one a client of THIS MACHINE opens a TLS
-//! connection to — dialled exactly as it was published, host and port — and that the user group
-//! attached to the cache decides who the session on it is.
+//! That the endpoint a SERVERLESS cache publishes is one a client INSIDE the cache's VPC opens a
+//! TLS connection to — dialled exactly as it was published, host and port — and that the user
+//! group attached to the cache decides who the session on it is.
 //!
 //! RULE: the endpoint a service publishes for a resource's data plane is an address a connection
 //! to that resource is ACCEPTED at, dialled exactly as published, with nothing resolving,
@@ -10,10 +10,11 @@
 //! `$ReaderEndpoint` target `Endpoint`, "represents the information required for client programs
 //! to connect to a cache node", `Endpoint$Address` "the DNS hostname of the cache node" and
 //! `Endpoint$Port` "the port number that the cache engine is listening on"). A serverless cache
-//! is served TLS-only, so once it reports `Status` `available` with an `Endpoint`, a TLS
-//! connection to that address and port is accepted — by a client of the machine this emulator
-//! runs on, which has no vantage point other than the pair it was handed — and what answers
-//! there is this cache's own engine, governed by the user group the cache carries
+//! is reached through a VPC endpoint in the account's own subnets and is served TLS-only, so once
+//! it reports `Status` `available` with an `Endpoint`, a TLS connection opened to that address
+//! and port from inside that VPC — the vantage point such an endpoint is reachable from, which
+//! for this emulator is the code it runs there — is accepted, and what answers it is this cache's
+//! own engine, governed by the user group the cache carries
 //! (`ServerlessCache$UserGroupId`): an IAM-authenticated user is admitted by a presigned connect
 //! token made out for it, the same token presented under another user's name authenticates
 //! nobody, and a session that has not authenticated at all is served nothing while the group's
@@ -26,16 +27,17 @@
 //! the user's own token). The recorded case — a Valkey cache whose IAM user's token opens a
 //! session on its writer endpoint — is one row of it.
 //!
-//! Every assertion here goes over a socket of this machine dialled at the published endpoint,
-//! after a TLS handshake this emulator's own certificate answers; the control plane is driven
-//! through the production router and nothing reaches into the service's state except the
-//! account's IAM records, which are what a presigned token's credential is resolved against.
+//! Every assertion here goes over a connection opened at the published endpoint through the
+//! register of the planes this emulator serves, after a TLS handshake this emulator's own
+//! certificate answers; the control plane is driven through the production router and nothing
+//! reaches into the service's state except the account's IAM records, which are what a presigned
+//! token's credential is resolved against.
 
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
 use crate::cache_cluster_lifecycle::{account_subnet_ids, subnet_pairs};
 use crate::cache_data_plane::{
-    command, endpoint_of, given_account_access_key, iam_token, open_tls, Resp, Session,
+    command, endpoint_of, given_account_access_key, iam_token, open_tls_in_vpc, Resp, Session,
     CLIENT_KEY_ID,
 };
 use crate::harness::{params, poll_until, settle_pending_changes, Emulator, Reply, REGION};
@@ -220,16 +222,23 @@ async fn available_cache(emulator: &Emulator, row: &EngineRow, group_id: &str) -
     .await
 }
 
-/// Open a TLS session at the endpoint the control plane published, over an ordinary socket of
-/// this machine — the client every caller of this emulator that is not code this emulator itself
-/// runs has.
+/// Open a TLS session at the endpoint the control plane published, as a client INSIDE the cache's
+/// VPC opens one — which for this emulator is the code it runs there, the one client a serverless
+/// cache endpoint is reachable from.
 ///
-/// This crate's own socket client ([`crate::cache_data_plane::open_tls`]) is what dials it, so a
-/// published endpoint is held to exactly what that client requires: an address that IS the
-/// interface the core binds its listeners on, and a port a connection to is accepted at. An
-/// endpoint carrying anything else fails there, naming the address and the port it published.
-async fn dial(case: &str, what: &str, address: &str, port: &str) -> Session {
-    open_tls(&format!("{case:?}: {what}"), address, port).await
+/// This crate's own in-VPC client ([`crate::cache_data_plane::open_tls_in_vpc`]) is what dials it,
+/// so a published endpoint is held to exactly what that client requires: the EXACT published
+/// authority has to be the one this cache's own plane is held under, and the connection opened to
+/// it has to be answered. An endpoint carrying anything else fails there, naming the address and
+/// the port it published.
+async fn dial(
+    emulator: &Emulator,
+    case: &str,
+    what: &str,
+    address: &str,
+    port: &str,
+) -> Session {
+    open_tls_in_vpc(emulator, &format!("{case:?}: {what}"), address, port).await
 }
 
 /// Assert that a session which has NOT authenticated is served nothing, whichever command it
@@ -284,10 +293,10 @@ async fn an_iam_users_token_opens_a_session_on_the_endpoint_a_serverless_cache_p
             ("the writer endpoint", &writer_address, &writer_port),
             ("the reader endpoint", &reader_address, &reader_port),
         ] {
-            // A client of this machine opens a TLS connection to exactly the pair it was
-            // handed: a serverless cache is served TLS-only, so that handshake is the
+            // A client inside the cache's VPC opens a TLS connection to exactly the pair it
+            // was handed: a serverless cache is served TLS-only, so that handshake is the
             // connection.
-            let mut session = dial(row.case, what, address, port).await;
+            let mut session = dial(&emulator, row.case, what, address, port).await;
             assert_serves_nothing(row.case, what, &mut session, &["GET", KEY]).await;
 
             // The user's own token, presented under ANOTHER user of the same group: a token is

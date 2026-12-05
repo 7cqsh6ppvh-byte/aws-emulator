@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ENDPOINTS a serverless cache publishes, on every operation that reports one, and where
-//! the port its ENGINE listens on is read instead.
+//! The ENDPOINTS a serverless cache publishes, on every operation that reports one, and the port
+//! its ENGINE listens on, which is the `Port` each of them carries.
 //!
-//! RULE: `Endpoint` "represents the information required for client programs to connect to a
-//! cache node", so the pair a serverless cache publishes for a role is one a connection to that
-//! role is ACCEPTED at, dialled exactly as published. For a cache this emulator serves, that is
-//! the address and the port of the socket serving that role — one pair per role and per cache,
-//! none of them shared. The port the cache's ENGINE listens on for a role
+//! RULE: `Endpoint$Port` is "the port number that the cache engine is listening on", and the
+//! engine behind a serverless cache listens on the ports that engine always serves
 //! (`state::serverless_endpoint_ports`: Valkey / Redis OSS serve writes on 6379 and reads on the
-//! port above it, Memcached serves 11211 for both) is a property of the engine, and it is what a
-//! cache this emulator serves NO wire for publishes beside the name ElastiCache's own DNS zone
-//! would give it — there the pair is a name rather than a socket — and what a client's security
-//! group rule guarding that role names ([`crate::serverless_cache_iam_session_over_tls`]).
+//! port above it, Memcached serves 11211 for both). Those ports are a property of the ENGINE — not
+//! of the account, the cache's name or the process serving it — so every endpoint of every
+//! serverless cache publishes them, whether or not this emulator serves that engine's wire, and a
+//! client that captured the pair on one boot reads the same port on the next. What differs per
+//! cache and per role is the ADDRESS: the name ElastiCache's own DNS zone would give a cache this
+//! emulator serves no wire for, and an address of the endpoint's own for a cache it does serve —
+//! so the two endpoints of one cache, and the endpoints of two caches of the account, stay
+//! distinct. The same engine port is what a client's security group rule guarding that role names
+//! ([`crate::serverless_cache_iam_session_over_tls`]).
 //!
 //! The rows span what the rule generalises over: the ENGINE the cache runs (Valkey and Redis
 //! OSS, which this emulator serves a RESP data plane for, and Memcached, which it serves
@@ -26,9 +28,8 @@
 //! nothing answers at: a serverless cache is reached through a VPC endpoint in the account's own
 //! subnets, so one session is opened the way the code this emulator runs inside that VPC opens
 //! one ([`crate::cache_data_plane::open_tls_in_vpc`], which requires the exact published
-//! authority to be the one this cache's own plane is held under) — and
-//! [`crate::serverless_cache_iam_session_over_tls`] dials the other end of it, a socket of this
-//! machine. Everything else goes over the wire through the production router.
+//! authority to be the one this cache's own plane is held under). Everything else goes over the
+//! wire through the production router.
 
 use std::collections::BTreeSet;
 
@@ -141,9 +142,16 @@ fn assert_published_pairs(
         ("the reader endpoint", &reader, row.reader_port),
     ] {
         let (address, port) = endpoint;
+        // The PORT is the engine's, whichever role and whichever engine: it is the port the
+        // cache engine is listening on, and this process never binds it.
+        assert_eq!(
+            port, engine_port,
+            "case {case:?} ({where_from}): {what} must carry the port the {} engine listens \
+             on for its role ({engine_port}), got {port} at {address}",
+            row.engine
+        );
         if row.served {
-            // A served role is published at the socket serving it, which is an address this
-            // emulator answers on and a port the core assigned.
+            // A served role is published at an address this emulator answers on.
             assert_own_endpoint(
                 case,
                 &format!("{what} ({where_from})"),
@@ -151,12 +159,6 @@ fn assert_published_pairs(
                 Some(port.as_str()),
             );
         } else {
-            assert_eq!(
-                port, engine_port,
-                "case {case:?} ({where_from}): {what} must carry the port the {} engine listens \
-                 on for its role ({engine_port}), got {port} at {address}",
-                row.engine
-            );
             assert!(
                 !address.is_empty(),
                 "case {case:?} ({where_from}): {what} must publish an address beside its port, \
@@ -164,29 +166,27 @@ fn assert_published_pairs(
             );
         }
     }
-    // The relationship between the two roles of a cache this emulator serves no wire for: such
-    // a cache publishes the engine's own ports, so one whose engine serves reads on a port of
-    // its own answers them one port above the one its writes go to.
-    if !row.served {
-        let (writer_number, reader_number) = (
-            writer.1.parse::<i64>().unwrap_or_else(|error| {
-                panic!("case {case:?} ({where_from}): the writer port must be a number: {error}")
-            }),
-            reader.1.parse::<i64>().unwrap_or_else(|error| {
-                panic!("case {case:?} ({where_from}): the reader port must be a number: {error}")
-            }),
-        );
-        let expected_offset = match row.writer_port == row.reader_port {
-            true => 0,
-            false => 1,
-        };
-        assert_eq!(
-            reader_number - writer_number,
-            expected_offset,
-            "case {case:?} ({where_from}): the reader port must be {expected_offset} above the \
-             writer port, got {writer_number} and {reader_number}"
-        );
-    }
+    // The relationship between the two roles of one cache: an engine that serves reads on a port
+    // of its own answers them one port above the one its writes go to, and one that has no port
+    // of its own for reads carries that one port twice.
+    let (writer_number, reader_number) = (
+        writer.1.parse::<i64>().unwrap_or_else(|error| {
+            panic!("case {case:?} ({where_from}): the writer port must be a number: {error}")
+        }),
+        reader.1.parse::<i64>().unwrap_or_else(|error| {
+            panic!("case {case:?} ({where_from}): the reader port must be a number: {error}")
+        }),
+    );
+    let expected_offset = match row.writer_port == row.reader_port {
+        true => 0,
+        false => 1,
+    };
+    assert_eq!(
+        reader_number - writer_number,
+        expected_offset,
+        "case {case:?} ({where_from}): the reader port must be {expected_offset} above the \
+         writer port, got {writer_number} and {reader_number}"
+    );
     (writer, reader)
 }
 
@@ -207,9 +207,10 @@ async fn every_serverless_cache_publishes_an_endpoint_of_its_own_per_role() {
     // What every cache of the account published, so two caches never pass by publishing one
     // another's endpoint.
     let mut endpoints: BTreeSet<(String, String)> = BTreeSet::new();
-    // The ports the caches of an UNSERVED engine published, which must be the one pair whatever
-    // the cache is called: such a cache publishes the engine's ports, not a socket's.
-    let mut ports_by_unserved_engine: Vec<(&str, (String, String))> = Vec::new();
+    // The ports the caches of ONE engine published, which must be the one pair whatever the
+    // cache is called and whether or not this emulator serves its wire: a cache publishes the
+    // engine's ports, not a socket's.
+    let mut ports_by_engine: Vec<(&str, (String, String))> = Vec::new();
     settle_pending_changes(&emulator);
     for (row, name) in &named {
         let described = available(&emulator, row.case, name).await;
@@ -235,15 +236,13 @@ async fn every_serverless_cache_publishes_an_endpoint_of_its_own_per_role() {
                 endpoint.1
             );
         }
-        if !row.served {
-            ports_by_unserved_engine.push((row.engine, (writer.1.clone(), reader.1.clone())));
-        }
+        ports_by_engine.push((row.engine, (writer.1.clone(), reader.1.clone())));
     }
 
-    // The ports of an unserved engine are the ENGINE's: every cache running one published the
-    // same pair, while the endpoints above were all distinct.
-    for (engine, ports) in &ports_by_unserved_engine {
-        let others: Vec<&(String, String)> = ports_by_unserved_engine
+    // The ports are the ENGINE's: every cache running one published the same pair, while the
+    // endpoints above were all distinct — what tells two caches apart is the address.
+    for (engine, ports) in &ports_by_engine {
+        let others: Vec<&(String, String)> = ports_by_engine
             .iter()
             .filter(|(other, _)| other == engine)
             .map(|(_, ports)| ports)
@@ -251,8 +250,8 @@ async fn every_serverless_cache_publishes_an_endpoint_of_its_own_per_role() {
         for other in others {
             assert_eq!(
                 other, ports,
-                "case {engine:?}: every cache of one engine this emulator serves no wire for \
-                 must publish that engine's ports, got {ports:?} and {other:?}"
+                "case {engine:?}: every cache of one engine must publish that engine's ports, \
+                 got {ports:?} and {other:?}"
             );
         }
     }
@@ -269,8 +268,9 @@ async fn the_create_and_the_modify_publish_the_endpoints_the_cache_then_has() {
     }
 
     // "Modifies the engine listed in a serverless cache request": a cache moved onto an engine
-    // this emulator serves is published at the sockets it gains, so the pair follows the engine
-    // the cache runs rather than staying whatever its create reported.
+    // this emulator serves is published at the address it gains and at the ports that engine
+    // listens on, so the pair follows the engine the cache runs rather than staying whatever its
+    // create reported.
     let memcached = &ENGINES[2];
     let valkey = &ENGINES[0];
     let moved = "moved-onto-another-engine";
@@ -310,8 +310,8 @@ async fn the_create_and_the_modify_publish_the_endpoints_the_cache_then_has() {
     ] {
         assert_ne!(
             before, after,
-            "case {:?}: {what} must be the socket the cache gained, not the name it was \
-             published at before the move",
+            "case {:?}: {what} must be the endpoint the cache gained on the engine it was moved \
+             onto, not the pair it was published at before the move",
             valkey.case
         );
     }
