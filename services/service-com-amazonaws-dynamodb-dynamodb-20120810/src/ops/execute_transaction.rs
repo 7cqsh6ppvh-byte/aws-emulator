@@ -650,11 +650,12 @@ fn read_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         );
         *per_table.entry(name.clone()).or_default() += units;
         responses.push(ItemResponse {
-            // What a statement reports is the pairs its read projected, under the one rule
-            // every slot of this envelope is built by: the `Item` member is there for every
-            // key that resolved to an item, holding the pairs the statement selected and the
-            // map with nothing in it where it selected none, and absent for a key that
-            // resolved to no item at all ([`crate::state::item_response_item`]).
+            // What a statement reports is the pairs its read projected, under the rule THIS
+            // reader's slots are built by: the `Item` member is there for every key that
+            // resolved to an item, holding the pairs the statement selected and the map with
+            // nothing in it where it selected none, and absent for a key that resolved to no
+            // item at all ([`crate::state::item_response_item`] — `TransactGetItems` answers
+            // the same envelope under its own, different slot rule).
             item: crate::state::item_response_item(
                 found.map(|item| crate::state::project_item(&item, select.projection.as_ref())),
             ),

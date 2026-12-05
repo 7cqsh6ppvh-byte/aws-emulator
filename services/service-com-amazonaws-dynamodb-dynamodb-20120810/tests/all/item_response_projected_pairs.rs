@@ -4,17 +4,15 @@
 //! for, driven end to end over the wire.
 //!
 //! RULE under test: an `ItemResponse` carries "a Map of the name-value pairs that are the
-//! projected attributes of the requested item" in its one optional `Item` member, there
-//! exactly where the read RETRIEVED an item — "If a requested item could not be retrieved, the
-//! corresponding ItemResponse object is Null, or if the requested item has no projected
-//! attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`), which are two different answers. That is a fact of the
-//! `ItemResponse` SHAPE (`smithy_query(query="shape", shape="ItemResponse")` — one OPTIONAL
-//! `Item` member and nothing else), so it holds for every read that reports those structures:
+//! projected attributes of the requested item" in its one optional `Item` member, and a PartiQL
+//! read transaction carries that member exactly where its statement MATCHED a row. That is a
+//! fact of the `ItemResponse` SHAPE (`smithy_query(query="shape", shape="ItemResponse")` — one
+//! OPTIONAL `Item` member and nothing else) read under this reader's own slot rule:
 //! `ExecuteTransaction` reports its `SELECT`s in the same list `TransactGetItems` reports its
 //! `Get`s in, so a statement whose key held an item reports the map it projected to — the one
 //! with nothing in it when the item projected nothing — and a statement whose key held no item
-//! reports the slot with nothing in it.
+//! reports the slot with nothing in it. (`TransactGetItems` answers that same envelope under its
+//! own rule, where a get that came to no pair is the empty object whatever its key held.)
 //!
 //! The transactional GET surface of the same rule — every reason a get comes to no pair, and
 //! the position of such a get among its neighbours — is `transactional_item_response_presence`;

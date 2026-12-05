@@ -5,12 +5,14 @@
 //!
 //! RULE under test: an `ItemResponse` carries one optional `Item` member and nothing else
 //! (`smithy_query(query="shape", shape="ItemResponse")`), holding the pairs that slot's read
-//! projected to; the ENVELOPE is what states the two conditions under which there are none — "If
-//! a requested item could not be retrieved, the corresponding ItemResponse object is Null, or if
-//! the requested item has no projected attributes, the corresponding ItemResponse object is an
-//! empty Map" (`TransactGetItems$Responses`). They are different answers: a key that held NO item
-//! is the object with nothing in it, while an item whose projection named no location of it
-//! carries the member holding the map with nothing in it.
+//! projected to; which reads leave it out is each reader's own rule. On `TransactGetItems` the
+//! slot is the object with nothing in it wherever the read came to no pair — "If a requested item
+//! could not be retrieved, the corresponding ItemResponse object is Null, or if the requested
+//! item has no projected attributes, the corresponding ItemResponse object is an empty Map"
+//! (`TransactGetItems$Responses`) names that OBJECT in both halves — so a key that held no item
+//! and an item whose projection named no location of it are the same answer. The PartiQL read
+//! transaction instead carries the member, holding the map with nothing in it, wherever its
+//! statement MATCHED a row.
 //!
 //! The rows differ along what the rule generalises over: why the read came to no pair (a key that
 //! holds no item, an attribute the item does not hold, that attribute behind an alias, a path
@@ -64,20 +66,28 @@ struct Row {
     projection: &'static str,
     /// The aliases the projection is stated through, where it is stated through any.
     names: Option<Value>,
-    /// Whether the key this row addresses HOLDS an item: that is what decides whether the slot
-    /// carries the member holding the empty map or no member at all.
+    /// Whether the key this row addresses HOLDS an item: that is what decides whether the PartiQL
+    /// read transaction's slot carries the member holding the empty map or no member at all.
     retrieved: bool,
 }
 
 impl Row {
-    /// The whole `ItemResponse` this row's read earns.
-    fn slot(&self) -> Value {
+    /// The whole `ItemResponse` the same read earns from the PartiQL read transaction: the member
+    /// holding the map with nothing in it wherever the statement matched a row, and no member at
+    /// all where it matched none.
+    fn in_statement_envelope(&self) -> Value {
         if self.retrieved {
             json!({"Item": {}})
         } else {
             json!({})
         }
     }
+}
+
+/// The whole `ItemResponse` every row's read earns from `TransactGetItems`: the read came to no
+/// pair, so the slot is the object with nothing in it whatever the key held.
+fn in_get_envelope() -> Value {
+    json!({})
 }
 
 /// The rows, over every reason a read of this envelope comes to no pair.
@@ -188,18 +198,17 @@ async fn a_read_that_came_to_no_pair_reports_the_empty_item_response() {
         let responses = transacted(&router, vec![element(&row)]).await;
         assert_eq!(
             responses,
-            json!([row.slot()]),
+            json!([in_get_envelope()]),
             "case {:?}: expected the slot {}, got {responses}",
             row.case,
-            row.slot()
+            in_get_envelope()
         );
-        // Which of the two shapes it is says whether anything was RETRIEVED: an item that was
-        // read carries the member holding no pair, a key that held none carries no member.
+        // The member is this reader's whole report that the get was productive, so a read that
+        // came to no pair carries none — whether or not the key held an item.
         assert_eq!(
-            responses[0].get("Item").is_some(),
-            row.retrieved,
-            "case {:?}: the Item member must be there exactly where the key held an item, got \
-             {responses}",
+            responses[0].get("Item"),
+            None,
+            "case {:?}: a read that came to no pair carries no Item member, got {responses}",
             row.case
         );
     }
@@ -216,12 +225,12 @@ async fn such_a_slot_leaves_its_neighbour_its_own_pairs() {
             (
                 format!("{} first", row.case),
                 vec![element(&row), neighbour_element()],
-                json!([row.slot(), neighbour_slot()]),
+                json!([in_get_envelope(), neighbour_slot()]),
             ),
             (
                 format!("{} last", row.case),
                 vec![neighbour_element(), element(&row)],
-                json!([neighbour_slot(), row.slot()]),
+                json!([neighbour_slot(), in_get_envelope()]),
             ),
         ] {
             let responses = transacted(&router, elements).await;
@@ -234,11 +243,11 @@ async fn such_a_slot_leaves_its_neighbour_its_own_pairs() {
 }
 
 #[tokio::test]
-async fn the_partiql_read_transaction_reports_the_same_empty_slot() {
+async fn the_partiql_read_transaction_reports_its_own_empty_slot() {
     let router = seeded().await;
 
-    // The rule is the envelope's, not the reader's: the other reader that answers in it reports
-    // the same object for the same read.
+    // The other reader of this envelope keeps its own rule for the same reads: the member, holding
+    // the map with nothing in it, wherever the statement matched a row.
     for row in rows() {
         // The aliases a `Get` states are spelled into the statement, which names attributes
         // directly; the projection itself is the same one.
@@ -257,10 +266,10 @@ async fn the_partiql_read_transaction_reports_the_same_empty_slot() {
         .await;
         assert_eq!(
             answered["Responses"],
-            json!([row.slot()]),
+            json!([row.in_statement_envelope()]),
             "case {:?} (ExecuteTransaction): expected the slot {}, got {answered}",
             row.case,
-            row.slot()
+            row.in_statement_envelope()
         );
     }
 }

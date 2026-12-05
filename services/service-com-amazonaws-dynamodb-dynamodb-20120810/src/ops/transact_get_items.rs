@@ -5,11 +5,12 @@
 //! each carrying the projected attributes of the stored item behind that `Get`'s `Key` —
 //! "If a requested item could not be retrieved, the corresponding ItemResponse object is
 //! Null, or if the requested item has no projected attributes, the corresponding
-//! ItemResponse object is an empty Map". Its `Item` member is therefore there wherever the
-//! key held an item, holding the pairs the read projected to — the EMPTY map for an item the
-//! projection named no location of — and absent only for a key that held no item, which is the
-//! structure with nothing in it ([`crate::state::reported_item`], the one rule every read of
-//! this service reports an addressed item through).
+//! ItemResponse object is an empty Map". Both halves of that sentence name the `ItemResponse`
+//! OBJECT, which holds nothing but one optional `Item`, so the `Item` member is there only
+//! where the get came to at least one PAIR and the slot is the object with nothing in it
+//! wherever the get came to none — a key that held no item and an item the projection named no
+//! location of alike ([`crate::state::transact_get_item_response_item`], over the map every
+//! read of this service reports an addressed item as, [`crate::state::reported_item`]).
 //!
 //! The items are read against the SAME stored items `GetItem` reads, so a transactional
 //! read sees what any earlier write left. An unknown — or not yet `ACTIVE` — table is
@@ -374,15 +375,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // retrieve from the table. [...] If no attribute names are specified, then
                 // all attributes of the specified item are returned" (`Get`): what this
                 // element asked for of the item it found, which is its `Item` member — there
-                // for every key that HELD an item, holding the pairs the read projected to
-                // and the map with nothing in it where it projected to none ("if the
+                // only where the get came to at least one PAIR, and absent wherever it came
+                // to none, for either reason the envelope names ("If a requested item could
+                // not be retrieved, the corresponding ItemResponse object is Null, or if the
                 // requested item has no projected attributes, the corresponding ItemResponse
-                // object is an empty Map"), and absent for a key that held no item at all
-                // ("if a requested item could not be retrieved, the corresponding
-                // ItemResponse object is Null", `TransactGetItems$Responses`), which is the
-                // rule [`crate::state::item_response_item`] states for every slot of this
-                // envelope.
-                item: crate::state::item_response_item(crate::state::reported_item(
+                // object is an empty Map", `TransactGetItems$Responses` — both halves naming
+                // the `ItemResponse` OBJECT, which holds nothing but that one member), which
+                // is the rule [`crate::state::transact_get_item_response_item`] states for
+                // every slot this reader answers.
+                item: crate::state::transact_get_item_response_item(crate::state::reported_item(
                     item,
                     projected.as_deref(),
                 )),

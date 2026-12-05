@@ -4,15 +4,16 @@
 //! wire for every composition of outcomes a three-slot transaction can have.
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
-//! read projected to, and is there exactly where that read RETRIEVED an item ("If a requested
-//! item could not be retrieved, the corresponding ItemResponse object is Null, or if the
-//! requested item has no projected attributes, the corresponding ItemResponse object is an empty
-//! Map", `TransactGetItems$Responses` — two conditions and two answers;
-//! `smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item` and nothing
-//! else). So every slot of either reader carries what the single-item reader projected for the
-//! same key — `GetItem` is the reference, for the pairs and for the absence alike — the map with
-//! nothing in it where the projection named no location of the item it found, and no member at
-//! all where the key held no item.
+//! read projected to, and which reads leave it out is each reader's own rule. `TransactGetItems`
+//! carries it exactly where the get came to at least one PAIR — "If a requested item could not be
+//! retrieved, the corresponding ItemResponse object is Null, or if the requested item has no
+//! projected attributes, the corresponding ItemResponse object is an empty Map"
+//! (`TransactGetItems$Responses`) names the `ItemResponse` OBJECT in both halves, and
+//! `smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item` and nothing else —
+//! so a sparse hit and an absent key are the same empty slot there. The PartiQL read transaction
+//! carries it wherever its statement MATCHED a row, so the sparse hit keeps the member holding
+//! the map with nothing in it. In both the MAP is what the single-item reader projected for the
+//! same key — `GetItem` is the reference for the pairs and for the absence alike.
 //!
 //! What is pinned here is the INVARIANT per slot, over rows that span EVERY composition of
 //! the three outcomes across three slots (27 of them) — so no position, neighbour or count
@@ -147,11 +148,24 @@ async fn selected(router: &MultiServiceRouter, keys: &[String]) -> Value {
         .clone()
 }
 
-/// What each slot of the `ItemResponse` ENVELOPE must carry, over the members the single-item
-/// reader reported: the same map, because the envelope states the same two facts that member
-/// does — the map the read projected to for every key that HELD an item, the one with nothing in
-/// it included, and no member at all for a key that held none.
-fn in_envelope(reported: &[Option<Value>]) -> Vec<Option<Value>> {
+/// What each slot of a `TransactGetItems` answer must carry, over the members the single-item
+/// reader reported: the same map wherever it holds at least one pair, and no member at all
+/// wherever the read came to none — a sparse hit and a key that held nothing alike.
+fn in_get_envelope(reported: &[Option<Value>]) -> Vec<Option<Value>> {
+    reported
+        .iter()
+        .map(|member| {
+            member
+                .clone()
+                .filter(|map| map.as_object().is_some_and(|pairs| !pairs.is_empty()))
+        })
+        .collect()
+}
+
+/// What each slot of a PartiQL read transaction's answer must carry: the same map the single-item
+/// reader reported, the one with nothing in it included, and no member at all for a key that held
+/// no item.
+fn in_statement_envelope(reported: &[Option<Value>]) -> Vec<Option<Value>> {
     reported.to_vec()
 }
 
@@ -193,12 +207,12 @@ async fn every_slot_reports_the_pairs_its_own_read_projected() {
             (
                 "TransactGetItems",
                 transacted(&router, &keys).await,
-                in_envelope(&expected),
+                in_get_envelope(&expected),
             ),
             (
                 "ExecuteTransaction",
                 selected(&router, &keys).await,
-                in_envelope(&expected),
+                in_statement_envelope(&expected),
             ),
         ] {
             let slots = responses.as_array().cloned().unwrap_or_default();

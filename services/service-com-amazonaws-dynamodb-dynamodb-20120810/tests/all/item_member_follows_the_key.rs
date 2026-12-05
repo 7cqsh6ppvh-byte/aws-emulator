@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! WHICH fact decides that an `ItemResponse` carries its `Item` member, driven end to end over
-//! the wire: the PAIRS the slot's read came to, not the reader and not its neighbours.
+//! the wire: the slot's OWN read, not its neighbours.
 //!
 //! RULE under test: the one optional `Item` member of an `ItemResponse`
 //! (`smithy_query(query="shape",shape="ItemResponse")`) holds the map that slot's read
-//! projected to, and the ENVELOPE states WHEN there is no member at all — "If a requested item
-//! could not be retrieved, the corresponding ItemResponse object is Null, or if the requested
-//! item has no projected attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`): the two conditions are different answers, so the slot of a key
-//! that held NO item is the object with nothing in it, while an item that WAS retrieved carries
-//! the member — holding the map with nothing in it where the projection named no location of it.
-//! The member therefore follows the KEY, and a client reading the slots positionally can still
-//! tell a key that holds nothing from an item its projection said nothing about. The
-//! single-item reader states the same two facts in its own member ("If there is no matching
-//! item, GetItem does not return any data and there will be no Item element in the response"),
-//! so it is the reference every slot is held to.
+//! projected to, and each reader of that envelope states for itself when there is no member at
+//! all. A `TransactGetItems` slot carries the member only where its get came to at least one
+//! PAIR — "If a requested item could not be retrieved, the corresponding ItemResponse object is
+//! Null, or if the requested item has no projected attributes, the corresponding ItemResponse
+//! object is an empty Map" (`TransactGetItems$Responses`) names the `ItemResponse` OBJECT in
+//! both halves, and that object holds nothing but the one member — so a key that held no item
+//! and an item whose projection named no location of it are the same empty slot. The PartiQL
+//! read transaction instead carries the member wherever its statement MATCHED a row, holding the
+//! map with nothing in it where the projection selected nothing. The single-item reader states
+//! what each read came TO in its own member ("If there is no matching item, GetItem does not
+//! return any data and there will be no Item element in the response"), so it is the reference
+//! the map in every slot is held to.
 //!
 //! The rows differ along what the rule generalises over: what the key holds (an item with the
 //! projected attribute, an item without it, no item at all), the FORM of the projection that
@@ -71,12 +72,21 @@ struct Row {
 }
 
 impl Row {
-    /// The `Item` member a slot of the `ItemResponse` ENVELOPE must report for this row: the map
-    /// the read projected to wherever the key HELD an item — the one with nothing in it included
-    /// — and nothing at all for a key that held none, whose whole `ItemResponse` is then the
-    /// object with nothing in it. The same map the single-item reader reports, which is why this
-    /// is that member as it stands.
-    fn in_envelope(&self) -> Option<Value> {
+    /// The `Item` member a `TransactGetItems` slot must report for this row: the map the read
+    /// projected to wherever it holds at least one pair, and nothing at all wherever the get came
+    /// to no pair — the key that held no item and the item the projection named no location of
+    /// alike — whose whole `ItemResponse` is then the object with nothing in it.
+    fn in_get_envelope(&self) -> Option<Value> {
+        self.reported
+            .clone()
+            .filter(|map| map.as_object().is_some_and(|pairs| !pairs.is_empty()))
+    }
+
+    /// The `Item` member a PartiQL read transaction's slot must report for this row: the map the
+    /// read projected to wherever the key HELD an item — the one with nothing in it included —
+    /// and nothing at all for a key that held none. The same map the single-item reader reports,
+    /// which is why this is that member as it stands.
+    fn in_statement_envelope(&self) -> Option<Value> {
         self.reported.clone()
     }
 }
@@ -188,7 +198,7 @@ async fn every_slot_reports_the_member_its_own_read_decides() {
             "case {:?}: one ItemResponse per element, got {responses}",
             row.case
         );
-        let in_envelope = row.in_envelope();
+        let in_envelope = row.in_get_envelope();
         assert_eq!(
             responses[0].get("Item").cloned(),
             in_envelope,
@@ -247,13 +257,13 @@ async fn a_slot_reports_its_own_member_whatever_its_neighbours_report() {
             );
             assert_eq!(
                 responses[at].get("Item").cloned(),
-                row.in_envelope(),
+                row.in_get_envelope(),
                 "case {case:?}: expected Item {:?} at {at}, got {responses}",
-                row.in_envelope()
+                row.in_get_envelope()
             );
             assert_eq!(
                 responses[other].get("Item").cloned(),
-                neighbour.in_envelope(),
+                neighbour.in_get_envelope(),
                 "case {case:?}: the neighbouring slot reports its own projection, got \
                  {responses}"
             );
@@ -262,12 +272,12 @@ async fn a_slot_reports_its_own_member_whatever_its_neighbours_report() {
 }
 
 #[tokio::test]
-async fn the_partiql_read_transaction_reports_the_same_member() {
+async fn the_partiql_read_transaction_reports_its_own_slot_rule() {
     let router = seeded().await;
 
-    // The other reader of this envelope answers the same reads the same way: the rule is the
-    // envelope's, so a statement whose key held no item carries no member at all, while one whose
-    // key held an item carries the map it selected — the empty one included.
+    // The other reader of this envelope states its own slot rule: a statement whose key held no
+    // item carries no member at all, while one whose key held an item carries the map it
+    // selected — the empty one included.
     for row in rows() {
         let projection = row.projection.unwrap_or("*");
         let answered = ok(
@@ -281,10 +291,10 @@ async fn the_partiql_read_transaction_reports_the_same_member() {
         .await;
         assert_eq!(
             answered["Responses"][0].get("Item").cloned(),
-            row.in_envelope(),
+            row.in_statement_envelope(),
             "case {:?} (ExecuteTransaction): expected Item {:?}, got {answered}",
             row.case,
-            row.in_envelope()
+            row.in_statement_envelope()
         );
     }
 }

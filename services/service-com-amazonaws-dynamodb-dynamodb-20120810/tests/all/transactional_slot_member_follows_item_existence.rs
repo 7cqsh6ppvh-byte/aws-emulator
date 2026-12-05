@@ -1,24 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What the presence of a transactional slot's `Item` member SAYS: whether the key that slot
-//! addressed held an item at all, driven end to end over the wire.
+//! What the presence of a transactional slot's `Item` member SAYS, driven end to end over the
+//! wire — which is a different fact for each of the two readers that answer in that envelope.
 //!
 //! RULE under test: an `ItemResponse` carries one optional `Item` and nothing else
-//! (`smithy_query(query="shape", shape="ItemResponse")`), and the envelope states two different
-//! conditions through it — "If a requested item could not be retrieved, the corresponding
-//! ItemResponse object is Null, or if the requested item has no projected attributes, the
-//! corresponding ItemResponse object is an empty Map" (`TransactGetItems$Responses`). So the
-//! member is there exactly where the slot's key HELD an item, holding the map that slot's read
-//! projected to — the one with nothing in it where the projection named no location of the item
-//! it found — and the slot of a key that held none is the object with nothing in it. A client
-//! reading the slots positionally can therefore tell "the key holds nothing" from "the item is
-//! there and said nothing about what I asked for", which is the only existence signal a
-//! transactional read gives.
+//! (`smithy_query(query="shape", shape="ItemResponse")`), and which reads leave it out is each
+//! reader's own rule. `TransactGetItems` carries it exactly where its get came to at least one
+//! PAIR — "If a requested item could not be retrieved, the corresponding ItemResponse object is
+//! Null, or if the requested item has no projected attributes, the corresponding ItemResponse
+//! object is an empty Map" (`TransactGetItems$Responses`) names the `ItemResponse` OBJECT in both
+//! halves, and that object holds nothing but the one member — so the member's presence is that
+//! reader's whole report that the get was productive. The PartiQL read transaction instead
+//! carries it exactly where its statement MATCHED a row, holding the map with nothing in it where
+//! the projection selected none, so there the member's presence is the existence signal.
 //!
-//! What this suite pins is that EQUIVALENCE — the member is present if and only if the key holds
-//! an item — asserted against the store itself rather than against a table of expected bodies:
-//! each row's key is read with `GetItem` first, and the slot's member is required to be there
-//! exactly where that read found an item. The rows span what the rule generalises over:
+//! What this suite pins is each of those EQUIVALENCES — asserted against the store itself rather
+//! than against a table of expected bodies: each row's key is read with `GetItem` first, both
+//! bare and under the row's own projection, and each reader's slot is required to carry the
+//! member exactly where its own rule calls for it. The rows span what the rule generalises over:
 //!
 //! * what the key holds: an item carrying the projected attribute, an item carrying none of it,
 //!   and no item at all;
@@ -30,7 +29,7 @@
 //! * the POSITION of each slot in the transaction, since an `ItemResponse` "corresponds to the
 //!   TransactGetItem object in the same position": every row is read alone, first and last;
 //! * and both readers that answer in that envelope — `TransactGetItems` and the PartiQL read
-//!   transaction — so neither can take a rule of its own.
+//!   transaction — each held to its own rule.
 //!
 //! Every read here is a reporting call, so the store is read back afterwards: no slot that
 //! reported nothing may have minted an item, and no narrowed read may have narrowed what is
@@ -194,7 +193,8 @@ fn statement(row: &Row) -> Value {
 
 /// Whether the store holds an item at `partition`, read through the single-item reader: "If
 /// there is no matching item, GetItem does not return any data and there will be no Item element
-/// in the response" (`GetItem`), which is the fact the slot's member has to follow.
+/// in the response" (`GetItem`), which is the fact the PartiQL read transaction's member has to
+/// follow.
 async fn holds_an_item(router: &MultiServiceRouter, partition: &str) -> bool {
     ok(
         router,
@@ -205,6 +205,27 @@ async fn holds_an_item(router: &MultiServiceRouter, partition: &str) -> bool {
     .await
     .get("Item")
     .is_some()
+}
+
+/// Whether this row's read comes to at least one PAIR, read through the single-item reader under
+/// the row's own projection: the fact `TransactGetItems`' member has to follow.
+async fn comes_to_a_pair(router: &MultiServiceRouter, row: &Row) -> bool {
+    let mut request = json!({
+        "TableName": TABLE,
+        "Key": {"pk": {"S": row.partition}},
+        "ConsistentRead": true,
+    });
+    if let Some(projection) = row.projection {
+        request["ProjectionExpression"] = Value::String(projection.to_string());
+    }
+    if let Some(names) = row.names.clone() {
+        request["ExpressionAttributeNames"] = names;
+    }
+    ok(router, "GetItem", request)
+        .await
+        .get("Item")
+        .and_then(Value::as_object)
+        .is_some_and(|pairs| !pairs.is_empty())
 }
 
 /// The `Responses` of a transactional GET of `elements`.
@@ -229,9 +250,9 @@ async fn selected(router: &MultiServiceRouter, statements: Vec<Value>) -> Value 
         .clone()
 }
 
-/// Assert the slot at `at` carries its `Item` member exactly where `held` says the key held an
-/// item, and that it carries no other member whichever way it fell.
-fn assert_member_follows_the_key(case: &str, responses: &Value, at: usize, held: bool) {
+/// Assert the slot at `at` carries its `Item` member exactly where `carries` says that reader's
+/// own rule calls for it, and that it carries no other member whichever way it fell.
+fn assert_member_follows_the_rule(case: &str, responses: &Value, at: usize, carries: bool) {
     let slot = &responses[at];
     let members = slot
         .as_object()
@@ -242,11 +263,11 @@ fn assert_member_follows_the_key(case: &str, responses: &Value, at: usize, held:
     );
     assert_eq!(
         members.contains_key("Item"),
-        held,
+        carries,
         "case {case}: expected the Item member to be {} at slot {at}, got {slot}",
-        if held { "present" } else { "absent" }
+        if carries { "present" } else { "absent" }
     );
-    if held {
+    if carries {
         assert!(
             members["Item"].is_object(),
             "case {case}: the Item member holds the map the read projected to, got {slot}"
@@ -255,7 +276,7 @@ fn assert_member_follows_the_key(case: &str, responses: &Value, at: usize, held:
 }
 
 #[tokio::test]
-async fn a_slot_carries_its_item_member_exactly_where_its_key_held_one() {
+async fn a_slot_carries_its_item_member_exactly_where_its_own_rule_calls_for_it() {
     let router = seeded().await;
 
     // The neighbour's slot, which always comes to its pair, so the member of a row read beside
@@ -268,7 +289,10 @@ async fn a_slot_carries_its_item_member_exactly_where_its_key_held_one() {
     };
 
     for row in rows() {
+        // What each reader's rule is keyed on: the PartiQL read transaction on whether the key
+        // held an item, `TransactGetItems` on whether the read came to a pair.
         let held = holds_an_item(&router, row.partition).await;
+        let productive = comes_to_a_pair(&router, &row).await;
 
         // Alone, and then beside the neighbour in both positions.
         for (position, elements, statements, at, other) in [
@@ -295,9 +319,17 @@ async fn a_slot_carries_its_item_member_exactly_where_its_key_held_one() {
             ),
         ] {
             let expected_slots = elements.len();
-            for (reader, responses) in [
-                ("TransactGetItems", transacted(&router, elements).await),
-                ("ExecuteTransaction", selected(&router, statements).await),
+            for (reader, responses, carries) in [
+                (
+                    "TransactGetItems",
+                    transacted(&router, elements).await,
+                    productive,
+                ),
+                (
+                    "ExecuteTransaction",
+                    selected(&router, statements).await,
+                    held,
+                ),
             ] {
                 let case = format!("{} ({position}, {reader})", row.case);
                 assert_eq!(
@@ -305,7 +337,7 @@ async fn a_slot_carries_its_item_member_exactly_where_its_key_held_one() {
                     Some(expected_slots),
                     "case {case}: one ItemResponse per element, got {responses}"
                 );
-                assert_member_follows_the_key(&case, &responses, at, held);
+                assert_member_follows_the_rule(&case, &responses, at, carries);
                 if let Some(other) = other {
                     // The neighbour's key holds an item, so its slot carries its own pair
                     // whatever the row beside it reported.

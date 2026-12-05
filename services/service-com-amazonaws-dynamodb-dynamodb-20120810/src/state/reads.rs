@@ -15,15 +15,14 @@
 //! reported, and the projection decides only the CONTENTS of what is reported — the map
 //! with nothing in it, when it names no location of the item it was applied to.
 //!
-//! The `ItemResponse` a TRANSACTIONAL read hands each read back through states those two facts in
-//! ONE optional member, and it states them the same way the single-item reads do: "If a requested
-//! item could not be retrieved, the corresponding ItemResponse object is Null, or if the requested
-//! item has no projected attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`). A key that held no item is the slot with no member at all, and
-//! an item that WAS retrieved carries the member holding the map it projected to — the empty one
-//! where the projection named no location of it ([`item_response_item`]). Both readers that answer
-//! in that envelope report it alike, so the slot shape says the same thing whichever of them
-//! answered.
+//! The `ItemResponse` a TRANSACTIONAL read hands each read back through states what it reports in
+//! ONE optional member, and the two readers that answer in that envelope state it differently.
+//! `TransactGetItems` reports the member only for a get that came to at least one pair, so a key
+//! that held no item and an item its projection named no location of are the SAME empty object
+//! ([`transact_get_item_response_item`]); the PartiQL read transaction reports the member wherever
+//! its statement MATCHED a row, holding the map with nothing in it where the projection selected
+//! nothing ([`item_response_item`]). Each reader therefore has its own slot rule, named for the
+//! reader that keeps it, and neither function transforms the map it is handed.
 //!
 //! A file of its own beside the item store rather than inside it, for the reason the
 //! other read modules are: this is about what one REQUEST reports, not about what the
@@ -47,8 +46,9 @@ use super::{project_paths, DocumentPath, Item};
 /// The same holds for a read that reports its items as a LIST — `Query`, `Scan` and the
 /// per-table list of a batched read: an element that projected nothing is still an element.
 ///
-/// What the `ItemResponse` of a TRANSACTIONAL read reports is the same map under the same rule,
-/// stated by the envelope rather than by a member of its own ([`item_response_item`]).
+/// What the `ItemResponse` of a TRANSACTIONAL read carries is this same map; which SLOT SHAPE
+/// states it is that reader's own rule ([`transact_get_item_response_item`],
+/// [`item_response_item`]).
 pub fn reported_item(item: Option<Item>, projection: Option<&[DocumentPath]>) -> Option<Item> {
     match (item, projection) {
         (Some(item), Some(paths)) => Some(project_paths(&item, paths)),
@@ -56,20 +56,17 @@ pub fn reported_item(item: Option<Item>, projection: Option<&[DocumentPath]>) ->
     }
 }
 
-/// The `Item` member of the `ItemResponse` a TRANSACTIONAL read reports for one slot, over the
-/// map `projected` holds: the map itself wherever the slot's key held an item — the one with
-/// nothing in it included — and `None` for a key that held none.
+/// The `Item` member of the `ItemResponse` the PartiQL read transaction reports for one slot, over
+/// the map `projected` holds: the map itself wherever the slot's statement MATCHED a row — the one
+/// with nothing in it included — and `None` where it matched none.
 ///
 /// `ItemResponse` carries one optional `Item` and nothing else
-/// (`smithy_query(query="shape", shape="ItemResponse")`), so whether that member is THERE is all
-/// the envelope has to say which of two conditions a slot is in, and its documentation names both:
-/// "If a requested item could not be retrieved, the corresponding ItemResponse object is Null, or
-/// if the requested item has no projected attributes, the corresponding ItemResponse object is an
-/// empty Map" (`TransactGetItems$Responses`). The two are different answers: a slot whose key
-/// could not be retrieved at all is the object with nothing in it — no member — while a slot whose
-/// item WAS retrieved and projected to no attribute carries the member holding the empty map, so a
-/// client reading the slots positionally can still tell the key that holds nothing from the item
-/// its projection said nothing about.
+/// (`smithy_query(query="shape", shape="ItemResponse")`), so whether that member is THERE is all a
+/// slot has to say which of two conditions it is in, and on THIS reader the two are different
+/// answers: a statement that matched no row is the object with nothing in it — no member — while
+/// one that matched a row and projected to no attribute carries the member holding the empty map,
+/// so a client reading the slots positionally can still tell the key that holds nothing from the
+/// row its projection said nothing about.
 ///
 /// `projected` already states which condition a slot is in, because a single-item read reports
 /// nothing at all for a key that held no item and the map it projected to for one that did
@@ -78,11 +75,29 @@ pub fn reported_item(item: Option<Item>, projection: Option<&[DocumentPath]>) ->
 /// read that reports an `Item` member of its own (`GetItem`) or its items as a LIST (`Query`,
 /// `Scan`, a batched read's per-table list) reports.
 ///
-/// The one rule BOTH readers that answer in that envelope keep — `TransactGetItems` and the
-/// PartiQL read transaction — so neither can disagree with the other about what a slot's shape
-/// says about the key it read. It transforms nothing: the map a single-item read came to IS the
-/// member, and this exists to state that in one place and to give both readers one site to go
-/// through rather than two readings to drift apart.
+/// `TransactGetItems` answers the SAME envelope under its own rule, which collapses the two
+/// conditions into one empty object ([`transact_get_item_response_item`]): the two readers are
+/// stated apart on purpose, so neither reading can be applied to the other reader's wire.
 pub fn item_response_item(projected: Option<Item>) -> Option<Item> {
     projected
+}
+
+/// The `Item` member of the `ItemResponse` `TransactGetItems` reports for one slot, over the map
+/// `projected` holds ([`reported_item`]): the map itself only where it holds at least one pair, and
+/// `None` wherever the get came to no pair at all — the key that held no item and the item whose
+/// projection named no location of it alike.
+///
+/// "If a requested item could not be retrieved, the corresponding ItemResponse object is Null, or
+/// if the requested item has no projected attributes, the corresponding ItemResponse object is an
+/// empty Map" (`TransactGetItems$Responses`): what both halves of that sentence name is the
+/// `ItemResponse` OBJECT, not its member, and `ItemResponse` holds one optional `Item` and nothing
+/// else (`smithy_query(query="shape", shape="ItemResponse")`), so the object with nothing in it is
+/// the object whose `Item` is unset. A slot of this reader therefore carries the member only when
+/// there is a pair to put in it, and a get that produced nothing — for either reason — is the empty
+/// slot. The member's PRESENCE is this reader's whole report that the get was productive.
+///
+/// The PartiQL read transaction answers the same envelope under its own, different rule
+/// ([`item_response_item`]).
+pub fn transact_get_item_response_item(projected: Option<Item>) -> Option<Item> {
+    projected.filter(|pairs| !pairs.is_empty())
 }

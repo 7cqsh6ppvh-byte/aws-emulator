@@ -3,17 +3,16 @@
 //! Testing whether a key holds an item through a PROJECTING transactional read, driven end
 //! to end over the wire.
 //!
-//! RULE under test: the `Item` member of an `ItemResponse` is the MAP the read projected to
-//! and is there exactly where the read RETRIEVED an item — "If a requested item could not be
-//! retrieved, the corresponding ItemResponse object is Null, or if the requested item has no
-//! projected attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`) is about the ItemResponse OBJECT, and
-//! `smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item` and nothing
-//! else). So an item the projection named something of reports those pairs, an item whose
-//! projection named nothing of it reports the member holding the map with nothing in it, and a
-//! key that held no item reports the slot with nothing in it. A client asking "does this key
-//! hold an item" therefore cannot read the ATTRIBUTES off a PROJECTING slot: it asks a read that
-//! projects the whole item.
+//! RULE under test: the `Item` member of an `ItemResponse` is the MAP the read projected to, and
+//! a PartiQL read transaction carries it exactly where its statement MATCHED a row
+//! (`smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item` and nothing else,
+//! so the object with nothing in it is the object whose member is absent). So an item the
+//! projection named something of reports those pairs, an item whose projection named nothing of
+//! it reports the member holding the map with nothing in it, and a key that held no item reports
+//! the slot with nothing in it. A client asking "does this key hold an item" therefore cannot
+//! read the ATTRIBUTES off a PROJECTING slot: it asks a read that projects the whole item.
+//! (`TransactGetItems` answers the same envelope under its own slot rule, where a get that came
+//! to no pair is the empty object whatever its key held.)
 //!
 //! The rows span the three reads the shape answers — an item carrying the projected attribute,
 //! an item carrying none of it, and a key holding no item — over what varies between them:

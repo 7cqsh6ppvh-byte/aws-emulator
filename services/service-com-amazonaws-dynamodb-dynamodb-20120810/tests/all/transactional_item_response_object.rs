@@ -1,21 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! That the TWO readers which answer in the `ItemResponse` envelope answer on the ONE rule
-//! the envelope states, driven end to end over the wire.
+//! That the TWO readers which answer in the `ItemResponse` envelope each answer on the slot rule
+//! they state, driven end to end over the wire.
 //!
-//! RULE under test: whether an `ItemResponse` carries an `Item` is decided by the KEY the
-//! read addressed, not by the reader — "If a requested item could
-//! not be retrieved, the corresponding ItemResponse object is Null, or if the requested item
-//! has no projected attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`), so the OBJECT is the empty one where the key held no item,
-//! while an item that WAS retrieved carries the member holding the map it projected to — the one
-//! with nothing in it where the projection named no location of it
-//! (`smithy_query(query="shape", shape="ItemResponse")` is one
-//! OPTIONAL `Item` member and nothing else, so the object with nothing in it is the object
-//! whose member is absent). `TransactGetItems` narrowing a get with a `ProjectionExpression` and
-//! `ExecuteTransaction` narrowing a `SELECT` with the same attribute list therefore agree on
-//! every slot outcome: the pairs a read came to, the empty map an item that projected none
-//! reports, and the empty object a key that held no item reports.
+//! RULE under test: `smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item`
+//! member and nothing else, so the object with nothing in it is the object whose member is
+//! absent — and which reads answer with it is each reader's own rule. `TransactGetItems` answers
+//! the empty object wherever its get came to no PAIR: "If a requested item could not be
+//! retrieved, the corresponding ItemResponse object is Null, or if the requested item has no
+//! projected attributes, the corresponding ItemResponse object is an empty Map"
+//! (`TransactGetItems$Responses`) names that object in both halves, so a key that held no item
+//! and an item whose projection named no location of it are the same answer. `ExecuteTransaction`
+//! instead carries the member wherever its `SELECT` MATCHED a row, holding the map with nothing
+//! in it where it selected none. So the two readers agree on the pairs and on the key that holds
+//! nothing, and answer the found-but-unprojected read differently, by rule.
+//!
+//! Each reader's own axis is driven by a suite of its own — every reason a get comes to no
+//! pair and the position of such a get among its neighbours by
+//! `transactional_item_response_presence`, the PartiQL rows by `item_response_projected_pairs`
+//! — and what a reader whose answer IS the projected map does instead (`GetItem`,
+//! `BatchGetItem` and the list elements of `Query` and `Scan`) by
+//! `projected_item_member_absence`. What is pinned HERE is only which object each envelope
+//! reader answers with, over rows that differ in how many of the named attributes the item
+//! holds (none, one of two, all) and in whether the key addressed holds an item at all.
 //!
 //! Each reader's own axis is driven by a suite of its own — every reason a get comes to no
 //! pair and the position of such a get among its neighbours by
@@ -55,13 +62,14 @@ async fn seeded() -> MultiServiceRouter {
 }
 
 /// One row: the case, the attributes both readers are asked for, the partition they address,
-/// and the whole `ItemResponse` object each must report — one object per row, because the two
-/// readers answer the same reads the same way.
+/// and the whole `ItemResponse` object each must report — one per reader, because the two slot
+/// rules part company on an item that was found and projected to no pair.
 struct Row {
     case: &'static str,
     attributes: &'static str,
     partition: &'static str,
-    response: Value,
+    in_get: Value,
+    in_statement: Value,
 }
 
 /// The rows, over how many of the named attributes the addressed item holds.
@@ -71,37 +79,42 @@ fn rows() -> Vec<Row> {
             case: "none of the named attributes",
             attributes: "absent",
             partition: "seed",
-            response: json!({"Item": {}}),
+            in_get: json!({}),
+            in_statement: json!({"Item": {}}),
         },
         Row {
             case: "none of two named attributes",
             attributes: "absent, vanished",
             partition: "seed",
-            response: json!({"Item": {}}),
+            in_get: json!({}),
+            in_statement: json!({"Item": {}}),
         },
         Row {
             case: "an attribute of a key that holds no item",
             attributes: "note",
             partition: "nothing",
-            response: json!({}),
+            in_get: json!({}),
+            in_statement: json!({}),
         },
         Row {
             case: "one of two named attributes",
             attributes: "note, absent",
             partition: "seed",
-            response: json!({"Item": {"note": {"S": "hello"}}}),
+            in_get: json!({"Item": {"note": {"S": "hello"}}}),
+            in_statement: json!({"Item": {"note": {"S": "hello"}}}),
         },
         Row {
             case: "both named attributes",
             attributes: "note, tally",
             partition: "seed",
-            response: json!({"Item": {"note": {"S": "hello"}, "tally": {"N": "3"}}}),
+            in_get: json!({"Item": {"note": {"S": "hello"}, "tally": {"N": "3"}}}),
+            in_statement: json!({"Item": {"note": {"S": "hello"}, "tally": {"N": "3"}}}),
         },
     ]
 }
 
 #[tokio::test]
-async fn each_reader_of_the_item_response_envelope_reports_the_same_object() {
+async fn each_reader_of_the_item_response_envelope_reports_its_own_object() {
     let router = seeded().await;
 
     for row in rows() {
@@ -125,8 +138,8 @@ async fn each_reader_of_the_item_response_envelope_reports_the_same_object() {
         )
         .await;
         for (reader, answered, expected) in [
-            ("TransactGetItems", &got, row.response.clone()),
-            ("ExecuteTransaction", &selected, row.response.clone()),
+            ("TransactGetItems", &got, row.in_get.clone()),
+            ("ExecuteTransaction", &selected, row.in_statement.clone()),
         ] {
             assert_eq!(
                 answered["Responses"],
