@@ -251,7 +251,20 @@ async fn one_purchase_spelled_two_ways_stores_one_plan() {
     for (index, (case, member, left, right)) in rows.into_iter().enumerate() {
         // Separate tokens: this pins what the two purchases STORE, with idempotency
         // out of the way.
-        let base_left = base_request(&emulator, &format!("token-store-{index}-left")).await;
+        //
+        // Both purchases NAME the instant they are made at, because the plan's `start`
+        // (and so its `end`) is the purchase instant and a request that names none is
+        // dated from the clock: two calls spread across a second boundary would then
+        // store two different plans for a reason that has nothing to do with the
+        // SPELLING these rows vary, and whether they straddle one is decided by how
+        // fast the host runs. The `purchaseTime` row below overrides this member with
+        // its own two spellings of the SAME second, so the instant under test is still
+        // the one the row states.
+        let base_left = with_member(
+            &base_request(&emulator, &format!("token-store-{index}-left")).await,
+            "purchaseTime",
+            &json!(second),
+        );
         let base_right = with_member(
             &base_left,
             "clientToken",
