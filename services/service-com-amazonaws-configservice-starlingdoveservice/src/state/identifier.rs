@@ -4,12 +4,12 @@
 //!
 //! Every id Config hands back for a resource a caller created is opaque: the caller
 //! cannot derive it, and holding one tells it nothing about any other. Config writes
-//! every id it assigns as ONE UNBROKEN RUN of base-36 characters ([`opaque_id`]),
-//! sometimes behind a fixed prefix naming the kind of resource, and never as
-//! hyphen-delimited groups; a uuid written the one way
-//! AWS publishes a uuid — canonical and hyphenated ([`uuid_id`]) — belongs to the
-//! resources of the services that spell their ids that way, which here is only the
-//! stack CloudFormation assigns a conformance pack ([`stack_id`]). All are drawn from
+//! most of the ids it assigns as ONE UNBROKEN RUN of base-36 characters
+//! ([`opaque_id`]), sometimes behind a fixed prefix naming the kind of resource; the
+//! ids it reports as a uuid are written the one way AWS publishes a uuid — canonical
+//! and hyphenated ([`uuid_id`]) — which here covers an execution of a resource
+//! evaluation (`crate::state::mint_resource_evaluation_id`) and the stack
+//! CloudFormation assigns a conformance pack ([`stack_id`]). All are drawn from
 //! randomness, so an id carries neither the order its resource was created in nor a
 //! hint of the next one.
 
@@ -37,7 +37,8 @@ pub const UUID_GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
 
 /// One random (version 4) uuid in the canonical, hyphenated 36-character form
 /// ([`UUID_GROUPS`]) — the one spelling AWS publishes a uuid in, and so the form of
-/// every identifier this crate reports as a uuid ([`stack_id`]).
+/// every identifier this crate reports as a uuid ([`stack_id`],
+/// `crate::state::mint_resource_evaluation_id`).
 pub fn uuid_id() -> String {
     ::uuid::Uuid::new_v4().as_hyphenated().to_string()
 }

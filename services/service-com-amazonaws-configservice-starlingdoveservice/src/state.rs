@@ -4080,22 +4080,19 @@ pub async fn publish_service_event_via(
     }
 }
 
-/// How many base-36 characters a `ResourceEvaluationId` carries: one compact opaque
-/// token, the width this service's other drawn tokens are spelled at and far inside the
-/// 128 characters the model allows the member.
-pub const RESOURCE_EVALUATION_ID_CHARS: usize = 16;
-
 /// The `ResourceEvaluationId` Config assigns a resource evaluation started in this
 /// emulator.
 ///
-/// The model gives `ResourceEvaluationId` no pattern (only a 1..128 length) and the
-/// recorded ids are one compact opaque token with no hyphen-delimited groups, so the id
-/// is drawn as one unbroken run of base-36 characters ([`opaque_id`]), the way every
-/// other identifier this service assigns is written: DRAWN rather than derived from how
-/// many evaluations have been started, so one evaluation's id tells a caller nothing
-/// about another's.
+/// The model gives `ResourceEvaluationId` no pattern (only a 1..128 length), and the
+/// identifier Config publishes for a resource evaluation's execution is a uuid, written
+/// in the canonical hyphenated `8-4-4-4-12` form every uuid is published in
+/// ([`uuid_id`], [`UUID_GROUPS`]) — unlike the ids Config spells as one unbroken run of
+/// base-36 characters, and well inside the 128 characters the model allows the member.
+/// It is DRAWN rather than derived from how many evaluations have been started, or from
+/// the request, so one evaluation's id tells a caller nothing about another's and the
+/// text the service assigns is the only handle on the execution.
 pub fn mint_resource_evaluation_id() -> String {
-    opaque_id(RESOURCE_EVALUATION_ID_CHARS)
+    uuid_id()
 }
 
 /// `at` as nanoseconds since the Unix epoch: one totally ordered integer for an

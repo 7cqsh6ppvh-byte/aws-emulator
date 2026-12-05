@@ -17,9 +17,11 @@
 //! 4. Every identifier Config assigns is drawn from randomness in the form AWS
 //!    publishes for it, so it carries neither the creation order nor a hint of the next
 //!    id.
-//! 5. Every server-assigned identifier is one unbroken run of opaque base-36
-//!    characters, with no hyphen-delimited groups, and that exact text is what every
-//!    read of the resource echoes and what the ARN built around it carries.
+//! 5. Every server-assigned identifier is written in the published form of its kind —
+//!    an opaque run of base-36 characters behind the fixed prefix its form gives it, or
+//!    a canonical hyphenated uuid where AWS reports the id as a uuid — and that exact
+//!    text is what every read of the resource echoes and what the ARN built around it
+//!    carries.
 //!
 //! Every case drives the emulator the way a client does — an `awsJson1_1` `POST /`
 //! through the same `MultiServiceRouter` the production router builds — reusing the
@@ -30,8 +32,8 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_configservice_starlingdoveservice::state::{
-    service_state, AGGREGATION_COMPLETES_AFTER, RESOURCE_EVALUATION_ID_CHARS,
-    SERVICE_LINKED_PRINCIPALS, STORED_QUERY_ID_CHARS, STORED_QUERY_ID_PREFIX,
+    service_state, AGGREGATION_COMPLETES_AFTER, SERVICE_LINKED_PRINCIPALS, STORED_QUERY_ID_CHARS,
+    STORED_QUERY_ID_PREFIX, UUID_GROUPS,
 };
 
 use crate::config_setup_and_rule_loop::{managed_rule, recorder_request, Emulator, ROLE_ARN};
@@ -62,15 +64,16 @@ const PAST_THE_EXECUTION_SPAN: Duration = Duration::from_millis(700);
 /// counted.
 const IDS_PER_MINT: usize = 8;
 
-/// The published form of an identifier this service assigns: every id is a fixed prefix
-/// (empty where the form gives none) followed by ONE UNBROKEN RUN of characters, never
-/// hyphen-delimited groups.
+/// The published form of an identifier this service assigns: a fixed prefix (empty where
+/// the form gives none) followed by the hyphen-separated groups of characters the form
+/// writes the token in — one group for an opaque run, the five of a canonical uuid.
 #[derive(Debug, Clone, Copy)]
 struct TokenForm {
     /// The fixed prefix the published form gives the id.
     prefix: &'static str,
-    /// How many characters the id's token carries after that prefix.
-    width: usize,
+    /// The widths of the hyphen-separated groups the id's token carries after that
+    /// prefix.
+    groups: &'static [usize],
     /// The alphabet those characters are drawn from.
     alphabet: Alphabet,
     /// The modelled maximum length of the member the id is reported in.
@@ -82,6 +85,9 @@ struct TokenForm {
 enum Alphabet {
     /// The digits and the lowercase letters.
     Base36,
+    /// The digits and the lowercase letters `a`..`f`, which is what a canonical uuid is
+    /// written with.
+    LowercaseHex,
 }
 
 impl Alphabet {
@@ -89,17 +95,21 @@ impl Alphabet {
     fn admits(self, character: char) -> bool {
         match self {
             Alphabet::Base36 => character.is_ascii_lowercase() || character.is_ascii_digit(),
+            Alphabet::LowercaseHex => {
+                character.is_ascii_hexdigit() && !character.is_ascii_uppercase()
+            }
         }
     }
 }
 
-/// The form of a `ResourceEvaluationId`: one unbroken run of base-36 characters, inside
-/// the modelled 1..128 length (`smithy_query(query="shape",
-/// shape="ResourceEvaluationId")`: length 1..128, no pattern).
+/// The form of a `ResourceEvaluationId`: the canonical hyphenated uuid AWS reports for a
+/// resource evaluation's execution, inside the modelled 1..128 length
+/// (`smithy_query(query="shape", shape="ResourceEvaluationId")`: length 1..128, no
+/// pattern, so the form is the one AWS publishes rather than a modelled one).
 const RESOURCE_EVALUATION_ID_FORM: TokenForm = TokenForm {
     prefix: "",
-    width: RESOURCE_EVALUATION_ID_CHARS,
-    alphabet: Alphabet::Base36,
+    groups: &UUID_GROUPS,
+    alphabet: Alphabet::LowercaseHex,
     maximum: 128,
 };
 
@@ -109,30 +119,34 @@ const RESOURCE_EVALUATION_ID_FORM: TokenForm = TokenForm {
 /// `^\S+$`).
 const QUERY_ID_FORM: TokenForm = TokenForm {
     prefix: STORED_QUERY_ID_PREFIX,
-    width: STORED_QUERY_ID_CHARS,
+    groups: &[STORED_QUERY_ID_CHARS],
     alphabet: Alphabet::Base36,
     maximum: 36,
 };
 
-/// Refuse `id` unless it is written in `form` — the prefix, then one unbroken run of
-/// characters of the right width and alphabet, with no hyphen-delimited group and no
-/// whitespace past the prefix, inside the length the model bounds the member by —
+/// Refuse `id` unless it is written in `form` — the prefix, then the hyphen-separated
+/// groups of characters the form gives it, each of the right width and all inside its
+/// alphabet, with no whitespace and inside the length the model bounds the member by —
 /// naming `case` and the `member` it was read from.
 fn assert_token_form(case: &str, member: &str, id: &str, form: TokenForm) {
     let TokenForm {
         prefix,
-        width,
+        groups,
         alphabet,
         maximum,
     } = form;
     let body = id.strip_prefix(prefix).unwrap_or_else(|| {
         panic!("case {case:?}: expected {member} to open with {prefix:?}, got {id:?}")
     });
+    let widths: Vec<usize> = body
+        .split('-')
+        .map(|group| group.chars().count())
+        .collect();
     assert_eq!(
-        body.chars().count(),
-        width,
-        "case {case:?}: expected {member} to carry {width} characters past {prefix:?}, \
-         got {id:?}"
+        widths.as_slice(),
+        groups,
+        "case {case:?}: expected {member} to carry the groups {groups:?} past \
+         {prefix:?}, got {id:?}"
     );
     assert!(
         (1..=maximum).contains(&id.chars().count()),
@@ -140,14 +154,14 @@ fn assert_token_form(case: &str, member: &str, id: &str, form: TokenForm) {
          {id:?}"
     );
     assert!(
-        body.chars().all(|character| alphabet.admits(character)),
+        body.chars()
+            .all(|character| character == '-' || alphabet.admits(character)),
         "case {case:?}: expected {member}'s characters inside its alphabet \
          {alphabet:?}, got {id:?}"
     );
     assert!(
-        !body.contains('-') && !id.chars().any(char::is_whitespace),
-        "case {case:?}: expected {member} to carry no hyphen-delimited group past its \
-         prefix and no whitespace, got {id:?}"
+        !id.chars().any(char::is_whitespace),
+        "case {case:?}: expected {member} to carry no whitespace, got {id:?}"
     );
 }
 
@@ -608,10 +622,10 @@ async fn minted(emulator: &Emulator, kind: &str) -> Vec<String> {
 
 #[tokio::test]
 async fn an_assigned_identifier_is_drawn_rather_than_counted() {
-    // Rows differ along WHICH identifier the service assigns, and so along the width it
-    // is drawn at and the fixed prefix (if any) its published form carries. Every row
-    // asserts the same rule — one unbroken run of base-36 characters, distinct, inside
-    // the published form, and not a sequence a caller could continue.
+    // Rows differ along WHICH identifier the service assigns, and so along the groups it
+    // is drawn in and the fixed prefix (if any) its published form carries. Every row
+    // asserts the same rule — the id is written in its published form, is distinct, and
+    // is not a sequence a caller could continue.
     struct Case {
         kind: &'static str,
         /// The published form of the id, asserted by [`assert_token_form`].
@@ -640,7 +654,7 @@ async fn an_assigned_identifier_is_drawn_rather_than_counted() {
             kind: "ConfigRuleId",
             form: TokenForm {
                 prefix: "config-rule-",
-                width: 6,
+                groups: &[6],
                 alphabet: Alphabet::Base36,
                 maximum: 64,
             },
@@ -650,7 +664,7 @@ async fn an_assigned_identifier_is_drawn_rather_than_counted() {
             kind: "ConfigurationAggregatorId",
             form: TokenForm {
                 prefix: "config-aggregator-",
-                width: 8,
+                groups: &[8],
                 alphabet: Alphabet::Base36,
                 maximum: 256,
             },

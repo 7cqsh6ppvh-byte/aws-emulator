@@ -545,18 +545,20 @@ fn a_resource_evaluation_id_is_distinct_for_every_evaluation() {
         ids.len()
     );
     for id in &ids {
-        assert!(
-            (1..=128).contains(&id.chars().count())
-                && id.chars().count() == RESOURCE_EVALUATION_ID_CHARS
-                && id
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
-            "a ResourceEvaluationId is one unbroken run of {RESOURCE_EVALUATION_ID_CHARS} \
-             base-36 characters inside the modelled 1..128 length, got {id:?}"
+        let widths: Vec<usize> = id.split('-').map(|group| group.chars().count()).collect();
+        assert_eq!(
+            widths.as_slice(),
+            UUID_GROUPS.as_slice(),
+            "a ResourceEvaluationId is a uuid written in the groups {UUID_GROUPS:?}, \
+             got {id:?}"
         );
         assert!(
-            !id.contains('-'),
-            "a ResourceEvaluationId carries no hyphen-delimited group, got {id:?}"
+            (1..=128).contains(&id.chars().count())
+                && id
+                    .chars()
+                    .all(|c| c == '-' || (c.is_ascii_hexdigit() && !c.is_ascii_uppercase())),
+            "a ResourceEvaluationId is lowercase hexadecimal and hyphens inside the \
+             modelled 1..128 length, got {id:?}"
         );
     }
 }
