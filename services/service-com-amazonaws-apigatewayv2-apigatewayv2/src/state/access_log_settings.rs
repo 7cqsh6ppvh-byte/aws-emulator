@@ -28,8 +28,9 @@
 //! a group of the ACCOUNT's, so one CloudWatch Logs does not hold is a destination no record
 //! could ever reach. This module says WHICH group the settings point at
 //! ([`access_log_destination_group`]) and how that refusal is worded
-//! ([`absent_access_log_destination_message`]); the handler asks CloudWatch Logs about the
-//! group before it reaches the store, so a refused request has written nothing.
+//! ([`absent_access_log_destination_message`], which NAMES the destination it could not
+//! enable logging to); the handler asks CloudWatch Logs about the group before it reaches the
+//! store, so a refused request has written nothing.
 
 use super::*;
 
@@ -143,20 +144,25 @@ const LOGS_ARN_NAMESPACE: &str = "logs";
 /// one that is not there is a RESOURCE the request named and nothing holds — the condition the
 /// operations' `NotFoundException` (HTTP 404) is for.
 ///
-/// The sentence is the one the service that OWNS log groups states that condition in,
-/// RELAYED: whether a group exists at all is CloudWatch Logs' answer and not this service's,
-/// so the caller is told what that service says about such a group — the sentence its own
-/// `ResourceNotFoundException` carries, which is how this service words every reference it
-/// holds to another service's resource ([`crate::state::ec2_subnets`] relays the owner of
-/// subnets for a VPC link). It is fixed text: the sentence that service states has no
-/// variable part.
-pub fn absent_access_log_destination_message() -> String {
-    ABSENT_LOG_GROUP_MESSAGE.to_string()
+/// The sentence is API Gateway's own statement of what it could not do and of WHICH
+/// destination it could not do it to: the fixed text
+/// [`CANNOT_ENABLE_LOGGING_TO_DESTINATION`] and [`DESTINATION_DOES_NOT_EXIST`] around the one
+/// variable part, the log group the request's `DestinationArn` named, as
+/// [`access_log_destination_group`] reads it off that ARN. Naming it is what lets a caller
+/// tell this refusal from every other `NotFoundException` these operations answer — and tell
+/// which of the destinations it configured is the missing one — so the name is taken from the
+/// REQUEST rather than written into the sentence.
+pub fn absent_access_log_destination_message(log_group: &str) -> String {
+    format!("{CANNOT_ENABLE_LOGGING_TO_DESTINATION}{log_group}{DESTINATION_DOES_NOT_EXIST}")
 }
 
-/// CloudWatch Logs' own sentence for a log group it does not hold, which the refusal above
-/// relays.
-const ABSENT_LOG_GROUP_MESSAGE: &str = "The specified log group does not exist.";
+/// The clause API Gateway opens that refusal with, naming the facility it could not turn on
+/// and the member of the settings the destination came from.
+const CANNOT_ENABLE_LOGGING_TO_DESTINATION: &str = "Cannot enable logging. LogDestination: ";
+
+/// How that sentence ends, after the destination it names: the condition the destination is
+/// in.
+const DESTINATION_DOES_NOT_EXIST: &str = " does not exist";
 
 #[cfg(test)]
 mod tests {
@@ -307,6 +313,42 @@ mod tests {
             assert_eq!(
                 pointed, *group,
                 "case {case:?}: expected the destination group {group:?}, got {pointed:?}"
+            );
+        }
+    }
+
+    /// RULE: the refusal of a destination whose log group is not there names THAT group,
+    /// whichever form of the ARN named it and whatever the group is called.
+    #[test]
+    fn the_absent_destination_refusal_names_the_group_the_request_pointed_at() {
+        // The rows differ along the form of the ARN (the group alone, the group with
+        // everything under it), the Region it names and the shape of the group's own name.
+        let rows: &[(&str, &str)] = &[
+            (
+                "the group alone",
+                "arn:aws:logs:us-east-1:000000000000:log-group:/apigwv2/absent",
+            ),
+            (
+                "the group with everything under it",
+                "arn:aws:logs:eu-west-1:000000000000:log-group:/apigwv2/absent:*",
+            ),
+            (
+                "a group named without a leading separator",
+                "arn:aws:logs:us-west-2:000000000000:log-group:apigwv2-absent",
+            ),
+        ];
+        for (case, destination) in rows {
+            let carried = settings(Some(destination), Some(REQUIRED_ACCESS_LOG_CONTEXT_VARIABLE));
+            let group = access_log_destination_group(&carried)
+                .unwrap_or_else(|| panic!("case {case:?}: {destination:?} names a log group"));
+            let got = absent_access_log_destination_message(group.name);
+            let expected = format!(
+                "Cannot enable logging. LogDestination: {} does not exist",
+                group.name
+            );
+            assert_eq!(
+                got, expected,
+                "case {case:?}: expected {expected:?}, got {got:?}"
             );
         }
     }

@@ -224,7 +224,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .await
                 {
                     return Err(UpdateStageErrorModeled::NotFoundException(NotFoundException {
-                        message: Some(crate::state::absent_access_log_destination_message()),
+                        message: Some(crate::state::absent_access_log_destination_message(
+                            group.name,
+                        )),
                         resource_type: ::std::option::Option::None,
                     })
                     .into());

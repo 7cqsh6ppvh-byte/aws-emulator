@@ -15,7 +15,9 @@
 //! > the same 400 with API Gateway's unreadable-ARN sentence and the value it was sent. And it
 //! > has to name a log group this account holds in the Region the ARN names: one CloudWatch
 //! > Logs does not hold is a resource the request named and nothing holds, which is HTTP 404
-//! > `NotFoundException` carrying what that service says about such a group.
+//! > `NotFoundException` stating that logging cannot be enabled and NAMING the destination
+//! > group the request pointed at ([`crate::stage_absent_access_log_destination`] is the suite
+//! > about that sentence).
 //!
 //! Only a cross-service suite can pin the destination half: whether a log group exists is
 //! CloudWatch Logs' fact, not this service's, so every row's group is created (or not) through
@@ -32,6 +34,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::api_lifecycle::error_code;
 use crate::http_api_access_logging::{create_log_group, emulator, log_group_arn};
 use crate::http_api_backend_dispatch::control;
+use crate::stage_absent_access_log_destination::absent_destination;
 
 /// The Region the harness signs in, which is the one its ARNs name.
 const REGION: &str = "us-east-1";
@@ -47,11 +50,6 @@ const NOT_FOUND: &str = "NotFoundException";
 fn invalid_arn(value: &str) -> String {
     format!("Invalid ARN specified in the request. ARNs must start with 'arn:': {value}")
 }
-
-/// What CloudWatch Logs says about a log group it does not hold, which the refusal of a
-/// destination naming one relays — the owner of log groups answers whether a group exists, so
-/// its sentence is what a caller is told.
-const ABSENT_GROUP_MESSAGE: &str = "The specified log group does not exist.";
 
 /// A format that identifies the request, for the rows that are about the DESTINATION.
 const FORMAT: &str = r#"{"rid":"$context.requestId"}"#;
@@ -235,7 +233,7 @@ fn rows() -> Vec<Row> {
         Row {
             case: "an ARN naming a log group nothing created",
             settings: json!({ "destinationArn": log_group_arn(ABSENT_GROUP), "format": FORMAT }),
-            refused_with: Some((NOT_FOUND, ABSENT_GROUP_MESSAGE.to_string())),
+            refused_with: Some((NOT_FOUND, absent_destination(ABSENT_GROUP))),
         },
         Row {
             case: "an ARN naming the held group in another Region",
@@ -246,7 +244,7 @@ fn rows() -> Vec<Row> {
                 ),
                 "format": FORMAT,
             }),
-            refused_with: Some((NOT_FOUND, ABSENT_GROUP_MESSAGE.to_string())),
+            refused_with: Some((NOT_FOUND, absent_destination(HELD_GROUP))),
         },
         Row {
             case: "a format identifying no request",
