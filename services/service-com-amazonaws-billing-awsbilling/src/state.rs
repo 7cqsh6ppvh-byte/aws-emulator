@@ -173,6 +173,13 @@ mod linked_accounts;
 
 pub use linked_accounts::*;
 
+/// The instant a billing month's Support billing was prorated from, read off
+/// those same periods and off the organization, which
+/// `GetEnterpriseSupportContractDetails` reports.
+mod support_proration;
+
+pub use support_proration::*;
+
 /// The health a billing view reports, derived from the standing of its owner and
 /// from the views it draws from.
 mod health;

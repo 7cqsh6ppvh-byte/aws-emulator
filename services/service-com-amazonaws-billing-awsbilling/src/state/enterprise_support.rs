@@ -350,19 +350,19 @@ pub struct EnterpriseSupportAdditionalCharge {
     pub charge_type: Option<String>,
 }
 
-/// What one billing month adds to the Enterprise Support contract: the instant
-/// Support billing was prorated from in that month, and the additional charges
-/// and additional Support-eligible usage spend applied to the contract for it.
+/// What one billing month adds to the Enterprise Support contract: the
+/// additional charges and the additional Support-eligible usage spend applied
+/// to the contract for it.
+///
+/// The month's proration instant is NOT one of them: it is when the Support
+/// billing of an account the contract covers began or ended, which is read off
+/// the periods that account was linked and subscribed for and off the
+/// organization it joined (see the `support_proration` module), not held here.
 ///
 /// Its default is a month with none of them — what a month nothing has been
 /// billed for carries.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnterpriseSupportMonthDetails {
-    /// The `supportProrateStartDate`: "the start date for accounts subscribed
-    /// or unsubscribed to Support billing during the billing month". `None` is
-    /// a month in which no account's subscription changed, so nothing was
-    /// prorated and the member is absent.
-    pub prorate_start_date: Option<SystemTime>,
     /// The `additionalSupportCharge` entries, in the order they were applied.
     /// Bounded by [`MAX_ADDITIONAL_SUPPORT_CHARGES`].
     pub additional_charges: Vec<EnterpriseSupportAdditionalCharge>,
@@ -418,9 +418,9 @@ pub struct EnterpriseSupportContract {
     /// `YYYY-MM` billing month so one month's detail is reached without
     /// scanning. Bounded by [`MAX_ENTERPRISE_SUPPORT_MONTH_DETAILS`].
     ///
-    /// Empty on a fresh emulator, for the reason the spend store is: a month's
-    /// proration and additional charges come from a billing run, which this
-    /// emulator does not perform.
+    /// Empty on a fresh emulator, for the reason the spend store is: an
+    /// additional charge is applied to a negotiated contract outside this API,
+    /// which models no operation that applies one.
     pub monthly_details: BTreeMap<String, EnterpriseSupportMonthDetails>,
 }
 
@@ -596,9 +596,10 @@ impl EnterpriseSupportContract {
     ///
     /// Answers `false` without writing when the month already holds
     /// [`MAX_ADDITIONAL_SUPPORT_CHARGES`] of them, the modeled list bound, or
-    /// when the month detail store is full. The only writer today is this
-    /// service's test suite: an additional charge comes from a billing run,
-    /// which this emulator does not perform.
+    /// when the month detail store is full. An additional charge is applied to
+    /// a negotiated contract outside this API — which models no operation that
+    /// applies one — so this service's test suite is what exercises the
+    /// reporting of one.
     pub fn record_additional_support_charge(
         &mut self,
         billing_month: &str,
@@ -630,21 +631,6 @@ impl EnterpriseSupportContract {
         }
         details.additional_eligible_usage_spend.push(charge);
         true
-    }
-
-    /// Record the instant Support billing was prorated from in a billing month
-    /// — the month an account subscribed to or unsubscribed from Support
-    /// billing in.
-    ///
-    /// Answers `false` without writing when the month detail store is full.
-    pub fn set_support_prorate_start_date(&mut self, billing_month: &str, at: SystemTime) -> bool {
-        match self.month_details_mut(billing_month) {
-            Some(details) => {
-                details.prorate_start_date = Some(at);
-                true
-            }
-            None => false,
-        }
     }
 }
 

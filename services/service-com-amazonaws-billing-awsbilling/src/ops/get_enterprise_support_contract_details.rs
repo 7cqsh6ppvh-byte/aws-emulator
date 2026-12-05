@@ -19,14 +19,19 @@
 //! charge calculation, and the month's own proration instant and additional
 //! charges.
 //!
-//! NOTE: nothing in this emulator writes a month's proration or additional
-//! charges yet — they come from a billing run, and the emulator performs none.
-//! So on a running emulator this reports the contract with no additional
-//! charges until an operation that bills usage exists; the suite at
-//! `tests/all/enterprise_support_contract_details.rs` persists them through
-//! `EnterpriseSupportContract::record_additional_support_charge` and its
-//! siblings to exercise the reporting, activity and refusal rules. Nothing here
-//! synthesises a record.
+//! NOTE: the month's proration instant is not stored beside the contract. It is
+//! when the Support billing of an account the contract covers began or ended
+//! inside the month — read off the periods that account was linked to the payer
+//! account and subscribed to Enterprise Support for, and off the instant AWS
+//! Organizations records it as having joined the organization, which is the
+//! store a client's own `Organizations:CreateOrganization` writes (see
+//! `crate::state::support_proration`). An ADDITIONAL charge, by contrast, is
+//! applied to a negotiated contract outside this API — this service models no
+//! operation that applies one — so a contract none has been applied to reports
+//! none, and the suite at `tests/all/enterprise_support_contract_details.rs`
+//! persists them through
+//! `EnterpriseSupportContract::record_additional_support_charge` and its sibling
+//! to exercise the reporting of them. Nothing here synthesises a record.
 //!
 //! ## Shape of an operation
 //!
@@ -137,8 +142,9 @@ use super::types::*;
 // The billing-month arithmetic and the contract projections this handler shares
 // with the service's other read of the Enterprise Support profile.
 use crate::state::{
-    additional_charge_list, month_period, pricing_plan, require_past_billing_month, timestamp,
-    BillingMonthRefusal, SUPPORT_TREATMENT_AMORTIZED, SUPPORT_TREATMENT_AMORTIZED_CUSTOM,
+    additional_charge_list, month_period, organization_joins_in_period, pricing_plan,
+    require_past_billing_month, timestamp, BillingMonthRefusal, SUPPORT_TREATMENT_AMORTIZED,
+    SUPPORT_TREATMENT_AMORTIZED_CUSTOM,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -270,10 +276,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // A reporting operation: the guard is only read through, so two callers
-        // reading the same month see the same answer.
-        let state = state.lock();
-
         // The `EnterpriseSupportBillingMonth` doc: "This must be a month in the
         // past." The gate lives in `crate::state`, where every read of the
         // Enterprise Support profile applies it, so the months this report
@@ -291,6 +293,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (period_start, period_end) = month_period(&input.billing_month)
             .ok_or_else(|| unavailable("the requested billing period"))?;
 
+        // When an account came under the payer account's consolidated billing —
+        // and so under the Support billing of the profile billed for that family
+        // — is AWS Organizations' own record, so it is read off THAT store
+        // BEFORE this service's is locked: resolving it takes that store's
+        // guard, which must never happen inside this service's critical
+        // section.
+        let joined_in_period =
+            organization_joins_in_period(&*self.engine, &period_start, &period_end);
+
+        // A reporting operation: the guard is only read through, so two callers
+        // reading the same month see the same answer.
+        let state = state.lock();
+
         let contract = &state.enterprise_support_contract;
         // "The pricing plans associated with this Enterprise Support contract":
         // the plans the contract was billed under across the requested month's
@@ -300,9 +315,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::date_time_secs(&period_start),
             crate::state::date_time_secs(&period_end),
         );
-        // What the billing run recorded for this month, when it recorded
-        // anything: a month nothing has been billed for has no proration
-        // instant and no additional charges.
+        // The additional charges applied to the contract for this month, when
+        // any were: a month none was applied for carries no detail at all.
         let month = contract.month_details(&input.billing_month);
 
         Ok(GetEnterpriseSupportContractDetailsOutput {
@@ -337,11 +351,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .filter(|_| contract.savings_plans_treatment_method == SUPPORT_TREATMENT_AMORTIZED)
                 .map(timestamp),
             // "The start date for accounts subscribed or unsubscribed to
-            // Support billing during the billing month" — the month's own
-            // proration instant, absent in a month no subscription changed in.
-            support_prorate_start_date: month
-                .and_then(|month| month.prorate_start_date)
-                .map(timestamp),
+            // Support billing during the billing month": the earliest instant
+            // inside the month's billing period at which the Support billing of
+            // an account the contract covers began or ended, and absent in a
+            // month no covered account's Support billing moved in — which is
+            // billed whole, with nothing to prorate.
+            support_prorate_start_date: state.support_prorate_start_date(
+                &period_start,
+                &period_end,
+                &joined_in_period,
+            ),
             contract_payer_account_ids: state.enterprise_support_contract_accounts(),
             charged_payer_account_ids: state.enterprise_support_charged_accounts(),
             additional_support_charge: month

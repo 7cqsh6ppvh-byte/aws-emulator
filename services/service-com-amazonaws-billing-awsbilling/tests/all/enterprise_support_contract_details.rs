@@ -11,20 +11,23 @@
 //! account's pre-configured share of it; how Reserved Instance and Savings
 //! Plans fees are treated; the accounts of
 //! `ComAmazonawsBillingAwsbillingState::consolidated_billing_family` the
-//! contract covers; and the month's own proration instant and additional
-//! charges. It writes nothing.
+//! contract covers; and the month's own additional charges. It writes nothing.
+//! The month's proration instant has a suite of its own
+//! (`tests/all/enterprise_support_contract_proration.rs`), because it is read
+//! off the periods a covered account was linked and subscribed for rather than
+//! off the contract.
 //!
-//! The emulator runs no billing pipeline, so nothing accrues a month's
-//! proration or additional charges and the contract carries the standard plan
-//! and nothing else on a fresh emulator: like the charge-summary suite, the
-//! tables below put the contract in state directly (the same shared engine the
-//! router hands every handler) and then assert what the API reports for it. The
-//! rows differ along everything the rule generalises over: the period a pricing
-//! plan is in effect for relative to the requested month, the number of plans,
-//! the allocation method and the percentages configured under it, each
-//! documented treatment method, the covered accounts and which of them are
-//! charged before private discounts, the billing month, and whether a month
-//! carries proration and additional charges at all.
+//! An additional charge is applied to a negotiated contract outside this API,
+//! which models no operation that applies one, so the contract carries the
+//! standard plan and nothing else on a fresh emulator: like the charge-summary
+//! suite, the tables below put the contract in state directly (the same shared
+//! engine the router hands every handler) and then assert what the API reports
+//! for it. The rows differ along everything the rule generalises over: the
+//! period a pricing plan is in effect for relative to the requested month, the
+//! number of plans, the allocation method and the percentages configured under
+//! it, each documented treatment method, the covered accounts and which of them
+//! are charged before private discounts, the billing month, and whether a month
+//! carries additional charges at all.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -49,25 +52,25 @@ const OTHER_MEMBER_ACCOUNT_ID: &str = "210987654321";
 /// A billing month far enough in the past that the clock cannot move it, and
 /// the month before it, so a month's answer can be shown to carry only its own
 /// detail.
-const PAST_MONTH: &str = "2024-03";
-const EARLIER_MONTH: &str = "2024-02";
+pub(crate) const PAST_MONTH: &str = "2024-03";
+pub(crate) const EARLIER_MONTH: &str = "2024-02";
 
 /// The first instant of [`PAST_MONTH`] and of the month after it, as seconds
 /// past the epoch: the half-open UTC billing period the month's charges accrue
 /// in, which a pricing plan's own period is compared against.
-const PAST_MONTH_START_SECS: u64 = 1_709_251_200;
-const PAST_MONTH_END_SECS: u64 = 1_711_929_600;
+pub(crate) const PAST_MONTH_START_SECS: u64 = 1_709_251_200;
+pub(crate) const PAST_MONTH_END_SECS: u64 = 1_711_929_600;
 
 /// An instant inside [`PAST_MONTH`] — ten days into it — so a plan can start or
 /// end part way through the month.
-const MID_PAST_MONTH_SECS: u64 = PAST_MONTH_START_SECS + 10 * 86_400;
+pub(crate) const MID_PAST_MONTH_SECS: u64 = PAST_MONTH_START_SECS + 10 * 86_400;
 
 /// One minor unit of currency (a cent), the scale the stored amounts use.
 const CENTS: i64 = 100;
 
 /// One router over ONE shared engine — what `core/router` builds in production,
 /// so every call in a test observes the same state.
-fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -104,7 +107,7 @@ async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u1
 }
 
 /// Ask for one billing month's Enterprise Support contract details.
-async fn details(router: &MultiServiceRouter, billing_month: &str) -> (u16, Value) {
+pub(crate) async fn details(router: &MultiServiceRouter, billing_month: &str) -> (u16, Value) {
     call(
         router,
         "GetEnterpriseSupportContractDetails",
@@ -138,7 +141,7 @@ fn month_from_now(offset: i32) -> String {
 }
 
 /// An instant `secs` seconds past the epoch.
-fn instant(secs: u64) -> SystemTime {
+pub(crate) fn instant(secs: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(secs)
 }
 
@@ -161,7 +164,7 @@ fn stored_contract(engine: &Arc<engine::InMemoryEngine>) -> EnterpriseSupportCon
 
 /// Put `account_id` in the consolidated billing family, so the contract covers
 /// it.
-fn add_family_account(engine: &Arc<engine::InMemoryEngine>, account_id: &str) {
+pub(crate) fn add_family_account(engine: &Arc<engine::InMemoryEngine>, account_id: &str) {
     let state = engine.state::<ComAmazonawsBillingAwsbillingState>();
     let mut state = state.lock();
     state
@@ -553,17 +556,15 @@ async fn reports_each_charged_accounts_configured_percentage() {
     }
 }
 
-/// A month's proration instant and additional charges belong to that month
-/// alone: the month they were recorded for reports them, and a month nothing
-/// was recorded for reports none of them at all.
+/// A month's additional charges belong to that month alone: the month they were
+/// applied for reports them, and a month none was applied for reports none of
+/// them at all. A month no covered account's Support billing moved in reports no
+/// proration instant either (the suite at
+/// `tests/all/enterprise_support_contract_proration.rs` drives that member).
 #[tokio::test]
-async fn reports_the_months_own_proration_and_additional_charges() {
+async fn reports_the_months_own_additional_charges() {
     let (router, engine) = emulator();
     with_contract(&engine, |contract| {
-        assert!(
-            contract.set_support_prorate_start_date(PAST_MONTH, instant(MID_PAST_MONTH_SECS)),
-            "case \"the month's detail\": the proration instant must be stored"
-        );
         assert!(
             contract.record_additional_support_charge(
                 PAST_MONTH,
@@ -604,10 +605,10 @@ async fn reports_the_months_own_proration_and_additional_charges() {
         status, 200,
         "case \"the month's detail\": expected HTTP 200, got {status} {body}"
     );
-    assert_eq!(
-        body["supportProrateStartDate"].as_f64(),
-        Some(MID_PAST_MONTH_SECS as f64),
-        "case \"the month's detail\": expected the stored proration instant, got {body}"
+    assert!(
+        body["supportProrateStartDate"].is_null(),
+        "case \"the month's detail\": no covered account's Support billing moved in the month, so \
+         nothing was prorated, got {body}"
     );
     let charges = body["additionalSupportCharge"]
         .as_array()
