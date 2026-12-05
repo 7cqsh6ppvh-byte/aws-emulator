@@ -15634,6 +15634,7 @@ dependencies = [
  "http",
  "percent-encoding",
  "regex",
+ "rquickjs",
  "serde_json",
  "service-com-amazonaws-autoscaling-autoscaling-2011-01-01",
  "service-com-amazonaws-cloudwatch-graniteserviceversion20100801",

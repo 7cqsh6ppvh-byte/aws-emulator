@@ -99,6 +99,15 @@ use ::service_common::served_http_addresses::{
     AddressAnswer, ServedAddressHandle, ServedAddresses, ServesHttp,
 };
 
+/// The other kind of server a container's command starts: the one a JavaScript PROGRAM of the
+/// container registers, whose answers are what that program's own handler computes rather than
+/// documents read off a directory.
+mod node_program;
+pub use node_program::*;
+
+/// The ENGINE such a program runs on, and the bounds one run of it is held to.
+mod node_runtime;
+
 /// How many files of the container's filesystem ONE server reads. THIS NUMBER IS THE
 /// EMULATOR'S: the tree is this process's memory, and the container's own layer holds no more
 /// than this anyway ([`super::container_filesystem::CONTAINER_LAYER_LIMITS`]), so a server

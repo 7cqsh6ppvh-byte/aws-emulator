@@ -2269,6 +2269,83 @@ impl ContainerShell {
         })
     }
 
+    /// RUN the `node` program `invocation` names, and hold the container's program while the
+    /// server that program registered is listening — which is what running a server in the
+    /// FOREGROUND does.
+    ///
+    /// The program is EXECUTED, on the engine this crate embeds and on a thread of its own
+    /// ([`container_servers::RunningNodeProgram`]): what it wrote while starting is delivered
+    /// like every other line a container's program writes, and each request to the task's
+    /// address on a port it BOUND is answered by that program's own handler. The server is
+    /// published for whatever sends this task traffic ([`container_servers`]) and stops being
+    /// reachable when this session ends, because the handle that keeps it listening is held
+    /// here. A container whose task this emulator holds no address for publishes nothing: the
+    /// program runs all the same, as a program inside a task nothing can address does.
+    ///
+    /// A program that bound NO port served nothing and has ENDED, so the command answers the
+    /// status that run left — success, or failure for a program an uncaught exception ended, as
+    /// that runtime's own exit status reports one.
+    ///
+    /// A program this emulator did not run at all — one it had no engine or no thread for — is
+    /// an invocation this session does not perform ([`Self::declined`]), so nothing is claimed
+    /// about the container it was for.
+    fn run_node_program<'a>(
+        &'a mut self,
+        invocation: container_servers::NodeInvocation,
+        redirections: &'a Redirections,
+    ) -> ShellFuture<'a, i32> {
+        Box::pin(async move {
+            let environment = self.variables.clone();
+            // Starting the program WAITS for its own thread to report the start, so it is
+            // performed off this executor; the engine's own bounds are what end a program that
+            // reports none ([`container_servers::RunningNodeProgram::start`]).
+            let started = ::tokio::task::spawn_blocking(move || {
+                container_servers::RunningNodeProgram::start(invocation, environment)
+            })
+            .await;
+            let Ok(Some((program, start))) = started else {
+                return self.declined();
+            };
+            for line in start.stdout.lines() {
+                let _ = self.write_stdout(&format!("{line}\n"), redirections).await;
+            }
+            for line in start.stderr.lines() {
+                let _ = self.write_stderr(&format!("{line}\n"), redirections).await;
+            }
+            if let Some(failure) = start.failure.as_deref() {
+                // What ended the run is what that runtime writes about it, on the stream an
+                // uncaught exception goes to.
+                let _ = self
+                    .write_stderr(&format!("{failure}\n"), redirections)
+                    .await;
+            }
+            if start.listening.is_empty() {
+                // Nothing is listening, so there is no server to publish and nothing to hold
+                // the container: the program has run to its end.
+                return if start.failure.is_some() {
+                    EXIT_FAILURE
+                } else {
+                    EXIT_SUCCESS
+                };
+            }
+            if let Some(serving) = self.serving.clone() {
+                let published = container_servers::published_node_server(
+                    &serving,
+                    &program,
+                    &self.output,
+                    &start.listening,
+                );
+                self.listening.extend(published);
+            }
+            // Until the container is stopped, exactly as a foreground server's command waits —
+            // and the program is held for the whole of it, so what answers a request is the
+            // process this session started.
+            self.wait_for(None).await;
+            drop(program);
+            EXIT_SUCCESS
+        })
+    }
+
     /// Run an and-or list: its first pipeline, then each later pipeline only when the
     /// operator before it says so — `&&` runs the next on a zero status, `||` on a non-zero
     /// one — and answer the status of the last pipeline that ran.
@@ -2945,10 +3022,11 @@ impl ContainerShell {
     /// utilities that ALLOCATE or MOVE bytes in it ([`super::container_byte_copy`],
     /// [`Self::run_byte_allocation`]), one of the
     /// TEXT FILTERS that compute over one input
-    /// ([`::service_common::posix_shell_text_filters`], [`Self::run_text_filter`]), or one of
-    /// the SERVERS the container's image ships ([`super::container_servers`],
-    /// [`Self::run_server`]); a name outside all four needs a program or a network this
-    /// container does not have.
+    /// ([`::service_common::posix_shell_text_filters`], [`Self::run_text_filter`]), one of the
+    /// SERVERS the container's image ships ([`super::container_servers`],
+    /// [`Self::run_server`]), or the JavaScript RUNTIME over a program of the container's own
+    /// ([`super::container_servers::program_run_by`], [`Self::run_node_program`]); a name
+    /// outside all five needs a program or a network this container does not have.
     ///
     /// A command the session is REPLACED by is reached through here too: `exec` is peeled off
     /// the front of the command ([`Self::run_built_in`]'s caller-visible behaviour, stated on
@@ -3054,6 +3132,15 @@ impl ContainerShell {
                 container_servers::server_started_by(name, arguments, self.filesystem.working_in())
             {
                 return self.run_server(&starting, redirections).await;
+            }
+            // A JavaScript PROGRAM of the container, which this session RUNS: the server it
+            // registers answers out of what the program itself computes, and a program that
+            // registers one holds the container the way a foreground server does
+            // ([`Self::run_node_program`]).
+            if let Some(invocation) =
+                container_servers::program_run_by(name, arguments, &self.filesystem)
+            {
+                return self.run_node_program(invocation, redirections).await;
             }
             // The AWS CLI, which is a program of the container's ENVIRONMENT rather than a
             // utility of this session: what it performs is the shared reading of that program

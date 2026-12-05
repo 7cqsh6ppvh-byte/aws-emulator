@@ -219,10 +219,20 @@ aws-smithy-types = { workspace = true }
 # earliest due instant the store holds (`state::task_events::drive_task_clock`), and a
 # container's program waits for the seconds a `sleep` in it names
 # (`state::container_shell`). `rt`: both of those, and each container's run, are in-process
-# tasks spawned onto the runtime serving the request. `io-util` and `sync`: a session's data
-# channel reads and writes the core-owned socket it is carried over and waits on the signals
-# raised on a run (`src/service/exec_data_channel.rs`, `state::container_runtime`).
-tokio = { workspace = true, features = ["io-util", "rt", "sync", "time"] }
+# tasks spawned onto the runtime serving the request. `rt-multi-thread`: the wait for a
+# JavaScript program's answer is made on the thread serving the request, and on a
+# multi-threaded runtime it is handed to the blocking pool
+# (`state::container_servers::node_program::awaited`) so that wait holds no worker thread.
+# `io-util` and `sync`: a session's data channel reads and writes the core-owned socket it is
+# carried over and waits on the signals raised on a run (`src/service/exec_data_channel.rs`,
+# `state::container_runtime`).
+tokio = { workspace = true, features = [
+    "io-util",
+    "rt",
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }
 bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
@@ -245,6 +255,28 @@ sha2 = { workspace = true }
 # maintained implementation rather than with a matcher of this crate's own
 # (`state::cluster_query_language`).
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
+# `rquickjs`: the QuickJS JavaScript engine, embedded in this process, which is what RUNS a
+# container whose command invokes a JavaScript runtime over a program of its own
+# (`state::container_servers::node_runtime`) — the server such a container registers, and the
+# answer its handler computes for each request the task's address receives. It is an EXECUTION
+# SUBSTRATE: caller-supplied code runs on it, so what it may reach and what one run may spend
+# are stated in that module and enforced in host code the program cannot reach — a wall clock
+# and a budget of engine checks spent by the engine's own interrupt handler, a heap, a
+# JavaScript stack, a cap on the timer callbacks one run performs, and a cap on captured
+# output.
+# * NO `loader` feature, so the engine resolves no module of its own: `require` answers only
+#   the pure core modules this workspace keeps once plus the `http`, `os` and `process` that
+#   module installs, and every other name throws the way a missing module does. Plain QuickJS
+#   has no filesystem, no process, no network and no thread API, so none of those is
+#   registered, and the only host seams a program has are the four functions that module
+#   installs and then deletes from the global object. `dyn-load` is never enabled.
+# * It is also a NATIVE component: `rquickjs-sys` compiles the QuickJS C sources with `cc`
+#   inside this build, and `rquickjs-core`'s bindings use unsafe code to call them — accepted
+#   because running caller-supplied JavaScript needs a real engine, no pure-Rust engine offers
+#   an interrupt seam and a memory ceiling (`boa_engine` has neither, so a run cannot be
+#   bounded), and the same crate at the same version is already locked in this workspace for
+#   the other services that run caller-supplied JavaScript. Its tree carries no advisory.
+rquickjs = "0.14"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
