@@ -1179,7 +1179,12 @@ async fn a_copy_the_emulator_cannot_serve_is_refused_with_the_code_s3_answers() 
         // scaffold's "nobody has written this yet" rather than being stripped and answered
         // as a plain success.
         RefusalRow {
-            case: "a customer-provided key for the destination object",
+            // A customer-provided key for the DESTINATION is SERVED now (the copy seals the
+            // object it writes with it), so what is refused here is a key whose three members
+            // do not name one usable key — the algorithm and the key with no digest of it
+            // beside them, which is the integrity check the third member exists for
+            // (`super::object_copy_customer_key` holds the whole destination-key rule).
+            case: "a customer-provided key for the destination object with no digest of it",
             destination_bucket: "copy-refusal-target",
             destination_key: "copies/sse-c.csv",
             copy_source: "copy-refusal-origin/source.csv",
@@ -1193,8 +1198,8 @@ async fn a_copy_the_emulator_cannot_serve_is_refused_with_the_code_s3_answers() 
                     "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
                 ),
             ],
-            status: 501,
-            code: "NotImplemented",
+            status: 400,
+            code: "InvalidArgument",
         },
         RefusalRow {
             // A copy-source customer key is SERVED now (the source is read with it), so what is

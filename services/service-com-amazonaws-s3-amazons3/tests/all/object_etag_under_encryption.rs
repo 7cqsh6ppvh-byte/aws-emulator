@@ -395,15 +395,8 @@ async fn a_copy_reports_the_tag_of_the_encryption_it_stored_the_destination_unde
 
     for (index, row) in rows(&router).await.iter().enumerate() {
         let case = row.case;
-        // A copy whose DESTINATION is sealed with a key the caller supplies is one this
-        // emulator does not serve yet — it answers 501 for
-        // `x-amz-server-side-encryption-customer-algorithm` on `CopyObject` — so the rule is
-        // asserted over that encryption through the write and the multipart tables instead.
-        if !row.read_headers().is_empty() {
-            continue;
-        }
         let name = format!("etag-copy-{index}");
-        bucket(&router, &name).await;
+        bucket_permitting_customer_keys(&router, &name).await;
         let copied = copy_object(
             &router,
             &name,

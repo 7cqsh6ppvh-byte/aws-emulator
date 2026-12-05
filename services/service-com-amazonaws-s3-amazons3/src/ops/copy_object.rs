@@ -408,10 +408,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // against the digest that object recorded — the one comparison every read of such an
         // object is decided by.
         //
-        // The DESTINATION's own SSE-C members are NOT in this list either: whether a copy may
-        // ask for one at all is the DESTINATION BUCKET's to answer — a directory bucket does not
-        // serve that encryption form at all — so they are judged below, once that bucket is
-        // resolved.
+        // The DESTINATION's own SSE-C members are NOT in this list either: they carry the
+        // customer-provided KEY the copy seals the object it writes with, and what that object
+        // records of it is the algorithm and the key's DIGEST — exactly what S3 itself keeps —
+        // which is what every later read of the object is matched against
+        // (`crate::state::sse_customer`). Whether a copy may ask for one at all is the
+        // DESTINATION BUCKET's to answer — a directory bucket does not serve that encryption
+        // form — which is judged below.
         //
         // Neither the copy-source PRECONDITIONS nor the DESTINATION's are in this list: both
         // are judged below — the source's against the stored source object, the destination's
@@ -579,20 +582,72 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             }
         }
 
+        // WHETHER the destination bucket serves a CUSTOMER-PROVIDED key at all comes first: a
+        // DIRECTORY bucket does not, so the ASK is refused with the restriction that kind of
+        // bucket publishes — before the key's own members are judged, since on such a bucket no
+        // value of them could be used — through the one place that rule lives for every write of
+        // this service
+        // ([`crate::service::object_write::directory_bucket_customer_key_refusal`]) and before
+        // anything is read or written. The same order `PutObject` judges its own members in. A
+        // bucket this emulator does not hold is answered by the copy below.
+        {
+            let store = state.lock();
+            if let Some(message) = store.bucket(&input.bucket).and_then(|bucket| {
+                crate::service::object_write::directory_bucket_customer_key_refusal(
+                    bucket,
+                    input.sse_customer_algorithm.as_deref(),
+                    input.sse_customer_key.as_deref(),
+                    input.sse_customer_key_md5.as_deref(),
+                )
+            }) {
+                return Err(crate::scaffolded::Scaffolded::unmodeled(
+                    crate::state::NOT_IMPLEMENTED_CODE,
+                    crate::state::NOT_IMPLEMENTED_STATUS,
+                    message,
+                ));
+            }
+        }
+
+        // The CUSTOMER-PROVIDED key this copy asks the DESTINATION object to be stored under,
+        // read off the three members that carry it through the one rule every call of this
+        // service reads such a key by ([`crate::state::requested_customer_key`]): the algorithm
+        // S3 serves, a key of the length it takes, and the client's own digest of that key,
+        // which is the integrity check the third member exists for. The same reading
+        // `PutObject` judges its own members by, so a copy and a one-shot write naming the same
+        // key are judged alike — and any of the three that does not hold is a value S3 cannot
+        // use, refused before anything is read or written. WHETHER the destination bucket
+        // serves that encryption form at all is that bucket's own answer, above. Judged before
+        // the destination bucket is RESOLVED, deliberately and as `PutObject` orders its own:
+        // the members are unusable whatever bucket they address, so a malformed key is refused
+        // for the key rather than for the bucket it named.
+        let customer_key = crate::state::requested_customer_key(
+            input.sse_customer_algorithm.as_deref(),
+            input.sse_customer_key.as_deref(),
+            input.sse_customer_key_md5.as_deref(),
+            input.server_side_encryption.as_deref(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::customer_key)?;
+
         // The encryption configuration this copy ASKED for, taken from the modelled
         // members the request carried. "If the encryption setting in your request is
         // different from the default encryption configuration of the destination bucket,
         // the encryption setting in your request takes precedence"; a request that names
-        // none of the four inherits the DESTINATION bucket's default instead, resolved
+        // none of them inherits the DESTINATION bucket's default instead, resolved
         // below.
-        let requested = crate::state::ObjectEncryption {
-            sse_algorithm: input.server_side_encryption.clone(),
-            kms_key_id: input.ssekms_key_id.clone(),
-            kms_encryption_context: input.ssekms_encryption_context.clone(),
-            bucket_key_enabled: input.bucket_key_enabled,
-            // A copy that supplies a CUSTOMER-provided key for either half is refused above,
-            // so no object this operation writes is stored under one.
-            ..crate::state::ObjectEncryption::default()
+        //
+        // A customer-provided key and an S3-managed one are alternatives, which the reading
+        // above already refused; what is left here is which of the two this copy records — the
+        // key's algorithm and DIGEST for the one, and the S3-managed members for the other,
+        // exactly as `PutObject` records them.
+        let requested = match &customer_key {
+            Some(key) => crate::state::customer_key_encryption(key),
+            None => crate::state::ObjectEncryption {
+                sse_algorithm: input.server_side_encryption.clone(),
+                kms_key_id: input.ssekms_key_id.clone(),
+                kms_encryption_context: input.ssekms_encryption_context.clone(),
+                bucket_key_enabled: input.bucket_key_enabled,
+                ..crate::state::ObjectEncryption::default()
+            },
         };
         // "This parameter is allowed if and only if SSEAlgorithm is set to aws:kms or
         // aws:kms:dsse" (`ApplyServerSideEncryptionByDefault$KMSMasterKeyID`) — each of
@@ -698,42 +753,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // tag set a copy into a DIRECTORY bucket may write is judged below, once the directive
         // and the source have settled what that set is.
         let into_a_directory_bucket = destination.is_directory();
-        // The DESTINATION's own SSE-C members, judged now that the bucket they address is
-        // resolved: a DIRECTORY bucket does not serve that encryption form at all, so the
-        // refusal names the restriction that kind of bucket publishes
-        // ([`crate::service::object_write::directory_bucket_customer_key_refusal`], the one
-        // place that rule lives for every write of this service), while on a general purpose
-        // bucket — which does serve it — a customer-provided key is a member this emulator has
-        // not written, and keeps the scaffold's 501 naming that member. Either way nothing is
-        // written.
-        if let Some(message) = crate::service::object_write::directory_bucket_customer_key_refusal(
-            destination,
-            input.sse_customer_algorithm.as_deref(),
-            input.sse_customer_key.as_deref(),
-            input.sse_customer_key_md5.as_deref(),
-        ) {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::NOT_IMPLEMENTED_CODE,
-                crate::state::NOT_IMPLEMENTED_STATUS,
-                message,
-            ));
-        }
-        for (member, present) in [
-            (
-                "x-amz-server-side-encryption-customer-algorithm",
-                input.sse_customer_algorithm.is_some(),
-            ),
-            (
-                "x-amz-server-side-encryption-customer-key",
-                input.sse_customer_key.is_some(),
-            ),
-        ] {
-            if present {
-                return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
-                    "CopyObject with {member}"
-                )));
-            }
-        }
         let mut encryption = if requested.names_no_member() {
             destination.default_object_encryption()
         } else {
@@ -781,9 +800,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             kms_key_id: input.ssekms_key_id.as_deref(),
             copy_source: Some(input.copy_source.as_str()),
             metadata_directive: input.metadata_directive.as_deref(),
-            // A copy supplying a customer-provided key is refused above, so this request
-            // carries no value for that key.
-            sse_customer_algorithm: None,
+            // The algorithm this copy asks the DESTINATION object to be sealed with its own key
+            // under, which a policy clause over that header is decided by: the member as THIS
+            // request carried it, the way every other member of this context is read.
+            sse_customer_algorithm: input.sse_customer_algorithm.as_deref(),
             // The conditional-write preconditions on the DESTINATION this request carried,
             // which a policy that makes overwrite protection mandatory is written over.
             if_match: input.if_match.as_deref(),
@@ -796,6 +816,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             PUT_OBJECT_ACTION,
             &crate::state::object_arn(&input.bucket, &input.key),
             &write_context.conditions(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                ACCESS_DENIED_CODE,
+                ACCESS_DENIED_STATUS,
+                message,
+            ));
+        }
+
+        // And whether the destination bucket SERVES the encryption type this copy asks for at
+        // all: a bucket whose default encryption configuration blocks uploads that supply their
+        // own key refuses this one — "prevent[s] the upload of new objects encrypted with the
+        // specified server-side encryption type"
+        // (`ServerSideEncryptionRule$BlockedEncryptionTypes`) — through the one place that rule
+        // lives for every write of this service
+        // ([`crate::service::object_write::blocked_customer_key_denial`]), and nothing is
+        // written.
+        if let Some(message) = crate::service::object_write::blocked_customer_key_denial(
+            destination,
+            &caller.arn,
+            PUT_OBJECT_ACTION,
+            &input.bucket,
+            &input.key,
+            customer_key.as_ref(),
         ) {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 ACCESS_DENIED_CODE,
@@ -1561,10 +1604,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
                     .object(&input.key)
                     .and_then(|stored| bucket.object_expiration_header(&input.key, stored))
             }),
+            // And the CUSTOMER-provided key the copy was stored under, reported back the way
+            // every reader of that object reports it: "if server-side encryption with a
+            // customer-provided encryption key was requested, the response will include this
+            // header to confirm the encryption algorithm that's used"
+            // (`CopyObjectOutput$SSECustomerAlgorithm`) and the digest of that key beside it,
+            // read off the encryption the destination object records rather than off the
+            // request — so a copy into a bucket whose default sealed it otherwise reports that.
+            sse_customer_algorithm: encryption.sse_customer_algorithm.clone(),
+            sse_customer_key_md5: encryption.sse_customer_key_md5.clone(),
             // Everything else this output can carry describes a feature no stored object
-            // here has, so none of it is reported rather than being invented: the SSE-C
-            // members are refused above, and `RequestCharged` reports a Requester Pays
-            // charge this emulator does not model.
+            // here has, so none of it is reported rather than being invented:
+            // `RequestCharged` reports a Requester Pays charge this emulator does not model.
             ..CopyObjectOutput::default()
         };
 

@@ -500,13 +500,13 @@ pub fn directory_bucket_customer_key_refusal(
 /// reaches the setting at all.
 ///
 /// The ONE place that refusal is built, so every write that reaches it is refused identically,
-/// and before anything is stored: `PutObject` and `CreateMultipartUpload`, the two writes that
-/// can ask for this encryption type today. `CopyObject` does not reach it — the DESTINATION's own
-/// SSE-C members are still refused 501 for the member itself in that handler, so no bucket
-/// setting can decide a copy that names one — and the calls of an upload already initiated
-/// (`UploadPart`, `UploadPartCopy`, `CompleteMultipartUpload`) do not ask for the type at all:
-/// they present the key the INITIATION recorded, and an initiation into a bucket that blocks it
-/// is refused here, so no part of such an upload can exist.
+/// and before anything is stored: `PutObject`, `CopyObject` and `CreateMultipartUpload`, the
+/// three writes that can ask for this encryption type today — a copy asks for it for the
+/// DESTINATION object it writes, which is an upload of a new object exactly as the other two
+/// are. The calls of an upload already initiated (`UploadPart`, `UploadPartCopy`,
+/// `CompleteMultipartUpload`) do not ask for the type at all: they present the key the
+/// INITIATION recorded, and an initiation into a bucket that blocks it is refused here, so no
+/// part of such an upload can exist.
 pub fn blocked_customer_key_denial(
     bucket: &Bucket,
     principal: &str,

@@ -873,8 +873,12 @@ const COPY_SOURCE_KEY_HEADER: &str = "x-amz-copy-source-server-side-encryption-c
 const COPY_SOURCE_KEY_MD5_HEADER: &str =
     "x-amz-copy-source-server-side-encryption-customer-key-MD5";
 
-/// The three copy-source headers a part copy reading `key` carries.
-fn presenting_source(key: &str) -> Vec<(&'static str, String)> {
+/// The three copy-source headers a read of the SOURCE object carries.
+///
+/// `pub(crate)`: the suite that pins what a COPY stores its destination under
+/// ([`super::object_copy_customer_key`]) reads its sources with these rather than keeping a
+/// second spelling of the same three headers.
+pub(crate) fn presenting_source(key: &str) -> Vec<(&'static str, String)> {
     vec![
         (COPY_SOURCE_ALGORITHM_HEADER, ALGORITHM.to_string()),
         (COPY_SOURCE_KEY_HEADER, key.to_string()),
