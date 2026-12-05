@@ -170,15 +170,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A pure read: it reports the stored OU and writes nothing.
         let store = state.lock();
-        if store.organization.is_none() {
-            return Err(
-                DescribeOrganizationalUnitErrorModeled::AWSOrganizationsNotInUseException(
-                    AWSOrganizationsNotInUseException {
-                        message: Some(crate::state::NOT_IN_USE_MESSAGE.to_string()),
-                    },
-                )
-                .into(),
-            );
+        // Only the organization's management account may read its OUs ("You can only call
+        // this operation from the management account or a member account that is a
+        // delegated administrator"); which refusal a caller that is not one earns is
+        // decided from the caller's MEMBERSHIP, in one place for this whole service.
+        if let Some(refusal) = store.management_account_refusal() {
+            return Err(match refusal {
+                crate::state::ManagementAccountRefusal::NotInUse(error) => {
+                    DescribeOrganizationalUnitErrorModeled::AWSOrganizationsNotInUseException(error)
+                }
+                crate::state::ManagementAccountRefusal::AccessDenied(error) => {
+                    DescribeOrganizationalUnitErrorModeled::AccessDeniedException(error)
+                }
+            }
+            .into());
         }
 
         let stored = store

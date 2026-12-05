@@ -31,7 +31,9 @@ use service_com_amazonaws_organizations_awsorganizationsv20161128::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::organization_hierarchy_lifecycle::{account_id, call, matches_id, mounted_router};
+use crate::organization_hierarchy_lifecycle::{
+    account_id, call, matches_id, mounted_router, standalone_router,
+};
 
 /// The one value `ResponsibilityTransferType` admits (`smithy_query(query="shape",
 /// shape="ResponsibilityTransferType")`), spelled out here rather than imported so a wrong
@@ -331,12 +333,15 @@ async fn an_invitation_records_the_transfer_every_read_then_answers_from() {
     }
 }
 
-/// RULE: both operations of the slice need the organization this account belongs to, so
-/// each is refused the modelled `AWSOrganizationsNotInUseException` until a create
-/// establishes one — and mounting the control plane is not such a create.
+/// RULE: both operations of the slice are the organization MANAGEMENT account's, so each
+/// is refused the modelled `AWSOrganizationsNotInUseException` while the calling account
+/// belongs to no organization at all — and a create is what establishes the organization it
+/// manages. (The refusal a caller that belongs to an organization it does NOT manage gets
+/// is the modelled `AccessDeniedException`, asserted over every operation of that class by
+/// the `management_account_only_refusals` suite.)
 #[tokio::test]
 async fn the_slice_is_refused_while_the_account_is_in_no_organization() {
-    let router = mounted_router();
+    let router = standalone_router();
     let rows: Vec<(&str, Value)> = vec![
         (
             "InviteOrganizationToTransferResponsibility",

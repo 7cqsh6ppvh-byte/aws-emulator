@@ -180,15 +180,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A pure read: it reports the stored roots and writes nothing.
         let store = state.lock();
-        if store.organization.is_none() {
-            return Err(
-                ListRootsErrorModeled::AWSOrganizationsNotInUseException(
-                    AWSOrganizationsNotInUseException {
-                        message: Some(crate::state::NOT_IN_USE_MESSAGE.to_string()),
-                    },
-                )
-                .into(),
-            );
+        // Only the organization's management account may read its roots ("You can only
+        // call this operation from the management account or a member account that is a
+        // delegated administrator"), and which refusal that earns a caller that is not one
+        // is decided from the caller's MEMBERSHIP, in one place for this whole service.
+        if let Some(refusal) = store.management_account_refusal() {
+            return Err(match refusal {
+                crate::state::ManagementAccountRefusal::NotInUse(error) => {
+                    ListRootsErrorModeled::AWSOrganizationsNotInUseException(error)
+                }
+                crate::state::ManagementAccountRefusal::AccessDenied(error) => {
+                    ListRootsErrorModeled::AccessDeniedException(error)
+                }
+            }
+            .into());
         }
 
         // The roots are paged over the same stable id sequence every listing of this

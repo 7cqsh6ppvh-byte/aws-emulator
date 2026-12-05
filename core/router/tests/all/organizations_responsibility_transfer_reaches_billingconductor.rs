@@ -892,7 +892,8 @@ async fn a_refused_invitation_records_no_transfer() {
     let emulator = Emulator::mounted();
 
     // Before any organization exists there is nothing to arrange a transfer for, and
-    // nothing to describe either.
+    // nothing to describe either: mounting records no membership, so the caller belongs to
+    // no organization and that is the refusal its membership earns.
     let refused = emulator
         .organizations(
             "InviteOrganizationToTransferResponsibility",

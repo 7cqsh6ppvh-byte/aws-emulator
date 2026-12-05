@@ -17,7 +17,10 @@
 
 use std::collections::BTreeMap;
 
-use crate::ops::types::{Organization, OrganizationalUnit, PolicyTypeSummary, Root, Tag};
+use crate::ops::types::{
+    AccessDeniedException, AWSOrganizationsNotInUseException, Organization, OrganizationalUnit,
+    PolicyTypeSummary, Root, Tag,
+};
 
 /// The responsibility transfers of this organization and the handshakes they are
 /// arranged through: one concern, in its own file, re-exported here so every reader
@@ -842,6 +845,83 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
         }
         self.children.remove(&record.id);
         Some(record)
+    }
+
+    /// The organization this caller MANAGES, for an operation only an organization's
+    /// management account may perform — or the refusal that operation owes the caller
+    /// instead.
+    ///
+    /// The one place the organization-scoped refusal of this service is decided, built on
+    /// [`Self::caller_membership`] exactly as `DescribeOrganization` is built on
+    /// [`Self::caller_organization`], so no two such operations answer one caller
+    /// differently:
+    ///
+    /// * an account that belongs to NO organization is the condition
+    ///   `AWSOrganizationsNotInUseException` itself states ("Your account isn't a member of
+    ///   an organization"), so that is the refusal it gets;
+    /// * an account that belongs to an organization it does NOT manage is a member account,
+    ///   and a member account is not permitted the call — `AccessDeniedException`, never
+    ///   the not-in-use refusal, which would contradict what `DescribeOrganization` reports
+    ///   for the very same caller;
+    /// * the organization's management account gets the organization, and the operation
+    ///   proceeds against the hierarchy and roster this store holds for it.
+    pub fn management_account_organization(
+        &self,
+    ) -> Result<&OrganizationRecord, ManagementAccountRefusal> {
+        match self.caller_membership() {
+            CallerMembership::NoOrganization => Err(ManagementAccountRefusal::not_in_use()),
+            CallerMembership::MemberAccount => Err(ManagementAccountRefusal::access_denied()),
+            // The caller manages the organization it belongs to, which is the one this
+            // store holds in `organization`: `caller_membership` answers this arm only for
+            // a record whose `master_account_id` is the calling account, and the only
+            // record of that shape is the one `create_organization` wrote — a joined
+            // membership names a management account this store minted as ANOTHER account.
+            // So the slot is held here, and `caller_organization` answered from it; the
+            // `None` arm is unreachable, and keeping it a refusal rather than a panic is
+            // what makes that structural, not a crash.
+            CallerMembership::ManagementAccount => self
+                .organization
+                .as_ref()
+                .ok_or_else(ManagementAccountRefusal::not_in_use),
+        }
+    }
+
+    /// The refusal a management-account-only operation owes this caller, or `None` when it
+    /// may proceed: [`Self::management_account_organization`] for an operation that needs
+    /// no more than the gate itself.
+    pub fn management_account_refusal(&self) -> Option<ManagementAccountRefusal> {
+        self.management_account_organization().err()
+    }
+}
+
+/// How an operation only an organization's management account may perform refuses a caller
+/// that is not one, as
+/// [`ComAmazonawsOrganizationsAwsorganizationsv20161128State::management_account_organization`]
+/// decides it: the modelled exception, ready to be lifted into the calling operation's own
+/// error enum — every such operation declares both.
+#[derive(Debug, Clone)]
+pub enum ManagementAccountRefusal {
+    /// The caller belongs to no organization at all (HTTP 404).
+    NotInUse(AWSOrganizationsNotInUseException),
+    /// The caller belongs to an organization it does not manage (HTTP 403).
+    AccessDenied(AccessDeniedException),
+}
+
+impl ManagementAccountRefusal {
+    /// The refusal for a caller that belongs to no organization, carrying
+    /// [`NOT_IN_USE_MESSAGE`].
+    fn not_in_use() -> Self {
+        Self::NotInUse(AWSOrganizationsNotInUseException {
+            message: Some(NOT_IN_USE_MESSAGE.to_string()),
+        })
+    }
+
+    /// The refusal for a caller that belongs to an organization it does not manage,
+    /// carrying [`ACCESS_DENIED_MESSAGE`].
+    fn access_denied() -> Self {
+        Self::AccessDenied(AccessDeniedException {
+            message: Some(ACCESS_DENIED_MESSAGE.to_string()),
+        })
     }
 }
 

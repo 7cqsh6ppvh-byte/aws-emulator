@@ -288,10 +288,11 @@ async fn an_organizations_target_is_the_caller_s_only_once_a_create_records_the_
 
     // The control plane's own read of the organization's hierarchy says it: no organization
     // of this account's own is recorded, and a read records none — so the same refusal
-    // comes back on the second call. (`DescribeOrganization` is not read here: it reports
-    // the organization the caller BELONGS to, which a mount records as one another account
-    // manages — the subject of the `default_organization_membership` and
-    // `account_standalone_identity_without_an_organization` suites.)
+    // comes back on the second call. Mounting records no membership at all, so the caller
+    // belongs to no organization and the not-in-use refusal is the one its membership
+    // earns (the refusal an account that belongs to an organization it does NOT manage
+    // earns is the modelled 403, the subject of the organizations crate's
+    // `management_account_only_refusals` suite).
     let operation = "ListRoots";
     for round in 1..=2 {
         let answer = emulator.organizations(operation, &json!({})).await;

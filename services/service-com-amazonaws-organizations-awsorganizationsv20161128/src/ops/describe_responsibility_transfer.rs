@@ -168,15 +168,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(crate::state::state_unavailable)?;
         let store = state.lock();
-        if store.organization.is_none() {
-            return Err(
-                DescribeResponsibilityTransferErrorModeled::AWSOrganizationsNotInUseException(
-                    AWSOrganizationsNotInUseException {
-                        message: Some(crate::state::NOT_IN_USE_MESSAGE.to_string()),
-                    },
-                )
-                .into(),
-            );
+        // A transfer is an arrangement between two organizations' MANAGEMENT accounts, so
+        // the transfers this store holds are the ones of the organization this account
+        // manages; which refusal a caller that manages none earns is decided from the
+        // caller's MEMBERSHIP, in one place for this whole service.
+        if let Some(refusal) = store.management_account_refusal() {
+            return Err(match refusal {
+                crate::state::ManagementAccountRefusal::NotInUse(error) => {
+                    DescribeResponsibilityTransferErrorModeled::AWSOrganizationsNotInUseException(
+                        error,
+                    )
+                }
+                crate::state::ManagementAccountRefusal::AccessDenied(error) => {
+                    DescribeResponsibilityTransferErrorModeled::AccessDeniedException(error)
+                }
+            }
+            .into());
         }
 
         // Only a transfer this organization is a participant in exists here: an id the

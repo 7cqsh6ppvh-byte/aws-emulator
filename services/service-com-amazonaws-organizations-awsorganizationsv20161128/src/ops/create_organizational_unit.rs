@@ -224,15 +224,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut store = state.lock();
-        if store.organization.is_none() {
-            return Err(
-                CreateOrganizationalUnitErrorModeled::AWSOrganizationsNotInUseException(
-                    AWSOrganizationsNotInUseException {
-                        message: Some(crate::state::NOT_IN_USE_MESSAGE.to_string()),
-                    },
-                )
-                .into(),
-            );
+        // Only the organization's management account may add to its hierarchy ("You can
+        // only call this operation from the management account"); which refusal a caller
+        // that is not one earns is decided from the caller's MEMBERSHIP, in one place for
+        // this whole service.
+        if let Some(refusal) = store.management_account_refusal() {
+            return Err(match refusal {
+                crate::state::ManagementAccountRefusal::NotInUse(error) => {
+                    CreateOrganizationalUnitErrorModeled::AWSOrganizationsNotInUseException(error)
+                }
+                crate::state::ManagementAccountRefusal::AccessDenied(error) => {
+                    CreateOrganizationalUnitErrorModeled::AccessDeniedException(error)
+                }
+            }
+            .into());
         }
 
         // The parent must be a node of this organization's hierarchy: its root, or one

@@ -271,15 +271,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut store = state.lock();
-        let Some(organization) = store.organization.as_ref() else {
-            return Err(
-                InviteOrganizationToTransferResponsibilityErrorModeled::AWSOrganizationsNotInUseException(
-                    AWSOrganizationsNotInUseException {
-                        message: Some(crate::state::NOT_IN_USE_MESSAGE.to_string()),
-                    },
-                )
-                .into(),
-            );
+        // "You can only call this operation from the management account": which refusal a
+        // caller that is not an organization's management account earns is decided from the
+        // caller's MEMBERSHIP, in one place for this whole service.
+        let organization = match store.management_account_organization() {
+            Ok(organization) => organization,
+            Err(refusal) => {
+                return Err(match refusal {
+                    crate::state::ManagementAccountRefusal::NotInUse(error) => {
+                        InviteOrganizationToTransferResponsibilityErrorModeled::AWSOrganizationsNotInUseException(error)
+                    }
+                    crate::state::ManagementAccountRefusal::AccessDenied(error) => {
+                        InviteOrganizationToTransferResponsibilityErrorModeled::AccessDeniedException(error)
+                    }
+                }
+                .into());
+            }
         };
 
         // A transfer is an arrangement between TWO management accounts, so the invitation

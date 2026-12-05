@@ -190,15 +190,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(crate::state::state_unavailable)?;
 
         let mut store = state.lock();
-        if store.organization.is_none() {
-            return Err(
-                DeleteOrganizationalUnitErrorModeled::AWSOrganizationsNotInUseException(
-                    AWSOrganizationsNotInUseException {
-                        message: Some(crate::state::NOT_IN_USE_MESSAGE.to_string()),
-                    },
-                )
-                .into(),
-            );
+        // Only the organization's management account may remove from its hierarchy ("You
+        // can only call this operation from the management account"); which refusal a
+        // caller that is not one earns is decided from the caller's MEMBERSHIP, in one
+        // place for this whole service.
+        if let Some(refusal) = store.management_account_refusal() {
+            return Err(match refusal {
+                crate::state::ManagementAccountRefusal::NotInUse(error) => {
+                    DeleteOrganizationalUnitErrorModeled::AWSOrganizationsNotInUseException(error)
+                }
+                crate::state::ManagementAccountRefusal::AccessDenied(error) => {
+                    DeleteOrganizationalUnitErrorModeled::AccessDeniedException(error)
+                }
+            }
+            .into());
         }
         if !store
             .organizational_units
