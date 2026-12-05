@@ -610,14 +610,36 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     .map(|deployment| deployment.arn.clone())
             });
             // A superseded deployment is reported while it is "in the process of being
-            // replaced"; once that replacement is due it "has been completely replaced"
-            // and is no longer one of the service's deployments. The instant it falls due
-            // is stored with the deployment, so this pass applies what the clock already
+            // replaced"; it "has been completely replaced" once it holds no task of its own
+            // AND the rollout that replaced it has either put the task set the service wants
+            // in place or itself reached a terminal rollout state — which is when the
+            // replacement is done rather than a fixed instant after it started
+            // ([`SupersededDeployment::replaced_due_at`]). The pass that first finds that
+            // stamps the instant the entry falls due, so this applies what the clock already
             // owed whether or not anybody called.
+            let replacement_in_place =
+                rollout.running == service.desired_count && rollout.pending == 0;
+            let rollout_finished = settled.is_some()
+                || rollout_was_completed
+                || service.deployment_rollout_failure.is_some();
+            let completely_replaced: Vec<String> = service
+                .superseded_deployments
+                .iter()
+                .filter(|superseded| {
+                    let tally = self.deployment_tally(&key.0, &superseded.id);
+                    superseded.replaced_due_at.is_none()
+                        && (replacement_in_place || rollout_finished)
+                        && tally.running == 0
+                        && tally.pending == 0
+                })
+                .map(|superseded| superseded.id.clone())
+                .collect();
             let replaced: Vec<String> = service
                 .superseded_deployments
                 .iter()
-                .filter(|superseded| superseded.replaced_due_at <= now)
+                .filter(|superseded| {
+                    superseded.replaced_due_at.is_some_and(|due| due <= now)
+                })
                 .map(|superseded| superseded.id.clone())
                 .collect();
 
@@ -684,6 +706,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 // stream: a deleted service reports none of the events of the service it
                 // used to be.
                 service.events.clear();
+            }
+            if !completely_replaced.is_empty() {
+                let due = now + TRANSITION_SPAN;
+                for superseded in &mut service.superseded_deployments {
+                    if completely_replaced.contains(&superseded.id) {
+                        superseded.replaced_due_at = Some(due);
+                    }
+                }
             }
             if !replaced.is_empty() {
                 service

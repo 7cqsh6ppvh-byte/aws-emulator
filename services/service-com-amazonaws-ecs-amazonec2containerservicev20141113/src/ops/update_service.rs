@@ -1373,7 +1373,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // placed is still being replaced, so it is captured BEFORE this update writes the
         // configuration the NEW deployment rolls out.
         if redeploy && scheduler_owned {
-            service.supersede_deployment(now);
+            service.supersede_deployment();
         }
         if let Some(controller) = requested_controller {
             service.deployment_controller = controller;

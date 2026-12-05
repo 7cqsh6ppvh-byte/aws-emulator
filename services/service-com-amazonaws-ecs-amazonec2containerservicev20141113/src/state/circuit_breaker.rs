@@ -43,8 +43,9 @@
 //!
 //! Every transition here is one the CLOCK owes: the failure falls due at the instant the
 //! launch it counted failed, and the rollback one [`CIRCUIT_BREAKER_ROLLBACK_SPAN`] after the
-//! failure that triggered it — stored and compared, never slept on, so a caller reading in
-//! between sees the rollout `FAILED` before the rollback takes the service back.
+//! failure that triggered it — stored and compared, never slept on, so a client reading the
+//! service at the interval AWS tells it to ([`DEPLOYMENT_READ_INTERVAL`]) sees the rollout
+//! `FAILED` before the rollback takes the service back.
 
 use super::*;
 
@@ -69,23 +70,34 @@ pub const CIRCUIT_BREAKER_ROLLED_BACK_REASON: &str =
 pub const CIRCUIT_BREAKER_STOPPED_REASON: &str =
     "Service deployment stopped because the circuit breaker threshold was exceeded.";
 
+/// The interval a client reads a service's deployment state back at.
+///
+/// AWS fixes it: the `services-stable` waiter the AWS CLI and the SDKs ship for this service
+/// "polls `DescribeServices` every 15 seconds until a successful state is reached", so 15
+/// seconds is the cadence a client that waits on a service's rollout the way AWS tells it to
+/// reads that rollout at. It is a READ interval, not a span of this emulator's own: nothing
+/// here waits for it, it is what a state has to OUTLAST to be observable at all.
+pub const DEPLOYMENT_READ_INTERVAL: Duration = Duration::from_secs(15);
+
 /// How long after FAILING a rollout the breaker's rollback falls due.
 ///
-/// EMULATOR-CHOSEN, and one of this emulator's ordinary transient steps: `Deployment$rolloutState`
-/// makes `FAILED` the END of that rollout ("A deployment in `FAILED` state doesn't launch any
-/// new tasks") and the rollback is a rollout of its own, so the state the breaker produced is
-/// one a client reads before the rollback replaces it. The span is what makes it observable —
-/// a client polling the rollout reads the `FAILED` rollout the breaker left rather than finding
-/// the service already back on the revision it was rolled back to — and it is deliberately
-/// SHORT, because the failure does not depend on that reading to be observable afterwards: the
-/// deployment the rollback replaces keeps the terminal state it failed in
-/// ([`ServiceRecord::supersede_deployment`]), and the rollout's own record keeps the monitor
-/// that fired, the reason it gives and the revision the rollback put back
-/// ([`Self::roll_back_failed_rollout`]). What a client watching a bad rollout is waiting for is
-/// the service being SAFE again, so making it wait longer than this emulator's own transitions
-/// take is time a deploy that AWS self-heals never gets back. Stored and compared, never slept
-/// on.
-pub const CIRCUIT_BREAKER_ROLLBACK_SPAN: Duration = Duration::from_secs(3);
+/// `Deployment$rolloutState` makes `FAILED` the END of that rollout ("A deployment in
+/// `FAILED` state doesn't launch any new tasks") and the rollback is a rollout of its own, so
+/// the state the monitor produced is one a client reads before the rollback replaces it. This
+/// span is the only thing that makes it observable — a client polling the rollout reads the
+/// `FAILED` rollout the monitor left rather than finding the service already back on the
+/// revision it was rolled back to — so it is one [`DEPLOYMENT_READ_INTERVAL`] and one
+/// [`TRANSITION_SPAN`] wide: a window narrower than the interval a client reads a service's
+/// rollout at is a verdict that client can never see, however faithfully the emulator
+/// produced it, and the extra step is what keeps a read landing exactly on the interval
+/// boundary inside it rather than on the instant the rollback falls due.
+///
+/// It is NOT sized to how long AWS takes to roll a deployment back, which is minutes: what a
+/// client watching a bad rollout is waiting for is the service being SAFE again, so the
+/// rollback follows as soon as the verdict that asked for it has been readable once. Stored
+/// and compared, never slept on.
+pub const CIRCUIT_BREAKER_ROLLBACK_SPAN: Duration =
+    DEPLOYMENT_READ_INTERVAL.saturating_add(TRANSITION_SPAN);
 
 /// WHICH failure-detection method a deployment configuration turned on failed a rollout.
 ///

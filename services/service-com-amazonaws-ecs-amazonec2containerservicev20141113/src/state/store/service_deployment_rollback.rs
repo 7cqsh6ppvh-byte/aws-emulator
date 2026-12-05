@@ -219,7 +219,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         };
         // The rollout being undone is the one whose task set is now being replaced, exactly
         // as a forced redeployment replaces the one it supersedes.
-        service.supersede_deployment(at);
+        service.supersede_deployment();
         service.deployment_id = deployment_id;
         service.deployment_created_at = timestamp;
         service.deployment_updated_at = timestamp;

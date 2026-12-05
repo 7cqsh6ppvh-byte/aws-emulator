@@ -284,10 +284,24 @@ pub struct SupersededDeployment {
     /// superseded — the terminal `rolloutState` it keeps while the rollout that replaced it
     /// takes the service over, and `None` for a rollout that did not fail.
     pub rollout_failure: Option<String>,
-    /// When the task set this deployment placed has been replaced, and so when the
-    /// deployment stops being one of the service's: the clock-owed span of the stop the
-    /// scheduler asked its tasks for ([`TRANSITION_SPAN`]), stored rather than slept on.
-    pub replaced_due_at: SystemTime,
+    /// When this deployment stops being one of the service's, and `None` while it has not
+    /// been completely replaced yet.
+    ///
+    /// `Deployment$status` states when a replaced deployment is still reported: `ACTIVE` is
+    /// "a service deployment that still has running tasks, but are in the process of being
+    /// replaced with a new `PRIMARY` deployment", and `INACTIVE` "a deployment that has been
+    /// completely replaced" — so the deployment the service reports as replaced is reported
+    /// until the replacement is DONE: it holds no task of its own and the rollout replacing
+    /// it has put the task set the service wants in place (or has itself ended, for one that
+    /// never will). That is what makes the reading this entry exists for observable at all:
+    /// a client watching a rolling update reads the deployment being replaced beside the one
+    /// replacing it for as long as it still holds tasks, and the terminal `rolloutState` a
+    /// replaced rollout ended in — the account of whether it completed or a monitor failed
+    /// it — stays readable until the rollout that took over has the service's tasks, rather
+    /// than for the instant one scheduler pass ran in. The pass that first finds the
+    /// replacement done stamps the instant here, one [`TRANSITION_SPAN`] out, so the drop is
+    /// a clock-owed transition like every other: stored and compared, never slept on.
+    pub replaced_due_at: Option<SystemTime>,
 }
 
 /// One entry of a service's event stream (`ServiceEvent`), as stored.
@@ -428,7 +442,10 @@ impl ServiceRecord {
     /// Called by the operation that starts a new deployment, BEFORE the record is moved
     /// onto the new deployment's id and configuration, so the entry holds what that
     /// rollout was actually rolling out.
-    pub fn supersede_deployment(&mut self, now: SystemTime) {
+    ///
+    /// The entry is reported from here until it has been COMPLETELY REPLACED, which is the
+    /// clock's to find rather than this call's ([`SupersededDeployment::replaced_due_at`]).
+    pub fn supersede_deployment(&mut self) {
         self.superseded_deployments.insert(
             0,
             SupersededDeployment {
@@ -450,7 +467,7 @@ impl ServiceRecord {
                 // it: the deployment the service reports as replaced is the one that
                 // failed, and the NEW rollout starts from no failure at all.
                 rollout_failure: self.deployment_rollout_failure.take(),
-                replaced_due_at: now + TRANSITION_SPAN,
+                replaced_due_at: None,
             },
         );
         self.superseded_deployments
