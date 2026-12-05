@@ -170,6 +170,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The session's status is derived from the clock rather than stored, so
+        // reporting it writes nothing: a read leaves the store exactly as it found it.
+        let now = ::std::time::SystemTime::now();
         Ok(DescribeProjectOutput {
             create_date: Some(crate::state::wire_date(project.audit.create_date)),
             created_by: Some(project.audit.created_by.clone()),
@@ -186,9 +189,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: crate::state::wire_tags(&project.tags),
             // A project no session has been opened for reports none of the three
             // session members, which is what tells it from one being worked on.
-            session_status: project.session_status.clone(),
-            opened_by: project.opened_by.clone(),
-            open_date: project.open_date.map(crate::state::wire_date),
+            session_status: project
+                .session
+                .as_ref()
+                .map(|session| session.status_at(now).to_string()),
+            opened_by: project
+                .session
+                .as_ref()
+                .map(|session| session.opened_by.clone()),
+            open_date: project
+                .session
+                .as_ref()
+                .map(|session| crate::state::wire_date(session.open_date)),
         })
     }
 }

@@ -53,6 +53,9 @@ enum NotFoundForm {
     /// The definite article with the kind in LOWER case, ended with a period (`The project
     /// orders wasn't found.`).
     ArticleSentence,
+    /// That same sentence without its terminating period (`The project orders wasn't
+    /// found`).
+    ArticlePredicate,
 }
 
 /// `form`'s sentence about `kind`'s `identifier`: the kind as DataBrew names it in prose,
@@ -65,6 +68,9 @@ fn stated_not_found(form: NotFoundForm, kind: &str, identifier: &str) -> String 
         NotFoundForm::KindPredicate => format!("{kind} {identifier} wasn't found"),
         NotFoundForm::ArticleSentence => {
             format!("The {} {identifier} wasn't found.", kind.to_lowercase())
+        }
+        NotFoundForm::ArticlePredicate => {
+            format!("The {} {identifier} wasn't found", kind.to_lowercase())
         }
     }
 }
@@ -143,13 +149,20 @@ pub fn not_found_message(kind: &str, identifier: &str) -> String {
 ///
 /// A kind's sentence is a property of the RESOURCE, and almost every refusal is worded by
 /// the kind alone — but not quite every one: the recipe PUBLISH states the recipe sentence
-/// without its terminating period while every recipe read ends in one, and the run lookup
+/// without its terminating period while every recipe read ends in one, the run lookup
 /// states a missing JOB with the definite article where every job lookup states the bare
-/// kind. What decides those two is therefore the site the refusal is stated at, and a site
-/// off this list keeps its kind's form, so one row here can never reword another operation.
-const SITE_NOT_FOUND_FORMS: [(&str, &str, NotFoundForm); 2] = [
+/// kind, and the project-session START states the project sentence without its terminating
+/// period while every project read ends in one. What decides those is therefore the site
+/// the refusal is stated at, and a site off this list keeps its kind's form, so one row
+/// here can never reword another operation.
+const SITE_NOT_FOUND_FORMS: [(&str, &str, NotFoundForm); 3] = [
     ("PublishRecipe", "Recipe", NotFoundForm::KindPredicate),
     ("DescribeJobRun", "Job", NotFoundForm::ArticleSentence),
+    (
+        "StartProjectSession",
+        "Project",
+        NotFoundForm::ArticlePredicate,
+    ),
 ];
 
 /// The message the refusal STATED BY `operation` about `kind`'s `identifier` answers with:
@@ -338,6 +351,22 @@ pub fn dataset_in_use_by_project_message(dataset_name: &str, project_name: &str)
         "The dataset {dataset_name} is used in project {project_name}. To delete this \
          dataset, first delete the associated project."
     )
+}
+
+/// The message `StartProjectSession` answers its `ConflictException` with when the
+/// project it addresses is already being worked on in a session: DataBrew's own sentence
+/// about the project the request named and the holder of the session that blocks it.
+///
+/// The sentence the model documents on the error SHAPE ("Updating or deleting a resource
+/// can cause an inconsistent state.") describes the error class, and the shape carries no
+/// per-resource member, so the message is the only detail a client can tell this 409 by.
+/// Its variable parts are the project name the request carried and the principal holding
+/// the session, read from the stored session ([`ProjectSession::opened_by`]) — which is
+/// what a client needs in order to know who to ask, since the start that clears the
+/// refusal takes the session away from them (model:
+/// `StartProjectSessionRequest$AssumeControl`).
+pub fn session_held_message(project_name: &str, opened_by: &str) -> String {
+    format!("The project {project_name} is already in use by {opened_by}.")
 }
 
 /// The region an ARN carries when the request's SigV4 scope names none.
@@ -584,6 +613,17 @@ const RUN_RUNNING_DUE_AFTER: Duration = Duration::from_millis(300);
 /// Chosen for the same reason as [`RUN_RUNNING_DUE_AFTER`].
 const RUN_TERMINAL_DUE_AFTER: Duration = Duration::from_millis(600);
 
+/// How long after `StartProjectSession` an opened session's
+/// `PROVISIONING -> ASSIGNED` transition falls due.
+///
+/// A session is reported "allocating resources for the session" (`PROVISIONING`) and
+/// becomes "ready for use" (`ASSIGNED`) without anybody asking for it (model:
+/// `DescribeProjectResponse$SessionStatus`), so the emulator owes that transition to
+/// the clock rather than to a later call. The span is chosen — AWS publishes no
+/// duration for it — and deliberately non-zero, so a client that describes the project
+/// straight after opening the session still observes `PROVISIONING`.
+const SESSION_ASSIGNED_DUE_AFTER: Duration = Duration::from_secs(3);
+
 /// The create/modify audit a named DataBrew resource carries, as the modelled
 /// `CreateDate`/`CreatedBy`/`LastModifiedDate`/`LastModifiedBy` members report it.
 ///
@@ -771,15 +811,87 @@ pub struct RecipeRecord {
     pub published: Vec<RecipeVersionRecord>,
 }
 
+/// The interactive session a project is being worked on in: who opened it, when, the
+/// identifier the client works through, and the instant the session's own status
+/// transition falls due.
+///
+/// A session is opened by `StartProjectSession` and is what the three session members of
+/// a project read report (`SessionStatus`, `OpenedBy`, `OpenDate`); a project nobody has
+/// opened holds none, which is what lets a client tell an idle project from one being
+/// worked on. The status is DERIVED from the clock ([`ProjectSession::status_at`]) rather
+/// than stored, so reporting it writes nothing.
+#[derive(Clone)]
+pub struct ProjectSession {
+    /// The `ClientSessionId` the start handed its caller — "a system-generated
+    /// identifier for the session" (model: `StartProjectSessionResponse`), which a
+    /// session action carries back.
+    pub client_session_id: String,
+    /// The principal that opened the session, as `OpenedBy` reports it.
+    pub opened_by: String,
+    /// When the session was opened, as `OpenDate` reports it.
+    pub open_date: SystemTime,
+    /// The instant this session's `PROVISIONING -> ASSIGNED` transition falls due,
+    /// recorded when the session was opened so nothing has to sleep for it.
+    assigned_due: SystemTime,
+}
+
+impl ProjectSession {
+    /// The session `principal` opened at `at` under `client_session_id`: allocating its
+    /// resources now, ready for use once the clock owes the transition.
+    pub fn opened(client_session_id: String, principal: String, at: SystemTime) -> Self {
+        Self {
+            client_session_id,
+            opened_by: principal,
+            open_date: at,
+            assigned_due: at + SESSION_ASSIGNED_DUE_AFTER,
+        }
+    }
+
+    /// The `SessionStatus` this session reports at `now`: `PROVISIONING` — "allocating
+    /// resources for the session" — until the transition is due, then `ASSIGNED` — "the
+    /// session is ready for use" (model: `DescribeProjectResponse$SessionStatus`).
+    pub fn status_at(&self, now: SystemTime) -> &'static str {
+        if now >= self.assigned_due {
+            SESSION_ASSIGNED_STATUS
+        } else {
+            SESSION_PROVISIONING_STATUS
+        }
+    }
+}
+
+/// This session WITHOUT its `ClientSessionId`. The id is `@sensitive` (model:
+/// `StartProjectSessionResponse$ClientSessionId`): it is handed to the one caller that
+/// opened the session, and the records around it derive `Debug`, so the id is kept out of
+/// anything that formats them.
+impl ::std::fmt::Debug for ProjectSession {
+    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        formatter
+            .debug_struct("ProjectSession")
+            .field("opened_by", &self.opened_by)
+            .field("open_date", &self.open_date)
+            .field("assigned_due", &self.assigned_due)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The `SessionStatus` of a session whose resources are still being allocated (model:
+/// `DescribeProjectResponse$SessionStatus` — "PROVISIONING - allocating resources for
+/// the session").
+pub const SESSION_PROVISIONING_STATUS: &str = "PROVISIONING";
+
+/// The `SessionStatus` of a session that is ready for use (same member: "ASSIGNED - the
+/// session is ready for use").
+pub const SESSION_ASSIGNED_STATUS: &str = "ASSIGNED";
+
 /// A stored DataBrew project: the dataset it acts upon, the recipe developed in it,
 /// the role DataBrew assumes for it and the sample it reads. The ARN and the [`Audit`]
 /// are server-derived, never client-supplied.
 ///
-/// The session members are held apart from the definition because a session is opened
-/// by a LATER call rather than by the create: a project nobody has opened reports no
+/// The session is held apart from the definition because a session is opened by a LATER
+/// call rather than by the create: a project nobody has opened reports no
 /// `SessionStatus`, `OpenedBy` or `OpenDate` (model: all three optional on
-/// `DescribeProjectResponse`), which is what lets a client tell an idle project from
-/// one with an interactive session.
+/// `DescribeProjectResponse`), which is what lets a client tell an idle project from one
+/// with an interactive session.
 #[derive(Debug, Clone)]
 pub struct ProjectRecord {
     pub name: String,
@@ -793,12 +905,10 @@ pub struct ProjectRecord {
     pub tags: BTreeMap<String, String>,
     pub resource_arn: String,
     pub audit: Audit,
-    /// The state of this project's interactive session, `None` until a session is
-    /// opened for it (`StartProjectSession`, still its own stub issue, is what opens
-    /// one).
-    pub session_status: Option<String>,
-    pub opened_by: Option<String>,
-    pub open_date: Option<SystemTime>,
+    /// The interactive session this project is being worked on in, `None` until one is
+    /// opened for it (`StartProjectSession` is what opens one, and a start that takes
+    /// control replaces it).
+    pub session: Option<ProjectSession>,
 }
 
 impl ProjectRecord {
@@ -1673,6 +1783,43 @@ pub fn request_principal() -> String {
 /// The ARN of a DataBrew resource of `kind` (`dataset`, `job`, `recipe`, ...).
 pub fn resource_arn(region: &str, kind: &str, name: &str) -> String {
     ::engine::emulator_arn("databrew", region, &format!("{kind}/{name}"))
+}
+
+/// How many characters a minted `ClientSessionId` carries: enough to be unguessable,
+/// well inside the modelled `len 1..255`.
+const CLIENT_SESSION_ID_CHARS: usize = 32;
+
+/// A fresh `ClientSessionId` for an interactive project session — "a system-generated
+/// identifier for the session" (model: `StartProjectSessionResponse$ClientSessionId`) —
+/// or `None` when the credential store minted no secret to build one from, which leaves
+/// the operation to refuse rather than report an id it made up.
+///
+/// The id addresses the SESSION rather than authenticating to this emulator, so it must
+/// never be accepted as a SigV4 credential — but the model marks it `@sensitive`, it is
+/// handed to one caller and a later session action is performed under it, and nothing in
+/// a service may construct a secret itself. It is therefore minted by the one component
+/// that generates secrets, the emulator's credential store, and then removed from that
+/// store again: the caller gets the id, the emulator keeps no credential it would accept,
+/// and nothing accumulates per call.
+///
+/// Only the alphanumeric characters of the minted secret are kept, because
+/// `ClientSessionId` is `^[a-zA-Z0-9][a-zA-Z0-9-]*$` (model: the same member): every
+/// character of the id a client sends back is then one the pattern admits.
+pub fn mint_client_session_id(store: &::emulator_server::CredentialStore) -> Option<String> {
+    let minted = store.create(&::emulator_server::aws_credentials::AWS_SESSION);
+    let session_id: Option<String> = minted
+        .secret(::emulator_server::aws_credentials::SESSION_TOKEN)
+        .map(|secret| {
+            secret
+                .chars()
+                .filter(char::is_ascii_alphanumeric)
+                .take(CLIENT_SESSION_ID_CHARS)
+                .collect()
+        });
+    // Reclaimed on EVERY path: the id is not a credential of this emulator (see above),
+    // so a mint that yielded no secret must not leave one behind either.
+    let _ = store.delete(&minted.id);
+    session_id.filter(|session_id| session_id.chars().count() == CLIENT_SESSION_ID_CHARS)
 }
 
 /// The CloudWatch log group a job's runs log to, when the job subscribes to logs.

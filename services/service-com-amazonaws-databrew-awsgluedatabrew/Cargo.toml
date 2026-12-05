@@ -42,6 +42,9 @@ service-common = { path = "../common" }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one `mod` per `tests/all/<name>.rs`, so a new suite is picked up by adding
+# the file alone.
+automod = { workspace = true }
 sha2 = { workspace = true }
 # Percent-encodes the query-protocol fields the IAM fixture below carries.
 percent-encoding = "2.3"

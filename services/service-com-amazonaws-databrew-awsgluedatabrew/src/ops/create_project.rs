@@ -188,10 +188,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the audit's last-modified pair stays unset until an update runs.
             audit: crate::state::Audit::created(now, principal),
             // Creating a project opens no interactive session for it; that is
-            // `StartProjectSession`'s doing, so the session members stay unset.
-            session_status: None,
-            opened_by: None,
-            open_date: None,
+            // `StartProjectSession`'s doing, so the project holds none.
+            session: None,
         };
 
         let mut store = state.lock();

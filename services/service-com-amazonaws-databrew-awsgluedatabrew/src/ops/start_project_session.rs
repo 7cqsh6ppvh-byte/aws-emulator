@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartProjectSession
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartProjectSession`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartProjectSession::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -88,9 +79,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-databrew-awsgluedatabre
 // here — hence the `StartProjectSessionError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.databrew#StartProjectSession")]
+// `InternalServerException` (HTTP 500) is widened in: the service models it, this
+// operation does not list it, and it is the only honest answer for an engine that holds
+// no state or a credential store that minted no session id — a server-side fault, never
+// a client error.
+#[smithy_macros::operation_error(
+    "com.amazonaws.databrew#StartProjectSession",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum StartProjectSessionErrorModeled {
+    InternalServerException(InternalServerException),
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
@@ -148,18 +147,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartProjectSession` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartProjectSessionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartProjectSession"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartProjectSessionErrorModeled::InternalServerException(InternalServerException {
+                message: Some("DataBrew is mounted on an engine that holds no state".to_string()),
+            })
+        })?;
+
+        let now = ::std::time::SystemTime::now();
+        let principal = crate::state::request_principal();
+
+        let mut store = state.lock();
+        // A session is opened ON a project, so the project has to exist: a name that
+        // resolves to nothing — one nobody created, or one a delete removed — is the
+        // modelled `ResourceNotFoundException`, in the sentence this SITE words a missing
+        // project with.
+        let project = store.projects.get_mut(&input.name).ok_or_else(|| {
+            StartProjectSessionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: Some(crate::state::not_found_message_stated_by(
+                    Self::NAME,
+                    "Project",
+                    &input.name,
+                )),
+            })
+        })?;
+
+        // A project is worked on in ONE session: `AssumeControl` "enables you to take
+        // control of a session, even if a different client is currently accessing the
+        // project" (model: `StartProjectSessionRequest$AssumeControl`), so a start that
+        // did NOT ask to take control is refused while the project holds a session, and
+        // leaves that session exactly as it was. The request carries no
+        // `ClientSessionId`, so this caller is never the client holding the session:
+        // every held session is another client's as far as this call can tell, and the
+        // refusal names the principal that holds it.
+        if !input.assume_control {
+            if let Some(session) = project.session.as_ref() {
+                return Err(StartProjectSessionErrorModeled::ConflictException(ConflictException {
+                    message: Some(crate::state::session_held_message(
+                        &input.name,
+                        &session.opened_by,
+                    )),
+                })
+                .into());
+            }
+        }
+
+        // The id is "system-generated" (model: `ClientSessionId`) and the model marks it
+        // sensitive, so it comes from the one component that generates secrets rather
+        // than from this handler.
+        let client_session_id = crate::state::mint_client_session_id(ctx.credential_store())
+            .ok_or_else(|| {
+                StartProjectSessionErrorModeled::InternalServerException(InternalServerException {
+                    message: Some(
+                        "The session could not be started: no session identifier was minted."
+                            .to_string(),
+                    ),
+                })
+            })?;
+
+        // Opening a session REPLACES whatever session the project held, which is what
+        // taking control of it means: the project reports this session's holder and open
+        // date from here on, and the id the previous client works through is no longer
+        // the project's. The project's DEFINITION is untouched, so its last-modified pair
+        // still reports the last update of that definition rather than this call.
+        project.session = Some(crate::state::ProjectSession::opened(
+            client_session_id.clone(),
+            principal,
+            now,
+        ));
+
+        Ok(StartProjectSessionOutput {
+            name: input.name,
+            client_session_id: Some(client_session_id),
+        })
     }
 }
