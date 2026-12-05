@@ -316,6 +316,211 @@ async fn geocode_and_reverse_geocode_name_the_address_components_the_same_way() 
     );
 }
 
+/// The administrative name of each US sub-region the catalog seeds, keyed by the
+/// bare name `Address.SubRegion.Name` reports by default.
+///
+/// SOURCE: the seeded US areas in `crate::state` — `us_area` holds a sub-region
+/// either as `county(name)`, whose official administrative name writes the division
+/// word beside the bare name, or as `bare_sub_region(name)`, whose administrative
+/// name IS that name because the division writes no word beside it.
+const US_ADMINISTRATIVE_NAMES: [(&str, &str); 5] = [
+    ("District of Columbia", "District of Columbia"),
+    ("King", "King County"),
+    ("Lamar", "Lamar County"),
+    ("New York", "New York County"),
+    ("San Francisco", "San Francisco County"),
+];
+
+/// `Address.SubRegion.Name` an item must report under `Administrative`: the official
+/// administrative name where the address is in the United States, and the name it
+/// already reports everywhere else — "`Administrative` currently applies only to
+/// addresses in the United States".
+fn expected_administrative(case: &str, item: &Value) -> String {
+    let bare = sub_region_name(item);
+    let country_code2 = address(item)
+        .get("Country")
+        .map(|country| text(country, "Code2"))
+        .unwrap_or_default();
+    if bare.is_empty() || country_code2 != "US" {
+        return bare;
+    }
+    US_ADMINISTRATIVE_NAMES
+        .iter()
+        .find(|(normalized, _)| *normalized == bare)
+        .map(|(_, administrative)| administrative.to_string())
+        .unwrap_or_else(|| {
+            panic!("case {case}: the catalog seeds a US sub-region {bare:?} this table does not name")
+        })
+}
+
+/// One ReverseGeocode request: the place whose position it queries, and the request
+/// members it sends BESIDE `QueryPosition` and the naming.
+struct ReverseRow {
+    case: &'static str,
+    /// The place whose own position the request resolves, by catalog name and
+    /// `PlaceType`.
+    place: (&'static str, &'static str),
+    /// The other members of the request, as a JSON object.
+    extra: Value,
+}
+
+/// The rows: each sends a different member beside the naming, over positions in
+/// three countries and in every kind of US sub-region the catalog holds.
+///
+/// SOURCE of the member names and their accepted values: `ReverseGeocodeRequest`
+/// (`AdditionalFeatures` of `ReverseGeocodeAdditionalFeatureList`, `Filter`'s
+/// `IncludePlaceTypes` of `ReverseGeocodeFilterPlaceType`, `Heading`, `IntendedUse`,
+/// `Language`, `MaxResults`, `PoliticalView`, `QueryRadius`).
+fn reverse_rows() -> Vec<ReverseRow> {
+    vec![
+        ReverseRow {
+            // No member beside the position at all: the default page of one.
+            case: "default-page-size",
+            place: ("Space Needle", "PointOfInterest"),
+            extra: json!({}),
+        },
+        ReverseRow {
+            case: "whole-covering-stack",
+            place: ("Space Needle", "PointOfInterest"),
+            extra: json!({"MaxResults": 100}),
+        },
+        ReverseRow {
+            case: "within-a-radius",
+            place: ("Space Needle", "PointOfInterest"),
+            extra: json!({"QueryRadius": 5_000, "MaxResults": 100}),
+        },
+        ReverseRow {
+            case: "place-type-filter",
+            place: ("Space Needle", "PointOfInterest"),
+            extra: json!({"Filter": {"IncludePlaceTypes": ["Locality"]}, "MaxResults": 100}),
+        },
+        ReverseRow {
+            case: "additional-features",
+            place: ("Space Needle", "PointOfInterest"),
+            extra: json!({"AdditionalFeatures": ["TimeZone", "Access"], "MaxResults": 100}),
+        },
+        ReverseRow {
+            case: "intended-use-storage",
+            place: ("Empire State Building", "PointOfInterest"),
+            extra: json!({"IntendedUse": "Storage", "MaxResults": 100}),
+        },
+        ReverseRow {
+            case: "heading",
+            place: ("Golden Gate Bridge", "PointOfInterest"),
+            extra: json!({"Heading": 90, "MaxResults": 100}),
+        },
+        ReverseRow {
+            case: "language",
+            place: ("Lamar County", "SubRegion"),
+            extra: json!({"Language": "en", "MaxResults": 100}),
+        },
+        ReverseRow {
+            // A US sub-region that is its own county-equivalent: nothing to rename.
+            case: "sub-region-with-no-division-word",
+            place: ("White House", "PointOfInterest"),
+            extra: json!({"MaxResults": 100}),
+        },
+        ReverseRow {
+            case: "non-us-position",
+            place: ("Tour Eiffel", "PointOfInterest"),
+            extra: json!({"MaxResults": 100}),
+        },
+        ReverseRow {
+            case: "non-us-position-under-a-political-view",
+            place: ("Сімферополь", "Locality"),
+            extra: json!({"PoliticalView": "RU", "MaxResults": 100}),
+        },
+        ReverseRow {
+            case: "non-us-position-rendered-in-another-language",
+            place: ("Сімферополь", "Locality"),
+            extra: json!({"Language": "en", "MaxResults": 100}),
+        },
+    ]
+}
+
+/// ReverseGeocode reads `AddressNamesMode` beside every other member of the
+/// request: whatever the page size, the radius, the place-type filter, the
+/// additional features, the intended use, the heading, the political view or the
+/// language asked with it, each item of the answer reports its sub-region under the
+/// naming the member chose — and the two answers differ in nothing else, so a
+/// request that asks for `Administrative` never gets the byte-identical body one
+/// that asks for nothing gets.
+#[tokio::test]
+async fn reverse_geocode_names_the_components_beside_every_other_request_member() {
+    let emulator = Emulator::new();
+    let mut renamed_items = 0_usize;
+    for row in reverse_rows() {
+        let place = seeded(&emulator, row.place);
+        let mut defaulted_body = json!({"QueryPosition": [place.position[0], place.position[1]]});
+        let members = row
+            .extra
+            .as_object()
+            .unwrap_or_else(|| panic!("case fixture: {}'s extra members are an object", row.case));
+        for (member, value) in members {
+            defaulted_body[member] = value.clone();
+        }
+        let mut administrative_body = defaulted_body.clone();
+        administrative_body["AddressNamesMode"] = json!(ADMINISTRATIVE);
+
+        let defaulted = items(
+            &emulator
+                .post_ok(row.case, "/v2/reverse-geocode", &defaulted_body)
+                .await,
+        );
+        let administrative = items(
+            &emulator
+                .post_ok(row.case, "/v2/reverse-geocode", &administrative_body)
+                .await,
+        );
+        assert!(
+            !defaulted.is_empty(),
+            "case {}: this request must answer with at least one place, or the rule is never \
+             reached",
+            row.case
+        );
+        let handles = |page: &[Value]| -> Vec<String> {
+            page.iter().map(|item| text(item, "PlaceId")).collect()
+        };
+        assert_eq!(
+            handles(&defaulted),
+            handles(&administrative),
+            "case {}: the naming changes neither which places answer nor their order, got {:?} \
+             against {:?}",
+            row.case,
+            handles(&administrative),
+            handles(&defaulted)
+        );
+
+        for (defaulted_item, administrative_item) in defaulted.iter().zip(administrative.iter()) {
+            let normalized = sub_region_name(defaulted_item);
+            let expected = expected_administrative(row.case, defaulted_item);
+            assert_eq!(
+                sub_region_name(administrative_item),
+                expected,
+                "case {}: under AddressNamesMode={ADMINISTRATIVE} expected the sub-region named \
+                 {expected:?}, got {:?}",
+                row.case,
+                sub_region_name(administrative_item)
+            );
+            if expected != normalized {
+                renamed_items += 1;
+            }
+            assert_eq!(
+                with_sub_region_name(administrative_item, &normalized),
+                *defaulted_item,
+                "case {}: the naming changes the sub-region's name and nothing else, got \
+                 {administrative_item:?} against {defaulted_item:?}",
+                row.case
+            );
+        }
+    }
+    assert!(
+        renamed_items > 0,
+        "case fixture: no item came back renamed, so the table never reached the administrative \
+         naming"
+    );
+}
+
 /// An operation that models no `AddressNamesMode` reports the normalized names:
 /// SearchText, SearchNearby, Autocomplete and Suggest have no naming to choose, so
 /// a US county comes back as its bare name there whatever any other request asked
