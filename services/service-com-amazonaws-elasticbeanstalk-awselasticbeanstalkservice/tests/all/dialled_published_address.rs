@@ -3,25 +3,27 @@
 //! What a client reaches when it dials an environment's PUBLISHED address, exactly
 //! as the API handed it over.
 //!
-//! The rule under test: every value this service publishes for a client to dial —
-//! `EnvironmentDescription$CNAME` ("the URL to the CNAME for this environment")
-//! and the `EndpointURL` beside it — is an address THIS EMULATOR ANSWERS AT, so a
-//! client that knows nothing but that value opens a connection to the `host:port`
-//! in it, asks for the path under it, and is answered by the application of the
-//! environment that address names NOW — the instance that application runs on
-//! carrying everything the deployment applied to it from the bundle's
+//! The rule under test: every value this service publishes for a client to reach
+//! an environment — `EnvironmentDescription$CNAME` ("the URL to the CNAME for this
+//! environment") and the `EndpointURL` beside it — is a HOST a client states and
+//! is then answered at: a client that knows nothing but that value opens a
+//! connection to the socket this emulator serves the environment plane on (what a
+//! resolver pointed at this emulator answers the published host with), states that
+//! published host, asks for a path, and is answered by the application of the
+//! environment the host names NOW — the instance that application runs on carrying
+//! everything the deployment applied to it from the bundle's
 //! `.ebextensions/*.config`. `SwapEnvironmentCNAMEs` exchanges the CNAMEs and with
 //! them which application answers at each of them, while each environment's own
 //! `EndpointURL` goes on reaching its own.
 //!
-//! Every assertion here is made over a REAL connection to the address the API
-//! published, with no credential of any kind, so a value a client could not reach
-//! fails this suite — which is what an address is for. The table spans what the
-//! rule generalises over: which member published the address (the name, the
-//! environment's own address), which environment published it, whether the address
-//! is dialled before or after a swap has moved the names, and whether the path the
-//! application is asked to read is one its OWN bundle's configuration wrote (so the
-//! answer says which instance answered) or one nothing wrote at all.
+//! Every assertion here is made over a REAL connection stating the host the API
+//! published, with no credential of any kind, so a published host no environment
+//! answers at fails this suite — which is what publishing one is for. The table
+//! spans what the rule generalises over: which member published the host (the
+//! name, the environment's own address), which environment published it, whether
+//! it is dialled before or after a swap has moved the names, and whether the path
+//! the application is asked to read is one its OWN bundle's configuration wrote (so
+//! the answer says which instance answered) or one nothing wrote at all.
 //!
 //! The bundle, its probe server, the upload and the launch are
 //! `running_application_process.rs`'s, which owns one copy of each in this same
@@ -31,7 +33,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::lifecycle::{assert_dialable_address, Emulator, POLL_INTERVAL};
+use crate::lifecycle::{assert_published_host, Emulator, POLL_INTERVAL};
 use crate::running_application_process::{launched, published};
 
 /// The two environments the suite launches, each deploying a bundle of its own.
@@ -282,30 +284,26 @@ async fn published_address(
         .to_string()
 }
 
-/// One answer a client gets by dialling the published address `address` and asking
-/// for `request_path` under it: the status it carries and its body.
+/// One answer a client gets by stating the published host `host` and asking for
+/// `request_path`: the status it carries and its body.
 ///
-/// The connection goes to the `host:port` the published value itself carries, and
-/// the request states that authority and asks for the path under it followed by
-/// `request_path` — nothing else about this emulator is known to the client, which
-/// is what makes the value an address. Tried again until the APPLICATION has
-/// answered (a request this emulator had no run slot for is its own answer, not the
-/// application's) or [`ANSWER_DEADLINE`] has passed.
-async fn dialled_read(case: &str, address: &str, request_path: &str) -> (u16, String) {
-    let (authority, path) = assert_dialable_address(case, "address", address);
-    let port: u16 = authority
-        .rsplit_once(':')
-        .and_then(|(_host, port)| port.parse().ok())
-        .unwrap_or_else(|| panic!("case {case:?}: expected a port in {address:?}"));
-    let target = format!("{path}{request_path}");
+/// The connection goes to the socket this emulator serves the environment plane on
+/// — `port`, what a resolver pointed here answers the published host with — and
+/// the request states that host and asks for that path; nothing else about this
+/// emulator is known to the client, which is what makes the published value a host
+/// it can be reached at. Tried again until the APPLICATION has answered (a request
+/// this emulator had no run slot for is its own answer, not the application's) or
+/// [`ANSWER_DEADLINE`] has passed.
+async fn dialled_read(case: &str, port: u16, host: &str, request_path: &str) -> (u16, String) {
+    assert_published_host(case, "host", host);
     let deadline = Instant::now() + ANSWER_DEADLINE;
     loop {
-        let answered = one_request(case, port, authority, &target).await;
-        let status = status_of(case, &answered, address);
+        let answered = one_request(case, port, host, request_path).await;
+        let status = status_of(case, &answered, host);
         if !NOT_THE_APPLICATIONS.contains(&status) || Instant::now() >= deadline {
             assert!(
                 !NOT_THE_APPLICATIONS.contains(&status),
-                "case {case:?}: expected {address}{request_path} to be answered by the deployed \
+                "case {case:?}: expected {host}{request_path} to be answered by the deployed \
                  application, got {answered:?}"
             );
             return (status, body_of(&answered));
@@ -353,17 +351,23 @@ fn body_of(answered: &str) -> String {
         .map_or_else(String::new, |(_headers, body)| body.to_string())
 }
 
-/// Hold one table to the rule, at the addresses `addresses` names per environment
-/// and member.
-async fn assert_rows(rows: &[ReadRow], addresses: &[((&str, Member), String)], phase: &str) {
+/// Hold one table to the rule, at the hosts `addresses` names per environment
+/// and member, dialled on the plane's socket at `port`.
+async fn assert_rows(
+    rows: &[ReadRow],
+    addresses: &[((&str, Member), String)],
+    port: u16,
+    phase: &str,
+) {
     for row in rows {
         let case = format!("{phase}: {}", row.case);
         let address = addresses
             .iter()
             .find(|((environment, member), _)| *environment == row.of && *member == row.member)
             .map(|(_, address)| address.clone())
-            .unwrap_or_else(|| panic!("case {case:?}: no published address for {}", row.of));
-        let (status, body) = dialled_read(&case, &address, &format!("/file?{}", row.path)).await;
+            .unwrap_or_else(|| panic!("case {case:?}: no published host for {}", row.of));
+        let (status, body) =
+            dialled_read(&case, port, &address, &format!("/file?{}", row.path)).await;
         assert_eq!(
             status, row.status,
             "case {case:?}: expected {} reading {} at {address}, got {status} and body {body:?}",
@@ -377,10 +381,10 @@ async fn assert_rows(rows: &[ReadRow], addresses: &[((&str, Member), String)], p
     }
 }
 
-/// RULE: an address this service publishes is reached exactly as published — the
-/// `host:port` in it dialled, the path under it asked for — and what answers there
-/// is the application of the environment that address names now, on an instance
-/// carrying what that deployment's own `.ebextensions` wrote and ran; a
+/// RULE: a host this service publishes is reached exactly as published — stated as
+/// the request's `Host` on the socket this emulator serves the plane on — and what
+/// answers there is the application of the environment that host names now, on an
+/// instance carrying what that deployment's own `.ebextensions` wrote and ran; a
 /// `SwapEnvironmentCNAMEs` moves the names, so each name is then answered by the
 /// other environment's application, while each environment's own `EndpointURL`
 /// still reaches its own.
@@ -431,11 +435,20 @@ async fn a_published_address_is_answered_by_the_environment_it_names_now() {
                 .iter()
                 .enumerate()
                 .all(|(other, beside)| other == at || beside != address),
-            "case {case:?}: every published address names one thing, got {published_values:?}"
+            "case {case:?}: every published host names one thing, got {published_values:?}"
         );
     }
+    // The socket a resolver pointed at this emulator answers every one of those
+    // hosts with, which is the only thing beside the published value the dials use.
+    let authority = emulator.plane_authority();
+    let port: u16 = authority
+        .rsplit_once(':')
+        .and_then(|(_host, port)| port.parse().ok())
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected the plane to answer on a port, got {authority:?}")
+        });
 
-    assert_rows(BEFORE_ROWS, &addresses, "before the swap").await;
+    assert_rows(BEFORE_ROWS, &addresses, port, "before the swap").await;
 
     let swapped = emulator
         .call(
@@ -477,7 +490,7 @@ async fn a_published_address_is_answered_by_the_environment_it_names_now() {
         );
     }
 
-    // … and the bytes follow: the addresses are the SAME strings as before, so
+    // … and the bytes follow: the hosts are the SAME strings as before, so
     // what changed is only which application answers at each of them.
-    assert_rows(AFTER_ROWS, &addresses, "after the swap").await;
+    assert_rows(AFTER_ROWS, &addresses, port, "after the swap").await;
 }

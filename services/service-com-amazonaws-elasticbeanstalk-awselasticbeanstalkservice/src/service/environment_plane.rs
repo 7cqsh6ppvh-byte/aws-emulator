@@ -49,7 +49,7 @@ use aws_smithy_types::body::SdkBody;
 use smithy_server_runtime::{http, BoxFuture, ErasedOperation, OperationContext, Service};
 
 use crate::state::{
-    environment_at_own_address, environment_behind_load_balancer,
+    environment_at_instance_address, environment_at_own_address, environment_behind_load_balancer,
     environment_serving_cname_prefix, service_state, stream_instance_logs, Environment,
     GuestRequest, GuestResponse, InstanceLogStreaming, PublishedHost,
 };
@@ -104,6 +104,10 @@ enum Addressing<'r> {
         region: &'r str,
         load_balancer: &'r str,
     },
+    /// The ADDRESS of an environment's own INSTANCE, which is the `EndpointURL` of
+    /// an environment with no load balancer in front of it: its own address too,
+    /// since no swap moves the instance running its application.
+    Instance { address: &'r str },
 }
 
 /// What one request addresses: which environment, how it named it, and the
@@ -119,11 +123,15 @@ impl Addressed<'_> {
     /// The Region the address names, which is the Region the environment's own
     /// records (its log groups among them) live in — read off the ADDRESS, since a
     /// client of it presents no credential to read a Region from.
-    fn region(&self) -> &str {
+    ///
+    /// An instance's address is a literal and names no Region, so the Region is
+    /// the one the environment answering it was created in.
+    fn region<'a>(&'a self, answering: &'a Environment) -> &'a str {
         match self.addressing {
             Addressing::Name { region, .. }
             | Addressing::OwnAddress { region, .. }
             | Addressing::LoadBalancer { region, .. } => region,
+            Addressing::Instance { .. } => answering.region.as_str(),
         }
     }
 }
@@ -187,6 +195,7 @@ fn addressed_by<'r>(path: &'r str, host: Option<&'r str>) -> Option<Addressed<'r
             region,
             load_balancer,
         },
+        PublishedHost::Instance { address } => Addressing::Instance { address },
     };
     Some(Addressed { path, addressing })
 }
@@ -213,6 +222,7 @@ fn environment_answering<'store>(
             region,
             load_balancer,
         } => environment_behind_load_balancer(store, region, load_balancer),
+        Addressing::Instance { address } => environment_at_instance_address(store, address),
     }
 }
 
@@ -363,10 +373,13 @@ async fn serve<Eng: Send + Sync + 'static>(
             return rendered(NOT_SERVED_STATUS, PLAIN_TEXT, Vec::new());
         };
         let environment_id = environment.environment_id.clone();
+        // The Region this environment's own records live in, read off the address
+        // the request was sent to where that address names one.
+        let region = addressed.region(environment).to_string();
         // Where this environment's instance logs go, read while the store is held
         // — the delivery itself calls another service and so happens below, with
         // no guard taken.
-        let streaming = store.instance_log_streaming(addressed.region(), &environment_id);
+        let streaming = store.instance_log_streaming(&region, &environment_id);
         let deployed = store.deployed_application(&environment_id);
         (environment_id, deployed, streaming)
     };

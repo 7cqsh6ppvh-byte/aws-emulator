@@ -201,12 +201,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(ComposeEnvironmentsError::access_denied(message));
         }
-        // WHERE an environment this composition launches publishes its addresses:
-        // the zone this emulator announces its own names in, and the address the
-        // environment plane answers on — whose socket is opened on the first call
-        // that needs one, which reaches the core and so cannot happen while the
-        // store is held.
-        let addressing = crate::state::published_addressing(&*self.engine, ctx).await;
+        // The socket this emulator answers an environment's traffic on, opened by
+        // this composition so the name every environment it launches publishes is
+        // answerable from the moment this call returns
+        // ([`crate::state::published_addressing`]). It reaches the core and so
+        // cannot happen while the store is held, and it is published in no member:
+        // a name carries no port.
+        let _plane = crate::state::published_addressing(&*self.engine, ctx).await;
 
         // "Takes a list of version labels that specify application source
         // bundles for each of the environments to create or update." Without one
@@ -408,11 +409,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if taken_by_this_request {
                     return Err(ComposeEnvironmentsError::invalid_parameter_value(
                         crate::state::cname_prefix_unavailable_message(
-                            &crate::state::environment_cname(
-                                &addressing.plane_authority,
-                                &region,
-                                cname_prefix,
-                            ),
+                            // The DNS name that prefix forms in this Region: the
+                            // environment that would carry it does not exist yet,
+                            // so the name the refusal states is the one the
+                            // service reports for the prefix itself
+                            // ([`crate::state::fully_qualified_cname`]).
+                            &crate::state::fully_qualified_cname(&region, cname_prefix),
                         ),
                     ));
                 }
@@ -520,7 +522,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // is why the answer is a list of environment descriptions.
             let environment = store.compose_environment(crate::state::ComposedEnvironment {
                 region: &region,
-                addressing: &addressing,
                 application_name: &application_name,
                 version_label: &composed.version_label,
                 environment_name: &composed.environment_name,

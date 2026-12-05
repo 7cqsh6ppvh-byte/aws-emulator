@@ -386,7 +386,8 @@ fn forwarded(
 /// merely a host shaped like one.
 ///
 /// Either published host answers it ([`published_host`]): the NAME an environment
-/// carries, or the host of the load balancer in front of one.
+/// carries, the host of the load balancer in front of one, or the address of the
+/// instance running one.
 ///
 /// A termination the clock has already completed is what makes a host stop being
 /// answered, and it was due whether or not anybody dialled, so the owed
@@ -409,6 +410,9 @@ fn serves_the_name(
             region,
             load_balancer,
         } => environment_behind_load_balancer(&held, region, load_balancer).is_some(),
+        PublishedHost::Instance { address } => {
+            environment_at_instance_address(&held, address).is_some()
+        }
     }
 }
 

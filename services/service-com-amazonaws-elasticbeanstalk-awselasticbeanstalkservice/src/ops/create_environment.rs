@@ -294,17 +294,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(CreateEnvironmentError::invalid_parameter_value(message));
             }
         }
-        // WHERE this launch publishes the environment's addresses: the zone this
-        // emulator announces its own names in, and the address the environment
-        // plane answers on — whose socket is opened on the first call that needs
-        // one, which reaches the core and so cannot happen while the store is
-        // held.
-        let addressing = crate::state::published_addressing(&*self.engine, ctx).await;
+        // The socket this emulator answers an environment's traffic on, opened by
+        // the launch so the name this environment publishes is answerable from the
+        // moment this call returns ([`crate::state::published_addressing`]). It
+        // reaches the core and so cannot happen while the store is held, and it is
+        // published in no member: a name carries no port.
+        let _plane = crate::state::published_addressing(&*self.engine, ctx).await;
         // The launch takes this service's store and gives it back before this call
         // awaits anything again: what the launch owes CloudWatch Logs is delivered
         // afterwards, and that delivery calls another service and RUNS the
         // deployed application, so the guard cannot be held across it.
-        let launched = self.launch(&input, &region, &addressing, ctx)?;
+        let launched = self.launch(&input, &region, ctx)?;
         // "Launches an environment for the specified application using the
         // specified configuration": the launch DEPLOYS that version to the
         // environment's instances, which starts the application's web process on
@@ -357,7 +357,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
         &self,
         input: &CreateEnvironmentInput,
         region: &str,
-        addressing: &crate::state::PublishedAddressing,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Launched, CreateEnvironmentError> {
         let region = region.to_string();
@@ -682,7 +681,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
             environment_name,
             sequence,
             region: &region,
-            addressing,
             cname_prefix,
             application_name: &input.application_name,
             version_label: input.version_label.clone(),

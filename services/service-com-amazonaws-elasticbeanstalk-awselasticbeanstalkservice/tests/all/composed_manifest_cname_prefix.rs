@@ -393,11 +393,12 @@ async fn two_manifests_of_one_call_cannot_declare_one_prefix() {
         "case {case:?}: expected InvalidParameterValue, got body {}",
         refused.body
     );
-    // The name the shared prefix forms is the one the refusal names: the address
-    // an environment carrying that prefix in this Region publishes.
+    // The name the shared prefix forms is the one the refusal names: the
+    // environment that would carry it does not exist yet, so the name is the one
+    // the service reports for the prefix itself in this Region.
     let expected = format!(
-        "DNS name ({}) is not available.",
-        emulator.environment_address(TEST_REGION, shared_prefix)
+        "DNS name ({shared_prefix}.{TEST_REGION}.{}) is not available.",
+        crate::lifecycle::CNAME_ZONE
     );
     assert_eq!(
         refused.error_message(),

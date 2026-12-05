@@ -40,10 +40,6 @@ pub struct EnvironmentLaunch<'a> {
     pub sequence: u64,
     /// The region the launching request was addressed to.
     pub region: &'a str,
-    /// WHERE this emulator publishes an environment's addresses: the zone its
-    /// names are announced in and the address its instances answer at
-    /// ([`super::published_addressing`]).
-    pub addressing: &'a PublishedAddressing,
     /// The CNAME prefix this environment takes: the one the request supplied, or
     /// the one generated for a launch that named none
     /// ([`super::launch_cname_prefix`], which both launching calls resolve it
@@ -80,7 +76,6 @@ impl Environment {
             environment_name,
             sequence,
             region,
-            addressing,
             cname_prefix,
             application_name,
             version_label,
@@ -96,16 +91,16 @@ impl Environment {
             request_id,
         } = launch;
         let created = now();
-        // The ADDRESS this environment publishes: the socket the plane is served
-        // on, then the path naming the prefix it carries in its Region — an
-        // address this emulator answers at, which is what a client that reads the
-        // published `CNAME` dials ([`environment_cname`]).
+        // The NAME this environment publishes: the prefix it carries, the
+        // sub-domain its account publishes in that Region, the Region itself and
+        // the zone this service's names sit in ([`environment_cname`]) — a DNS
+        // name, which is what a client that read the published `CNAME` resolves.
         //
         // RESOLVED BY THE LAUNCH, which is why the launching call itself answers
         // with it: the name the prefix forms is the environment's from the moment
         // the launch takes that prefix, and taking it is what makes the name
         // unavailable to every later launch ([`environment_holding_cname_prefix`]).
-        let cname = environment_cname(&addressing.plane_authority, region, &cname_prefix);
+        let cname = environment_cname(region, &cname_prefix, &environment_sub_domain(region));
         let mut environment = Self {
             arn: environment_arn(region, application_name, &environment_name),
             region: region.to_string(),
@@ -120,11 +115,6 @@ impl Environment {
             // the call that launched it and by every later read, and taken
             // against every other launch for as long as this environment lives.
             cname,
-            // Where the addresses it publishes are REACHED: the socket this
-            // emulator answers an environment's traffic on, which its
-            // `EndpointURL` is derived from once the resources below are
-            // provisioned ([`Environment::endpoint_url`]).
-            plane_authority: addressing.plane_authority.clone(),
             tier,
             option_settings,
             // A launch deploys the configuration it was given, so there is no

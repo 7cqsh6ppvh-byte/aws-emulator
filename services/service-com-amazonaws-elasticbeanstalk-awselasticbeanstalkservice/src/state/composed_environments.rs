@@ -190,9 +190,6 @@ pub fn composed_environment_name(manifest_name: &str, group_name: Option<&str>) 
 #[derive(Debug)]
 pub struct ComposedEnvironment<'a> {
     pub region: &'a str,
-    /// WHERE this emulator publishes an environment's addresses
-    /// ([`super::published_addressing`]).
-    pub addressing: &'a PublishedAddressing,
     pub application_name: &'a str,
     /// The version label this environment runs — "a list of version labels,
     /// specifying one or more application source bundles that belong to the
@@ -264,7 +261,6 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
     pub fn compose_environment(&mut self, composed: ComposedEnvironment<'_>) -> Environment {
         let ComposedEnvironment {
             region,
-            addressing,
             application_name,
             version_label,
             environment_name,
@@ -303,7 +299,6 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
             environment_name: environment_name.to_string(),
             sequence,
             region,
-            addressing,
             cname_prefix,
             application_name,
             version_label: Some(version_label.to_string()),

@@ -855,18 +855,19 @@ pub const DATA_PLANE_SEGMENT: &str = "elasticbeanstalk";
 /// environment plane answers on: `/_aws/elasticbeanstalk/<region>/<cname prefix>`,
 /// which a request path then follows.
 ///
-/// This is what an environment's published `CNAME` carries behind the socket's
-/// `host:port` ([`environment_cname`]) — the address a client that read that member
-/// dials — and it is the same addressing for a client that resolves nothing but
-/// the emulator's own endpoint: the shared data-plane reading of this tree, where
-/// what a host cannot carry the path carries.
+/// How a client that resolves nothing but the emulator's own endpoint reaches an
+/// environment: the shared data-plane reading of this tree, where what a host
+/// cannot carry the path carries. No MEMBER publishes it — what an environment
+/// publishes is a name ([`environment_cname`]) and an address
+/// ([`Environment::endpoint_url`]), neither of which carries a port or a path — so
+/// this is addressing of the emulator's own, served beside the published hosts.
 ///
 /// The REGION is part of it because it is part of the name a prefix forms: an
 /// environment's CNAME sits in its own Region's zone, so the same prefix in two
 /// Regions is two names and `CheckDNSAvailability` reports on them separately.
 ///
 /// ONE place writes that addressing and one place reads it back
-/// ([`crate::service::environment_plane`]), so the address this service PUBLISHES
+/// ([`crate::service::environment_plane`]), so the addressing this service serves
 /// and the requests it claims cannot drift apart.
 pub fn environment_plane_path(region: &str, cname_prefix: &str) -> String {
     format!(
@@ -885,8 +886,8 @@ pub const OWN_ADDRESS_SEGMENT: &str = "_environment";
 
 /// The path an environment's OWN address is served at:
 /// `/_aws/elasticbeanstalk/<region>/_environment/<environment id>`, which a
-/// request path then follows — what that environment's `EndpointURL` carries
-/// behind the socket's `host:port` ([`Environment::endpoint_url`]).
+/// request path then follows — the plane addressing for the environment ITSELF,
+/// beside the one for the name it carries ([`environment_plane_path`]).
 ///
 /// Keyed by the `EnvironmentId` rather than by a CNAME prefix, because this
 /// address belongs to the ENVIRONMENT and no swap moves it: the prefix an
@@ -962,14 +963,15 @@ pub fn addressed_environment_path(path: &str) -> Option<(AddressedEnvironment<'_
     ))
 }
 
-/// The Region and the CNAME PREFIX the published address `address` names, or
-/// `None` for a value that names no published environment name of this service.
+/// The Region and the CNAME PREFIX the published name or plane address `address`
+/// names, or `None` for a value that names no published environment name of this
+/// service.
 ///
-/// A published address carries them in its PATH ([`environment_plane_path`],
-/// which is what [`environment_cname`] builds the value from), and the same two
-/// parts are the leading LABELS of a name a client may have resolved here itself
-/// ([`environment_address_labels`], [`fully_qualified_cname`]) — so either form
-/// reads back as the same prefix in the same Region.
+/// The leading LABELS of a name an environment publishes or a client resolved here
+/// itself ([`environment_address_labels`], [`environment_cname`],
+/// [`fully_qualified_cname`]), and the same two parts of a plane PATH
+/// ([`environment_plane_path`]) — so either form reads back as the same prefix in
+/// the same Region.
 pub fn environment_address_parts(address: &str) -> Option<(&str, &str)> {
     match address.find('/') {
         Some(start) => match addressed_environment_path(&address[start..])? {
@@ -990,18 +992,19 @@ pub fn environment_address_parts(address: &str) -> Option<(&str, &str)> {
 /// a host that names no CNAME of this service.
 ///
 /// The name half of [`published_host`], which is the one reading of the hosts this
-/// service publishes: a client RESOLVES the DNS name a prefix forms
-/// ([`fully_qualified_cname`]) to this emulator and sends it as the request's
-/// `Host`, and its leading labels are what name the environment. A load
-/// balancer's host is the OTHER published address and is not a CNAME, so it is no
-/// answer here ([`environment_behind_load_balancer`] is the question it answers).
+/// service publishes: a client RESOLVES the DNS name an environment publishes
+/// ([`environment_cname`]) and sends it as the request's `Host`, and its leading
+/// labels are what name the environment. A load balancer's host and an instance's
+/// address are the OTHER published values and are no CNAME, so neither is an
+/// answer here ([`environment_behind_load_balancer`] and
+/// [`environment_at_instance_address`] are the questions they answer).
 pub fn environment_address_labels(host: &str) -> Option<(&str, &str)> {
     match published_host(host)? {
         PublishedHost::Name {
             region,
             cname_prefix,
         } => Some((region, cname_prefix)),
-        PublishedHost::LoadBalancer { .. } => None,
+        PublishedHost::LoadBalancer { .. } | PublishedHost::Instance { .. } => None,
     }
 }
 
@@ -2305,9 +2308,10 @@ pub struct Environment {
     pub platform_arn: Option<String>,
     pub template_name: Option<String>,
     pub description: Option<String>,
-    /// The ADDRESS this environment ANSWERS at — "the URL to the CNAME for this
-    /// environment" — which its LAUNCH resolved from the CNAME prefix it took,
-    /// and which a `SwapEnvironmentCNAMEs` then moves between two environments
+    /// The NAME this environment publishes as its `CNAME` — "the URL to the CNAME
+    /// for this environment" — which its LAUNCH resolved from the CNAME prefix it
+    /// took and the sub-domain minted for it, and which a `SwapEnvironmentCNAMEs`
+    /// then moves between two environments
     /// ([`published_addresses::environment_cname`]).
     ///
     /// Carried from the launch onwards, so the call that launched the
@@ -2317,14 +2321,6 @@ pub struct Environment {
     /// ([`environment_holding_cname_prefix`]). EMPTY only for a record no launch
     /// resolved a name for.
     pub cname: String,
-    /// The `host:port` the environment plane was served on when this
-    /// environment's launch minted its addresses
-    /// ([`published_addresses::published_addressing`]) — the address this emulator
-    /// answers its traffic at, which both of the addresses it publishes are
-    /// reached at. Stored, so every later read of this environment reports the
-    /// addresses its launch published rather than ones re-derived from the reading
-    /// caller's own request.
-    pub plane_authority: String,
     pub tier: Option<EnvironmentTier>,
     /// "A list of links to other environments in the same group", which an
     /// environment composed from a manifest declaring links carries and every
@@ -2980,8 +2976,8 @@ macro_rules! environment_description {
             template_name: env.template_name.clone(),
             description: env.description.clone(),
             endpoint_url: env.endpoint_url(),
-            // "The URL to the CNAME for this environment": the address the
-            // environment ANSWERS at, resolved by the launch that took its CNAME
+            // "The URL to the CNAME for this environment": the NAME the
+            // environment answers at, resolved by the launch that took its CNAME
             // prefix ([`$crate::state::Environment::cname`]), so the launching
             // call's own answer carries it. Absent only for a record that holds
             // no name at all.
@@ -4864,9 +4860,9 @@ pub fn environment_serving_cname_prefix<'store>(
     })
 }
 
-/// The live environment in `store` whose OWN ADDRESS names it —
-/// ([`Environment::endpoint_url`], "the URL to the LoadBalancer", "the IP address
-/// of the instance"), which names the environment by its `EnvironmentId`.
+/// The live environment in `store` the plane path that names an ENVIRONMENT
+/// addresses ([`environment_own_plane_path`]), which names it by its
+/// `EnvironmentId`.
 ///
 /// DELIBERATELY not the question [`environment_serving_cname_prefix`] answers: a
 /// `SwapEnvironmentCNAMEs` moves the NAMES between two environments and moves
