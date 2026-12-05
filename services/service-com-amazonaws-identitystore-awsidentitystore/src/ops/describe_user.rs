@@ -241,38 +241,88 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ))
             })?;
 
-        Ok(DescribeUserOutput {
-            identity_store_id: store.identity_store_id.clone(),
-            user_id: user.user_id.clone(),
-            user_arn: user.user_arn.clone(),
-            revision: user.revision(),
-            user_name: user.user_name.clone(),
-            external_ids: crate::state::modeled_list(&user.external_ids),
-            name: user.name.clone(),
-            display_name: user.display_name.clone(),
-            nick_name: user.nick_name.clone(),
-            profile_url: user.profile_url.clone(),
-            emails: crate::state::modeled_list(&user.emails),
-            addresses: crate::state::modeled_list(&user.addresses),
-            phone_numbers: crate::state::modeled_list(&user.phone_numbers),
-            user_type: user.user_type.clone(),
-            title: user.title.clone(),
-            preferred_language: user.preferred_language.clone(),
-            locale: user.locale.clone(),
-            timezone: user.timezone.clone(),
-            user_status: Some(user.user_status.clone()),
-            photos: crate::state::modeled_list(&user.photos),
-            website: user.website.clone(),
-            birthdate: user.birthdate.clone(),
-            roles: crate::state::modeled_list(&user.roles),
-            created_at: Some(::aws_smithy_types::DateTime::from(user.created_at)),
-            created_by: user.created_by.clone(),
-            updated_at: Some(::aws_smithy_types::DateTime::from(user.updated_at)),
-            updated_by: user.updated_by.clone(),
-            // Only the extensions this request asked for: `Extensions` is "a collection
-            // of extension names indicating what extensions the service should
-            // retrieve alongside other user attributes".
-            extensions: user.requested_extensions(input.extensions.as_deref()),
-        })
+        // The stored record renders through the ONE conversion `crate::state` holds for
+        // it, so this read and `ListUsers` report the same stored user identically by
+        // construction. `Extensions` travels in because the member is "a collection of
+        // extension names indicating what extensions the service should retrieve
+        // alongside other user attributes", so only the names this request asked for
+        // are reported.
+        Ok(user
+            .to_user(&store.identity_store_id, input.extensions.as_deref())
+            .into())
+    }
+}
+
+/// The modelled `User` as this operation's own output shape.
+///
+/// `DescribeUserResponse` declares the same members as `User`
+/// (`smithy_query(query="shape",shape="DescribeUserResponse,User")`), so the two differ
+/// only in the shape that names them: every member moves across unchanged, and no
+/// per-member rule is applied here — those live in the one conversion that produced the
+/// `User`. The source is destructured rather than read member by member, so a member
+/// added to `User` has to be placed here too instead of quietly going missing from this
+/// response.
+impl From<super::types::User> for DescribeUserOutput {
+    fn from(user: super::types::User) -> Self {
+        let super::types::User {
+            identity_store_id,
+            user_id,
+            user_arn,
+            revision,
+            user_name,
+            external_ids,
+            name,
+            display_name,
+            nick_name,
+            profile_url,
+            emails,
+            addresses,
+            phone_numbers,
+            user_type,
+            title,
+            preferred_language,
+            locale,
+            timezone,
+            user_status,
+            photos,
+            website,
+            birthdate,
+            roles,
+            created_at,
+            created_by,
+            updated_at,
+            updated_by,
+            extensions,
+        } = user;
+        Self {
+            identity_store_id,
+            user_id,
+            user_arn,
+            revision,
+            user_name,
+            external_ids,
+            name,
+            display_name,
+            nick_name,
+            profile_url,
+            emails,
+            addresses,
+            phone_numbers,
+            user_type,
+            title,
+            preferred_language,
+            locale,
+            timezone,
+            user_status,
+            photos,
+            website,
+            birthdate,
+            roles,
+            created_at,
+            created_by,
+            updated_at,
+            updated_by,
+            extensions,
+        }
     }
 }

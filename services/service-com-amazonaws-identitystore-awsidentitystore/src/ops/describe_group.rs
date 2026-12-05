@@ -205,18 +205,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ))
             })?;
 
-        Ok(DescribeGroupOutput {
-            identity_store_id: store.identity_store_id.clone(),
-            group_id: group.group_id.clone(),
-            group_arn: group.group_arn.clone(),
-            revision: group.revision(),
-            display_name: group.display_name.clone(),
-            external_ids: crate::state::modeled_list(&group.external_ids),
-            description: group.description.clone(),
-            created_at: Some(::aws_smithy_types::DateTime::from(group.created_at)),
-            updated_at: Some(::aws_smithy_types::DateTime::from(group.updated_at)),
-            created_by: group.created_by.clone(),
-            updated_by: group.updated_by.clone(),
-        })
+        // The stored record renders through the ONE conversion `crate::state` holds for
+        // it, so this read and `ListGroups` report the same stored group identically by
+        // construction.
+        Ok(group.to_group(&store.identity_store_id).into())
+    }
+}
+
+/// The modelled `Group` as this operation's own output shape.
+///
+/// `DescribeGroupResponse` declares the same members as `Group`
+/// (`smithy_query(query="shape",shape="DescribeGroupResponse,Group")`), so the two
+/// differ only in the shape that names them: every member moves across unchanged, and no
+/// per-member rule is applied here — those live in the one conversion that produced the
+/// `Group`. The source is destructured rather than read member by member, so a member
+/// added to `Group` has to be placed here too instead of quietly going missing from this
+/// response.
+impl From<super::types::Group> for DescribeGroupOutput {
+    fn from(group: super::types::Group) -> Self {
+        let super::types::Group {
+            identity_store_id,
+            group_id,
+            group_arn,
+            revision,
+            display_name,
+            external_ids,
+            description,
+            created_at,
+            updated_at,
+            created_by,
+            updated_by,
+        } = group;
+        Self {
+            identity_store_id,
+            group_id,
+            group_arn,
+            revision,
+            display_name,
+            external_ids,
+            description,
+            created_at,
+            updated_at,
+            created_by,
+            updated_by,
+        }
     }
 }

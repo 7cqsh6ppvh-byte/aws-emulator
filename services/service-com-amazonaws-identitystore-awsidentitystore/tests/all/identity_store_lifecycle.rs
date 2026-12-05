@@ -2697,3 +2697,312 @@ async fn a_member_the_model_excludes_is_refused_in_the_same_words_whatever_store
         "case {case:?}: expected the refused requests to have stored no group, got {groups}"
     );
 }
+
+/// The two ways ONE stored record is read: the single-resource read and the listing that
+/// reports it among the store's others, with the output member a listing's items arrive
+/// in and the member that identifies one item.
+struct Rendering {
+    describe: &'static str,
+    list: &'static str,
+    items: &'static str,
+    id_member: &'static str,
+}
+
+/// The user's two readers — the pair that used to render a stored user twice.
+const USER_RENDERING: Rendering = Rendering {
+    describe: "DescribeUser",
+    list: "ListUsers",
+    items: "Users",
+    id_member: "UserId",
+};
+
+/// The group's two readers.
+const GROUP_RENDERING: Rendering = Rendering {
+    describe: "DescribeGroup",
+    list: "ListGroups",
+    items: "Groups",
+    id_member: "GroupId",
+};
+
+/// The whole body `rendering.describe` answers for the record `id`, and the item
+/// `rendering.list` reports for that same record — both asked for the extension names
+/// `extensions` names, since an extension map is reported only to a read that asks for
+/// one.
+async fn read_both_ways(
+    router: &MultiServiceRouter,
+    rendering: &Rendering,
+    id: &str,
+    extensions: Option<&[&str]>,
+    case: &str,
+) -> (Value, Value) {
+    let mut single = json!({ "IdentityStoreId": STORE });
+    single[rendering.id_member] = json!(id);
+    let mut listing = json!({ "IdentityStoreId": STORE });
+    if let Some(names) = extensions {
+        single["Extensions"] = json!(names);
+        listing["Extensions"] = json!(names);
+    }
+    let described = ok(router, rendering.describe, single, case).await;
+    let page = ok(router, rendering.list, listing, case).await;
+    let listed = page[rendering.items]
+        .as_array()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected a {} list from {}, got {page}",
+                rendering.items, rendering.list
+            )
+        })
+        .iter()
+        .find(|item| item[rendering.id_member].as_str() == Some(id))
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected {} to report the stored record {id}, got {page}",
+                rendering.list
+            )
+        })
+        .clone();
+    (described, listed)
+}
+
+/// The `ExternalIds` a read must report for the pairs an identity provider recorded, or
+/// `Null` when it recorded none: a member the record does not hold is reported absent.
+fn expected_external_ids(external: &[(&str, &str)]) -> Value {
+    if external.is_empty() {
+        return Value::Null;
+    }
+    Value::Array(
+        external
+            .iter()
+            .map(|(issuer, id)| json!({ "Issuer": issuer, "Id": id }))
+            .collect(),
+    )
+}
+
+/// One row of the user table below: the case, the create that stores the record, the
+/// external-id pairs an identity provider then records on it, and the extension names
+/// both reads ask for (`None` for a read that asks for none).
+type UserRow = (
+    &'static str,
+    Value,
+    Vec<(&'static str, &'static str)>,
+    Option<Vec<&'static str>>,
+);
+
+/// One row of the group table below: a group carries no extension map, so a row is the
+/// case, the create and the provisioned external-id pairs.
+type GroupRow = (&'static str, Value, Vec<(&'static str, &'static str)>);
+
+/// A stored record has ONE rendering: the single-resource read and the listing report the
+/// same record identically, member for member, so neither reader can drift away from the
+/// other's view of what is stored.
+///
+/// Rows differ along what the record HOLDS — every modelled profile member at once, only
+/// the required one, the structure-valued `Name`, lists at their modelled length bounds,
+/// the `ExternalIds` an identity provider provisions, an extension map and whether the
+/// read asks for it — and along the resource kind, so both readers are driven.
+#[tokio::test]
+async fn a_single_resource_read_and_a_listing_render_one_record_the_same_way() {
+    use crate::harness::{emulator_with_engine, with_store_mut};
+
+    let (router, engine) = emulator_with_engine();
+    // The extension name this API's own docs name as the only supported one, keyed by the
+    // modelled `ExtensionName` pattern `^aws:identitystore:[a-z]{1,20}$`
+    // (`smithy_query(query="shape",shape="ExtensionName")`).
+    let extension = "aws:identitystore:enterprise";
+
+    // Each row: the create that stores the record, the external-id pairs an identity
+    // provider then records on it (this API models no operation that writes them), and
+    // the extension names both reads ask for.
+    let user_rows: Vec<UserRow> = vec![
+        (
+            "a user carrying every modelled profile member at once",
+            json!({
+                "IdentityStoreId": STORE,
+                "UserName": "rendered.bob",
+                "DisplayName": "Bob Builder",
+                "Name": {
+                    "Formatted": "Mr Bob T Builder Jr",
+                    "GivenName": "Bob",
+                    "MiddleName": "T",
+                    "FamilyName": "Builder",
+                    "HonorificPrefix": "Mr",
+                    "HonorificSuffix": "Jr",
+                },
+                "NickName": "bobby",
+                "ProfileUrl": "https://example.com/bob",
+                "Emails": [{ "Value": "bob@example.com", "Type": "work", "Primary": false }],
+                "Addresses": [{
+                    "StreetAddress": "1 Example Way",
+                    "Locality": "Exampleville",
+                    "Region": "EX",
+                    "PostalCode": "99999",
+                    "Country": "US",
+                    "Formatted": "1 Example Way, Exampleville EX 99999",
+                    "Type": "work",
+                    "Primary": true,
+                }],
+                "PhoneNumbers": [{ "Value": "+15550100", "Type": "mobile", "Primary": true }],
+                "UserType": "employee",
+                "Title": "Builder",
+                "PreferredLanguage": "American English",
+                "Locale": "en-US",
+                "Timezone": "America/Los_Angeles",
+                "Photos": [
+                    { "Value": "https://example.com/1.png", "Type": "photo", "Display": "one", "Primary": true },
+                    { "Value": "https://example.com/2.png" },
+                    { "Value": "https://example.com/3.png" },
+                ],
+                "Website": "https://bob.example.com",
+                "Birthdate": "1979-02-28",
+                "Roles": [{ "Value": "builder", "Type": "primary", "Primary": true }],
+            }),
+            vec![],
+            None,
+        ),
+        (
+            "a user carrying nothing but the required IdentityStoreId",
+            json!({ "IdentityStoreId": STORE }),
+            vec![],
+            None,
+        ),
+        (
+            "a user an identity provider gave two external ids",
+            json!({ "IdentityStoreId": STORE, "UserName": "rendered.carol" }),
+            vec![
+                ("https://idp.example.com", "carol-0001"),
+                ("urn:ietf:params:scim:schemas:core:2.0", "9999"),
+            ],
+            None,
+        ),
+        (
+            "a user whose extension map both reads ask for",
+            json!({
+                "IdentityStoreId": STORE,
+                "UserName": "rendered.dave",
+                "Extensions": { extension: { "CostCenter": "4100" } },
+            }),
+            vec![],
+            Some(vec![extension]),
+        ),
+        (
+            "a user carrying an extension map neither read asks for",
+            json!({
+                "IdentityStoreId": STORE,
+                "UserName": "rendered.erin",
+                "Extensions": { extension: { "CostCenter": "4100" } },
+            }),
+            vec![],
+            None,
+        ),
+    ];
+
+    for (case, request, external, extensions) in &user_rows {
+        let mut sent = request.as_object().expect("a JSON object request").clone();
+        if extensions.is_none() {
+            // An extension map is reported only to a read that ASKS for one
+            // (`crate::list_users` pins that rule); what this row is about is the two
+            // reads agreeing, whichever way the map falls.
+            sent.remove("Extensions");
+        }
+        let created = ok(&router, "CreateUser", request.clone(), case).await;
+        let user_id = string(&created, "UserId", case);
+        if !external.is_empty() {
+            with_store_mut(&engine, STORE, |record| {
+                let user = record
+                    .users
+                    .get_mut(&user_id)
+                    .unwrap_or_else(|| panic!("case {case:?}: the store holds {user_id}"));
+                for (issuer, id) in external {
+                    user.external_ids
+                        .push(identitystore::ops::types::ExternalId {
+                            issuer: issuer.to_string(),
+                            id: id.to_string(),
+                        });
+                }
+            });
+        }
+
+        let (described, listed) =
+            read_both_ways(&router, &USER_RENDERING, &user_id, extensions.as_deref(), case).await;
+        assert_eq!(
+            described, listed,
+            "case {case:?}: expected DescribeUser and the ListUsers entry for the same \
+             stored user to report it identically, got {described} and {listed}"
+        );
+        // And what both reports carry is the stored record, so the agreement above is an
+        // agreement about something: every member the create stored comes back, the
+        // provisioned external ids come back, and the extension map follows the request.
+        assert_round_tripped(&sent, &described, case);
+        assert_eq!(
+            described["ExternalIds"],
+            expected_external_ids(external),
+            "case {case:?}: expected the provisioned external ids, got {described}"
+        );
+        assert_eq!(
+            described.get("Extensions").unwrap_or(&Value::Null),
+            request
+                .get("Extensions")
+                .filter(|_| extensions.is_some())
+                .unwrap_or(&Value::Null),
+            "case {case:?}: expected only the extensions this read asked for, got {described}"
+        );
+    }
+
+    let group_rows: Vec<GroupRow> = vec![
+        (
+            "a group with a display name and a description",
+            json!({
+                "IdentityStoreId": STORE,
+                "DisplayName": "rendered-engineering",
+                "Description": "Eng team",
+            }),
+            vec![],
+        ),
+        (
+            "a group carrying nothing but the required IdentityStoreId",
+            json!({ "IdentityStoreId": STORE }),
+            vec![],
+        ),
+        (
+            "a group an identity provider gave an external id",
+            json!({ "IdentityStoreId": STORE, "DisplayName": "rendered-security" }),
+            vec![("https://idp.example.com/tenants/42", "a1b2c3d4")],
+        ),
+    ];
+
+    for (case, request, external) in &group_rows {
+        let sent = request.as_object().expect("a JSON object request").clone();
+        let created = ok(&router, "CreateGroup", request.clone(), case).await;
+        let group_id = string(&created, "GroupId", case);
+        if !external.is_empty() {
+            with_store_mut(&engine, STORE, |record| {
+                let group = record
+                    .groups
+                    .get_mut(&group_id)
+                    .unwrap_or_else(|| panic!("case {case:?}: the store holds {group_id}"));
+                for (issuer, id) in external {
+                    group
+                        .external_ids
+                        .push(identitystore::ops::types::ExternalId {
+                            issuer: issuer.to_string(),
+                            id: id.to_string(),
+                        });
+                }
+            });
+        }
+
+        let (described, listed) =
+            read_both_ways(&router, &GROUP_RENDERING, &group_id, None, case).await;
+        assert_eq!(
+            described, listed,
+            "case {case:?}: expected DescribeGroup and the ListGroups entry for the same \
+             stored group to report it identically, got {described} and {listed}"
+        );
+        assert_round_tripped(&sent, &described, case);
+        assert_eq!(
+            described["ExternalIds"],
+            expected_external_ids(external),
+            "case {case:?}: expected the provisioned external ids, got {described}"
+        );
+    }
+}

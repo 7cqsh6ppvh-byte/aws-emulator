@@ -334,7 +334,8 @@ impl User {
         None
     }
 
-    /// This record as the modelled `User` a list reports.
+    /// This record as the modelled `User` — the one rendering of a stored user, which a
+    /// listing reports directly and `DescribeUser` moves into its own output shape.
     ///
     /// Every optional member is reported only when the record holds one, so a user
     /// stored without a profile member comes back without it rather than with an
@@ -511,7 +512,8 @@ impl Group {
         self.updated_at = at;
     }
 
-    /// This record as the modelled `Group` a list reports.
+    /// This record as the modelled `Group` — the one rendering of a stored group, which a
+    /// listing reports directly and `DescribeGroup` moves into its own output shape.
     ///
     /// Every optional member is reported only when the record holds one, so a group
     /// stored without a `Description` (or a `DisplayName`, or an external id) comes
