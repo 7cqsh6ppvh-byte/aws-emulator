@@ -23,8 +23,9 @@
 //! stating one is served and mints its resource, a repeat
 //! carrying the same token replays the one resource that token minted, and a second create
 //! of a name already taken under a token of its own is the name collision. What a create
-//! stating NO value in that member is answered is
-//! `crate::an_idempotency_token_is_required`'s rule.
+//! STATING that member with nothing in it is answered is
+//! `crate::an_idempotency_token_is_required`'s rule; what a create OMITTING it is answered is
+//! `crate::a_call_omitting_the_idempotency_token_is_served`'s.
 //!
 //! RULE 3 — `DescribeEventBus` resolves the whole `EventBusArn` it is given, identifier
 //! segment included: an ARN carrying an identifier this service never minted addresses no
@@ -444,8 +445,9 @@ pub(crate) fn unminted_arn(region: &str, name: &str, bus_id: &str) -> String {
 }
 
 /// A `CreateEventBusInput` naming `name`, with `client_token` as the caller supplied it:
-/// `None` is the request that OMITS the token, which states the parameter the create is
-/// idempotent on with nothing in it and is refused for it
+/// `None` is the request that OMITS the token, which asks for no idempotency and is served
+/// (`crate::a_call_omitting_the_idempotency_token_is_served`), while `Some("")` states the
+/// parameter with nothing in it and is refused for it
 /// (`crate::an_idempotency_token_is_required`).
 pub(crate) fn create_bus(name: &str, client_token: Option<&str>) -> CreateEventBusInput {
     CreateEventBusInput {
@@ -553,10 +555,9 @@ pub(crate) fn create_subscriber(
 /// A page size inside `MaxResults`' modelled `@range` that holds everything a case creates.
 pub(crate) const WHOLE_PAGE: i32 = 50;
 
-/// The whole `Message` of the refusal of a request that states NO usable value in the
-/// idempotency-token member — the member omitted, or stated with nothing in it: the fixed text
-/// of the missing-parameter class, whose one variable part is the member name the model
-/// declares
+/// The whole `Message` of the refusal of a request that STATES the idempotency-token member
+/// with nothing in it: the fixed text of the missing-parameter class, whose one variable part
+/// is the member name the model declares
 /// (`smithy_query(query="shape", shape="CreateSubscriberRequest")`).
 pub(crate) const CLIENT_TOKEN_REQUIRED: &str = "ClientToken is required";
 
@@ -909,7 +910,7 @@ async fn every_wrapped_operation_reports_the_auth_schemes_of_the_operation_it_fr
 /// `ClientToken` the model gives it is served and mints the bus — over rows varying the
 /// name grammar and the storage configuration, so neither the answer nor the mint is keyed
 /// to one request shape — and the bus it reports is the bus the store holds. What the same
-/// row stating no value in that member is answered is
+/// row stating that member with nothing in it is answered is
 /// `crate::an_idempotency_token_is_required`'s rule, driven across every call that takes it.
 #[tokio::test]
 async fn a_bus_create_is_served_when_it_states_the_idempotency_token() {

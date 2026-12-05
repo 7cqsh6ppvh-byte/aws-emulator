@@ -17,14 +17,16 @@
 //! RULE 2 — the idempotency token each create models (`ClientToken`, `@idempotencyToken`
 //! with `@length` 1..64 and `@pattern` `^[\u0021-\u007E]+$`:
 //! `smithy_query(query="shape", shape="ClientToken")`) is told apart by whether the request
-//! states a usable VALUE in it. A request that states NO usable value — the member OMITTED, or
-//! stated with a value of zero length — states no value for the parameter the call is
-//! idempotent ON, and that parameter is MISSING: the refusal is `400` `InvalidInputException`
-//! whose whole `Message` is the fixed text of that class naming the member,
-//! `ClientToken is required`. Its neighbour stays as it is: a value that does carry characters
-//! the member's grammar excludes, or more of them than its bound allows, is a value that is
-//! not valid, stated in AWS's constraint envelope like every other bad value
-//! (`crate::an_idempotency_token_is_required` and
+//! states a usable VALUE in it. A request that STATES the member with a value of zero length
+//! states no value for the parameter the call is idempotent ON, and that parameter is MISSING:
+//! the refusal is `400` `InvalidInputException` whose whole `Message` is the fixed text of that
+//! class naming the member, `ClientToken is required`. Its two neighbours stay as they are: a
+//! value that does carry characters the member's grammar excludes, or more of them than its
+//! bound allows, is a value that is not valid, stated in AWS's constraint envelope like every
+//! other bad value; and the member OMITTED states no parameter at all and is served, as a call
+//! that is idempotent on nothing
+//! (`crate::an_idempotency_token_is_required`,
+//! `crate::a_call_omitting_the_idempotency_token_is_served` and
 //! `crate::idempotency_token_value_boundary` span the rule over every call taking the
 //! member). A create refused under this rule mints nothing, whichever create it
 //! is, and the refusal is reached before the bus the request names is resolved.
@@ -460,13 +462,13 @@ async fn an_idempotency_token_stating_no_value_is_refused_as_a_missing_parameter
             String::new(),
         ),
         (
-            // The member OMITTED states the parameter with nothing in it just as an empty
-            // value does, so it earns the same missing-parameter refusal — and the bus it
-            // asked for is not minted.
+            // The member the model tags `@idempotencyToken` rather than `@required`: a create
+            // that states it not at all asks for no idempotency and is SERVED, so the bus it
+            // named is minted.
             "a bus create omitting the member altogether",
             CreateEventBus::<InMemoryEngine>::NAME,
             encoded::<CreateEventBus<InMemoryEngine>>(&bus_create("tokenless-bus", None)),
-            CLIENT_TOKEN_REQUIRED.to_string(),
+            String::new(),
         ),
     ];
 
@@ -494,22 +496,18 @@ async fn an_idempotency_token_stating_no_value_is_refused_as_a_missing_parameter
     // refusals carried are not in the store and the served ones are.
     let case = "what the refused creates left behind";
     let buses = bus_names(&wire, case).await;
-    for refused in [
-        "empty-token-bus",
-        "spaced-token-bus",
-        "long-token-bus",
-        "tokenless-bus",
-    ] {
+    for refused in ["empty-token-bus", "spaced-token-bus", "long-token-bus"] {
         assert!(
             !buses.contains(&refused.to_string()),
             "case {case:?}: the refused create of {refused:?} must mint no bus, got {buses:?}"
         );
     }
-    let served = "usable-token-bus";
-    assert!(
-        buses.contains(&served.to_string()),
-        "case {case:?}: the served create of {served:?} must mint its bus, got {buses:?}"
-    );
+    for served in ["usable-token-bus", "tokenless-bus"] {
+        assert!(
+            buses.contains(&served.to_string()),
+            "case {case:?}: the served create of {served:?} must mint its bus, got {buses:?}"
+        );
+    }
     let sources = source_names(&wire, case, &bus).await;
     assert!(
         sources.is_empty(),

@@ -180,45 +180,53 @@ pub const CLIENT_TOKEN_MEMBER: &str = "ClientToken";
 /// the member stated, with a value the member can carry.
 ///
 /// A member stated with a value of zero length carries no token — the shape's own
-/// `@length` starts at one — so the member omitted and the member stated empty are
-/// the same request to this reading: neither call carries a token.
+/// `@length` starts at one — and such a request never reaches a handler at all: it is
+/// refused for the parameter at this service's front door
+/// ([`states_the_idempotency_token_empty`]). A member the request OMITS carries no
+/// token either, and that call IS served: it is simply not idempotent on anything, so
+/// nothing is replayed for it.
 ///
 /// It decides REPLAY: a call this reading finds a token on is idempotent on that
-/// token, and the call that carries none is refused for the parameter before any
-/// handler runs ([`states_no_idempotency_token`]), so a stored resource's own token
-/// is what a later retry is matched against.
+/// token, so a stored resource's own token is what a later retry is matched against,
+/// and a call that states the member not at all mints a resource of its own.
 #[must_use]
 pub fn idempotency_token_of(client_token: Option<&str>) -> Option<&str> {
     client_token.filter(|token| !token.is_empty())
 }
 
-/// Whether a request states NO usable idempotency token in the member a call of this
-/// service is idempotent on: the member OMITTED, or stated with a value the member
-/// cannot carry (a value of zero length, its `@length` starting at one).
+/// Whether a request STATES the member a call of this service is idempotent on and
+/// states it with a value that member cannot carry: a value of zero length, its
+/// `@length` starting at one.
 ///
-/// Recorded behaviour is what makes this a requirement rather than a reading of the
-/// model: the corpus answers a create that states no value here with the
-/// missing-parameter refusal ([`idempotency_token_required`]) rather than with the
-/// resource it would otherwise mint — `CreateEventBus`, `CreateEventSource` and
-/// `CreateSubscriber` alike, and in the `CreateEventSource`/`CreateSubscriber`
-/// recordings even where the request goes on to name an event bus that does not
-/// exist, so the parameter is answered before that bus is resolved. The member's own
-/// constraints say what a stated value must look like
+/// The member's own constraints say what a stated value must look like
 /// (`smithy_query(query="shape",shape="CreateEventBusRequest")`: `@length` 1..64 over
-/// `@pattern` `^[\u{21}-\u{7e}]+$`); a value that does carry characters outside those
-/// constraints is a value that is not valid rather than a parameter that is missing,
-/// and is stated in the constraint envelope every other bad value is stated in.
+/// `@pattern` `^[\u{21}-\u{7e}]+$`). A value of zero length is no value at all for the
+/// parameter the call is idempotent ON, which is that parameter being MISSING rather
+/// than carrying a value that is not valid, and that is what the corpus answers for it
+/// ([`idempotency_token_required`]) — `CreateEventBus`, `CreateEventSource` and
+/// `CreateSubscriber` alike, and in the `CreateEventSource`/`CreateSubscriber`
+/// recordings even where the request goes on to name an event bus that does not exist,
+/// so the parameter is answered before that bus is resolved. A value that DOES carry
+/// characters outside those constraints is a value that is not valid, and is stated in
+/// the constraint envelope every other bad value is stated in.
+///
+/// The member OMITTED is not this refusal: the model marks it `@idempotencyToken`
+/// rather than `@required` and documents that "The SDK generates one automatically
+/// when the field is omitted", and the corpus serves such a create — a call that
+/// states the member not at all asks for no idempotency, which this service grants
+/// rather than refuses.
 ///
 /// Decided from the REQUEST alone, which is why the one place it is asked is this
 /// service's input-validation front door ([`crate::service::validation`]): a call
 /// refused for it reaches no handler, locks no store and writes nothing.
 #[must_use]
-pub fn states_no_idempotency_token(client_token: Option<&str>) -> bool {
-    idempotency_token_of(client_token).is_none()
+pub fn states_the_idempotency_token_empty(client_token: Option<&str>) -> bool {
+    client_token.is_some_and(str::is_empty)
 }
 
 /// The `InvalidInputException` a call that takes an idempotency token answers when the
-/// request states no usable value in that member ([`states_no_idempotency_token`]).
+/// request states that member with nothing in it
+/// ([`states_the_idempotency_token_empty`]).
 ///
 /// Such a parameter is MISSING rather than carrying a value that is not valid, so
 /// the refusal is the missing-parameter wording of that error class: fixed text

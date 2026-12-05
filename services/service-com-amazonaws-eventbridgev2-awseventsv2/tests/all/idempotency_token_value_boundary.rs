@@ -4,14 +4,15 @@
 //! begins, read where a client reads it: off the `rpcv2Cbor` wire.
 //!
 //! The rule under test: **a call of this service that is idempotent on a token requires a
-//! usable value in that member, and the request's own value decides which refusal it earns. A
-//! request that states NO usable value — the member omitted, or stated with a value of zero
-//! length, which its `@length` starting at one cannot carry — states the parameter with
-//! nothing in it, and that parameter is MISSING: `400` `InvalidInputException` whose whole
-//! `Message` is `ClientToken is required`. A value that DOES carry characters is held to the
-//! member's own constraints instead: inside them the call is served, outside them the value is
-//! NOT VALID and keeps AWS's constraint envelope naming the member, quoting the value and
-//! stating the requirement it broke. Either refusal is decided from the request alone, so a
+//! usable value in that member wherever the request STATES it, and the request's own value
+//! decides which refusal it earns. A request that states the member with a value of zero
+//! length, which its `@length` starting at one cannot carry, states the parameter with nothing
+//! in it, and that parameter is MISSING: `400` `InvalidInputException` whose whole `Message` is
+//! `ClientToken is required`. A value that DOES carry characters is held to the member's own
+//! constraints instead: inside them the call is served, outside them the value is NOT VALID
+//! and keeps AWS's constraint envelope naming the member, quoting the value and stating the
+//! requirement it broke. The member OMITTED states no parameter at all and is served, as a
+//! call that is idempotent on nothing. Either refusal is decided from the request alone, so a
 //! create that earns one mints nothing.**
 //!
 //! The member's constraints are the source of every row:
@@ -23,13 +24,14 @@
 //!
 //! The rows span what the rule generalises over:
 //!
-//! * both ways of stating no usable value, and every class of stated value;
+//! * the member omitted, and every class of stated value;
 //! * each published bound of the member's `@length` and of its `@pattern`'s character range,
 //!   plus one past each, so no row sits only where the recorded case sat;
 //! * more than one call that takes the member — the create of an event bus and the create of a
 //!   subscriber ON a bus — so the boundary is keyed to the member and not to one operation
-//!   (`crate::an_idempotency_token_is_required` spans the no-value half over every call that
-//!   takes it, the rotation of a webhook credential included);
+//!   (`crate::an_idempotency_token_is_required` spans the stated-empty half over every call
+//!   that takes it, the rotation of a webhook credential included, and
+//!   `crate::a_call_omitting_the_idempotency_token_is_served` the omitted half);
 //! * and what each answer left behind: the resource of a served row is readable afterwards,
 //!   the resource of a refused row was never minted.
 //!
@@ -87,9 +89,11 @@ fn rows() -> Vec<Row> {
     let grammar = must_match(CLIENT_TOKEN_PATTERN);
     vec![
         Row {
+            // The member the model tags `@idempotencyToken` rather than `@required`: a call
+            // that states it not at all asks for no idempotency, which this service grants.
             case: "the member omitted",
             token: None,
-            answer: Answer::Missing,
+            answer: Answer::Served,
         },
         Row {
             case: "a value one character short of the length minimum",
