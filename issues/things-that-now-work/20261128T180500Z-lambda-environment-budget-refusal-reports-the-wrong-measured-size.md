@@ -16,6 +16,30 @@ Issue-Commit: 76f746b5965121353b22ae227b995a601e952faf
 ## Operation
 CreateFunction
 
+## Resolution (read this before reading the report below)
+The convention is the compact JSON object the variables serialize to, escapes included, and it
+is the one quantity the budget is compared against and the refusal reports
+(`src/state/environment_rules.rs`, `measured_environment_bytes`). That measure landed while
+this report was open, with the boundary report of the same helper
+(`issues/things-that-now-work/20261129T093057Z-lambda-3-net-new-causes-the-4-kb.md`): the
+budget is inclusive at 4096 bytes of that rendering and refuses at 4097. This report's
+recorded check passes on it, and the candidate arithmetic above counts the punctuation of that
+rendering but not the bytes a JSON string escape costs, which is where a by-hand count of a set
+diverges from the string that was measured.
+
+The SENTENCE is `... exceeded the 4KB limit. Measured size: <n> bytes`, which is the recorded
+expectation two reports of this refusal state
+(`issues/things-that-now-work/20261129T093057Z-lambda-3-net-new-causes-the-4-kb.md` line 64 and
+`issues/things-that-do-not-work/20261106T225443Z-lambda-7-net-new-causes-createfunction-publishlayerversion-accept.md`
+cause 5). The `String measured: ...` form the Description and the Evidence below quote is what
+the EMULATOR used to answer, together with the whole variable map, before that earlier report
+was closed — not AWS's wording; only WHICH number the sentence carries was still open here.
+
+`tests/all/environment_budget_measure.rs` pins it: the size reported for a set, over the number
+of variables it holds, the length of a name against its value, values carrying bytes JSON
+escapes, and the size classes around the bound, through both operations that accept an
+`Environment` — each row checked against the rival counting conventions this report lists.
+
 ## Description
 AWS: `CreateFunction` and `UpdateFunctionConfiguration` refuse an oversized `Environment`
 `InvalidParameterValueException` (400) with 'Lambda was unable to configure your environment
