@@ -6,7 +6,7 @@
 //! [`crate::state::ComAmazonawsLocationLocationserviceState::geofence_collections`]
 //! and ANNOUNCES each crossing — `ENTER` into a geofence, `EXIT` out of one — on the
 //! account's default Amazon EventBridge bus
-//! ([`crate::state::geofence_events::publish`]), because "this operation always
+//! ([`crate::state::location_events::publish`]), because "this operation always
 //! returns an empty response because geofences are asynchronously evaluated". A
 //! crossing is the difference from the membership the collection last observed for
 //! the same device ([`crate::state::GeofenceCollection::evaluate_device_position`]
@@ -267,17 +267,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut events = Vec::new();
             for observation in &observations {
                 for crossing in collection.evaluate_device_position(observation, evaluated_at) {
-                    events.push(crate::state::GeofenceEvent::of(
-                        &collection_arn,
-                        crossing,
-                        observation,
-                        evaluated_at,
-                    ));
+                    events.push(
+                        crate::state::GeofenceEvent::of(
+                            &collection_arn,
+                            crossing,
+                            observation,
+                            evaluated_at,
+                        )
+                        .bus_event(),
+                    );
                 }
             }
             events
         };
-        crate::state::geofence_events::publish(ctx.callback(), &events).await;
+        crate::state::location_events::publish(ctx.callback(), &events).await;
 
         // The answer carries the per-entry failures and nothing else: the crossings
         // are announced on the bus, not returned here.

@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateTracker
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateTracker`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateTracker::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: updates the properties the request states on the tracker stored in
+//! [`crate::state::ComAmazonawsLocationLocationserviceState::trackers`] and stamps the
+//! resource's `UpdateTime`. A member the request leaves unset is left as stored — the
+//! operation "updates the specified properties of a given tracker resource" — so
+//! flipping `EventBridgeEnabled` alone keeps the tracker's `PositionFiltering`,
+//! description and consumers, and the next
+//! `BatchUpdateDevicePosition` announces (or stops announcing) position `UPDATE` events
+//! accordingly. An unknown tracker is a `ResourceNotFoundException`; the retired
+//! `PricingPlan` values are refused the way every write of this service refuses them
+//! ([`crate::state::validate_deprecated_pricing_plan`]).
 //!
 //! ## Shape of an operation
 //!
@@ -142,6 +143,15 @@ impl From<UpdateTrackerErrorModeled> for UpdateTrackerError {
     }
 }
 
+/// This operation's channel for a member the request got wrong: the shape comes from
+/// [`crate::state::field_validation_exception`], which every operation shares; only the
+/// lift into this operation's own error enum is local.
+fn field_validation_failed(member: &str, why: String) -> UpdateTrackerErrorModeled {
+    UpdateTrackerErrorModeled::ValidationException(crate::state::field_validation_exception(
+        member, why,
+    ))
+}
+
 /// The `UpdateTracker` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -178,18 +188,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateTracker` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateTrackerErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateTracker"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateTrackerErrorModeled::InternalServerException(InternalServerException {
+                message: "the Amazon Location state store is unavailable".to_string(),
+            })
+        })?;
+
+        // The retired `PricingPlan` values are refused before anything is written, the
+        // way every other write of this service refuses them.
+        crate::state::validate_deprecated_pricing_plan(input.pricing_plan.as_deref())
+            .map_err(|why| field_validation_failed(PRICING_PLAN_MEMBER, why))?;
+
+        // `UpdateTime` is when the SERVICE applied the change, so it is read from the
+        // clock rather than taken from the request.
+        let updated_at = crate::state::now_millis();
+        let mut store = state.lock();
+        let tracker = store.trackers.get_mut(&input.tracker_name).ok_or_else(|| {
+            UpdateTrackerErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::resource_not_found(
+                    crate::state::TRACKER_RESOURCE,
+                    &input.tracker_name,
+                ),
+            })
+        })?;
+
+        // Only the members the request STATES are updated: this operation "updates the
+        // specified properties", so an unset member leaves what the tracker holds
+        // alone rather than resetting it to a default.
+        if let Some(description) = input.description {
+            tracker.description = description;
+        }
+        if let Some(position_filtering) = input.position_filtering {
+            tracker.position_filtering = position_filtering;
+        }
+        if let Some(event_bridge_enabled) = input.event_bridge_enabled {
+            tracker.event_bridge_enabled = event_bridge_enabled;
+        }
+        if let Some(geospatial_queries) = input.kms_key_enable_geospatial_queries {
+            tracker.kms_key_enable_geospatial_queries = geospatial_queries;
+        }
+        tracker.update_time = updated_at;
+
+        Ok(UpdateTrackerOutput {
+            tracker_name: tracker.name.clone(),
+            tracker_arn: tracker.arn.clone(),
+            update_time: crate::state::to_date_time(tracker.update_time),
+        })
     }
 }
+
+/// The member a refusal about the retired pricing plan names, as the model spells it on
+/// `UpdateTrackerRequest`.
+const PRICING_PLAN_MEMBER: &str = "PricingPlan";

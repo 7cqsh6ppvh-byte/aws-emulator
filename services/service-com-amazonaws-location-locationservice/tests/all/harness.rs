@@ -480,3 +480,217 @@ pub fn clockwise_ring(longitude: f64, latitude: f64, half: f64) -> Value {
 pub fn wire_time(iso: &str) -> Value {
     json!(iso)
 }
+
+/// The bus an AWS service's own events go to: the account's default event bus.
+pub const DEFAULT_BUS: &str = "default";
+
+/// How long a suite waits for an announcement to reach a queue before it gives up: far
+/// above the span the in-process publication takes, and driven off what has ARRIVED
+/// rather than off a fixed sleep, so a slow machine delays a case instead of breaking
+/// it.
+pub const DELIVERY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// One poll of a queue inside [`DELIVERY_DEADLINE`].
+pub const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// The whole emulator a suite about an ANNOUNCEMENT drives: Amazon Location publishes
+/// through the in-process callback, EventBridge routes by the event's content, and
+/// Amazon SQS holds what arrived — all three mounted on ONE engine, so what a case
+/// asserts is the message a client actually receives on a queue a rule targets rather
+/// than a call into a publisher.
+///
+/// Here rather than in one suite because every suite that reads what this service
+/// announces needs the same three services mounted the same way.
+pub fn emulator_with_event_bus() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    // The tests assert behaviour, not signatures; the emulator verifies signatures
+    // itself and a service never checks them.
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(
+        service_com_amazonaws_eventbridge_awsevents::EmulatedService::new(Arc::clone(&engine)),
+    );
+    router.register_service(service_com_amazonaws_sqs_amazonsqs::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
+    router
+}
+
+/// One `X-Amz-Target` RPC call against the service whose signing name is
+/// `signing_name`, which must answer 200.
+async fn rpc(
+    router: &MultiServiceRouter,
+    case: &str,
+    signing_name: &str,
+    target_prefix: &str,
+    json_version: &str,
+    operation: &str,
+    body: &Value,
+) -> Value {
+    let authorization = format!(
+        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20240101/{REGION}/{signing_name}/aws4_request, \
+         SignedHeaders=host, Signature=abc"
+    );
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("{signing_name}.{REGION}.amazonaws.com"))
+        .header("authorization", authorization)
+        .header(
+            "content-type",
+            format!("application/x-amz-json-{json_version}"),
+        )
+        .header("x-amz-target", format!("{target_prefix}.{operation}"))
+        .body(bytes::Bytes::from(body.to_string()))
+        .expect("the test request is well formed");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from {signing_name} {operation}, got {status} with \
+         {parsed}"
+    );
+    parsed
+}
+
+/// One EventBridge call (`awsJson1_1`, `AWSEvents.<Operation>`).
+async fn events(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
+    rpc(router, case, "events", "AWSEvents", "1.1", operation, body).await
+}
+
+/// One Amazon SQS call (`awsJson1_0`, `AmazonSQS.<Operation>`).
+async fn sqs(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
+    rpc(router, case, "sqs", "AmazonSQS", "1.0", operation, body).await
+}
+
+/// A string member of a response body, or a panic naming the case and what came back.
+///
+/// Here rather than in one suite because every suite that reads a value out of an
+/// answer or an event envelope needs the same extractor.
+pub fn member(case: &str, body: &Value, pointer: &str) -> String {
+    body.pointer(pointer)
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {case:?}: expected {pointer} in {body}"))
+        .to_string()
+}
+
+/// An SQS queue carrying the grant a rule's target needs — EventBridge makes the
+/// target's `sqs:SendMessage` as its own service principal and "relies on
+/// resource-based policies" for a queue (`PutTargets`), so a queue that has granted it
+/// nothing receives nothing — answering its url and the ARN a rule names it by.
+pub async fn sqs_queue(router: &MultiServiceRouter, case: &str, name: &str) -> (String, String) {
+    let created = sqs(router, case, "CreateQueue", &json!({"QueueName": name})).await;
+    let url = member(case, &created, "/QueueUrl");
+    let attributes = sqs(
+        router,
+        case,
+        "GetQueueAttributes",
+        &json!({"QueueUrl": &url, "AttributeNames": ["QueueArn"]}),
+    )
+    .await;
+    let arn = member(case, &attributes, "/Attributes/QueueArn");
+    let policy = json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Service": "events.amazonaws.com"},
+            "Action": "sqs:SendMessage",
+            "Resource": &arn,
+        }],
+    })
+    .to_string();
+    sqs(
+        router,
+        case,
+        "SetQueueAttributes",
+        &json!({"QueueUrl": &url, "Attributes": {"Policy": policy}}),
+    )
+    .await;
+    (url, arn)
+}
+
+/// An ENABLED rule on the default bus matching `pattern`, with `queue_arn` as its one
+/// target.
+pub async fn event_rule(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    pattern: &Value,
+    queue_arn: &str,
+) {
+    events(
+        router,
+        case,
+        "PutRule",
+        &json!({
+            "Name": name,
+            "EventBusName": DEFAULT_BUS,
+            "EventPattern": pattern.to_string(),
+            "State": "ENABLED",
+        }),
+    )
+    .await;
+    let targeted = events(
+        router,
+        case,
+        "PutTargets",
+        &json!({
+            "Rule": name,
+            "EventBusName": DEFAULT_BUS,
+            "Targets": [{"Id": "t1", "Arn": queue_arn}],
+        }),
+    )
+    .await;
+    assert_eq!(
+        targeted["FailedEntryCount"],
+        json!(0),
+        "case {case:?}: every target must be accepted, got {targeted}"
+    );
+}
+
+/// Every envelope now waiting on the queue at `url`.
+pub async fn drain_queue(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value> {
+    let received = sqs(
+        router,
+        case,
+        "ReceiveMessage",
+        &json!({"QueueUrl": url, "MaxNumberOfMessages": 10}),
+    )
+    .await;
+    received["Messages"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|message| {
+            let raw = message["Body"].as_str().unwrap_or_default();
+            serde_json::from_str::<Value>(raw).unwrap_or(Value::Null)
+        })
+        .collect()
+}
+
+/// Collect envelopes off the queue at `url` until `wanted` have arrived or
+/// [`DELIVERY_DEADLINE`] passes; answers everything that did arrive.
+///
+/// The wait is on the CONDITION — `wanted` envelopes having arrived — and never on the
+/// clock, so a case states how many announcements it expects and the deadline only
+/// bounds a path that is broken.
+pub async fn collect_envelopes(
+    router: &MultiServiceRouter,
+    case: &str,
+    url: &str,
+    wanted: usize,
+) -> Vec<Value> {
+    let started = std::time::Instant::now();
+    let mut arrived: Vec<Value> = Vec::new();
+    while arrived.len() < wanted && started.elapsed() < DELIVERY_DEADLINE {
+        arrived.extend(drain_queue(router, case, url).await);
+        if arrived.len() < wanted {
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    }
+    arrived
+}
+

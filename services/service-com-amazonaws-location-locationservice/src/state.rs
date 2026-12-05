@@ -56,12 +56,24 @@ pub use geofence_evaluation::{
     GEOFENCE_EVENT_ENTER, GEOFENCE_EVENT_EXIT, MAX_EVALUATED_DEVICES_PER_COLLECTION,
 };
 
-/// The event a geofence crossing announces on the account's event bus, and the
-/// in-process hop that publishes it. Kept beside this module because every member of
-/// an event is read off the stored geofence and the evaluation above, rather than off
-/// one request.
+/// The in-process hop that puts one of this service's events on the account's event
+/// bus, and the parts every one of them shares: the source, the bus, the Region and
+/// the batching. Kept beside this module because both kinds of event below are
+/// published through it.
+pub mod location_events;
+pub use location_events::BusEvent;
+
+/// The event a geofence crossing announces on the account's event bus. Kept beside
+/// this module because every member of an event is read off the stored geofence and
+/// the evaluation above, rather than off one request.
 pub mod geofence_events;
 pub use geofence_events::GeofenceEvent;
+
+/// The event an accepted device position update announces on the same bus, for a
+/// tracker whose `EventBridgeEnabled` asked for them. Kept beside this module because
+/// every member of it is read off the sample the tracker STORED.
+pub mod device_position_events;
+pub use device_position_events::DevicePositionEvent;
 
 /// The resource a tag operation's `ResourceArn` names, and the tag map it reads and
 /// writes on it, kept beside this module because the three tag operations and the

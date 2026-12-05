@@ -15,6 +15,18 @@
 //! update is dropped silently — it is NOT reported in `Errors`, and the device's
 //! last known position stays at the sample stored before it.
 //!
+//! Each update is then ANNOUNCED on the account's default Amazon EventBridge bus
+//! ([`crate::state::location_events::publish`]): a position `UPDATE` event about the
+//! tracker for each STORED sample, when the tracker was created with
+//! `EventBridgeEnabled`, and one geofence event per crossing each EVALUATED sample is
+//! of each geofence collection the tracker consumes through
+//! `AssociateTrackerConsumer` — crossings being announced whatever
+//! `EventBridgeEnabled` says, because "those events are always sent to EventBridge".
+//! Which updates are EVALUATED is the mode's other half
+//! ([`crate::state::Tracker::evaluates_position`]): `TimeBased` evaluates every
+//! update and bounds only the storing, while the two moved-far-enough modes evaluate
+//! exactly what they store.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -170,7 +182,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             BatchUpdateDevicePositionErrorModeled::InternalServerException(
                 InternalServerException {
@@ -243,27 +254,99 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let mut store = state.lock();
-        let tracker = store.trackers.get_mut(&input.tracker_name).ok_or_else(|| {
-            BatchUpdateDevicePositionErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: crate::state::resource_not_found(
-                        crate::state::TRACKER_RESOURCE,
-                        &input.tracker_name,
-                    ),
-                },
-            )
-        })?;
-        for sample in accepted {
-            // The tracker's `PositionFiltering` mode decides whether the update is
-            // stored at all; one it filters out is dropped silently, which is why
-            // the answer is not consulted here: a filtered entry is not a failed
-            // one and carries no `Errors` entry. For a stored sample,
-            // `record_filtered_position` also applies the retention window and the
-            // per-device and per-tracker bounds, so the stored history cannot grow
-            // without limit however many updates arrive.
-            tracker.record_filtered_position(sample);
-        }
+        // The store's lock is taken for the write and the evaluations alone and
+        // released before anything is announced: a lock over state shared between
+        // requests may not be held across an await.
+        let events = {
+            let mut store = state.lock();
+            let tracker = store.trackers.get_mut(&input.tracker_name).ok_or_else(|| {
+                BatchUpdateDevicePositionErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::resource_not_found(
+                            crate::state::TRACKER_RESOURCE,
+                            &input.tracker_name,
+                        ),
+                    },
+                )
+            })?;
+            // What the tracker decides about the announcements, read while it is in
+            // hand: the ARN and name an announcement about it states, whether it
+            // asked for position `UPDATE` events, and the geofence collections it
+            // consumes — the collections an accepted position is evaluated against.
+            let tracker_arn = tracker.arn.clone();
+            let announces_positions = tracker.event_bridge_enabled;
+            let consumed_collections: Vec<String> = tracker
+                .consumer_arns
+                .iter()
+                .filter_map(|arn| crate::state::consumer_collection_name(arn).ok())
+                .collect();
+            let mut stored = Vec::with_capacity(accepted.len());
+            let mut evaluated = Vec::with_capacity(accepted.len());
+            for sample in accepted {
+                // The tracker's `PositionFiltering` mode decides whether the update
+                // is stored and whether it is evaluated, and the two are not the
+                // same question: `TimeBased` bounds only the storing, the other two
+                // modes gate both. Both are asked of the state BEFORE the write,
+                // because both measure the update against what the device already
+                // holds. An update the mode drops is dropped silently, which is why
+                // neither answer is consulted for the response: a filtered entry is
+                // not a failed one and carries no `Errors` entry. For a stored
+                // sample, `record_filtered_position` also applies the retention
+                // window and the per-device and per-tracker bounds, so the stored
+                // history cannot grow without limit however many updates arrive.
+                let evaluates = tracker.evaluates_position(&sample);
+                let kept = sample.clone();
+                if tracker.record_filtered_position(sample) {
+                    stored.push(kept.clone());
+                }
+                if evaluates {
+                    evaluated.push(kept);
+                }
+            }
+
+            // What the service now knows about the device is announced: one position
+            // `UPDATE` event per STORED sample when the tracker asked for them, and
+            // one geofence event per crossing each EVALUATED sample is, for each
+            // collection the tracker consumes. The tracker's own borrow ends here, so
+            // the collections it names can be reached on the same store.
+            let mut events: Vec<crate::state::BusEvent> = Vec::new();
+            if announces_positions {
+                events.extend(stored.iter().map(|sample| {
+                    crate::state::DevicePositionEvent::of(&tracker_arn, &input.tracker_name, sample)
+                        .bus_event()
+                }));
+            }
+            for collection_name in consumed_collections {
+                // An association the tracker holds to a collection that has since
+                // been deleted names nothing to evaluate against, so it contributes
+                // no event.
+                let Some(collection) = store.geofence_collections.get_mut(&collection_name) else {
+                    continue;
+                };
+                let collection_arn = collection.arn.clone();
+                for sample in &evaluated {
+                    let observation = sample.observation();
+                    for crossing in collection.evaluate_device_position(&observation, received_time)
+                    {
+                        events.push(
+                            crate::state::GeofenceEvent::of(
+                                &collection_arn,
+                                crossing,
+                                &observation,
+                                received_time,
+                            )
+                            // The crossing was reported through this tracker, so the
+                            // event names it beside the collection it was evaluated
+                            // in.
+                            .reported_by(&tracker_arn)
+                            .bus_event(),
+                        );
+                    }
+                }
+            }
+            events
+        };
+        crate::state::location_events::publish(ctx.callback(), &events).await;
 
         // `UpdateTime` tracks when the tracker RESOURCE was last updated (the
         // `DescribeTrackerResponse$UpdateTime` doc), which a device position write

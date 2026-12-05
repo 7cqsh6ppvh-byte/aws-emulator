@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{geofence_reach, EpochMillis, GeofenceCollection};
+use super::{geofence_reach, EpochMillis, GeofenceCollection, StoredPosition};
 
 /// The `EventType` of a crossing INTO a geofence, as the geofence event states it.
 ///
@@ -85,6 +85,28 @@ pub struct DeviceObservation {
     /// `DevicePositionUpdate$PositionProperties` — "added to any geofence event the
     /// update may trigger".
     pub position_properties: BTreeMap<String, String>,
+}
+
+impl StoredPosition {
+    /// This stored sample as the observation an evaluation is asked about.
+    ///
+    /// A position a tracker stored is evaluated against the geofence collections that
+    /// tracker consumes, so the facts the evaluation measures are the ones the sample
+    /// holds: the device, the instant its position was determined, the position
+    /// itself, the accuracy evaluation ignores and the properties the event it may
+    /// trigger carries. Here rather than in the operation's file because the
+    /// conversion is between two of this module's own records, and both writers of a
+    /// position — the tracker write and the direct evaluation — must evaluate the same
+    /// facts.
+    pub fn observation(&self) -> DeviceObservation {
+        DeviceObservation {
+            device_id: self.device_id.clone(),
+            sample_time: self.sample_time,
+            position: self.position,
+            accuracy: self.accuracy,
+            position_properties: self.position_properties.clone(),
+        }
+    }
 }
 
 /// One crossing an evaluation found: which geofence was crossed, which way, and the

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Whether a position update a tracker receives is STORED, as that tracker's
+//! Whether a position update a tracker receives is STORED, and whether it is EVALUATED
+//! against the geofence collections that tracker consumes, as that tracker's
 //! `PositionFiltering` mode decides.
 //!
 //! Kept beside [`super`] rather than in one operation's file because the mode is a
@@ -10,10 +11,17 @@
 //!
 //! A filtered update is dropped SILENTLY: the call that carried it still answers with
 //! an empty per-entry error list, the update is simply not persisted, and the device's
-//! last known position and its history stay at the sample stored before it. Because an
-//! update that is not stored is also not evaluated against the geofence collections a
-//! tracker consumes, [`super::Tracker::record_filtered_position`] is the one gate every
-//! write passes through.
+//! last known position and its history stay at the sample stored before it.
+//!
+//! The two questions are NOT the same question. The `BatchUpdateDevicePosition` doc
+//! words `TimeBased` as "updates are evaluated against linked geofence collections, and
+//! location data is stored at a maximum of one position per 30 second interval" — the
+//! interval bounds the STORING alone — while it words the other two modes as "location
+//! data is stored and evaluated against linked geofence collections only if the device
+//! has moved more than …", which gates both. So a `TimeBased` tracker that receives two
+//! positions a second apart stores one of them and evaluates both, and a
+//! `DistanceBased` or `AccuracyBased` tracker neither stores nor evaluates a move under
+//! its threshold.
 
 use super::{EpochMillis, StoredPosition, Tracker};
 
@@ -107,6 +115,33 @@ impl Tracker {
         }
         self.record_position(sample);
         true
+    }
+
+    /// Whether this tracker EVALUATES `sample` against the geofence collections it
+    /// consumes, as its `PositionFiltering` mode decides.
+    ///
+    /// Asked of the state BEFORE the sample is recorded, like
+    /// [`Self::stores_position`], because both modes that gate evaluation measure the
+    /// update against the position the device already holds:
+    ///
+    /// * `TimeBased` evaluates EVERY update — "updates are evaluated against linked
+    ///   geofence collections, and location data is stored at a maximum of one position
+    ///   per 30 second interval": the interval bounds the storing, not the evaluating,
+    ///   so a crossing reported between two stored samples is still a crossing.
+    /// * `DistanceBased` and `AccuracyBased` evaluate an update only when they store it
+    ///   — "location data is stored and evaluated against linked geofence collections
+    ///   only if the device has moved more than …" — so a move under the threshold
+    ///   crosses nothing however it lies against a boundary.
+    ///
+    /// An unrecognised mode is read as the documented default, for the reason
+    /// [`Self::stores_position`] gives.
+    pub fn evaluates_position(&self, sample: &StoredPosition) -> bool {
+        match self.position_filtering.as_str() {
+            POSITION_FILTERING_DISTANCE_BASED | POSITION_FILTERING_ACCURACY_BASED => {
+                self.stores_position(sample)
+            }
+            _ => true,
+        }
     }
 
     /// Whether `sample` lies at least `metres` from the device's last known position,

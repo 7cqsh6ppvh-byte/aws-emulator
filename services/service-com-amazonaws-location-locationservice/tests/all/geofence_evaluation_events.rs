@@ -36,13 +36,13 @@
 //! out, stay out), how many devices one batch reports, and which members a reported
 //! position and a stored geofence carry.
 
-use std::sync::Arc;
-use std::time::Duration;
-
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{call, counter_clockwise_ring, REGION};
+use crate::harness::{
+    call, collect_envelopes, counter_clockwise_ring, drain_queue, emulator_with_event_bus,
+    event_rule, member, sqs_queue,
+};
 
 /// The `source` and `detail-type` a geofence crossing is announced under, spelled out
 /// here rather than imported from the service crate, so a wrong constant in the
@@ -50,21 +50,9 @@ use crate::harness::{call, counter_clockwise_ring, REGION};
 const SOURCE: &str = "aws.geo";
 const GEOFENCE_EVENT: &str = "Location Geofence Event";
 
-/// The bus an AWS service's own events go to: the account's default event bus.
-const DEFAULT_BUS: &str = "default";
-
 /// The `BatchItemError$Code` a per-entry refusal carries: the `BatchItemErrorCode`
 /// member for "Input fails to satisfy the constraints specified by the service".
 const VALIDATION_ERROR: &str = "ValidationError";
-
-/// How long a row waits for an announcement to reach the queue before it gives up: far
-/// above the span the in-process publication takes, and driven off what has ARRIVED
-/// rather than off a fixed sleep, so a slow machine delays a row instead of breaking
-/// it.
-const DELIVERY_DEADLINE: Duration = Duration::from_secs(20);
-
-/// One poll of the queue inside [`DELIVERY_DEADLINE`].
-const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// The centre every geofence of this suite is drawn about.
 const CENTRE: [f64; 2] = [-122.33, 47.60];
@@ -77,191 +65,16 @@ const FAR_AWAY: [f64; 2] = [-121.33, 47.60];
 /// model's `Timestamp` shape declares.
 const SAMPLE_TIME: &str = "2024-03-04T05:06:07Z";
 
-/// The whole emulator a row drives: Amazon Location announces the crossing through the
-/// in-process callback, EventBridge routes it by its content, and Amazon SQS holds what
-/// arrived.
-fn emulator() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    // The tests assert behaviour, not signatures; the emulator verifies signatures
-    // itself and a service never checks them.
-    router.set_request_authentication(false);
-    router.register_service(
-        service_com_amazonaws_location_locationservice::EmulatedService::new(Arc::clone(&engine)),
-    );
-    router.register_service(
-        service_com_amazonaws_eventbridge_awsevents::EmulatedService::new(Arc::clone(&engine)),
-    );
-    router.register_service(service_com_amazonaws_sqs_amazonsqs::EmulatedService::new(
-        Arc::clone(&engine),
-    ));
-    router
-}
-
-/// A SigV4 `Authorization` whose credential scope names `service`, which is what
-/// routes the request. The signature is never checked: the router above runs with
-/// request authentication off.
-fn authorization(service: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20240101/{REGION}/{service}/aws4_request, \
-         SignedHeaders=host, Signature=abc"
-    )
-}
-
-/// One `X-Amz-Target` RPC call against the service whose signing name is
-/// `signing_name`, which must answer 200.
-async fn rpc(
-    router: &MultiServiceRouter,
-    case: &str,
-    signing_name: &str,
-    target_prefix: &str,
-    json_version: &str,
-    operation: &str,
-    body: &Value,
-) -> Value {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("{signing_name}.{REGION}.amazonaws.com"))
-        .header("authorization", authorization(signing_name))
-        .header(
-            "content-type",
-            format!("application/x-amz-json-{json_version}"),
-        )
-        .header("x-amz-target", format!("{target_prefix}.{operation}"))
-        .body(bytes::Bytes::from(body.to_string()))
-        .expect("the test request is well formed");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected HTTP 200 from {signing_name} {operation}, got {status} with \
-         {parsed}"
-    );
-    parsed
-}
-
-/// One EventBridge call (`awsJson1_1`, `AWSEvents.<Operation>`).
-async fn events(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
-    rpc(router, case, "events", "AWSEvents", "1.1", operation, body).await
-}
-
-/// One Amazon SQS call (`awsJson1_0`, `AmazonSQS.<Operation>`).
-async fn sqs(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
-    rpc(router, case, "sqs", "AmazonSQS", "1.0", operation, body).await
-}
-
-/// A string member of a response, or a panic naming the case and what came back.
-fn member(case: &str, body: &Value, pointer: &str) -> String {
-    body.pointer(pointer)
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| panic!("case {case:?}: expected {pointer} in {body}"))
-        .to_string()
-}
-
-/// An SQS queue carrying the grant a rule's target needs — EventBridge makes the
-/// target's `sqs:SendMessage` as its own service principal and "relies on
-/// resource-based policies" for a queue (`PutTargets`), so a queue that has granted it
-/// nothing receives nothing — answering its url and the ARN a rule names it by.
-async fn queue(router: &MultiServiceRouter, case: &str, name: &str) -> (String, String) {
-    let created = sqs(router, case, "CreateQueue", &json!({"QueueName": name})).await;
-    let url = member(case, &created, "/QueueUrl");
-    let attributes = sqs(
-        router,
-        case,
-        "GetQueueAttributes",
-        &json!({"QueueUrl": &url, "AttributeNames": ["QueueArn"]}),
-    )
-    .await;
-    let arn = member(case, &attributes, "/Attributes/QueueArn");
-    let policy = json!({
-        "Version": "2012-10-17",
-        "Statement": [{
-            "Effect": "Allow",
-            "Principal": {"Service": "events.amazonaws.com"},
-            "Action": "sqs:SendMessage",
-            "Resource": &arn,
-        }],
-    })
-    .to_string();
-    sqs(
-        router,
-        case,
-        "SetQueueAttributes",
-        &json!({"QueueUrl": &url, "Attributes": {"Policy": policy}}),
-    )
-    .await;
-    (url, arn)
-}
-
 /// An ENABLED rule on the default bus matching this suite's source and detail type,
 /// with `queue_arn` as its one target.
+///
+/// The bus plumbing itself — the emulator with Location, EventBridge and Amazon SQS
+/// mounted on one engine, the queue carrying the grant a rule's target needs, the rule
+/// and its target, and the poll that reads what arrived — is the crate's one harness's
+/// ([`crate::harness`]); what is this suite's own is the PATTERN it matches on.
 async fn rule(router: &MultiServiceRouter, case: &str, name: &str, queue_arn: &str) {
     let pattern = json!({"source": [SOURCE], "detail-type": [GEOFENCE_EVENT]});
-    events(
-        router,
-        case,
-        "PutRule",
-        &json!({
-            "Name": name,
-            "EventBusName": DEFAULT_BUS,
-            "EventPattern": pattern.to_string(),
-            "State": "ENABLED",
-        }),
-    )
-    .await;
-    let targeted = events(
-        router,
-        case,
-        "PutTargets",
-        &json!({
-            "Rule": name,
-            "EventBusName": DEFAULT_BUS,
-            "Targets": [{"Id": "t1", "Arn": queue_arn}],
-        }),
-    )
-    .await;
-    assert_eq!(
-        targeted["FailedEntryCount"],
-        json!(0),
-        "case {case:?}: every target must be accepted, got {targeted}"
-    );
-}
-
-/// Every envelope now waiting on the queue at `url`.
-async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value> {
-    let received = sqs(
-        router,
-        case,
-        "ReceiveMessage",
-        &json!({"QueueUrl": url, "MaxNumberOfMessages": 10}),
-    )
-    .await;
-    received["Messages"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .iter()
-        .map(|message| {
-            let raw = message["Body"].as_str().unwrap_or_default();
-            serde_json::from_str::<Value>(raw).unwrap_or(Value::Null)
-        })
-        .collect()
-}
-
-/// Collect envelopes off the queue at `url` until `wanted` have arrived or
-/// [`DELIVERY_DEADLINE`] passes; answers everything that did arrive.
-async fn collect(router: &MultiServiceRouter, case: &str, url: &str, wanted: usize) -> Vec<Value> {
-    let started = std::time::Instant::now();
-    let mut arrived: Vec<Value> = Vec::new();
-    while arrived.len() < wanted && started.elapsed() < DELIVERY_DEADLINE {
-        arrived.extend(drain(router, case, url).await);
-        if arrived.len() < wanted {
-            tokio::time::sleep(POLL_INTERVAL).await;
-        }
-    }
-    arrived
+    event_rule(router, case, name, &pattern, queue_arn).await;
 }
 
 /// `CreateGeofenceCollection`, answering the `CollectionArn` the service minted — the
@@ -560,9 +373,9 @@ async fn every_geofence_crossing_is_announced_once_on_the_default_bus() {
 
     for (index, row) in rows.iter().enumerate() {
         let case = row.case;
-        let router = emulator();
+        let router = emulator_with_event_bus();
         let collection = format!("walk-{index}");
-        let (url, queue_arn) = queue(&router, case, &format!("walk-queue-{index}")).await;
+        let (url, queue_arn) = sqs_queue(&router, case, &format!("walk-queue-{index}")).await;
         rule(&router, case, &format!("walk-rule-{index}"), &queue_arn).await;
         let collection_arn = create_collection(&router, case, &collection).await;
         for (geofence_id, geometry) in &row.geofences {
@@ -582,7 +395,7 @@ async fn every_geofence_crossing_is_announced_once_on_the_default_bus() {
             }
         }
 
-        let envelopes = collect(&router, case, &url, expected.len()).await;
+        let envelopes = collect_envelopes(&router, case, &url, expected.len()).await;
         let mut arrived: Vec<(String, String, String)> = envelopes
             .iter()
             .map(|envelope| announced(case, envelope))
@@ -614,7 +427,7 @@ async fn every_geofence_crossing_is_announced_once_on_the_default_bus() {
         // Nothing beyond the expected crossings: a position that crossed no boundary
         // announced nothing, which is what an empty follow-up read of the queue —
         // taken after every expected announcement had already arrived — shows.
-        let extra = drain(&router, case, &url).await;
+        let extra = drain_queue(&router, case, &url).await;
         assert!(
             extra.is_empty(),
             "case {case:?}: only a crossing is announced, got the further announcements {extra:?}"
@@ -628,8 +441,8 @@ async fn every_geofence_crossing_is_announced_once_on_the_default_bus() {
 #[tokio::test]
 async fn one_batch_evaluates_every_accepted_entry_and_refuses_the_rest_per_entry() {
     let case = "a batch of three devices, one reporting a position off the globe";
-    let router = emulator();
-    let (url, queue_arn) = queue(&router, case, "batch-queue").await;
+    let router = emulator_with_event_bus();
+    let (url, queue_arn) = sqs_queue(&router, case, "batch-queue").await;
     rule(&router, case, "batch-rule", &queue_arn).await;
     let collection_arn = create_collection(&router, case, "batch").await;
     put_geofence(
@@ -688,7 +501,7 @@ async fn one_batch_evaluates_every_accepted_entry_and_refuses_the_rest_per_entry
 
     // `alpha` entered the geofence; `gamma` was never inside it, and `beta` was
     // evaluated against nothing, so one crossing is the whole announcement.
-    let envelopes = collect(&router, case, &url, 1).await;
+    let envelopes = collect_envelopes(&router, case, &url, 1).await;
     let announcements: Vec<(String, String, String)> = envelopes
         .iter()
         .map(|envelope| announced(case, envelope))
@@ -708,7 +521,7 @@ async fn one_batch_evaluates_every_accepted_entry_and_refuses_the_rest_per_entry
         "case {case:?}: the announcement names the collection it was evaluated in, got {:?}",
         envelopes[0]
     );
-    let extra = drain(&router, case, &url).await;
+    let extra = drain_queue(&router, case, &url).await;
     assert!(
         extra.is_empty(),
         "case {case:?}: a refused or non-crossing entry announces nothing, got {extra:?}"
@@ -755,9 +568,9 @@ async fn the_announcement_carries_the_members_the_evaluation_had() {
 
     for (index, row) in rows.iter().enumerate() {
         let case = row.case;
-        let router = emulator();
+        let router = emulator_with_event_bus();
         let collection = format!("members-{index}");
-        let (url, queue_arn) = queue(&router, case, &format!("members-queue-{index}")).await;
+        let (url, queue_arn) = sqs_queue(&router, case, &format!("members-queue-{index}")).await;
         rule(&router, case, &format!("members-rule-{index}"), &queue_arn).await;
         create_collection(&router, case, &collection).await;
         put_geofence(
@@ -787,7 +600,7 @@ async fn the_announcement_carries_the_members_the_evaluation_had() {
             "case {case:?}: the evaluation must answer 200, got {status} with {body}"
         );
 
-        let envelopes = collect(&router, case, &url, 1).await;
+        let envelopes = collect_envelopes(&router, case, &url, 1).await;
         assert_eq!(
             envelopes.len(),
             1,
@@ -834,8 +647,8 @@ async fn the_announcement_carries_the_members_the_evaluation_had() {
 #[tokio::test]
 async fn an_evaluation_against_an_unheld_collection_is_a_not_found() {
     let case = "a collection nothing was created under";
-    let router = emulator();
-    let (url, queue_arn) = queue(&router, case, "missing-queue").await;
+    let router = emulator_with_event_bus();
+    let (url, queue_arn) = sqs_queue(&router, case, "missing-queue").await;
     rule(&router, case, "missing-rule", &queue_arn).await;
     // One collection that DOES exist, so the refusal below is about the name the
     // request named and not about an empty store.
@@ -873,7 +686,7 @@ async fn an_evaluation_against_an_unheld_collection_is_a_not_found() {
     // The crossing in the collection that DOES exist is the barrier: once it has
     // arrived, the refused request has had its chance to announce something.
     evaluate_one(&router, case, "held", "rover", CENTRE).await;
-    let envelopes = collect(&router, case, &url, 1).await;
+    let envelopes = collect_envelopes(&router, case, &url, 1).await;
     let announcements: Vec<(String, String, String)> = envelopes
         .iter()
         .map(|envelope| announced(case, envelope))
