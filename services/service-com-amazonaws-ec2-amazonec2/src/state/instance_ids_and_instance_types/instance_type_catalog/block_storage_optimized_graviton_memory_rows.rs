@@ -41,8 +41,8 @@ use super::*;
 pub(super) static BLOCK_STORAGE_OPTIMIZED_GRAVITON_MEMORY_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("r8gb.medium")
         // Half a `large` of size is half that unit's 3,125 Mbps, which is not a whole number of
-        // Mbps, so the sustained figure is given in halves of one.
-        .ebs_in_half_mbps(3_125, 7_500, 25_000, 120_000)
+        // Mbps, so the two bandwidth figures are given in tenths of one.
+        .ebs_in_tenth_mbps(15_625, 7_500, 250_000, 120_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
         .interfaces(2)

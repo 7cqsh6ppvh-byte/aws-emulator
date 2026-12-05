@@ -33,7 +33,10 @@ mod block_storage_optimized_graviton_memory_rows;
 mod burstable_rows;
 mod burstable_xen_rows;
 mod dense_hdd_storage_rows;
+mod dense_nvme_storage_rows;
+mod eighth_generation_graviton_network_rows;
 mod eighth_generation_graviton_storage_rows;
+mod eighth_generation_intel_compute_rows;
 mod eighth_generation_intel_rows;
 mod fifth_generation_intel_compute_rows;
 mod fifth_generation_intel_nvme_compute_rows;
@@ -52,8 +55,10 @@ mod network_optimized_rows;
 mod neuron_accelerated_rows;
 mod newest_generation_graviton_rows;
 mod newest_generation_graviton_storage_compute_rows;
+mod newest_generation_graviton_storage_memory_rows;
 mod previous_generation_rows;
 mod seventh_generation_graphics_rows;
+mod seventh_generation_graviton_memory_rows;
 mod sixth_generation_graviton_compute_rows;
 mod sixth_generation_graviton_rows;
 mod sixth_generation_intel_compute_rows;
@@ -69,55 +74,57 @@ mod xen_storage_optimized_rows;
 /// up to that maximum.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PublishedEbsPerformance {
-    /// The bandwidth the type sustains, in HALVES of an Mbps.
+    /// The bandwidth the type sustains, in TENTHS of an Mbps.
     ///
-    /// The unit is a half because the published figure of a size whose share of its host's
-    /// bandwidth is not a whole number of Mbps carries one — 1,562.5 Mbps is 3,125 halves —
-    /// and the two members that report it relate differently to that half: the integer
-    /// `baselineBandwidthInMbps` cannot hold it and reports the whole Mbps, while
-    /// `baselineThroughputInMBps` carries the megabytes of the UNtruncated figure, which is
-    /// how the published table's Mbps and MB/s columns relate for such a size. Holding the
-    /// figure in this one unit is what keeps the two members, and the per-card shares of
-    /// them, from disagreeing about it.
-    pub baseline_bandwidth_half_mbps: i32,
+    /// The unit is a tenth because the published figure of a size whose share of its host's
+    /// bandwidth is not a whole number of Mbps carries a fraction — 1,562.5 Mbps is 15,625
+    /// tenths and 1,153.6 Mbps is 11,536 — and the two members that report it relate
+    /// differently to that fraction: the integer `baselineBandwidthInMbps` cannot hold it and
+    /// reports the whole Mbps, while `baselineThroughputInMBps` carries the megabytes of the
+    /// UNtruncated figure, which is how the published table's Mbps and MB/s columns relate for
+    /// such a size. Holding the figure in this one unit is what keeps the two members, and the
+    /// per-card shares of them, from disagreeing about it.
+    pub baseline_bandwidth_tenth_mbps: i32,
     /// The I/O operations per second it sustains.
     pub baseline_iops: i32,
-    /// The bandwidth, in Mbps, it can reach.
-    pub maximum_bandwidth_mbps: i32,
+    /// The bandwidth, in TENTHS of an Mbps, it can reach — the same unit, and for the same
+    /// reason, as the sustained figure above.
+    pub maximum_bandwidth_tenth_mbps: i32,
     /// The I/O operations per second it can reach.
     pub maximum_iops: i32,
     /// The sustained bandwidth in MEGABYTES per second, as the published table's MB/s column
     /// writes it, where that column is NOT the Mbps one in the other unit.
     ///
-    /// The two readings of a sustained figure that carries a FRACTION of an Mbps do not divide
-    /// into each other: the integer `baselineBandwidthInMbps` member reports the whole Mbps
-    /// below it, while `baselineThroughputInMBps` carries the published megabytes of the whole
-    /// figure. A row whose figure is a whole half of an Mbps needs no such column — the halves
-    /// above carry it exactly, and the megabytes follow from them — so this is set only where
-    /// the published megabytes are finer than that.
+    /// The two readings of a sustained figure that carries a FRACTION of an Mbps do not always
+    /// divide into each other: the integer `baselineBandwidthInMbps` member reports the whole
+    /// Mbps below it, while `baselineThroughputInMBps` carries the published megabytes of the
+    /// whole figure. A row whose figure is a whole tenth of an Mbps needs no such column — the
+    /// tenths above carry it exactly, and the megabytes follow from them — so this is set only
+    /// where the published megabytes are finer than that.
     pub baseline_throughput_m_bps: Option<f64>,
 }
 
-/// The halves of an Mbps in one Mbps, the unit
-/// [`PublishedEbsPerformance::baseline_bandwidth_half_mbps`] counts a published sustained
-/// bandwidth in.
-const EBS_HALVES_PER_MBPS: i32 = 2;
+/// The tenths of an Mbps in one Mbps, the unit
+/// [`PublishedEbsPerformance::baseline_bandwidth_tenth_mbps`] and
+/// [`PublishedEbsPerformance::maximum_bandwidth_tenth_mbps`] count a published bandwidth in.
+const EBS_TENTHS_PER_MBPS: i32 = 10;
 
 impl PublishedEbsPerformance {
-    /// The whole Mbps of a sustained bandwidth of `halves`, as the integer
-    /// `baselineBandwidthInMbps` member reports it: the member cannot hold a half, so a
-    /// published figure that carries one reports the whole Mbps below it.
-    const fn whole_mbps(halves: i32) -> i32 {
-        halves / EBS_HALVES_PER_MBPS
+    /// The whole Mbps of a bandwidth of `tenths`, as the integer `baselineBandwidthInMbps` and
+    /// `maximumBandwidthInMbps` members report it: neither can hold a fraction, so a published
+    /// figure that carries one reports the whole Mbps below it.
+    const fn whole_mbps(tenths: i32) -> i32 {
+        tenths / EBS_TENTHS_PER_MBPS
     }
 
-    /// The megabytes per second of a sustained bandwidth of `halves`, as the
-    /// `baselineThroughputInMBps` member reports it: the megabits of the WHOLE published
-    /// figure, half included, in the other unit.
-    fn megabytes_of_halves(halves: i32) -> f64 {
-        f64::from(halves)
-            / f64::from(EBS_HALVES_PER_MBPS)
-            / EBS_MEGABITS_PER_MEGABYTE
+    /// The megabytes per second of a bandwidth of `tenths`, as the
+    /// `baselineThroughputInMBps` and `maximumThroughputInMBps` members report it: the megabits
+    /// of the WHOLE published figure, fraction included, in the other unit.
+    ///
+    /// ONE division, so the figure is the nearest double to the published decimal rather than
+    /// the rounding of two steps.
+    fn megabytes_of_tenths(tenths: i32) -> f64 {
+        f64::from(tenths) / (f64::from(EBS_TENTHS_PER_MBPS) * EBS_MEGABITS_PER_MEGABYTE)
     }
 
     /// This row as the modelled `EbsOptimizedInfo`.
@@ -126,25 +133,28 @@ impl PublishedEbsPerformance {
     /// [`EBS_MEGABITS_PER_MEGABYTE`] megabits — which is exactly how the published table's
     /// Mbps and MB/s columns relate.
     pub fn to_ebs_optimized_info(self) -> EbsOptimizedInfo {
-        let megabytes = |mbps: i32| f64::from(mbps) / EBS_MEGABITS_PER_MEGABYTE;
         EbsOptimizedInfo {
-            baseline_bandwidth_in_mbps: Some(Self::whole_mbps(self.baseline_bandwidth_half_mbps)),
+            baseline_bandwidth_in_mbps: Some(Self::whole_mbps(
+                self.baseline_bandwidth_tenth_mbps,
+            )),
             baseline_throughput_in_m_bps: Some(self.baseline_megabytes()),
             baseline_iops: Some(self.baseline_iops),
-            maximum_bandwidth_in_mbps: Some(self.maximum_bandwidth_mbps),
-            maximum_throughput_in_m_bps: Some(megabytes(self.maximum_bandwidth_mbps)),
+            maximum_bandwidth_in_mbps: Some(Self::whole_mbps(self.maximum_bandwidth_tenth_mbps)),
+            maximum_throughput_in_m_bps: Some(Self::megabytes_of_tenths(
+                self.maximum_bandwidth_tenth_mbps,
+            )),
             maximum_iops: Some(self.maximum_iops),
         }
     }
 
     /// The megabytes per second of this row's sustained bandwidth, as the published MB/s column
     /// writes it: the published megabytes where the row carries them
-    /// ([`PublishedEbsPerformance::baseline_throughput_m_bps`]), and else the halves of an Mbps
+    /// ([`PublishedEbsPerformance::baseline_throughput_m_bps`]), and else the tenths of an Mbps
     /// it holds, in the other unit.
     fn baseline_megabytes(self) -> f64 {
         match self.baseline_throughput_m_bps {
             Some(megabytes) => megabytes,
-            None => Self::megabytes_of_halves(self.baseline_bandwidth_half_mbps),
+            None => Self::megabytes_of_tenths(self.baseline_bandwidth_tenth_mbps),
         }
     }
 
@@ -154,24 +164,22 @@ impl PublishedEbsPerformance {
     /// The cards of one instance are identical and the instance's own figures are what its
     /// cards carry together — the same way [`super::network_cards`] reads the network cards of
     /// an instance — so each card takes an equal share of the four figures. A card's share of
-    /// the sustained bandwidth is taken in the same halves the row holds it in, and reported
+    /// the sustained bandwidth is taken in the same tenths the row holds it in, and reported
     /// through the same two readings, so a card cannot report that figure differently from the
     /// instance it belongs to.
     pub fn to_ebs_cards(self, cards: i32) -> Vec<EbsCardInfo> {
         let count = cards.max(1);
         let share = |figure: i32| (figure / count).max(1);
-        let megabytes = |mbps: i32| f64::from(mbps) / EBS_MEGABITS_PER_MEGABYTE;
-        let baseline_halves = share(self.baseline_bandwidth_half_mbps);
+        let baseline_tenths = share(self.baseline_bandwidth_tenth_mbps);
+        let maximum_tenths = share(self.maximum_bandwidth_tenth_mbps);
         (0..count)
             .map(|index| EbsCardInfo {
                 ebs_card_index: Some(index),
-                baseline_bandwidth_in_mbps: Some(Self::whole_mbps(baseline_halves)),
-                baseline_throughput_in_m_bps: Some(Self::megabytes_of_halves(baseline_halves)),
+                baseline_bandwidth_in_mbps: Some(Self::whole_mbps(baseline_tenths)),
+                baseline_throughput_in_m_bps: Some(Self::megabytes_of_tenths(baseline_tenths)),
                 baseline_iops: Some(share(self.baseline_iops)),
-                maximum_bandwidth_in_mbps: Some(share(self.maximum_bandwidth_mbps)),
-                maximum_throughput_in_m_bps: Some(megabytes(share(
-                    self.maximum_bandwidth_mbps,
-                ))),
+                maximum_bandwidth_in_mbps: Some(Self::whole_mbps(maximum_tenths)),
+                maximum_throughput_in_m_bps: Some(Self::megabytes_of_tenths(maximum_tenths)),
                 maximum_iops: Some(share(self.maximum_iops)),
             })
             .collect()
@@ -710,27 +718,28 @@ impl PublishedInstanceTypeFacts {
         maximum_bandwidth_mbps: i32,
         maximum_iops: i32,
     ) -> Self {
-        self.ebs_in_half_mbps(
-            baseline_bandwidth_mbps * EBS_HALVES_PER_MBPS,
+        self.ebs_in_tenth_mbps(
+            baseline_bandwidth_mbps * EBS_TENTHS_PER_MBPS,
             baseline_iops,
-            maximum_bandwidth_mbps,
+            maximum_bandwidth_mbps * EBS_TENTHS_PER_MBPS,
             maximum_iops,
         )
     }
 
-    /// The same four figures for a type whose published sustained bandwidth is NOT a whole
-    /// number of Mbps, that one given in halves of an Mbps: a published 1,562.5 Mbps is 3,125.
-    const fn ebs_in_half_mbps(
+    /// The same four figures for a type whose published bandwidth is NOT a whole number of
+    /// Mbps, the two bandwidths given in tenths of an Mbps: a published 1,562.5 Mbps is 15,625
+    /// and a published 1,153.6 Mbps is 11,536.
+    const fn ebs_in_tenth_mbps(
         mut self,
-        baseline_bandwidth_half_mbps: i32,
+        baseline_bandwidth_tenth_mbps: i32,
         baseline_iops: i32,
-        maximum_bandwidth_mbps: i32,
+        maximum_bandwidth_tenth_mbps: i32,
         maximum_iops: i32,
     ) -> Self {
         self.ebs_performance = Some(PublishedEbsPerformance {
-            baseline_bandwidth_half_mbps,
+            baseline_bandwidth_tenth_mbps,
             baseline_iops,
-            maximum_bandwidth_mbps,
+            maximum_bandwidth_tenth_mbps,
             maximum_iops,
             baseline_throughput_m_bps: None,
         });
@@ -744,9 +753,9 @@ impl PublishedInstanceTypeFacts {
     const fn ebs_baseline_throughput(mut self, megabytes_per_second: f64) -> Self {
         if let Some(performance) = self.ebs_performance {
             self.ebs_performance = Some(PublishedEbsPerformance {
-                baseline_bandwidth_half_mbps: performance.baseline_bandwidth_half_mbps,
+                baseline_bandwidth_tenth_mbps: performance.baseline_bandwidth_tenth_mbps,
                 baseline_iops: performance.baseline_iops,
-                maximum_bandwidth_mbps: performance.maximum_bandwidth_mbps,
+                maximum_bandwidth_tenth_mbps: performance.maximum_bandwidth_tenth_mbps,
                 maximum_iops: performance.maximum_iops,
                 baseline_throughput_m_bps: Some(megabytes_per_second),
             });
@@ -2234,10 +2243,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // count publishes its own vCPUs as, the queues one card holds — those interfaces' own
     // together — and the ceiling one interface may be given.
     PublishedInstanceTypeFacts::of("c6in.large")
-        // The smallest size's published share of its host is 1,562.5 Mbps — 3,125 halves of
+        // The smallest size's published share of its host is 1,562.5 Mbps — 15,625 tenths of
         // an Mbps — which the integer bandwidth member reports as 1,562 while the throughput
         // member carries the megabytes of the whole figure.
-        .ebs_in_half_mbps(3_125, 6_250, 25_000, 100_000)
+        .ebs_in_tenth_mbps(15_625, 6_250, 250_000, 100_000)
         .network("Up to 25 Gigabit")
         .network_bandwidth(3.125, 25.0)
         .flexible_ena_queues(true)
@@ -4448,7 +4457,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // queues and interface attachments from a secondary network, of which no private address at
     // all is available — are not offered on it either.
     PublishedInstanceTypeFacts::of("c7i-flex.large")
-        .ebs_in_half_mbps(625, 2_500, 10_000, 40_000)
+        .ebs_in_tenth_mbps(3_125, 2_500, 100_000, 40_000)
         .dedicated_ebs_attachments(32)
         .network("Up to 12.5 Gigabit")
         // HALF the share of the host its C7i sibling of the same size sustains, the way every
@@ -4702,7 +4711,12 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
 /// AWS Graviton general purpose one and the EC2 Mac hosts, and the sixth generation AWS
 /// Graviton compute optimized ones — the variant with local NVMe devices and the network
 /// optimized variant — the Intel storage optimized family whose local store is the extended
-/// one its `e` names, and the storage optimized family on the newest AWS Graviton hardware.
+/// one its `e` names, and the storage optimized family on the newest AWS Graviton hardware, the
+/// eighth generation AWS Graviton family built for the network, the eighth generation Intel
+/// compute optimized family with no local store, the storage optimized family whose local store
+/// is the dense NVMe one of its `n`, the seventh generation AWS Graviton memory optimized family
+/// with no local store and the memory optimized family with local NVMe devices on the newest AWS
+/// Graviton hardware.
 /// A row is reached by its instance
 /// type alone, so which table it is written in is nothing but where the figures of one group
 /// of families are kept together.
@@ -4762,6 +4776,19 @@ fn published_rows() -> impl Iterator<Item = &'static PublishedInstanceTypeFacts>
         .chain(intel_extended_storage_rows::INTEL_EXTENDED_STORAGE_INSTANCE_TYPE_FACTS)
         .chain(
             eighth_generation_graviton_storage_rows::EIGHTH_GENERATION_GRAVITON_STORAGE_INSTANCE_TYPE_FACTS,
+        )
+        .chain(
+            eighth_generation_graviton_network_rows::EIGHTH_GENERATION_GRAVITON_NETWORK_INSTANCE_TYPE_FACTS,
+        )
+        .chain(
+            eighth_generation_intel_compute_rows::EIGHTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS,
+        )
+        .chain(dense_nvme_storage_rows::DENSE_NVME_STORAGE_INSTANCE_TYPE_FACTS)
+        .chain(
+            seventh_generation_graviton_memory_rows::SEVENTH_GENERATION_GRAVITON_MEMORY_INSTANCE_TYPE_FACTS,
+        )
+        .chain(
+            newest_generation_graviton_storage_memory_rows::NEWEST_GENERATION_GRAVITON_STORAGE_MEMORY_INSTANCE_TYPE_FACTS,
         )
 }
 

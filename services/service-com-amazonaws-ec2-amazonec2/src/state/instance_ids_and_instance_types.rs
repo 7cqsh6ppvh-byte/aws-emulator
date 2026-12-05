@@ -1970,11 +1970,12 @@ pub(super) const PREVIOUS_GENERATION_FAMILIES: [&str; 16] = [
 /// addresses per interface for them — the FIRST generation AWS Graviton family, the fourth
 /// generation general purpose and memory optimized families, the fifth generation general
 /// purpose one, the fifth generation graphics one, the sixth generation Intel general
-/// purpose one, the sixth generation AWS Graviton network optimized one and the fourth
-/// generation compute optimized one: those two facts are read apart here the way the doc
+/// purpose one, the sixth generation AWS Graviton network optimized one, the fourth
+/// generation compute optimized one and the seventh generation AWS Graviton memory optimized
+/// one: those two facts are read apart here the way the doc
 /// comment above says.
-pub(super) const IPV6_PREVIOUS_GENERATION_FAMILIES: [&str; 12] = [
-    "a1", "c3", "c4", "c6gn", "d2", "g5", "i2", "m4", "m5", "m6i", "r3", "r4",
+pub(super) const IPV6_PREVIOUS_GENERATION_FAMILIES: [&str; 13] = [
+    "a1", "c3", "c4", "c6gn", "d2", "g5", "i2", "m4", "m5", "m6i", "r3", "r4", "r7g",
 ];
 
 /// The families that run on the Nitro System from BEFORE their fifth generation, as the
@@ -3140,10 +3141,11 @@ pub(super) fn supported_boot_modes(architecture: &str, nitro: bool) -> Vec<Strin
 /// the size that has the whole host's cards carries more than one — so the entries name full
 /// instance types, not families: the bare metal size of a host whose widest virtualized size
 /// carries two cards IS that whole host, so it carries the same two.
-pub(super) const MULTI_NETWORK_CARD_TYPES: [(&str, i32); 23] = [
+pub(super) const MULTI_NETWORK_CARD_TYPES: [(&str, i32); 24] = [
     ("c6in.32xlarge", 2),
     ("c6in.metal", 2),
     ("c8gb.48xlarge", 2),
+    ("c8gn.48xlarge", 2),
     ("dl1.24xlarge", 4),
     ("g6e.24xlarge", 2),
     ("g6e.48xlarge", 4),

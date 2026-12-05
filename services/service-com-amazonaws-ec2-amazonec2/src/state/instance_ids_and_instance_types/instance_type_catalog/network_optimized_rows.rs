@@ -305,10 +305,10 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
     // is the sixteen its two cards take together, and each of those cards carries the whole
     // instance's published network bandwidth rather than a share of it.
     PublishedInstanceTypeFacts::of("m6in.large")
-        // The smallest size's published share of its host is 1,562.5 Mbps — 3,125 halves of an
+        // The smallest size's published share of its host is 1,562.5 Mbps — 15,625 tenths of an
         // Mbps — which the integer bandwidth member reports as 1,562 while the throughput
         // member carries the megabytes of the whole figure.
-        .ebs_in_half_mbps(3_125, 6_250, 25_000, 100_000)
+        .ebs_in_tenth_mbps(15_625, 6_250, 250_000, 100_000)
         .ebs_attachments(27)
         .network_bandwidth(3.125, 25.0)
         .flexible_ena_queues(true)

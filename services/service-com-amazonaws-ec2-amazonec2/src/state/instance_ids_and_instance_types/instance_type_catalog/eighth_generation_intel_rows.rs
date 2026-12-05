@@ -228,7 +228,7 @@ pub(super) static EIGHTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS: &[PublishedInstan
     // processor sockets, taken one per socket. ENA Express is offered from the `4xlarge` up,
     // the sizes under it carrying less dedicated network bandwidth than its transport needs.
     PublishedInstanceTypeFacts::of("c8ib.large")
-        .ebs_in_half_mbps(3_125, 7_500, 25_000, 120_000)
+        .ebs_in_tenth_mbps(15_625, 7_500, 250_000, 120_000)
         .dedicated_ebs_attachments(32)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .processor("Intel", XEON6_SUSTAINED_GHZ)
