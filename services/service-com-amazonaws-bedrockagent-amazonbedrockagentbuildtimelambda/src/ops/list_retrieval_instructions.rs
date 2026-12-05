@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListRetrievalInstructions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListRetrievalInstructions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Implemented: the account's retrieval instructions, as summaries without their content,
+//! in creation order, narrowed by `status` when the request names one and paged over the
+//! cursor a page hands out.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListRetrievalInstructions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -153,18 +149,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListRetrievalInstructions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListRetrievalInstructionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListRetrievalInstructions"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListRetrievalInstructionsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the bedrock-agent store is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        // A token this service did not hand out names no position in the listing, which is a
+        // bad request rather than an empty page.
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => match crate::state::RetrievalInstructionPageCursor::parse(token) {
+                Some(cursor) => Some(cursor),
+                None => {
+                    return Err(ListRetrievalInstructionsErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(
+                                "nextToken is not a pagination token this service issued"
+                                    .to_string(),
+                            ),
+                            field_list: Some(vec![ValidationExceptionField {
+                                name: "nextToken".to_string(),
+                                message: "not a pagination token this service issued".to_string(),
+                            }]),
+                        },
+                    )
+                    .into())
+                }
+            },
+        };
+
+        // `status` is documented "Return only instructions with this availability status",
+        // so it narrows the listing to the instructions stored in it; the modelled enum is
+        // refused at the request boundary, so a token that names no status cannot reach
+        // here.
+        let status = input
+            .status
+            .as_deref()
+            .and_then(crate::state::RetrievalInstructionStatus::from_wire);
+
+        // `maxResults` is "the maximum number of results to return in a single page", so it
+        // shortens the page and nothing lengthens it past the page this listing reports when
+        // the request names none.
+        let page_size = input
+            .max_results
+            .map_or(
+                crate::state::MAX_RETRIEVAL_INSTRUCTIONS_PER_PAGE,
+                |requested| {
+                    usize::try_from(requested)
+                        .unwrap_or(crate::state::MAX_RETRIEVAL_INSTRUCTIONS_PER_PAGE)
+                },
+            )
+            .clamp(1, crate::state::MAX_RETRIEVAL_INSTRUCTIONS_PER_PAGE);
+
+        // A read: the instructions are reported as they stand, and the only write is the one
+        // the CLOCK already made due — a content review that was owed at this instant
+        // whether or not anyone had listed the instructions, which is what makes a listing
+        // and a read of the same instruction report the same status.
+        let now = ::std::time::SystemTime::now();
+        let mut state = state.lock();
+        state.materialise_due_transitions(now);
+
+        let (retrieval_instruction_summaries, next_token) =
+            state.page_of_retrieval_instructions(status, cursor.as_ref(), page_size);
+
+        Ok(ListRetrievalInstructionsOutput {
+            retrieval_instruction_summaries,
+            next_token,
+        })
     }
 }

@@ -238,6 +238,10 @@ mod prompt_listing;
 /// the content review both a create and an update put in flight.
 mod retrieval_instructions;
 
+/// The LISTING of the account's retrieval instructions: what `ListRetrievalInstructions`
+/// enumerates, the order it reports it in and the cursor a page resumes from.
+mod retrieval_instruction_listing;
+
 /// WHICH values this service's front door states that an enumerated type admits, and
 /// in which order — the one listing both the request boundary's refusals and a
 /// handler-stated discriminator clause are built from.
@@ -258,6 +262,7 @@ pub use prompt_listing::*;
 pub use prompts::*;
 pub use published_enum_value_sets::*;
 pub use pushed_documents::*;
+pub use retrieval_instruction_listing::*;
 pub use retrieval_instructions::*;
 pub use resource_policies::*;
 pub use service_role::*;

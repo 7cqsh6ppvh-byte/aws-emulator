@@ -191,7 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 DeleteRetrievalInstructionErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         message: Some(crate::state::retrieval_instruction_not_found_message(
-                            Self::NAME,
+                            &retrieval_instruction_id,
                         )),
                     },
                 )
@@ -212,7 +212,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ConflictException {
                         message: Some(
                             crate::state::retrieval_instruction_has_versions_conflict_message(
-                                Self::NAME,
+                                &retrieval_instruction_id,
                                 versions,
                             ),
                         ),
@@ -255,7 +255,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ResourceNotFoundException {
                         message: Some(
                             crate::state::retrieval_instruction_version_not_found_message(
-                                Self::NAME,
+                                &retrieval_instruction_id,
+                                &requested_version,
                             ),
                         ),
                     },

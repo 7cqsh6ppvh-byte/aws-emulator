@@ -207,7 +207,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 UpdateRetrievalInstructionErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         message: Some(crate::state::retrieval_instruction_not_found_message(
-                            Self::NAME,
+                            &input.retrieval_instruction_id,
                         )),
                     },
                 )

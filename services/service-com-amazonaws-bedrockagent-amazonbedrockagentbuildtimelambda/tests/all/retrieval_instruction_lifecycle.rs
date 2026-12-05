@@ -69,12 +69,6 @@ const REVIEW_DEADLINE: Duration = Duration::from_secs(60);
 /// How often that poll looks again.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// The envelope this service words a conflict in (`Couldn't perform <operation> operation. …`),
-/// which the duplicate-name and the has-versions refusals are both stated through.
-fn conflict_envelope(operation: &str) -> String {
-    format!("Couldn't perform {operation} operation.")
-}
-
 /// One value as a percent-encoded URI component, as a client that sends a non-greedy
 /// `@httpLabel` encodes it.
 fn label(value: &str) -> String {
@@ -561,16 +555,15 @@ async fn a_name_is_the_accounts_to_hold_once() {
             (409, Some("ConflictException")),
             "case {case}: expected a duplicate name -> 409 ConflictException, got {second:?}"
         );
-        // The refusal is this service's conflict envelope, naming the operation the caller
-        // invoked and the remediation — and WITHHOLDING the name, which the model marks
-        // `@sensitive`.
+        // The refusal is the sentence this surface words a taken name in — the scope the
+        // name is taken in and the ways out of the conflict — and it WITHHOLDS the name,
+        // which the model marks `@sensitive`. The exact sentence is pinned in
+        // `retrieval_instruction_refusal_messages`.
         let refusal = second.message();
         assert!(
-            refusal.starts_with(&conflict_envelope("CreateRetrievalInstruction"))
-                && refusal.contains("name")
-                && refusal.ends_with("retry your request."),
-            "case {case}: expected the service's conflict envelope about the name, got \
-             {refusal:?}"
+            refusal.contains("already exists in this account")
+                && refusal.contains("ListRetrievalInstructions"),
+            "case {case}: expected the taken-name sentence of this surface, got {refusal:?}"
         );
         assert!(
             !refusal.contains(case),
@@ -1226,9 +1219,13 @@ async fn an_instruction_with_versions_cannot_be_deleted() {
              got {refused:?}"
         );
         assert!(
-            refused.message().starts_with(&conflict_envelope("DeleteRetrievalInstruction"))
-                && refused.message().contains(&cuts.to_string()),
-            "case delete/{cuts}: expected the conflict envelope naming the {cuts} version(s) \
+            refused
+                .message()
+                .starts_with(&format!("Retrieval instruction {id} cannot be deleted"))
+                && refused
+                    .message()
+                    .contains(&format!("Delete its {cuts} version first")),
+            "case delete/{cuts}: expected the refusal to name {id} and the {cuts} version(s) \
              in the way, got {refused:?}"
         );
         // The refused delete removed nothing.
@@ -1401,11 +1398,11 @@ async fn an_unknown_instruction_is_a_missing_resource() {
         (404, Some("ResourceNotFoundException")),
         "case missing-version: expected an uncut version -> 404, got {missing:?}"
     );
-    assert!(
-        missing.message().contains("RetrievalInstructionVersion")
-            && !missing.message().contains("type RetrievalInstruction because"),
-        "case missing-version: expected the refusal to name the VERSION's resource type, \
-         apart from a missing instruction, got {missing:?}"
+    assert_eq!(
+        missing.message(),
+        format!("Version 7 of retrieval instruction {id} was not found in this account."),
+        "case missing-version: expected the refusal to name the version asked for and the \
+         instruction, apart from a missing instruction, got {missing:?}"
     );
 }
 

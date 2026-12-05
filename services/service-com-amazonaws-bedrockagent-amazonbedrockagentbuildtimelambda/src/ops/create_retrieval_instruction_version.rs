@@ -213,7 +213,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 CreateRetrievalInstructionVersionErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         message: Some(crate::state::retrieval_instruction_not_found_message(
-                            Self::NAME,
+                            &retrieval_instruction_id,
                         )),
                     },
                 )

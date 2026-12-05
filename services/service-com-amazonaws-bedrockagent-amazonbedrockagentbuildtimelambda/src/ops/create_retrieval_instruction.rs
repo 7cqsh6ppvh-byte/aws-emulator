@@ -223,9 +223,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if state.retrieval_instruction_named(&input.name).is_some() {
             return Err(CreateRetrievalInstructionErrorModeled::ConflictException(
                 ConflictException {
-                    message: Some(crate::state::retrieval_instruction_name_conflict_message(
-                        Self::NAME,
-                    )),
+                    message: Some(crate::state::retrieval_instruction_name_conflict_message()),
                 },
             )
             .into());

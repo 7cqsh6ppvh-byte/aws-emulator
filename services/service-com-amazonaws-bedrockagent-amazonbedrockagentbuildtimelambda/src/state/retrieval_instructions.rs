@@ -468,37 +468,46 @@ pub fn retrieval_instruction_arn(region: &str, retrieval_instruction_id: &str) -
 /// The `ResourceNotFoundException` message a retrieval-instruction operation answers when the
 /// instruction the request names is not stored.
 ///
-/// The shared sentence this plane states a missing resource in ([`resource_not_found_message`],
-/// the one every other resource family of this service answers through), with the resource
-/// type spelled as the model spells the shape.
-pub fn retrieval_instruction_not_found_message(operation: &str) -> String {
-    resource_not_found_message(operation, "RetrievalInstruction")
+/// The retrieval-instruction surface states a missing resource in its OWN sentence rather than
+/// the resource-type envelope the flow and prompt families answer through
+/// ([`resource_not_found_message`]): it names the resource that was looked for by the
+/// identifier the request carried, and it exposes no internal resource-type name. The only
+/// variable part is that identifier, which the modelled `RetrievalInstructionId`
+/// (`^[a-z0-9]{10}$`) has already been validated into.
+pub fn retrieval_instruction_not_found_message(retrieval_instruction_id: &str) -> String {
+    format!("Retrieval instruction {retrieval_instruction_id} was not found in this account.")
 }
 
 /// The `ResourceNotFoundException` message a retrieval-instruction operation answers when the
 /// VERSION it was asked to resolve is not one the addressed instruction holds.
 ///
-/// The same shared sentence, naming the VERSION's own resource type: a version the instruction
-/// holds no cut under is a missing resource of its own, refused apart from a missing
-/// instruction, exactly as this plane refuses a prompt's and a flow's versions.
-pub fn retrieval_instruction_version_not_found_message(operation: &str) -> String {
-    resource_not_found_message(operation, "RetrievalInstructionVersion")
+/// The same sentence family as [`retrieval_instruction_not_found_message`], naming BOTH the
+/// version selector the request asked for and the instruction it addressed: a version the
+/// instruction holds no cut under is a missing resource of its own, refused apart from a
+/// missing instruction and said apart from one too, so a caller can tell "this version is
+/// gone" from "the instruction is gone". Version numbers are never reused, so a number a
+/// deleted version held stays missing.
+pub fn retrieval_instruction_version_not_found_message(
+    retrieval_instruction_id: &str,
+    version: &str,
+) -> String {
+    format!(
+        "Version {version} of retrieval instruction {retrieval_instruction_id} was not found \
+         in this account."
+    )
 }
 
 /// The `ConflictException` message a create answers when the name it asks for is one this
 /// account's retrieval instructions already hold.
 ///
-/// The sentence is this service's own conflict envelope — the one its other name conflicts are
-/// worded in ([`knowledge_base_name_conflict_message`], which follows
-/// [`resource_status_conflict_message`]) — with ONE variable part, the operation the caller
-/// invoked. The name itself is NOT echoed: `RetrievalInstructionName` is a `@sensitive` shape,
-/// and this service does not echo back what the model says not to disclose
-/// (`crate::service`'s `override_refusal`).
-pub fn retrieval_instruction_name_conflict_message(operation: &str) -> String {
-    format!(
-        "Couldn't perform {operation} operation. A retrieval instruction with the name you \
-         specified already exists. Specify a different name and retry your request."
-    )
+/// FIXED text end to end: the sentence states the scope the name is taken in and the two ways
+/// out of the conflict (a different name, or the listing that finds the instruction holding
+/// it), and interpolates nothing — neither the name, which `RetrievalInstructionName` marks
+/// `@sensitive`, nor the identifier of the instruction already holding it.
+pub fn retrieval_instruction_name_conflict_message() -> String {
+    "A retrieval instruction with the requested name already exists in this account. Retry \
+     with a different name, or call ListRetrievalInstructions to find the existing one."
+        .to_string()
 }
 
 /// The `ConflictException` message `DeleteRetrievalInstruction` answers when the instruction
@@ -506,17 +515,18 @@ pub fn retrieval_instruction_name_conflict_message(operation: &str) -> String {
 ///
 /// The operation documents the rule ("you can do only when it has no versions; while any
 /// version exists the service rejects the request with ConflictException"), and the sentence
-/// states it in the same conflict envelope as the rest of this service's conflicts
-/// ([`resource_status_conflict_message`]): the operation the caller invoked, what stands in the
-/// way, and the remediation. Its second variable part is the number of versions in the way,
+/// states it the way this surface states its refusals: it names the instruction that blocked
+/// the delete by the identifier the request carried, how many versions stand in the way, and
+/// the input member that removes them. Its variable parts are that identifier and that count,
 /// read from the store.
 pub fn retrieval_instruction_has_versions_conflict_message(
-    operation: &str,
+    retrieval_instruction_id: &str,
     versions: usize,
 ) -> String {
     format!(
-        "Couldn't perform {operation} operation. The retrieval instruction that you specified \
-         still has {versions} version(s). Delete every version and retry your request."
+        "Retrieval instruction {retrieval_instruction_id} cannot be deleted while it has \
+         versions. Delete its {versions} version first by calling DeleteRetrievalInstruction \
+         with the retrievalInstructionVersion parameter, then retry the delete."
     )
 }
 
