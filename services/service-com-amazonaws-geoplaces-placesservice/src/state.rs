@@ -1640,6 +1640,7 @@ impl PlaceRecord {
         self
     }
 
+    /// Food types, the first of which is the place's primary one.
     fn with_food_types(mut self, food_types: &[&str]) -> Self {
         self.food_types = food_types.iter().map(|name| (*name).to_string()).collect();
         self
@@ -1895,6 +1896,13 @@ impl PlaceRecord {
     }
 
     /// `FoodTypes`, or `None` when this place has none (modeled `len 1..100`).
+    ///
+    /// `Primary` singles out THE one food type the place primarily offers —
+    /// "boolean which indicates if this food type is the primary offered by the
+    /// place. For example, if a location serves fast food, but also dessert, he
+    /// primary would likely be fast food" — so at most one entry carries it: the
+    /// FIRST food type the record lists ([`Self::with_food_types`]), the same rank
+    /// rule the sibling projections of `Categories` and `AccessPoints` report.
     pub fn food_types_modeled(&self) -> Option<Vec<FoodType>> {
         if self.food_types.is_empty() {
             return None;
@@ -1902,10 +1910,11 @@ impl PlaceRecord {
         Some(
             self.food_types
                 .iter()
-                .map(|name| FoodType {
+                .enumerate()
+                .map(|(rank, name)| FoodType {
                     localized_name: name.clone(),
                     id: Some(food_type_id(name)),
-                    primary: Some(true),
+                    primary: Some(rank == 0),
                 })
                 .collect(),
         )

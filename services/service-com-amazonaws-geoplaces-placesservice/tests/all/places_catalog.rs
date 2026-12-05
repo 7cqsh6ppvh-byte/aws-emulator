@@ -116,6 +116,13 @@ impl Emulator {
         Self { engine, router }
     }
 
+    /// The shared engine this emulator serves from: the seam a suite needs to read
+    /// or shape the catalog itself, for a rule that generalises over catalog
+    /// shapes the seed data does not happen to hold (a longer list, another order).
+    pub(crate) fn engine(&self) -> &Arc<engine::InMemoryEngine> {
+        &self.engine
+    }
+
     /// The catalog the emulator serves, read from the shared engine's own state —
     /// the table every "for every place" test iterates.
     pub(crate) fn catalog(&self) -> Vec<Place> {
