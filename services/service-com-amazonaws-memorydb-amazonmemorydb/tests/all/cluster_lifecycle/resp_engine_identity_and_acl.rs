@@ -12,8 +12,9 @@
 //!   family-version line, present with the cluster's engine version exactly for a
 //!   Valkey-engine cluster and absent for a Redis OSS one;
 //! * `ACL` is a container command the engine serves: `ACL WHOAMI` answers the name of the
-//!   user the connection is acting as, and a subcommand the container does not serve is
-//!   refused as an unknown SUBCOMMAND rather than as an unknown command;
+//!   user the connection is acting as, a subcommand the SERVICE took away from the container
+//!   is refused by naming the container alone, and one the container never had is refused as
+//!   an unknown SUBCOMMAND, naming the subcommand that was asked for;
 //! * a refusal about the KEYSPACE is fixed text that names nothing of the request, while a
 //!   refusal about the COMMAND names the user and the command it ran.
 //!
@@ -272,11 +273,19 @@ const ACL_USERS: &[AclUser] = &[
         access_string: "on ~* &* +@all",
         exchanges: &[
             (&["ACL", "WHOAMI"], Answer::WhoAmI),
-            // A subcommand the container does not serve is refused as an unknown
-            // SUBCOMMAND, not as an unknown command.
+            // A subcommand the SERVICE took away from the container is refused at the
+            // container level, whatever the session's own access string grants it — the
+            // whole surface is covered by this suite's sibling
+            // ([`super::restricted_command_surface`]).
             (
                 &["ACL", "SETUSER", "someone", "on"],
-                Answer::Refused("ERR", "Unknown ACL subcommand"),
+                Answer::Refused("ERR", "unknown command 'ACL'"),
+            ),
+            // A subcommand the container never had is the other class, which names the
+            // subcommand that was asked for.
+            (
+                &["ACL", "NOSUCHSUBCOMMAND"],
+                Answer::Refused("ERR", "NOSUCHSUBCOMMAND"),
             ),
             (&["ACL"], Answer::Refused("ERR", "wrong number of arguments")),
             // A command the engine does not serve at all is refused with its own
@@ -302,8 +311,9 @@ const KEY_REFUSAL: &str = "NOPERM No permissions to access a key";
 /// key patterns is refused with the engine's FIXED key-permission text, which carries no
 /// user, key or command name, while a command the user's access string does not grant at all
 /// is refused with the text that names the user and the command. `ACL WHOAMI` reports the
-/// user the connection authenticated as, and an `ACL` subcommand the engine does not serve
-/// is refused as an unknown subcommand of that container.
+/// user the connection authenticated as, an `ACL` subcommand the service removed is refused
+/// by naming the container alone, and one the container never had is refused as an unknown
+/// subcommand of it.
 #[tokio::test]
 async fn acl_refusals_word_the_key_class_and_the_command_class_differently() {
     let (router, engine) = served_router();

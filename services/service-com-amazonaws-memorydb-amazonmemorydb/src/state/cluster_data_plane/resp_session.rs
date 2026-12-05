@@ -12,8 +12,9 @@
 //! catalog, the keyspace the commands run against and the reading of a Valkey / Redis OSS
 //! ACL access string come from the ElastiCache crate's data plane, because a MemoryDB
 //! cluster runs the same engine over the same wire. What is MemoryDB's own and lives here is
-//! WHO a session is (the users the cluster's ACL holds) and WHAT the cluster is (the engine
-//! identity, the shard layout and the parameters the control plane published for it).
+//! WHO a session is (the users the cluster's ACL holds), WHAT the cluster is (the engine
+//! identity, the shard layout and the parameters the control plane published for it) and
+//! which commands a MANAGED cluster does not carry at all ([`restricted_commands`]).
 //!
 //! Every fact a session is judged by is read from the STORE on each command rather than
 //! captured when the connection was accepted, so a change the control plane makes while a
@@ -29,6 +30,8 @@
 //! * the connection's idle timeout, its lifetime and the cap on how many may be open are
 //!   the CORE's, which owns the socket.
 
+mod restricted_commands;
+
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -38,13 +41,13 @@ use std::time::{Instant, SystemTime};
 use ::emulator_server::{ListenerConn, NativeHandler};
 use ::service_com_amazonaws_elasticache_amazonelasticachev9::state::access_control::AccessRules;
 use ::service_com_amazonaws_elasticache_amazonelasticachev9::state::commands;
-use ::service_com_amazonaws_elasticache_amazonelasticachev9::state::keyspace::glob_matches;
 use ::service_com_amazonaws_elasticache_amazonelasticachev9::state::resp_frame::{
     encoded, next_command, FrameError, Reply,
 };
 use ::service_com_amazonaws_elasticache_amazonelasticachev9::state::slot_routing;
 use ::tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use self::restricted_commands::{is_removed_command, removed_subcommand_refusal};
 use super::{ClusterFacts, SharedKeyspace};
 
 /// How many bytes one read off a connection takes at most.
@@ -236,6 +239,14 @@ impl Session {
             // Quoted back as the client sent it.
             return (Some(commands::unknown_command(arguments)), false);
         };
+        // A subcommand the service takes away from a container command it otherwise serves
+        // is missing from the CONTAINER, so it is refused before the session's own identity
+        // and the command's arity come into it — exactly as a command the cluster does not
+        // have at all is, just worded for the container
+        // ([`restricted_commands::removed_subcommand_refusal`]).
+        if let Some(refusal) = removed_subcommand_refusal(spec.name, arguments) {
+            return (Some(refusal), false);
+        }
         if !commands::arity_satisfied(spec, arguments) {
             return (Some(commands::wrong_arity(&name)), false);
         }
@@ -315,15 +326,7 @@ impl Session {
             "client" => self.client_command(arguments),
             "command" => command_command(arguments),
             "info" => Reply::Bulk(self.info(&facts).into_bytes()),
-            "config" => self.config_command(&facts, arguments),
             "cluster" => self.cluster_command(arguments),
-            // The engine's own slow log is not served: nothing of this cluster records
-            // one, so a client is told the command is not served rather than answered an
-            // empty log it could read as "nothing was slow". The refusal is the engine's
-            // OWN unknown-command reply, built by the one formatter every other
-            // unserved command is refused with, so it quotes the request the way a
-            // client sent it instead of a second spelling of the same message.
-            "slowlog" => commands::unknown_command(arguments),
             _ => {
                 let now = SystemTime::now();
                 let limits = facts.limits;
@@ -432,10 +435,13 @@ impl Session {
     /// cluster's default user where it has not authenticated — so a client that re-authed a
     /// pooled connection is told the identity its next command will really be judged as.
     ///
-    /// The subcommands that would EDIT the access control are not served: a MemoryDB
+    /// The subcommands that would EDIT the access control are not served at all: a MemoryDB
     /// cluster's users and ACLs are the control plane's resources (`CreateUser`,
-    /// `UpdateUser`, `CreateACL`), so one a client asks the engine for is answered the
-    /// container's own unknown-subcommand refusal rather than silently accepted.
+    /// `UpdateUser`, `CreateACL`), so one a client asks the engine for never reaches here —
+    /// it is refused at the container level by the dispatch
+    /// ([`restricted_commands::removed_subcommand_refusal`]). What is left here is a
+    /// subcommand the container simply does not have, which is the unknown-subcommand
+    /// class.
     fn acl_command(&self, identity: &Identity, arguments: &[Vec<u8>]) -> Reply {
         match String::from_utf8_lossy(&arguments[1])
             .to_ascii_lowercase()
@@ -477,64 +483,6 @@ impl Session {
             )),
             _unknown => unknown_subcommand(arguments, "CLIENT"),
         }
-    }
-
-    /// `CONFIG GET pattern`: the cluster's parameters, as the parameter group the cluster
-    /// runs under holds them — the same values `DescribeParameters` reports, read out of the
-    /// store rather than kept a second time here. `CONFIG SET` is the control plane's job on
-    /// a MemoryDB cluster, so it is refused with where to do it instead.
-    fn config_command(&mut self, facts: &ClusterFacts, arguments: &[Vec<u8>]) -> Reply {
-        match String::from_utf8_lossy(&arguments[1])
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "get" => {
-                let Some(pattern) = arguments.get(2) else {
-                    return commands::wrong_arity("config|get");
-                };
-                let pattern = String::from_utf8_lossy(pattern).to_string();
-                let mut answer = Vec::new();
-                for (name, value) in self.cluster_parameters() {
-                    if glob_matches(&pattern, &name) {
-                        answer.push(Reply::text(name));
-                        answer.push(Reply::text(value));
-                    }
-                }
-                // `maxmemory` as this cluster is actually held to, which is what one
-                // keyspace of this emulator may hold.
-                if glob_matches(&pattern, "maxmemory") {
-                    answer.push(Reply::text("maxmemory"));
-                    answer.push(Reply::text(facts.limits.max_bytes.to_string()));
-                }
-                Reply::Array(answer)
-            }
-            "set" => Reply::Error(
-                "ERR CONFIG SET is not available on a MemoryDB cluster: its parameters are set \
-                 through UpdateParameterGroup"
-                    .to_string(),
-            ),
-            _unknown => unknown_subcommand(arguments, "CONFIG"),
-        }
-    }
-
-    /// The parameters the cluster runs with, by name: the values the parameter group the
-    /// control plane attached to it reports, which is where a MemoryDB cluster's settings
-    /// live. A cluster whose group this store does not hold runs with none to report.
-    fn cluster_parameters(&self) -> Vec<(String, String)> {
-        let store = self.socket.state.lock();
-        let Some(group) = store
-            .clusters
-            .get(&self.socket.cluster_name)
-            .and_then(|cluster| cluster.parameter_group_name.clone())
-            .and_then(|name| store.parameter_groups.get(&name))
-        else {
-            return Vec::new();
-        };
-        group
-            .parameters()
-            .into_iter()
-            .filter_map(|(name, parameter)| parameter.value.map(|value| (name, value)))
-            .collect()
     }
 
     /// `INFO`: what this cluster is and what its keyspace holds, every line of it read off
@@ -635,7 +583,14 @@ impl Session {
 /// ([`commands::spec`]), and MemoryDB's own entries beside it — so a command this plane
 /// answers is dispatched with an arity, a key list and the ACL categories of its own, rather
 /// than being refused as one the engine does not have.
+///
+/// A command a MANAGED cluster does not carry ([`restricted_commands::is_removed_command`])
+/// has no record here at all, so it is refused as a command the server does not have, before
+/// its arity or the session's permissions are ever looked at.
 fn command_spec(name: &str) -> Option<&'static commands::CommandSpec> {
+    if is_removed_command(name) {
+        return None;
+    }
     commands::spec(name).or_else(|| OWN_COMMANDS.iter().find(|spec| spec.name == name))
 }
 
@@ -665,7 +620,14 @@ const NO_PERMISSION_FOR_A_KEY: &str = "NOPERM No permissions to access a key";
 /// `COMMAND` / `COMMAND COUNT` / `COMMAND DOCS`: how many commands this server serves,
 /// counted off the catalog itself so what it reports is what it runs.
 fn command_command(arguments: &[Vec<u8>]) -> Reply {
-    let served = || commands::CATALOG.iter().chain(OWN_COMMANDS);
+    // The catalog MINUS what a managed cluster does not carry, so the set this server
+    // reports is the set it answers.
+    let served = || {
+        commands::CATALOG
+            .iter()
+            .chain(OWN_COMMANDS)
+            .filter(|spec| !is_removed_command(spec.name))
+    };
     let subcommand = arguments
         .get(1)
         .map(|argument| String::from_utf8_lossy(argument).to_ascii_lowercase());

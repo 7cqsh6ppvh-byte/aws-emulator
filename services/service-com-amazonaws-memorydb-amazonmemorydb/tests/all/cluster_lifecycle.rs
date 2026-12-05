@@ -49,6 +49,13 @@ mod snapshots;
 #[path = "cluster_lifecycle/resp_engine_identity_and_acl.rs"]
 mod resp_engine_identity_and_acl;
 
+/// What a served cluster's RESP wire does NOT serve: the commands and container subcommands
+/// whose capability the SERVICE owns, and the wording each is refused with. A child module of
+/// this suite for the same reason [`snapshots`] is: it drives this suite's harness (the
+/// router, the served cluster, the RESP session) rather than standing up a second one.
+#[path = "cluster_lifecycle/restricted_command_surface.rs"]
+mod restricted_command_surface;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_memorydb_amazonmemorydb::state::{
     ACCESS_CONTROL_PAGE_SIZE_WINDOW, CLUSTER_PAGE_SIZE_WINDOW,
