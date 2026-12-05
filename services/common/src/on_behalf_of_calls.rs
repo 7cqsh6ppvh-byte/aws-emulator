@@ -174,6 +174,11 @@ pub fn record_on_behalf_of_answered<Eng: Send + Sync + 'static>(
         session,
         account_id: ::engine::emulator_account_id().to_string(),
         user_agent: recorded_user_agent(parts),
+        // The call this record reports was made BY a service rather than over a client's own
+        // connection — which is also why the record names that service where a client's
+        // address would be — so there is no client transport to state and the record carries
+        // no `tlsDetails`.
+        transport: None,
         // The pairs CloudTrail reports in an event's `Resources` are not this recorder's to
         // invent: what it carries is what the CALLING service resolved before it made the
         // call, because a record naming a resource nothing resolved would be reported to a

@@ -1024,6 +1024,7 @@ mod tests {
                 session: None,
                 account_id: ::engine::emulator_account_id().to_string(),
                 user_agent: None,
+                transport: None,
                 resources: Vec::new(),
                 request_parameters: rendered,
                 response_elements: None,

@@ -250,6 +250,9 @@ impl Publication {
                 session: session.clone(),
                 account_id: super::account_id().to_string(),
                 user_agent: recorded_user_agent(parts),
+                // The transport the recorded call arrived over, read off the very request
+                // that was served.
+                transport: ::service_common::recorded_transport::recorded_transport(parts),
                 // The ONE bus this record is about, which is what a selector selects it by.
                 resources: vec![AuditedResource::new(EVENT_BUS_RESOURCE_TYPE, bus.arn.clone())],
                 request_parameters: recorded_request_parameters(

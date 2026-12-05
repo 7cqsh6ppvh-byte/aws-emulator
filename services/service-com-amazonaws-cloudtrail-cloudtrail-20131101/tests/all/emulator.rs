@@ -426,6 +426,38 @@ impl Emulator {
         region: &str,
         body: &Value,
     ) -> Reply {
+        self.call_addressing(target, access_key_id, region, None, body)
+            .await
+    }
+
+    /// Call `operation` from [`HOME_REGION`] as a client that addressed the endpoint by
+    /// `host` — or, for `None`, as one that wrote no `Host` header at all.
+    ///
+    /// What a suite about the HOST a client claimed varies: the header is the client's own
+    /// statement of where it was sending the request, which is why the harness lets a suite
+    /// write it rather than fixing one.
+    pub async fn call_addressed(&self, operation: &str, host: Option<&str>, body: &Value) -> Reply {
+        self.call_addressing(
+            &format!("{TARGET_PREFIX}{operation}"),
+            AMBIENT_ACCESS_KEY_ID,
+            HOME_REGION,
+            host,
+            body,
+        )
+        .await
+    }
+
+    /// [`Emulator::call_with_target_as`], carrying the `Host` header `host` — the one request
+    /// builder every call above goes through, so a suite that varies the host and one that
+    /// does not drive the same path.
+    async fn call_addressing(
+        &self,
+        target: &str,
+        access_key_id: &str,
+        region: &str,
+        host: Option<&str>,
+        body: &Value,
+    ) -> Reply {
         if self.provision_destinations {
             let member = |name: &str| {
                 body.get(name)
@@ -464,7 +496,14 @@ impl Emulator {
             .uri("/")
             .header("x-amz-target", target)
             .header("content-type", "application/x-amz-json-1.1")
-            .header("authorization", authorization)
+            .header("authorization", authorization);
+        // The host the CLIENT addressed, for a suite that states one; a client that wrote no
+        // such header is dispatched without it.
+        let request = match host {
+            Some(host) => request.header("host", host),
+            None => request,
+        };
+        let request = request
             .body(bytes::Bytes::from(body.to_string()))
             .expect("build the request");
         let response = self.router.dispatch(request).await;

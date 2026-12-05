@@ -862,6 +862,7 @@ mod tests {
             session: None,
             account_id: "000000000000".to_string(),
             user_agent: None,
+            transport: None,
             resources: vec![AuditedResource::new(FUNCTION_RESOURCE_TYPE, "ledger")],
             request_parameters: ::serde_json::json!({ "functionName": "ledger" }),
             response_elements: None,

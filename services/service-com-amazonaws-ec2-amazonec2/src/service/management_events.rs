@@ -480,6 +480,10 @@ fn served_api_call<Eng: Send + Sync + 'static>(
         session,
         account_id: ::emulator_server::emulator_account_id().to_string(),
         user_agent: recorded_user_agent(ctx.parts()),
+        // The transport the call arrived over, read off the request being served: the
+        // protocol version and the cipher suite its connection settled on, and the host the
+        // client itself addressed.
+        transport: ::service_common::recorded_transport::recorded_transport(ctx.parts()),
         // The resources the call acted on, by the type CloudTrail publishes for each beside
         // its own id (see above).
         resources,

@@ -824,6 +824,13 @@ pub mod posix_shell_volume;
 pub mod posix_shell_mounts;
 pub mod lex;
 pub mod management_events;
+/// The ONE spelling of the cipher suite a handshake of this process settled on, for every
+/// reader of this tree that reports one, so two readers cannot name one handshake two ways.
+pub mod negotiated_cipher;
+/// The ONE reading of the TRANSPORT a served call arrived over — the protocol version and
+/// cipher suite its connection settled on, and the host the client itself addressed — so
+/// every service recording a call states its transport the same way.
+pub mod recorded_transport;
 /// The ONE construction of the in-process EventBridge client a service publishing an event
 /// drives, so no two services configure that hop differently.
 pub mod eventbridge_client;

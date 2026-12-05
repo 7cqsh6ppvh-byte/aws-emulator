@@ -4216,6 +4216,9 @@ pub fn record_vended_assume<Eng: Send + Sync + 'static>(
             session: None,
             account_id: ::engine::emulator_account_id().to_string(),
             user_agent: ::service_common::management_events::recorded_user_agent(parts),
+            // The transport the recorded call arrived over, read off the very request that
+            // was served.
+            transport: ::service_common::recorded_transport::recorded_transport(parts),
             resources: vec![::service_common::management_events::AuditedResource::new(
                 ROLE_RESOURCE_TYPE,
                 assume.role.arn.clone(),
@@ -4380,6 +4383,9 @@ pub fn record_served_call<Eng: Send + Sync + 'static, T, E>(
             session: session.clone(),
             account_id: ::engine::emulator_account_id().to_string(),
             user_agent: ::service_common::management_events::recorded_user_agent(parts),
+            // The transport the recorded call arrived over, read off the very request that
+            // was served.
+            transport: ::service_common::recorded_transport::recorded_transport(parts),
             resources: call
                 .identity_pool_id
                 .as_deref()

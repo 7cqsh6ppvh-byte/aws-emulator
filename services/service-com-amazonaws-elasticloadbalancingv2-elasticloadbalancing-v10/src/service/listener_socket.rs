@@ -102,6 +102,12 @@ use ::service_common::acm_certificate_key_material::{
     CertificateKeyMaterial, CertificateKeyMaterialDirectory,
 };
 use ::service_common::in_band_tls::{Prefixed, TLS_RECORD_FIRST_BYTE};
+// The ONE spelling of a negotiated cipher suite every reader of this tree reports one by,
+// which is the spelling the published cipher catalogue of this service uses
+// ([`crate::ops::describe_ssl_policies`]): a TLS 1.3 suite by its registered name and a
+// TLS 1.2 suite by its OpenSSL name. Stated once there so a record of a connection and the
+// catalogue a reader looks that name up in cannot disagree.
+use ::service_common::negotiated_cipher::cipher_name;
 use ::smithy_server_runtime::EmbeddedEmulator;
 use ::tokio::io::AsyncReadExt as _;
 use ::tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -680,62 +686,6 @@ fn protocol_name(version: ::rustls::ProtocolVersion) -> Option<&'static str> {
         _ => None,
     }
 }
-
-/// The `Cipher$Name` spelling of one negotiated cipher suite, and `None` for a suite this
-/// table does not name.
-fn cipher_name(suite: ::rustls::CipherSuite) -> Option<&'static str> {
-    NEGOTIATED_CIPHER_NAMES
-        .iter()
-        .find(|(negotiated, _name)| *negotiated == suite)
-        .map(|(_negotiated, name)| *name)
-}
-
-/// How the published cipher catalogue spells each suite this emulator's TLS implementation
-/// can negotiate.
-///
-/// `Cipher$Name` is "the name of the cipher", and the catalogue
-/// `DescribeSSLPolicies` publishes ([`crate::ops::describe_ssl_policies`]) spells a TLS 1.3
-/// suite by its registered name (`TLS_AES_128_GCM_SHA256`) and a TLS 1.2 suite by its
-/// OpenSSL name (`ECDHE-RSA-AES128-GCM-SHA256`) — so that is the spelling a record of a
-/// connection carries, and the one a reader can look up in that catalogue.
-const NEGOTIATED_CIPHER_NAMES: &[(::rustls::CipherSuite, &str)] = &[
-    (
-        ::rustls::CipherSuite::TLS13_AES_128_GCM_SHA256,
-        "TLS_AES_128_GCM_SHA256",
-    ),
-    (
-        ::rustls::CipherSuite::TLS13_AES_256_GCM_SHA384,
-        "TLS_AES_256_GCM_SHA384",
-    ),
-    (
-        ::rustls::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256,
-        "TLS_CHACHA20_POLY1305_SHA256",
-    ),
-    (
-        ::rustls::CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-        "ECDHE-ECDSA-AES128-GCM-SHA256",
-    ),
-    (
-        ::rustls::CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-        "ECDHE-ECDSA-AES256-GCM-SHA384",
-    ),
-    (
-        ::rustls::CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-        "ECDHE-RSA-AES128-GCM-SHA256",
-    ),
-    (
-        ::rustls::CipherSuite::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-        "ECDHE-RSA-AES256-GCM-SHA384",
-    ),
-    (
-        ::rustls::CipherSuite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
-        "ECDHE-ECDSA-CHACHA20-POLY1305",
-    ),
-    (
-        ::rustls::CipherSuite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
-        "ECDHE-RSA-CHACHA20-POLY1305",
-    ),
-];
 
 /// Which of `certificates` a handshake asking for `server_name` was presented: the first
 /// whose own names cover that name, and the listener's DEFAULT certificate — the first entry

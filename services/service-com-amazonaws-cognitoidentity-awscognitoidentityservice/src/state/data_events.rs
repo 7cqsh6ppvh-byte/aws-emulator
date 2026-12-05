@@ -137,6 +137,9 @@ pub fn hold_data_event<T, E>(
             session,
             account_id: ::engine::emulator_account_id().to_string(),
             user_agent: ::service_common::management_events::recorded_user_agent(parts),
+            // The transport the recorded call arrived over, read off the very request that
+            // was served.
+            transport: ::service_common::recorded_transport::recorded_transport(parts),
             resources: call
                 .identity_pool_id
                 .as_deref()

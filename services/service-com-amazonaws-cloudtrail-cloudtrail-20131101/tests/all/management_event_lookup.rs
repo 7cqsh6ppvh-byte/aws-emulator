@@ -144,6 +144,7 @@ fn served(event_name: &str, region: &str) -> ServedApiCall {
         session: None,
         account_id: engine::emulator_account_id().to_string(),
         user_agent: None,
+        transport: None,
         resources: vec![AuditedResource::new(
             "AWS::CloudTrail::Trail",
             format!("arn:aws:cloudtrail:{region}:000000000000:trail/{event_name}-trail"),

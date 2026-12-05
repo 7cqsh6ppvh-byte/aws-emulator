@@ -372,6 +372,7 @@ fn served_elsewhere(source: &str, region: &str, access_key_id: &str) -> ServedAp
         session: None,
         account_id: engine::emulator_account_id().to_string(),
         user_agent: None,
+        transport: None,
         resources: Vec::new(),
         request_parameters: serde_json::Value::Null,
         response_elements: None,

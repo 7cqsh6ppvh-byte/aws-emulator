@@ -382,6 +382,9 @@ pub(crate) fn record_refused_at_authorization<Eng: Send + Sync + 'static>(
         session,
         account_id: ::engine::emulator_account_id().to_string(),
         user_agent: recorded_user_agent(ctx.parts()),
+        // The transport the refused call arrived over, read off the very request that was
+        // refused: a record of a refusal states it exactly as a served call's record does.
+        transport: ::service_common::recorded_transport::recorded_transport(ctx.parts()),
         // A call stopped at the permission check addressed whatever it addressed, and the
         // gate resolved none of it: the resources an event names are the ones the call acted
         // on.

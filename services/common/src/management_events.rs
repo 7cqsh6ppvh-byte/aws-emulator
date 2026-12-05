@@ -1174,6 +1174,14 @@ pub struct ServedApiCall {
     pub account_id: String,
     /// The request's `User-Agent`, when it sent one.
     pub user_agent: Option<String>,
+    /// The TRANSPORT the call arrived over, as the record's `tlsDetails`
+    /// ([`crate::recorded_transport::recorded_transport`]): the protocol version and the
+    /// cipher suite its connection settled on, and the host the client itself addressed.
+    /// `None` for a call that reached this emulator over no connection of its own — a call
+    /// one SERVICE made for a principal ([`crate::on_behalf_of_calls`]), which carries no
+    /// client's transport to report and whose record leaves the member out, as CloudTrail's
+    /// record of such a call does.
+    pub transport: Option<crate::recorded_transport::RecordedTransport>,
     /// The resources the call acted on.
     pub resources: Vec<AuditedResource>,
     /// The request's parameters, as the event's `requestParameters` — JSON null for a call
@@ -1234,9 +1242,8 @@ impl ManagementEvent {
     /// The record as the JSON document CloudTrail puts in an event's `CloudTrailEvent`.
     ///
     /// Only what this emulator actually knows is written: a field it cannot determine
-    /// (a principal id for an unknown credential, the TLS parameters of a connection the
-    /// core hands a handler nothing about) is left out rather than filled with a made-up
-    /// value.
+    /// (a principal id for an unknown credential, a host a request stated nowhere) is left
+    /// out rather than filled with a made-up value.
     pub fn to_cloudtrail_event_json(&self) -> serde_json::Value {
         let call = &self.call;
         let mut identity = serde_json::Map::new();
@@ -1420,6 +1427,32 @@ impl ManagementEvent {
                 "userAgent".to_string(),
                 serde_json::Value::String(user_agent.clone()),
             );
+        }
+        // The transport the recorded call arrived over: the protocol version and the cipher
+        // suite its connection settled on, and the host the CLIENT addressed. It is the one
+        // place an audit consumer reads a call's transport posture from, so every record of
+        // a call a client made over a connection of its own carries it; a record of a call
+        // one SERVICE made for a principal has no client transport to state and carries no
+        // such member at all.
+        if let Some(transport) = &call.transport {
+            let mut details = serde_json::Map::new();
+            details.insert(
+                "tlsVersion".to_string(),
+                serde_json::Value::String(transport.tls_version.clone()),
+            );
+            details.insert(
+                "cipherSuite".to_string(),
+                serde_json::Value::String(transport.cipher_suite.clone()),
+            );
+            // The client's own claim about the host it addressed; a request that made none
+            // leaves the member out rather than stating a host nothing claimed.
+            if let Some(host) = &transport.client_provided_host_header {
+                details.insert(
+                    "clientProvidedHostHeader".to_string(),
+                    serde_json::Value::String(host.clone()),
+                );
+            }
+            event.insert("tlsDetails".to_string(), details.into());
         }
         if let Some(error_code) = &call.error_code {
             event.insert(
@@ -1988,6 +2021,7 @@ mod tests {
             session: None,
             account_id: "000000000000".to_string(),
             user_agent: None,
+            transport: None,
             resources: vec![AuditedResource::new("AWS::CloudTrail::Trail", "demo")],
             request_parameters: serde_json::json!({"name": "demo"}),
             response_elements: None,
@@ -2281,6 +2315,58 @@ mod tests {
                 actual,
                 Some(serde_json::json!(expected)),
                 "case {case:?}: expected sourceIPAddress {expected:?}, got {actual:?} in {json}"
+            );
+        }
+    }
+
+    /// RULE: a record states the TRANSPORT its call arrived over — the protocol version and
+    /// the cipher suite the connection settled on, and the host the client itself addressed
+    /// — and a record of a call that arrived over no client connection states none.
+    ///
+    /// The rows differ along what the recorder read off the call: a client's connection that
+    /// named a host, one that named none, and a call a service made for the principal.
+    #[test]
+    fn a_record_states_the_transport_its_call_arrived_over() {
+        let connection = |host: Option<&str>| crate::recorded_transport::RecordedTransport {
+            tls_version: "TLSv1.3".to_string(),
+            cipher_suite: "TLS_AES_256_GCM_SHA384".to_string(),
+            client_provided_host_header: host.map(ToString::to_string),
+        };
+        // (case, the transport the recorder read, the `tlsDetails` the record must carry)
+        let rows = [
+            (
+                "a client's connection naming the host it addressed",
+                Some(connection(Some("cloudtrail.us-east-1.amazonaws.com"))),
+                Some(serde_json::json!({
+                    "tlsVersion": "TLSv1.3",
+                    "cipherSuite": "TLS_AES_256_GCM_SHA384",
+                    "clientProvidedHostHeader": "cloudtrail.us-east-1.amazonaws.com",
+                })),
+            ),
+            (
+                "a client's connection naming no host",
+                Some(connection(None)),
+                Some(serde_json::json!({
+                    "tlsVersion": "TLSv1.3",
+                    "cipherSuite": "TLS_AES_256_GCM_SHA384",
+                })),
+            ),
+            ("a call made over no client connection", None, None),
+        ];
+        for (case, transport, expected) in rows {
+            let mut served = call("CreateTrail");
+            served.transport = transport;
+            let mut log = ManagementEventLog::default();
+            log.record(served, SystemTime::now());
+            let json = log
+                .iter()
+                .next_back()
+                .expect("the recorded event")
+                .to_cloudtrail_event_json();
+            let actual = json.get("tlsDetails").cloned();
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected tlsDetails {expected:?}, got {actual:?} in {json}"
             );
         }
     }

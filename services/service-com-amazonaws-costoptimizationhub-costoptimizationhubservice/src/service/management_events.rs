@@ -251,6 +251,9 @@ pub(crate) fn record_refused_at_authorization<Eng: Send + Sync + 'static>(
         session,
         account_id: crate::state::caller_account_id().to_string(),
         user_agent: recorded_user_agent(ctx.parts()),
+        // The transport the refused call arrived over, read off the very request that was
+        // refused: a record of a refusal states it exactly as a served call's record does.
+        transport: ::service_common::recorded_transport::recorded_transport(ctx.parts()),
         // A record of a call of this service names no resource (see the note in the
         // `AuditedService` impl above), and a call stopped at the permission check addressed
         // nothing the gate resolved either.

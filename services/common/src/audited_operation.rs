@@ -326,6 +326,9 @@ pub fn hold_refused<S: AuditedService + ?Sized>(
         session,
         account_id: recorder.account_id(),
         user_agent: recorded_user_agent(ctx.parts()),
+        // The transport the refused call arrived over, read off the very request that was
+        // refused: a record of a refusal states it exactly as a served call's record does.
+        transport: crate::recorded_transport::recorded_transport(ctx.parts()),
         // A refused request addressed whatever it addressed and nothing resolved any of it:
         // the resources an event names are the ones the call acted on.
         resources: Vec::new(),
@@ -910,6 +913,10 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
             session,
             account_id: self.service.account_id(),
             user_agent: crate::management_events::recorded_user_agent(ctx.parts()),
+            // The transport the call arrived over, read off the request being served: the
+            // protocol version and the cipher suite its connection settled on, and the host
+            // the client itself addressed.
+            transport: crate::recorded_transport::recorded_transport(ctx.parts()),
             resources: self.service.resources(O::NAME, request_parameters, &region),
             aws_region: region,
             // The parameters the call was DISPATCHED with, and none for a call the

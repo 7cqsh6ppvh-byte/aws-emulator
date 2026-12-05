@@ -624,6 +624,9 @@ pub(crate) fn record_refused_at_authorization<Eng: Send + Sync + 'static>(
         session,
         account_id: ::engine::emulator_account_id().to_string(),
         user_agent: recorded_user_agent(ctx.parts()),
+        // The transport the refused call arrived over, read off the very request that was
+        // refused: a record of a refusal states it exactly as a served call's record does.
+        transport: ::service_common::recorded_transport::recorded_transport(ctx.parts()),
         resources: Vec::new(),
         request_parameters: recorded_request_parameters(::serde_json::Value::Null, true),
         response_elements: None,
