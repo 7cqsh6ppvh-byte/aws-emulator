@@ -192,6 +192,29 @@ impl Summary {
     }
 }
 
+/// The reference `GetDatabase` reads the database this summary reports BACK under: the
+/// whole path of ids down to it — `ApplicationId`, `ComponentId` and `DatabaseId`
+/// together — or the database's own ARN for a record reported under no component, since
+/// the ids name a database only as that whole path
+/// (`tests/all/database_reference_rule.rs` is the suite that spans that rule).
+///
+/// `pub(crate)` because every suite of this target that reads a listed database back
+/// through `GetDatabase` names it ONE way.
+pub(crate) fn database_reference(summary: &Summary) -> Value {
+    match (
+        &summary.application_id,
+        &summary.component_id,
+        &summary.database_id,
+    ) {
+        (Some(application_id), Some(component_id), Some(database_id)) => json!({
+            "ApplicationId": application_id,
+            "ComponentId": component_id,
+            "DatabaseId": database_id,
+        }),
+        _ => json!({"DatabaseArn": summary.arn}),
+    }
+}
+
 /// The `DatabaseSummary` list a reply reported, in the order it reported them.
 pub(crate) fn listed(reply: &Reply) -> Vec<Summary> {
     reply
@@ -238,6 +261,35 @@ pub(crate) fn next_token(reply: &Reply) -> Option<String> {
 /// with it and expects it back.
 pub(crate) fn expected_arn(application_id: &str, database_id: &str) -> String {
     format!("arn:aws:ssm-sap:{REGION}:{ACCOUNT}:database/{application_id}/{database_id}")
+}
+
+/// `GetDatabase` for the database `database_id` of `application_id`, named as the listing
+/// of that application's databases names it: the whole path of ids down to it, whose
+/// `ComponentId` the listing is what reports ([`database_reference`]).
+///
+/// A database the listing does not report is named by the ARN a sub-resource of that
+/// (application, database) pair would carry ([`expected_arn`]), so a read of a database
+/// that is not there still names a database COMPLETELY and is answered for not resolving
+/// rather than for naming nothing.
+///
+/// `pub(crate)` so every suite of this target that reads one database of an application
+/// back through `GetDatabase` names it ONE way.
+pub(crate) async fn read_database(
+    emulator: &Emulator,
+    application_id: &str,
+    database_id: &str,
+) -> Reply {
+    let listing = emulator
+        .send("/list-databases", json!({"ApplicationId": application_id}))
+        .await;
+    let reported = listed(&listing)
+        .into_iter()
+        .find(|summary| summary.id() == database_id);
+    let reference = match &reported {
+        Some(summary) => database_reference(summary),
+        None => json!({"DatabaseArn": expected_arn(application_id, database_id)}),
+    };
+    emulator.send("/get-database", reference).await
 }
 
 /// The `Credentials` list of a registration naming each of `database_names`.

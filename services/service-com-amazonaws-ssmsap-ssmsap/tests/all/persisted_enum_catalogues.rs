@@ -39,7 +39,9 @@ use service_com_amazonaws_ssmsap_ssmsap::state::{
     value_within_catalogue, values_within_catalogue,
 };
 
-use crate::application_lifecycle::{settle, valid_registration, Emulator, Reply};
+use crate::application_lifecycle::{
+    hana_component_id, settle, valid_registration, Emulator, Reply,
+};
 use crate::resource_tags::database_arn;
 use crate::validation_message_rendering::{message, VALIDATION_EXCEPTION};
 
@@ -340,7 +342,13 @@ async fn read_credential_types(
     let reply = emulator
         .send(
             "/get-database",
-            json!({"ApplicationId": application_id, "DatabaseId": database_id}),
+            json!({
+                "ApplicationId": application_id,
+                // A reference by ids names the whole path down to the database, whose
+                // component is the HANA component of the registration's SAP system.
+                "ComponentId": hana_component_id(SID),
+                "DatabaseId": database_id,
+            }),
         )
         .await;
     assert_eq!(
@@ -672,7 +680,11 @@ async fn an_off_catalogue_value_is_refused_and_persists_nothing() {
     let added = emulator
         .send(
             "/get-database",
-            json!({"ApplicationId": application_id, "DatabaseId": "TNT1"}),
+            json!({
+                "ApplicationId": application_id,
+                "ComponentId": hana_component_id(SID),
+                "DatabaseId": "TNT1",
+            }),
         )
         .await;
     assert_eq!(

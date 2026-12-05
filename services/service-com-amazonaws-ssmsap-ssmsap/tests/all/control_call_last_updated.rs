@@ -34,7 +34,9 @@ use service_com_amazonaws_ssmsap_ssmsap::state::{
     application_not_found_message, MISSING_SETTINGS_MESSAGE, TRANSITION_SPAN,
 };
 
-use crate::application_lifecycle::{string_list, valid_registration, Emulator, Reply};
+use crate::application_lifecycle::{
+    hana_component_id, string_list, valid_registration, Emulator, Reply, VALID_REGISTRATION_SID,
+};
 use crate::list_databases::expected_arn as database_arn;
 
 /// `OperationStatus$INPROGRESS`, as the model spells it: the status the record of an
@@ -443,7 +445,11 @@ async fn every_reader_of_the_record_reports_the_instant_of_the_accepted_call() {
         let database = emulator
             .send(
                 "/get-database",
-                json!({"ApplicationId": id, "DatabaseId": REGISTERED_DATABASE}),
+                json!({
+                    "ApplicationId": id,
+                    "ComponentId": hana_component_id(VALID_REGISTRATION_SID),
+                    "DatabaseId": REGISTERED_DATABASE,
+                }),
             )
             .await;
         assert_eq!(

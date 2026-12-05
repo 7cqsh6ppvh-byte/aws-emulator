@@ -2551,11 +2551,14 @@ impl RegionState {
     /// The SAP HANA database a request names, resolved to the application it belongs to
     /// and the database record itself.
     ///
-    /// A database is named either by its own ARN (`database_arn`) or by its `DatabaseId`,
-    /// and `application_id` / `component_id` NARROW where the lookup runs: an application
-    /// the request names must hold the database, a component it names must be the one the
-    /// database belongs to. The databases searched are the ones the registrations named
-    /// ([`StoredApplication::databases`], which is also what `ListDatabases` reports), in
+    /// Every id of the reference NARROWS what the lookup matches: an application named
+    /// must hold the database, a component named must be the one the database belongs to,
+    /// a `DatabaseId` named must be its id, and an ARN named must be its ARN. This is the
+    /// resolution ALONE — which of those members a request has to carry to name a
+    /// database at all is [`database_reference`], the one place that rule is applied — so
+    /// an ARN, which names its database wherever that database is registered, resolves
+    /// here with no id beside it. The databases searched are the ones the registrations
+    /// named ([`StoredApplication::databases`], which is also what `ListDatabases` reports), in
     /// the same (application id, database id) order that listing walks, so a reference two
     /// applications of this Region both answer resolves to the same one on every call. A
     /// `DatabaseId` names the database whose id it is by the identity a database has here
@@ -2565,9 +2568,9 @@ impl RegionState {
     /// to a database of another Region, since the lookup only ever reaches this partition
     /// and the databases of this partition are the ones whose ARN names a resource of its
     /// Region ([`StoredApplication::databases`], [`arn_names_a_database`]).
-    /// A request that names NEITHER an ARN nor a database id names no database at all and
-    /// resolves to nothing here (see
-    /// [`MISSING_DATABASE_IDENTIFIER_MESSAGE`]).
+    /// A reference carrying NEITHER an ARN nor a database id matches nothing, so it
+    /// resolves to nothing here (see [`database_reference`], which refuses such a request
+    /// before any lookup runs).
     ///
     /// `region` is the Region this partition holds, which is the Region the ARNs the
     /// databases carry embed.
@@ -4053,15 +4056,47 @@ pub const MISSING_APPLICATION_IDENTIFIER_MESSAGE: &str =
 ///
 /// Every member of the operation is optional (`smithy_query(query="operation",
 /// operation="GetDatabase")`: `ApplicationId`, `ComponentId`, `DatabaseId`,
-/// `DatabaseArn`), so which of them NAME a database to read is the service's rule: the
-/// database's own ARN, or the application, component and database ids together. A
-/// request carrying neither names nothing to read, and the diagnostic for that condition
-/// is fixed — the request carries nothing to build it from — so it is the service's own
+/// `DatabaseArn`), so which of them NAME a database to read is the service's rule, and
+/// this sentence is where the service states it: the database's own ARN, or the
+/// application, component and database ids together. The diagnostic for that condition is
+/// fixed — the request carries nothing to build it from — so it is the service's own
 /// wording verbatim, as the `ssm-sap` application-lookup recording shows it, naming BOTH
-/// alternatives rather than two of the four members.
+/// alternatives rather than two of the four members; [`database_reference`] is the one
+/// place that APPLIES the rule it states.
 pub const MISSING_DATABASE_IDENTIFIER_MESSAGE: &str =
     "Either database ARN or a combination of applicationId, componentId and databaseId \
      must be provided";
+
+/// The value a request that reads ONE SAP HANA database named that database BY, or the
+/// modelled `ValidationException` (HTTP 400) refusing a request that names none.
+///
+/// A database is a SUB-RESOURCE of a registered application, so what names one is the
+/// whole path down to it — the application, the component it belongs to and the database
+/// itself — or its own ARN, which carries such a path in a single value: a request
+/// carrying only PART of the path names no database and is refused with the sentence that
+/// states exactly this rule ([`MISSING_DATABASE_IDENTIFIER_MESSAGE`]). The rule is applied
+/// here and worded there, one place each, so what the service serves and what its own
+/// diagnostic tells a caller to send cannot drift apart.
+///
+/// What comes back is the value the request named the database by — the `DatabaseArn` when
+/// it carried one, otherwise the `DatabaseId` of the path it named — which is what a
+/// reference nothing answers is refused by ([`no_database_message`]). Resolving the
+/// reference against what this Region holds is [`RegionState::resolve_database`], which
+/// the ids of the path also narrow.
+pub fn database_reference<'a>(
+    application_id: Option<&'a str>,
+    component_id: Option<&'a str>,
+    database_id: Option<&'a str>,
+    database_arn: Option<&'a str>,
+) -> Result<&'a str, ValidationException> {
+    if let Some(database_arn) = database_arn {
+        return Ok(database_arn);
+    }
+    match (application_id, component_id, database_id) {
+        (Some(_), Some(_), Some(database_id)) => Ok(database_id),
+        _ => Err(validation(MISSING_DATABASE_IDENTIFIER_MESSAGE)),
+    }
+}
 
 /// This service's modelled `ConflictException` (HTTP 409) carrying `message`.
 pub fn conflict(message: impl Into<String>) -> ConflictException {

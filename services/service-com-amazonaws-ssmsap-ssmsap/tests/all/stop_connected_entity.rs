@@ -28,6 +28,7 @@ use service_com_amazonaws_ssmsap_ssmsap::ops::types::{
 };
 
 use crate::application_lifecycle::{settle, Emulator, Reply};
+use crate::list_databases::read_database;
 
 /// A `DatabaseStatus` of a DBMS that is up, and the one every freshly registered
 /// application's databases report once the clock has settled the registration. One of the
@@ -191,12 +192,7 @@ async fn stop(
 
 /// The `Status` `GetDatabase` reports for one database of `application_id`.
 async fn database_status(emulator: &Emulator, application_id: &str, database_id: &str) -> String {
-    let reply = emulator
-        .send(
-            "/get-database",
-            json!({"ApplicationId": application_id, "DatabaseId": database_id}),
-        )
-        .await;
+    let reply = read_database(emulator, application_id, database_id).await;
     assert_eq!(
         reply.status, 200,
         "case {database_id:?}: expected 200 from GetDatabase, got {reply:?}"

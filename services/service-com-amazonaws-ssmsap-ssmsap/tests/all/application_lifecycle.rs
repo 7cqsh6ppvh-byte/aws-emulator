@@ -400,12 +400,30 @@ pub(crate) fn valid_registration(id: &str, app_type: &str) -> Value {
     Value::Object(body)
 }
 
+/// The System ID a [`valid_registration`] body carries, which is the System ID of the SAP
+/// system that body describes.
+///
+/// `pub(crate)` so a suite that registers through that builder names the component and the
+/// database the registration describes without respelling the id.
+pub(crate) const VALID_REGISTRATION_SID: &str = "HDB";
+
+/// The `ComponentId` of the SAP HANA component of the SAP system whose System ID is
+/// `sid`: this service identifies a component by the System ID it belongs to and the
+/// component's type.
+///
+/// `pub(crate)` so every suite of this target that names the component a database belongs
+/// to — which a reference naming that database by ids has to name
+/// (`tests/all/database_reference_rule.rs`) — spells that id ONE way.
+pub(crate) fn hana_component_id(sid: &str) -> String {
+    format!("{sid}-HANA")
+}
+
 /// A value that satisfies `member`'s modelled constraints, so a body built by
 /// [`valid_registration`] carries the member rather than merely naming it.
 pub(crate) fn conditional_value(member: ConditionalMember) -> Value {
     match member {
         // `SID` is modelled `^[A-Z][A-Z0-9]{2}$`.
-        ConditionalMember::Sid => json!("HDB"),
+        ConditionalMember::Sid => json!(VALID_REGISTRATION_SID),
         // `SAPInstanceNumber` is modelled `^[0-9]{2}$`.
         ConditionalMember::SapInstanceNumber => json!("00"),
         // `ApplicationCredential` requires DatabaseName, CredentialType (an enum whose

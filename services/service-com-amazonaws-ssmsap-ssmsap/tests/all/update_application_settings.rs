@@ -37,8 +37,11 @@ use service_com_amazonaws_ssmsap_ssmsap::state::{
     OPERATION_STATUS_SUCCESS, OPERATION_TYPE_UPDATE_APPLICATION_SETTINGS,
 };
 
-use crate::application_lifecycle::{is_operation_id, settle, valid_registration, Emulator, Reply};
-use crate::list_databases::{expected_arn, listed};
+use crate::application_lifecycle::{
+    hana_component_id, is_operation_id, settle, valid_registration, Emulator, Reply,
+    VALID_REGISTRATION_SID,
+};
+use crate::list_databases::{database_reference, expected_arn, listed, Summary};
 use crate::validation_message_rendering::{message, VALIDATION_EXCEPTION};
 
 /// The wire error code of the modelled 409 (`smithy_query(query="operation",
@@ -332,9 +335,9 @@ async fn register_settled(emulator: &Emulator, case: &Case) {
     settle().await;
 }
 
-/// The `DatabaseId` of every database `ListDatabases` reports for `application_id`, in
-/// the order it reported them.
-async fn database_ids(emulator: &Emulator, application_id: &str) -> Vec<String> {
+/// Every database `ListDatabases` reports for `application_id`, in the order it reported
+/// them.
+async fn listed_databases(emulator: &Emulator, application_id: &str) -> Vec<Summary> {
     let reply = emulator
         .send("/list-databases", json!({"ApplicationId": application_id}))
         .await;
@@ -343,6 +346,13 @@ async fn database_ids(emulator: &Emulator, application_id: &str) -> Vec<String> 
         "expected 200 from ListDatabases for {application_id:?}, got {reply:?}"
     );
     listed(&reply)
+}
+
+/// The `DatabaseId` of every database `ListDatabases` reports for `application_id`, in
+/// the order it reported them.
+async fn database_ids(emulator: &Emulator, application_id: &str) -> Vec<String> {
+    listed_databases(emulator, application_id)
+        .await
         .iter()
         .map(|summary| summary.id().to_string())
         .collect()
@@ -352,12 +362,10 @@ async fn database_ids(emulator: &Emulator, application_id: &str) -> Vec<String> 
 /// `application_id`, keyed by `DatabaseId`.
 async fn held_secrets(emulator: &Emulator, application_id: &str) -> BTreeMap<String, String> {
     let mut held = BTreeMap::new();
-    for database_id in database_ids(emulator, application_id).await {
+    for summary in listed_databases(emulator, application_id).await {
+        let database_id = summary.id().to_string();
         let reply = emulator
-            .send(
-                "/get-database",
-                json!({"ApplicationId": application_id, "DatabaseId": database_id}),
-            )
+            .send("/get-database", database_reference(&summary))
             .await;
         assert_eq!(
             reply.status, 200,
@@ -936,7 +944,11 @@ async fn an_update_cannot_grow_one_applications_credentials_past_the_ceiling() {
     let unwritten = emulator
         .send(
             "/get-database",
-            json!({"ApplicationId": case.application_id, "DatabaseId": past[0].0.clone()}),
+            json!({
+                "ApplicationId": case.application_id,
+                "ComponentId": hana_component_id(VALID_REGISTRATION_SID),
+                "DatabaseId": past[0].0.clone(),
+            }),
         )
         .await;
     assert!(

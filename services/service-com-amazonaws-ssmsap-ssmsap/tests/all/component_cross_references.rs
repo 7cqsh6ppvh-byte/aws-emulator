@@ -30,6 +30,7 @@ use serde_json::{json, Map, Value};
 use service_com_amazonaws_ssmsap_ssmsap::state::MAX_COMPONENTS_PER_APPLICATION;
 
 use crate::application_lifecycle::{settle, Emulator, Reply, REGION};
+use crate::list_databases::{database_reference, listed, Summary};
 use crate::validation_message_rendering::{message, VALIDATION_EXCEPTION};
 
 /// The account every emulated ARN carries, from the core's single source of truth.
@@ -299,9 +300,9 @@ async fn get_component(emulator: &Emulator, application_id: &str, component_id: 
         .await
 }
 
-/// The `DatabaseSummary` list `ListDatabases` reports for `application_id`, as
-/// (`DatabaseId`, `ComponentId`) pairs in the order reported.
-async fn listed_databases(emulator: &Emulator, application_id: &str) -> Vec<(String, Option<String>)> {
+/// The `DatabaseSummary` list `ListDatabases` reports for `application_id`, in the order
+/// reported.
+async fn listed_databases(emulator: &Emulator, application_id: &str) -> Vec<Summary> {
     let reply = emulator
         .send("/list-databases", json!({"ApplicationId": application_id}))
         .await;
@@ -309,21 +310,7 @@ async fn listed_databases(emulator: &Emulator, application_id: &str) -> Vec<(Str
         reply.status, 200,
         "application {application_id:?}: expected 200 from ListDatabases, got {reply:?}"
     );
-    reply
-        .member("Databases")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .map(|item| {
-                    (
-                        string_member(item, "DatabaseId").unwrap_or_default(),
-                        string_member(item, "ComponentId"),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    listed(&reply)
 }
 
 /// RULE: the components of an application are the ones its registration describes — each
@@ -442,7 +429,7 @@ async fn every_component_id_a_response_reports_resolves_through_get_component() 
         assert_eq!(
             databases
                 .iter()
-                .map(|(database_id, _)| database_id.clone())
+                .map(|summary| summary.id().to_string())
                 .collect::<Vec<String>>(),
             case.expected_databases
                 .iter()
@@ -466,7 +453,9 @@ async fn every_component_id_a_response_reports_resolves_through_get_component() 
         )
         .into_iter()
         .collect();
-        for (database_id, component_id) in &databases {
+        for summary in &databases {
+            let database_id = summary.id();
+            let component_id = &summary.component_id;
             assert_eq!(
                 component_id.as_deref(),
                 case.expected_database_component,
@@ -479,14 +468,10 @@ async fn every_component_id_a_response_reports_resolves_through_get_component() 
                 referenced.insert(component_id.clone());
             }
 
+            // The reference the listing's own record names the database by: the whole
+            // path of ids down to it, or its ARN for a database under no component.
             let read = emulator
-                .send(
-                    "/get-database",
-                    json!({
-                        "ApplicationId": case.application_id,
-                        "DatabaseId": database_id,
-                    }),
-                )
+                .send("/get-database", database_reference(summary))
                 .await;
             assert_eq!(
                 read.status, 200,
@@ -530,8 +515,10 @@ async fn every_component_id_a_response_reports_resolves_through_get_component() 
             );
             let naming_it: Vec<String> = databases
                 .iter()
-                .filter(|(_, component)| component.as_deref() == Some(component_id.as_str()))
-                .map(|(database_id, _)| database_id.clone())
+                .filter(|summary| {
+                    summary.component_id.as_deref() == Some(component_id.as_str())
+                })
+                .map(|summary| summary.id().to_string())
                 .collect();
             assert_eq!(
                 reported, naming_it,

@@ -59,7 +59,9 @@ use service_com_amazonaws_ssmsap_ssmsap::state::{
 };
 use smithy_server_runtime::{Operation, OperationError};
 
-use crate::application_lifecycle::{valid_registration, Emulator, Reply, REGION};
+use crate::application_lifecycle::{
+    hana_component_id, valid_registration, Emulator, Reply, REGION,
+};
 use crate::persisted_enum_catalogues::{expected_refusal, refused_values};
 use crate::resource_tags::database_arn;
 use crate::validation_message_rendering::VALIDATION_EXCEPTION;
@@ -484,7 +486,13 @@ async fn read_credential_types(emulator: &Emulator, database_id: &str) -> Reply 
     emulator
         .send(
             "/get-database",
-            json!({"ApplicationId": APPLICATION_ID, "DatabaseId": database_id}),
+            json!({
+                "ApplicationId": APPLICATION_ID,
+                // The whole path of ids a reference by ids names: the database's
+                // component is the HANA component of this registration's SAP system.
+                "ComponentId": hana_component_id(SID),
+                "DatabaseId": database_id,
+            }),
         )
         .await
 }

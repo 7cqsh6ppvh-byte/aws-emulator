@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 
 use crate::application_lifecycle::{settle, valid_registration, Emulator};
-use crate::list_databases::listed;
+use crate::list_databases::{database_reference, listed};
 
 /// The single `CredentialType` the model defines
 /// (`service_com_amazonaws_ssmsap_ssmsap::ops::types::CREDENTIAL_TYPE_VALUES`).
@@ -208,10 +208,7 @@ async fn held_credentials(
     for summary in listed(&reply) {
         let database_id = summary.id().to_string();
         let database = emulator
-            .send(
-                "/get-database",
-                json!({"ApplicationId": application_id, "DatabaseId": database_id}),
-            )
+            .send("/get-database", database_reference(&summary))
             .await;
         assert_eq!(
             database.status, 200,

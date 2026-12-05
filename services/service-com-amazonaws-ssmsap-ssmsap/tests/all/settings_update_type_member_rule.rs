@@ -39,7 +39,7 @@ use service_com_amazonaws_ssmsap_ssmsap::state::{
 };
 
 use crate::application_lifecycle::{conditional_value, settle, valid_registration, Emulator, Reply};
-use crate::list_databases::{expected_arn, listed};
+use crate::list_databases::{expected_arn, listed, read_database};
 use crate::validation_message_rendering::{message, VALIDATION_EXCEPTION};
 
 /// The SAP HANA database an update's own credential would reach: a name no registration
@@ -196,12 +196,7 @@ async fn an_update_that_would_add_an_excluded_member_is_refused_and_writes_nothi
                 "case {app_type:?} {case:?}: expected the application's databases to be \
                  unchanged, got {after:?}"
             );
-            let fetched = emulator
-                .send(
-                    "/get-database",
-                    json!({"ApplicationId": &id, "DatabaseId": ADDED_DATABASE}),
-                )
-                .await;
+            let fetched = read_database(&emulator, &id, ADDED_DATABASE).await;
             assert!(
                 fetched.status >= 400,
                 "case {app_type:?} {case:?}: the refused credential must have reached no \
@@ -298,12 +293,7 @@ async fn an_update_the_types_rule_leaves_satisfied_is_accepted_and_reads_back() 
             "case {app_type:?}: expected {expected_database:?} among the application's \
              databases, got {after:?}"
         );
-        let fetched = emulator
-            .send(
-                "/get-database",
-                json!({"ApplicationId": &id, "DatabaseId": expected_database}),
-            )
-            .await;
+        let fetched = read_database(&emulator, &id, expected_database).await;
         assert_eq!(
             fetched.status, 200,
             "case {app_type:?}: expected 200 from GetDatabase for {expected_database:?}, \

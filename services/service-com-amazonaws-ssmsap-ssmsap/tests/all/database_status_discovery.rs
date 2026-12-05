@@ -42,6 +42,7 @@ use service_com_amazonaws_ssmsap_ssmsap::state::{
 };
 
 use crate::ec2_instance_shutdown::{registration, Emulator as WithEc2, UNHELD_INSTANCE};
+use crate::list_databases::expected_arn;
 
 /// An id inside the modelled `Ec2InstanceId` form which the owner of the account's instances
 /// does not read as an instance id at all, so it resolves to no instance either — the other
@@ -176,7 +177,11 @@ async fn read_database(
     let reply = emulator
         .ssm_sap(
             "/get-database",
-            json!({"ApplicationId": application_id, "DatabaseId": database_id}),
+            // The database's own ARN. A reference by ids names the whole path down to a
+            // database, whose component the service establishes only where the
+            // registration's discovery completed, and the rows here read the databases of
+            // applications it never did.
+            json!({"DatabaseArn": expected_arn(application_id, database_id)}),
         )
         .await;
     reply

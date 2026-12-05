@@ -9,9 +9,11 @@
 //! call reports it back out of what a `RegisterApplication` persisted.
 //!
 //! The rule under test: the databases there are to read are the ones the registrations of
-//! the Region the request was signed for named, `DatabaseArn` or `DatabaseId` names which
-//! of them to read while `ApplicationId`/`ComponentId` narrow where that reference is
-//! resolved, and the `Database` reported for it carries the ids, name, type and ARN the
+//! the Region the request was signed for named, a request names which of them to read by
+//! that database's own `DatabaseArn` or by the whole path of ids down to it
+//! (`ApplicationId`, `ComponentId` and `DatabaseId` together —
+//! `tests/all/database_reference_rule.rs` is the suite that spans that rule), and the
+//! `Database` reported for it carries the ids, name, type and ARN the
 //! listing reports for that same record plus what the registration declared about it (the
 //! credentials that name it) and what the store knows about the application it belongs to
 //! (the status of the database management system that application is connected to, the
@@ -33,7 +35,7 @@ use service_com_amazonaws_ssmsap_ssmsap::ops::types::{
 };
 
 use crate::application_lifecycle::{settle, tag_pairs, Emulator, Reply, REGION};
-use crate::list_databases::{expected_arn, listed};
+use crate::list_databases::{database_reference, expected_arn, listed};
 use crate::validation_message_rendering::{message, VALIDATION_EXCEPTION};
 
 /// A second regional endpoint, so a database can be asked for at a Region its application
@@ -500,9 +502,8 @@ fn assert_reported(case: &Case, expected: &Expected, how: &str, reply: &Reply) {
 }
 
 /// RULE: the database a reference names is the record the registration persisted, read
-/// back whichever of the modelled references names it — its `DatabaseId` under its
-/// application, that id narrowed by the component it belongs to, its id alone, or its own
-/// ARN.
+/// back under either of the modelled references — its own ARN, or the whole path of ids
+/// down to it — and the two report the same record.
 #[tokio::test]
 async fn the_database_a_reference_names_is_read_back_out_of_the_registration() {
     let emulator = Emulator::new();
@@ -510,42 +511,41 @@ async fn the_database_a_reference_names_is_read_back_out_of_the_registration() {
 
     for case in CASES {
         for expected in case.expected {
-            let by_id = get_database(
-                &emulator,
-                json!({
-                    "ApplicationId": case.application_id,
-                    "DatabaseId": expected.database_id,
-                }),
-            )
-            .await;
-            assert_reported(case, expected, "by application and database id", &by_id);
-
             let by_arn = get_database(
                 &emulator,
                 json!({"DatabaseArn": expected_database_arn(case, expected)}),
             )
             .await;
             assert_reported(case, expected, "by database ARN", &by_arn);
+
+            // The ids name a database only as the WHOLE path down to it, so the row whose
+            // database belongs to no component of its application is named by its ARN
+            // alone.
+            let Some(component_id) = expected.component_id else {
+                continue;
+            };
+            let by_ids = get_database(
+                &emulator,
+                json!({
+                    "ApplicationId": case.application_id,
+                    "ComponentId": component_id,
+                    "DatabaseId": expected.database_id,
+                }),
+            )
+            .await;
+            assert_reported(
+                case,
+                expected,
+                "by application, component and database id",
+                &by_ids,
+            );
             assert_eq!(
                 by_arn.member("Database"),
-                by_id.member("Database"),
-                "case {:?}: a database read by ARN must be the database read by id, got \
-                 {by_arn:?} and {by_id:?}",
+                by_ids.member("Database"),
+                "case {:?}: a database read by ARN must be the database read by its ids, got \
+                 {by_arn:?} and {by_ids:?}",
                 case.name
             );
-
-            if let Some(component_id) = expected.component_id {
-                let narrowed = get_database(
-                    &emulator,
-                    json!({
-                        "ApplicationId": case.application_id,
-                        "ComponentId": component_id,
-                        "DatabaseId": expected.database_id,
-                    }),
-                )
-                .await;
-                assert_reported(case, expected, "narrowed by its component", &narrowed);
-            }
         }
     }
 }
@@ -575,14 +575,9 @@ async fn a_database_read_one_by_one_is_the_database_the_listing_reports() {
             case.expected.len()
         );
         for summary in &summaries {
-            let read = get_database(
-                &emulator,
-                json!({
-                    "ApplicationId": case.application_id,
-                    "DatabaseId": summary.id(),
-                }),
-            )
-            .await;
+            // Read under the reference the listing's own record names: the whole path of
+            // ids down to it, or its ARN for a database reported under no component.
+            let read = get_database(&emulator, database_reference(summary)).await;
             for (member, listed_value) in [
                 ("ApplicationId", summary.application_id.clone()),
                 ("ComponentId", summary.component_id.clone()),
@@ -604,69 +599,77 @@ async fn a_database_read_one_by_one_is_the_database_the_listing_reports() {
     }
 }
 
-/// RULE: `ApplicationId` only NARROWS where a reference is resolved, so a `DatabaseId`
-/// named on its own resolves among every application of the Region — and where more than
-/// one application holds a database of that id, the lookup walks the applications in the
-/// id order the listing pages them in, so the same call resolves the same database every
-/// time.
+/// RULE: the ids of a reference name the ONE database that whole path locates, so a
+/// `DatabaseId` more than one registration of the Region holds resolves, under each
+/// application and component that hold it, to THAT registration's own database — and the
+/// same path resolves the same database every time.
 #[tokio::test]
-async fn a_database_id_named_on_its_own_resolves_in_application_id_order() {
+async fn a_database_id_resolves_under_the_application_and_component_its_path_names() {
     let emulator = Emulator::new();
     register_all(&emulator).await;
 
-    // Each of these ids is held by exactly ONE of the registrations, so the bare id names
-    // one database wherever the lookup starts.
-    for (database_id, application_id) in [
-        ("AAA", "hdb-arn-and-credential"),
-        ("TNT7", "hdb-arn-and-credential"),
-        ("TNT1", "hdb-two-credentials"),
-        ("TNT2", "hdb-multi"),
+    // (DatabaseId, ApplicationId, ComponentId): the ids `HDB-TEST` and `hdb-multi` both
+    // hold a database called `HDB`, so the two rows naming it differ only in the path
+    // around it; the others span a database named by a credential, one named by an ARN the
+    // registration supplied, and one of a registration that declared no component.
+    for (database_id, application_id, component_id) in [
+        ("HDB", "HDB-TEST", "HDB-HANA"),
+        ("HDB", "hdb-multi", "PRD-HANA"),
+        ("TNT2", "hdb-multi", "PRD-HANA"),
+        ("TNT1", "hdb-two-credentials", "TWO-HANA"),
+        ("AAA", "hdb-arn-and-credential", "MIX-HANA"),
+        ("TNT7", "hdb-arn-and-credential", "MIX-HANA"),
+        ("SYSTEMDB", "hdb-no-components", "NOC-HANA"),
     ] {
-        let reply = get_database(&emulator, json!({"DatabaseId": database_id})).await;
+        let path = json!({
+            "ApplicationId": application_id,
+            "ComponentId": component_id,
+            "DatabaseId": database_id,
+        });
+        let reply = get_database(&emulator, path.clone()).await;
         assert_eq!(
             reply.status, 200,
-            "case {database_id:?}: expected 200 from GetDatabase, got {reply:?}"
+            "case {path:?}: expected 200 from GetDatabase, got {reply:?}"
         );
-        let reported = database_str(&reply, "ApplicationId");
+        for (member, want) in [
+            ("ApplicationId", application_id),
+            ("ComponentId", component_id),
+            ("DatabaseId", database_id),
+        ] {
+            let actual = database_str(&reply, member);
+            assert_eq!(
+                actual, want,
+                "case {path:?}: expected {member} {want:?}, got {actual:?} in {reply:?}"
+            );
+        }
+
+        // Reading the same path again reports exactly the same record.
+        let again = get_database(&emulator, path.clone()).await;
         assert_eq!(
-            reported, application_id,
-            "case {database_id:?}: expected the database of {application_id:?}, got \
-             {reported:?} in {reply:?}"
+            again.member("Database"),
+            reply.member("Database"),
+            "case {path:?}: a repeated read must report {reply:?}, got {again:?}"
         );
     }
 
-    // Three of the registrations hold a database whose id is `HDB` (`ABAP-DB`, `HDB-TEST`
-    // and `hdb-multi`). The applications are walked in id order, so the bare id resolves
-    // to the first of them, and a repeated call resolves exactly the same database.
-    let ambiguous = get_database(&emulator, json!({"DatabaseId": "HDB"})).await;
-    let reported = database_str(&ambiguous, "ApplicationId");
-    assert_eq!(
-        reported, "ABAP-DB",
-        "case \"a database id more than one application holds\": expected the first \
-         application in id order, got {reported:?} in {ambiguous:?}"
-    );
-    let again = get_database(&emulator, json!({"DatabaseId": "HDB"})).await;
-    assert_eq!(
-        again.member("Database"),
-        ambiguous.member("Database"),
-        "case \"a repeated ambiguous read\": expected {ambiguous:?}, got {again:?}"
-    );
-
-    // Naming the application narrows that same id to THAT application's own database.
-    let narrowed = get_database(
-        &emulator,
-        json!({"ApplicationId": "hdb-multi", "DatabaseId": "HDB"}),
-    )
-    .await;
-    for (member, want) in [
-        ("ApplicationId", "hdb-multi".to_string()),
-        ("Arn", expected_arn("hdb-multi", "HDB")),
-    ] {
-        let actual = database_str(&narrowed, member);
+    // The two paths that differ only in the application resolve to the two DIFFERENT
+    // databases those registrations hold under the one id.
+    for (application_id, component_id) in [("HDB-TEST", "HDB-HANA"), ("hdb-multi", "PRD-HANA")] {
+        let reply = get_database(
+            &emulator,
+            json!({
+                "ApplicationId": application_id,
+                "ComponentId": component_id,
+                "DatabaseId": "HDB",
+            }),
+        )
+        .await;
+        let actual = database_str(&reply, "Arn");
+        let want = expected_arn(application_id, "HDB");
         assert_eq!(
             actual, want,
-            "case \"an ambiguous id narrowed by its application\": expected {member} \
-             {want:?}, got {actual:?} in {narrowed:?}"
+            "case {application_id:?}: expected the database of that application under Arn \
+             {want:?}, got {actual:?} in {reply:?}"
         );
     }
 }
@@ -716,7 +719,12 @@ async fn the_status_of_a_database_follows_the_dbms_it_lives_in() {
     // status the database must report afterwards). A registration, a stop and a start are
     // asynchronous, so the read straight after each call sees the transient status and the
     // read after the clock has settled sees the status the DBMS moved to.
-    let reference = json!({"ApplicationId": application_id, "DatabaseId": "SYSTEMDB"});
+    // The reference every step reads the database back under: its own ARN. A reference by
+    // ids names the whole path down to the database, whose component the service
+    // establishes only once the registration's discovery has completed, so the ARN is what
+    // names this database in EVERY status the walk reads it in — including the status it
+    // reports while that registration is still under way.
+    let reference = json!({"DatabaseArn": expected_arn(application_id, "SYSTEMDB")});
     let steps: &[(Act, &str, &str)] = &[
         // Registering: the service has not established what the application runs yet.
         (Act::Nothing, "just registered", "UNKNOWN"),
@@ -794,17 +802,29 @@ async fn a_reference_no_database_answers_is_refused() {
         ),
         (
             "a database id no registration named",
-            json!({"ApplicationId": "HDB-TEST", "DatabaseId": "NOSUCHDB"}),
+            json!({
+                "ApplicationId": "HDB-TEST",
+                "ComponentId": "HDB-HANA",
+                "DatabaseId": "NOSUCHDB",
+            }),
             "NOSUCHDB".to_string(),
         ),
         (
             "a database id of another application",
-            json!({"ApplicationId": "HDB-TEST", "DatabaseId": "TNT7"}),
+            json!({
+                "ApplicationId": "HDB-TEST",
+                "ComponentId": "HDB-HANA",
+                "DatabaseId": "TNT7",
+            }),
             "TNT7".to_string(),
         ),
         (
             "an application nothing registered",
-            json!({"ApplicationId": "never-registered", "DatabaseId": "HDB"}),
+            json!({
+                "ApplicationId": "never-registered",
+                "ComponentId": "HDB-HANA",
+                "DatabaseId": "HDB",
+            }),
             "never-registered".to_string(),
         ),
         (
@@ -887,7 +907,11 @@ async fn a_database_of_one_region_does_not_resolve_through_another() {
     register_all(&emulator).await;
 
     for request in [
-        json!({"ApplicationId": "HDB-TEST", "DatabaseId": "HDB"}),
+        json!({
+            "ApplicationId": "HDB-TEST",
+            "ComponentId": "HDB-HANA",
+            "DatabaseId": "HDB",
+        }),
         json!({"DatabaseArn": expected_arn("HDB-TEST", "HDB")}),
     ] {
         let elsewhere = emulator
@@ -959,7 +983,11 @@ async fn a_database_reports_its_own_tags_and_reading_it_changes_nothing() {
     // Neither database of that application is tagged, so neither reports a tag set, and
     // the application's own tags are not reported for them.
     for database_id in ["HDB", "SYSTEMDB"] {
-        let reference = json!({"ApplicationId": application_id, "DatabaseId": database_id});
+        let reference = json!({
+            "ApplicationId": application_id,
+            "ComponentId": "TAG-HANA",
+            "DatabaseId": database_id,
+        });
         let read = get_database(&emulator, reference.clone()).await;
         assert_eq!(
             read.status, 200,

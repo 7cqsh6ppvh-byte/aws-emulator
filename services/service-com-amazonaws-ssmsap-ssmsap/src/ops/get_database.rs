@@ -5,10 +5,12 @@
 //! Reports the ONE SAP HANA database a request names, computed from state: the databases
 //! there are to read are the ones the registrations of this Region named
 //! ([`crate::state::StoredApplication::databases`], the same set `ListDatabases` reports),
-//! `DatabaseArn` or `DatabaseId` names which of them to read, and
-//! `ApplicationId`/`ComponentId` narrow where that reference is resolved
-//! ([`crate::state::RegionState::resolve_database`]). The record is projected onto the
-//! wire `Database` by [`crate::state::StoredApplication::database_view`].
+//! and which of them a request names is its own `DatabaseArn` or the whole path of ids
+//! down to it — `ApplicationId`, `ComponentId` and `DatabaseId` together
+//! ([`crate::state::database_reference`] applies that rule, and
+//! [`crate::state::RegionState::resolve_database`] resolves what it accepts). The record
+//! is projected onto the wire `Database` by
+//! [`crate::state::StoredApplication::database_view`].
 //!
 //! ## Shape of an operation
 //!
@@ -158,17 +160,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.settle(::std::time::SystemTime::now());
         let region_state = state.region(&region);
 
-        // Every member is optional in the model, but a database is identified by its own
-        // ARN or by its `DatabaseId`, so a request carrying neither names nothing to read;
-        // `ApplicationId` and `ComponentId` only narrow where such a reference is
-        // resolved. Whichever of the two the request carried is also the reference a
-        // refusal below names, so the two conditions read one value.
-        let Some(reference) = input.database_arn.as_deref().or(input.database_id.as_deref()) else {
-            return Err(GetDatabaseErrorModeled::ValidationException(
-                crate::state::validation(crate::state::MISSING_DATABASE_IDENTIFIER_MESSAGE),
-            )
-            .into());
-        };
+        // Every member is optional in the model, so which of them NAME a database to read
+        // is this service's rule, and ONE place applies it
+        // ([`crate::state::database_reference`], which also words the refusal for a
+        // request that names none): a database is named by its own ARN, or by the whole
+        // path of ids down to it. Whichever of the two the request named it by is also the
+        // reference a refusal below quotes, so the two read one value.
+        let reference = crate::state::database_reference(
+            input.application_id.as_deref(),
+            input.component_id.as_deref(),
+            input.database_id.as_deref(),
+            input.database_arn.as_deref(),
+        )
+        .map_err(GetDatabaseErrorModeled::ValidationException)?;
 
         // An `ApplicationId` that names no application of this Region is refused on its
         // own, in the words every read of this service refuses an unregistered application

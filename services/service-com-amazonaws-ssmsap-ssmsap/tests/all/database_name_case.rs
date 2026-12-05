@@ -22,11 +22,26 @@
 //! rewrites as well as in case, whether the database is the SAP HANA system database or a
 //! tenant database, and the length of the name up to the modelled `DatabaseName` bound.
 
+use std::time::{Duration, Instant};
+
 use serde_json::{json, Map, Value};
 
-use crate::application_lifecycle::{settle, valid_registration, Emulator, Reply};
+use crate::application_lifecycle::{
+    hana_component_id, settle, valid_registration, Emulator, Reply, VALID_REGISTRATION_SID,
+};
 use crate::list_databases::{expected_arn, listed, NAME_AT_LENGTH_BOUND};
 use crate::validation_message_rendering::{message, VALIDATION_EXCEPTION};
+
+/// How long a read is given for the component its reference names to be established.
+///
+/// Generous on purpose: the component is established when a stored due instant falls due
+/// and nothing sleeps for one, so a read looks again until it is reported. All this bound
+/// is for is that a component which never appears fails instead of hanging; nothing
+/// asserts on elapsed time.
+const COMPONENT_DEADLINE: Duration = Duration::from_secs(120);
+
+/// How long one look-again cycle pauses before reading again. Not a bound on anything.
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// The single `CredentialType` the model defines
 /// (`smithy_query(query="shape", shape="ApplicationCredential")`: `CredentialType` is an
@@ -238,13 +253,53 @@ async fn database_ids(emulator: &Emulator, application_id: &str) -> Vec<String> 
 }
 
 /// `GetDatabase` for the database `database_id` of `application_id`.
+///
+/// A reference by ids names the whole path down to the database, and every registration
+/// here is built by the shared builder, so the component on that path is the SAP HANA
+/// component of THAT builder's SAP system; `database_id` is the spelling under test.
+///
+/// The service establishes an application's components when its registration's discovery
+/// completes, so this LOOKS AGAIN until the component the path names is there — the
+/// CONDITION, never a fixed time — and only then names the database by its ids.
 async fn get_database(emulator: &Emulator, application_id: &str, database_id: &str) -> Reply {
+    let component_id = hana_component_id(VALID_REGISTRATION_SID);
+    wait_for_component(emulator, application_id, &component_id).await;
     emulator
         .send(
             "/get-database",
-            json!({"ApplicationId": application_id, "DatabaseId": database_id}),
+            json!({
+                "ApplicationId": application_id,
+                "ComponentId": component_id,
+                "DatabaseId": database_id,
+            }),
         )
         .await
+}
+
+/// Look again until `GetComponent` reports the component `component_id` of
+/// `application_id`, which is an outcome the clock owes the registration.
+///
+/// Nothing waits a fixed time: [`COMPONENT_DEADLINE`] is generous and only turns a
+/// component that never appears into a failure, and nothing asserts on elapsed time.
+async fn wait_for_component(emulator: &Emulator, application_id: &str, component_id: &str) {
+    let until = Instant::now() + COMPONENT_DEADLINE;
+    loop {
+        let reply = emulator
+            .send(
+                "/get-component",
+                json!({"ApplicationId": application_id, "ComponentId": component_id}),
+            )
+            .await;
+        if reply.status == 200 {
+            return;
+        }
+        assert!(
+            Instant::now() < until,
+            "application {application_id:?}: expected the component {component_id:?} the \
+             registration describes, got {reply:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// A string member of the `Database` a reply reported.
