@@ -236,7 +236,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 resource.resource_type,
             )
         }) {
-            return Err(invalid(message));
+            // The endpoint the request reached serves that record's API not at all,
+            // which is its own refusal class ([`unsupported_in_region`]).
+            return Err(unsupported_in_region(message));
         }
 
         // "A cost estimate will not generate for a resource that has been deleted":
@@ -779,6 +781,19 @@ fn epoch_millis(
 /// that is wrong and the constraint it broke.
 fn invalid(message: String) -> GetCostEstimateError {
     GetCostEstimateErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
+    .into()
+}
+
+/// The refusal of a call the endpoint the request reached does not serve at all:
+/// the modelled `InvalidInputException` carrying the discriminator Lightsail
+/// reports for an unsupported operation
+/// (`crate::scaffolded::unsupported_operation`), which is what lets a client
+/// re-drive the call where that API is served rather than rewrite a request that
+/// carries nothing wrong.
+fn unsupported_in_region(message: String) -> GetCostEstimateError {
+    GetCostEstimateErrorModeled::InvalidInputException(
+        crate::scaffolded::unsupported_operation(message),
+    )
     .into()
 }
 

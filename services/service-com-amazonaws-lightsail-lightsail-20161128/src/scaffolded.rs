@@ -80,14 +80,20 @@
 //!   address an alarm (`DeleteAlarm`, `TestAlarm`), whose recorded refusals carry that
 //!   sentence with the single-entry list.
 //!
-//! An input-validation refusal carries its own discriminator, and Lightsail reports two
-//! of them: [`INVALID_PARAMS_CODE`], which [`invalid_input`] puts in `code`, and the
-//! modelled exception's own name ([`INVALID_INPUT_EXCEPTION_CODE`]), which
-//! [`invalid_input_rule`] puts there. Which one a refusal carries is the refusal's own
-//! recorded fact rather than a property of the operation answering it, so a handler
-//! builds each of its refusals through the owner that matches what the service answers
-//! for THAT refusal — and every refusal this crate builds goes through one of the two,
-//! so none can be served without the discriminator a client branches on.
+//! A refusal answered in the modelled `InvalidInputException` carries its own
+//! discriminator too, naming the CLASS of the refusal rather than the shape it is
+//! answered in — [`INVALID_PARAMS_CODE`] for a value the service does not accept
+//! ([`invalid_input`]), the modelled exception's own name
+//! ([`INVALID_INPUT_EXCEPTION_CODE`], [`invalid_input_rule`]),
+//! [`INVALID_RESOURCE_NAME_CODE`] for a value that is no resource name
+//! ([`invalid_resource_name`]), [`MISSING_PARAMS_CODE`] for a required member the
+//! request supplied no value for ([`missing_params`]) and
+//! [`UNSUPPORTED_OPERATION_CODE`] for an API the endpoint the request reached does not
+//! serve ([`unsupported_operation`]). Which one a refusal carries follows the refusal's
+//! own class rather than the operation answering it, so a handler builds each of its
+//! refusals through the owner for THAT class — and every refusal this crate builds goes
+//! through one of them, so none can be served without the discriminator a client
+//! branches on.
 
 use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
 use aws_smithy_schema::{Schema, ShapeId, ShapeType};
@@ -342,6 +348,33 @@ pub const MISSING_PARAMS_CODE: &str = "MissingParams";
 pub fn missing_params(message: impl Into<String>) -> crate::ops::types::InvalidInputException {
     crate::ops::types::InvalidInputException {
         code: Some(MISSING_PARAMS_CODE.to_string()),
+        message: Some(message.into()),
+        ..Default::default()
+    }
+}
+
+/// The value Lightsail puts in the `code` member of a refusal whose cause is not a value
+/// the request carried at all: the API the request addressed is not served through the
+/// endpoint it reached.
+///
+/// A fifth discriminator beside the four above, and the one a client can act on without
+/// touching the request's values: nothing about the call is malformed, so the repair is
+/// to address the API where it is served rather than to change a parameter. Recorded
+/// carrying it: a distribution metric read made outside the one Region the
+/// distribution APIs are served from.
+pub const UNSUPPORTED_OPERATION_CODE: &str = "UnsupportedOperation";
+
+/// The modelled `InvalidInputException` for a call the endpoint it reached does not
+/// serve: `message` — the sentence stating where that API is served, which
+/// `crate::state` owns — and [`UNSUPPORTED_OPERATION_CODE`] in `code`.
+///
+/// The ONE owner of that pair, for the same reason the other refusal builders are the
+/// owners of theirs.
+pub fn unsupported_operation(
+    message: impl Into<String>,
+) -> crate::ops::types::InvalidInputException {
+    crate::ops::types::InvalidInputException {
+        code: Some(UNSUPPORTED_OPERATION_CODE.to_string()),
         message: Some(message.into()),
         ..Default::default()
     }

@@ -97,6 +97,11 @@ use std::sync::Arc;
 
 pub mod container_image_registry;
 
+/// The refusal CLASS a body the FRAMEWORK rendered carries: the modelled `code` member a
+/// Lightsail client branches on, for the one refusal no handler of this service gets to
+/// answer itself.
+pub mod refusal_class;
+
 /// This front door's AUDIT leg: every call it serves is a management event of this
 /// service, recorded where CloudTrail's `LookupEvents` reads it.
 pub mod management_events;
@@ -194,7 +199,21 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // correctly; `None` (the default) lets the generated routing table resolve
         // it. `req` is the whole request, so a decision that depends on the body —
         // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
+        //
+        // Every request the generated routing table can serve is claimed for the
+        // wrapper that completes a refusal body ([`refusal_class::REFUSAL_BODY`]):
+        // it serves the very operation that table names — the AUDITED one, since
+        // the table it resolves from is this service's own — so the framework keeps
+        // the whole deserialize -> validate -> handle -> serialize walk and every
+        // status and code it answers with, and only the BODY of a refusal the
+        // FRAMEWORK rendered is completed afterwards. A request that table cannot
+        // serve is declined here, so the router answers it as the unroutable
+        // request it is — a container service's public URL and the announced
+        // registry address among them, which [`Service::override_routing_error`]
+        // serves.
+        if service_common::restated_refusal::routes(self.definition(), req) {
+            return Some(&refusal_class::REFUSAL_BODY);
+        }
         None
     }
 
@@ -229,6 +248,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if missing.len() != violations.len() || missing.is_empty() {
             return None;
         }
+        // The CLASS of that refusal, which is what the modelled `code` member of
+        // the body reports and a client branches on: a parameter the caller did not
+        // supply is repaired by supplying it. The framework's renderer has no member
+        // for it, so it is noted here — this seam is where the class is known — and
+        // written into the rendered body by [`refusal_class::REFUSAL_BODY`].
+        refusal_class::note(crate::scaffolded::MISSING_PARAMS_CODE);
         Some(Refused {
             // The modelled exception's own name, which is what an awsJson client
             // reads out of `__type` to resolve the error shape.

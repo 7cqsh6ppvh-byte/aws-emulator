@@ -163,7 +163,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Checked BEFORE anything is read or written, through the crate's one
         // owner of that rule, so a refused request detaches nothing.
         if let Some(message) = crate::state::distribution_region_refusal(ctx.parts()) {
-            return Err(invalid(message));
+            // The endpoint the request reached serves this API not at all, which is
+            // its own refusal class ([`unsupported_in_region`]).
+            return Err(unsupported_in_region(message));
         }
 
         // Past that guard a distribution is not addressed per-Region ("all
@@ -228,11 +230,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// This operation's 400 refusal for a request the model admits but the service
-/// does not serve: the modelled `InvalidInputException`, whose message states the
-/// rule the request broke.
-fn invalid(message: String) -> DetachCertificateFromDistributionError {
-    DetachCertificateFromDistributionErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
+/// The refusal of a call the endpoint the request reached does not serve at all:
+/// the modelled `InvalidInputException` carrying the discriminator Lightsail
+/// reports for an unsupported operation
+/// (`crate::scaffolded::unsupported_operation`), which is what lets a client
+/// re-drive the call where that API is served rather than rewrite a request that
+/// carries nothing wrong.
+fn unsupported_in_region(message: String) -> DetachCertificateFromDistributionError {
+    DetachCertificateFromDistributionErrorModeled::InvalidInputException(
+        crate::scaffolded::unsupported_operation(message),
+    )
     .into()
 }
 
