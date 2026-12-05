@@ -16,6 +16,27 @@ Issue-Commit: 9885daa11bd8cd62aeaa76c818b69ffd288bd5c7
 
 # sns: the signed notification envelope announces SigningCertURL at the real AWS regional host sns.<region>.amazonaws.com — an address no emulator listener serves — so a subscriber's certificate fetch never lands and the https push flow stays ungraded (2 causes)
 
+> _Resolution note (added when this report was moved here)._ Both causes are served now: the
+> envelope announces every URL member at the authority its recipient reaches this service at
+> (`state/notification_signature.rs::announced_authority` reads the served endpoint), and an
+> `https` endpoint is POSTed and admitted end to end. Eight of the nine check ids above replay
+> green. The ninth,
+> `sns.authenticate-on-unsubscribe-refuses-the-anonymous-unsubscribe-url`, still ends as
+> "Check timed out after 60.0s" inside the behavioral harness's own `_until_listed` poll
+> (`time.sleep(2)`), with no assertion from the check body reported — so it is NOT graded green
+> and a later reader should not read this report as if it were. Everything that check exercises
+> is covered, on the started binary with request authentication on, by
+> `core/router/tests/all/sns_anonymous_unsubscribe_on_a_verifying_https_subscriber.rs` (one
+> verifying Lambda function URL subscribed to two topics: `ConfirmationWasAuthenticated`
+> true/false, the flagged subscription's credential-less visit refused 403 `AuthorizationError`
+> and deleting nothing, its unflagged twin's visit answered 200 `UnsubscribeResponse` and
+> deleted, exactly one `UnsubscribeConfirmation` POST whose token restores the subscription, and
+> the owner's own signed `Unsubscribe` then ending both), which completes in about seven seconds
+> against that 60 s cap. Working it also found and fixed a net-new defect on the same surface: a
+> visit to a link this service minted was served only while it presented NO credential, so the
+> same `GET` carrying a signature or a presigned query was answered 400 `InvalidAction`
+> (`src/service.rs`, `src/state/visited_link.rs`).
+
 > _Note: this issue was identified against the code base at commit `9885daa11bd8cd62aeaa76c818b69ffd288bd5c7`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

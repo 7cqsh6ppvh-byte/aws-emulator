@@ -25,6 +25,16 @@
 //! written — the endpoint of the region the resource it names belongs to
 //! ([`addressed_region`], [`addressed_at_the_endpoint_of`]) — because this emulator serves
 //! every region at one address while AWS writes the region into the link itself.
+//!
+//! WHAT the visit presents decides who is calling and nothing else: a query request travels
+//! "by HTTP GET as well as by POST" whether or not it is signed, so a visit carrying a
+//! credential is the same call as one carrying none — the one an
+//! `AuthenticateOnUnsubscribe` subscription's own link requires, since only its owner may end
+//! it "and an Amazon Web Services signature is required" (`Unsubscribe`). Both are therefore
+//! READ as visits ([`visits_a_link`]), and which of them a request is
+//! ([`visits_a_link_with_no_credential`]) selects only the mounting that serves it: the one
+//! served unsigned, or the one whose signature the framework verifies first
+//! (`crate::service`).
 
 /// The actions this service hands a subscriber as a URL to follow: the one a
 /// `SubscribeURL` presents (`crate::ops::publish::endpoint_delivery`) and the one an
@@ -55,12 +65,14 @@ pub fn visits_a_link(method: &str, uri: &str) -> bool {
 /// Whether a request of `method` to `uri` follows one of this service's links AND presents
 /// no credential of any kind, `authorization` being its `Authorization` header.
 ///
-/// The ONE reading of the request this service serves as a visit: the address names a link
-/// this service minted, and the caller is the one such a link exists for — the endpoint's
-/// owner, which holds no Amazon Web Services credential. A visit that PRESENTS one (in the
-/// header, or in a presigned query, both read through
-/// [`::service_common::sigv4_presentation::presents_a_credential`]) is a client calling this
-/// API, and is claimed, verified and served as every other call of it is.
+/// WHICH caller a visit is: the one such a link exists for — the endpoint's owner, which holds
+/// no Amazon Web Services credential — or a client that signs what it sends, which presents one
+/// (in the header, or in a presigned query, both read through
+/// [`::service_common::sigv4_presentation::presents_a_credential`]). Both follow the same link
+/// and perform the same call ([`visits_a_link`] states the rule); this reading is what decides
+/// whether the request is served unsigned or has its signature verified first, and what the
+/// call itself then reads to tell an endpoint owner's visit from its own account's
+/// ([`super::deactivated_subscription::presents_no_credential`]).
 #[must_use]
 pub fn visits_a_link_with_no_credential(
     method: &str,
@@ -76,6 +88,17 @@ pub fn visits_a_link_with_no_credential(
 
 /// The action the link `uri` presents, when a request of `method` to it follows one of this
 /// service's links, and `None` otherwise.
+///
+/// The action is read as the framework's own form reader BINDS it — the pair's name decoded
+/// ([`::service_common::bound_query_parameter`], [`action_pairs`]) — so this reading and the
+/// resolution of the served request's operation cannot disagree about which pair names it,
+/// whichever spelling a caller wrote that name in.
+///
+/// The query has to bind the action ONCE: a request naming `Action` twice is no link this
+/// service minted, and admitting it on one occurrence while the served request's operation is
+/// resolved from another would be two readings of one request. So such a query follows no link
+/// at all, and the action the visit is admitted on is the one the rebuilt request states
+/// ([`as_form_request`]).
 fn linked_action(method: &str, uri: &str) -> Option<&'static str> {
     if !method.eq_ignore_ascii_case(VISIT_METHOD) {
         return None;
@@ -89,11 +112,26 @@ fn linked_action(method: &str, uri: &str) -> Option<&'static str> {
     if !path.trim_matches('/').is_empty() {
         return None;
     }
-    let asked = ::service_common::query_parameter(query, ACTION_FIELD)?;
+    if action_pairs(query) != 1 {
+        return None;
+    }
+    let asked = ::service_common::bound_query_parameter(query, ACTION_FIELD)?;
     LINKED_ACTIONS
         .iter()
         .copied()
-        .find(|action| *action == asked)
+        .find(|action| **action == asked)
+}
+
+/// How many pairs of `query` BIND the action field, read with the framework's OWN form reader
+/// ([`::aws_smithy_schema_server::parse_form_urlencoded`]) — the reader that resolves the
+/// operation of the request this visit is served as, and the one
+/// [`::service_common::bound_query_parameter`] matches a name the way of — so the count, the
+/// admission and that resolution are one reading of the query.
+fn action_pairs(query: &str) -> usize {
+    ::aws_smithy_schema_server::parse_form_urlencoded(query.as_bytes())
+        .into_iter()
+        .filter(|(name, _value)| name == ACTION_FIELD)
+        .count()
 }
 
 /// The request a visit to one of this service's links IS: the POST of the same action with
@@ -103,6 +141,12 @@ fn linked_action(method: &str, uri: &str) -> Option<&'static str> {
 /// `application/x-www-form-urlencoded` body are the same encoding of the same pairs, which
 /// is why one call can be written either way — so the query becomes the body pair by pair,
 /// and nothing of the link's own values is parsed here.
+///
+/// The ACTION is the exception: the rebuilt request states the action this visit was ADMITTED
+/// on ([`linked_action`], one of [`LINKED_ACTIONS`]) rather than relaying the pair the caller
+/// wrote, so the operation the framework then resolves from this body is the one the admission
+/// was decided for and cannot be another. Nothing else this service serves rests on that
+/// agreement being re-derived.
 ///
 /// What is left OUT is SigV4's own presentation ([`SIGNING_PARAMETER_PREFIX`]): where a
 /// credential travels is not part of the call, so the parameters that carry one are not
@@ -116,9 +160,9 @@ fn linked_action(method: &str, uri: &str) -> Option<&'static str> {
 pub fn as_form_request(
     req: &::aws_smithy_runtime_api::http::Request,
 ) -> Option<::aws_smithy_runtime_api::http::Request> {
-    linked_action(req.method(), req.uri())?;
+    let action = linked_action(req.method(), req.uri())?;
     let (_path, query) = req.uri().split_once('?')?;
-    let body = form_body_of(query);
+    let body = form_body_of(action, query);
     let rebuilt = ::http::Request::builder()
         .method(::http::Method::POST)
         .uri("/")
@@ -187,25 +231,41 @@ pub fn addressed_at_the_endpoint_of(
 /// The prefix every parameter of SigV4's query presentation carries (`X-Amz-Credential`,
 /// `X-Amz-Signature`, …), which is how those pairs are told from the call's own members.
 ///
-/// No visit this service serves carries one — a request presenting a credential is not read
-/// as a visit at all ([`visits_a_link_with_no_credential`]) — and leaving them out here is
-/// what keeps that true of the REBUILT request whichever caller reaches this.
+/// Where a credential travels is not part of the call — a visit presenting one performs the
+/// same call as one presenting none ([`visits_a_link`]) — so leaving these out is what keeps
+/// the REBUILT request the call alone, whichever caller reaches this.
 const SIGNING_PARAMETER_PREFIX: &str = "X-Amz-";
 
-/// The form body `query` states: its pairs in the order they were written, without the ones
-/// that carry SigV4's own presentation.
-fn form_body_of(query: &str) -> String {
+/// The form body a visit admitted on `action` states: that action, then the query's own pairs
+/// in the order they were written, without the ones that carry SigV4's own presentation and
+/// without any pair naming the action itself.
+///
+/// The action comes from [`LINKED_ACTIONS`] rather than from the query, so the operation the
+/// framework resolves from this body is the one the visit was admitted on
+/// ([`as_form_request`] states the rule).
+fn form_body_of(action: &'static str, query: &str) -> String {
     let carried: Vec<&str> = query
         .split('&')
         .filter(|pair| !pair.is_empty())
         .filter(|pair| {
-            let name = pair.split_once('=').map_or(*pair, |(name, _value)| name);
-            !name
+            let written = pair.split_once('=').map_or(*pair, |(name, _value)| name);
+            let names_the_action = ::aws_smithy_schema_server::parse_form_urlencoded(
+                written.as_bytes(),
+            )
+            .first()
+            .is_some_and(|(name, _value)| name == ACTION_FIELD);
+            let presents_a_credential = written
                 .get(..SIGNING_PARAMETER_PREFIX.len())
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(SIGNING_PARAMETER_PREFIX))
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(SIGNING_PARAMETER_PREFIX));
+            !names_the_action && !presents_a_credential
         })
         .collect();
-    carried.join("&")
+    let mut body = format!("{ACTION_FIELD}={action}");
+    for pair in carried {
+        body.push('&');
+        body.push_str(pair);
+    }
+    body
 }
 
 #[cfg(test)]
@@ -213,9 +273,10 @@ mod tests {
     use super::*;
 
     /// RULE: a request follows one of this service's links when it is a `GET` of the root
-    /// path whose query names one of the actions this service hands out as a URL. The rows
-    /// differ along the form of the address: both links, each spelling of the address a link
-    /// may carry, another action, another path, and the POST every client call arrives as.
+    /// path whose query BINDS, once, one of the actions this service hands out as a URL. The
+    /// rows differ along the form of the address: both links, each spelling of the address a
+    /// link may carry, another action, a query naming the action twice, another path, and the
+    /// POST every client call arrives as.
     #[test]
     fn only_a_visit_to_one_of_this_services_links_is_read_as_one() {
         // (case, method, uri, whether it follows a link)
@@ -245,6 +306,35 @@ mod tests {
                 false,
             ),
             (
+                // A query that binds the action TWICE names no link this service minted: the
+                // value a reader admits it on would not have to be the one another reader
+                // resolves the operation from.
+                "a query naming a linked action beside another action",
+                "GET",
+                "/?Action=ConfirmSubscription&Action=DeleteTopic&TopicArn=arn:aws:sns:us-east-1:000000000000:t",
+                false,
+            ),
+            (
+                "the same with the other action first",
+                "GET",
+                "/?Action=DeleteTopic&Action=ConfirmSubscription&TopicArn=arn:aws:sns:us-east-1:000000000000:t",
+                false,
+            ),
+            (
+                "a query naming one linked action twice",
+                "GET",
+                "/?Action=Unsubscribe&Action=Unsubscribe&SubscriptionArn=arn:aws:sns:us-east-1:000000000000:t:1",
+                false,
+            ),
+            (
+                // The name as the framework's own form reader binds it: a visit spelling it
+                // another way is the same call, and is admitted on the action it binds.
+                "a query spelling the action's name percent-encoded",
+                "GET",
+                "/?%41ction=Unsubscribe&SubscriptionArn=arn:aws:sns:us-east-1:000000000000:t:1",
+                true,
+            ),
+            (
                 "a path that is no AWS Query API address",
                 "GET",
                 "/SimpleNotificationService-0123.pem?Action=ConfirmSubscription",
@@ -272,14 +362,14 @@ mod tests {
         }
     }
 
-    /// RULE: the visit this service SERVES as one presents no credential — the caller such a
-    /// link exists for — while one presenting a credential is a client calling this API. The
-    /// rows differ along where a credential travels: nowhere, the `Authorization` header, and
-    /// a presigned query.
+    /// RULE: the visit this service serves presents no credential or presents one — both follow
+    /// a link it minted and perform the same call — and this reading is which of the two a
+    /// request is. The rows differ along where a credential travels: nowhere, the
+    /// `Authorization` header, and a presigned query.
     #[test]
-    fn only_a_visit_presenting_no_credential_is_served_as_one() {
+    fn a_visit_is_read_as_anonymous_only_where_it_presents_no_credential() {
         let called = "/?Action=Unsubscribe&SubscriptionArn=arn:aws:sns:us-east-1:000000000000:t:1";
-        // (case, the `Authorization` header, the uri, whether it is served as a visit)
+        // (case, the `Authorization` header, the uri, whether the visit presents no credential)
         let rows: &[(&str, Option<&str>, String, bool)] = &[
             (
                 "the link as its endpoint's owner follows it",
@@ -314,9 +404,11 @@ mod tests {
 
     /// RULE: the request a visit IS carries the link's own parameters as the form body of a
     /// POST of the root path, so the call the link writes and the call a client posts are one
-    /// request — and SigV4's own presentation, which is not part of the call, is left out of
-    /// it. The rows differ along what the query carries: the link's members alone, and the
-    /// same link with a presigned credential's parameters beside them.
+    /// request — with the ACTION stated from the set this service hands out as links rather
+    /// than relayed, and SigV4's own presentation, which is not part of the call, left out. The
+    /// rows differ along what the query carries: the link's members alone, the same link with a
+    /// presigned credential's parameters beside them, and a link whose action is written after
+    /// its other members.
     #[test]
     fn a_visit_is_the_post_of_the_same_call() {
         let called = "Action=ConfirmSubscription&TopicArn=arn:aws:sns:us-east-1:000000000000:t&\
@@ -334,6 +426,13 @@ mod tests {
                     "{called}&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKID%2F20260101\
                      &x-amz-signature=0000"
                 ),
+                called,
+            ),
+            (
+                "a link whose action is written after its other members",
+                "TopicArn=arn:aws:sns:us-east-1:000000000000:t&Token=abc&\
+                 Action=ConfirmSubscription"
+                    .to_string(),
                 called,
             ),
         ];

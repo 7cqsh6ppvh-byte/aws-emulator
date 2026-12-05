@@ -62,7 +62,12 @@ const WAIT_TIME_SECONDS: u64 = 2;
 /// handler has: the digests are `hashlib`'s and the arithmetic is Python's, and what is written
 /// here is the DER walk to the certificate's public key and the EMSA-PKCS1-v1_5 padding layout
 /// RFC 8017 section 9.2 fixes.
-const VERIFYING_SUBSCRIBER: &str = r#"import base64
+///
+/// `pub(crate)`: the suite that drives the self-service UNSUBSCRIBE link of such a subscriber
+/// judges the documents it is POSTed by exactly this verification, over its own handler, rather
+/// than by a second copy of it
+/// (`sns_anonymous_unsubscribe_on_a_verifying_https_subscriber.rs`).
+pub(crate) const VERIFYING_SUBSCRIBER: &str = r#"import base64
 import hashlib
 import json
 import os
@@ -214,7 +219,12 @@ def handler(event, context):
 "#;
 
 /// `text` as JSON, or null for a body that is not JSON at all.
-fn parsed(text: &str) -> Value {
+///
+/// `pub(crate)`, with the three call helpers and the drain below, for the reason
+/// [`VERIFYING_SUBSCRIBER`] is: the suite that drives the self-service unsubscribe link of such
+/// a subscriber stands the SAME subscriber up and reads it back the same way, rather than
+/// through a second copy of this harness.
+pub(crate) fn parsed(text: &str) -> Value {
     if text.is_empty() {
         return Value::Null;
     }
@@ -222,7 +232,7 @@ fn parsed(text: &str) -> Value {
 }
 
 /// One SNS call that must be answered, as the XML text it answered.
-fn sns(emulator: &Started, action: &str, members: &[(&str, &str)]) -> String {
+pub(crate) fn sns(emulator: &Started, action: &str, members: &[(&str, &str)]) -> String {
     let (status, text) = emulator.form_call("sns", "2010-03-31", action, members);
     assert_eq!(
         status, 200,
@@ -233,7 +243,7 @@ fn sns(emulator: &Started, action: &str, members: &[(&str, &str)]) -> String {
 }
 
 /// One Amazon SQS call, which must answer 200.
-fn sqs(emulator: &Started, operation: &str, body: &Value) -> Value {
+pub(crate) fn sqs(emulator: &Started, operation: &str, body: &Value) -> Value {
     let (status, text) = emulator.rpc(
         "sqs",
         &format!("AmazonSQS.{operation}"),
@@ -250,7 +260,12 @@ fn sqs(emulator: &Started, operation: &str, body: &Value) -> Value {
 }
 
 /// One Lambda `restJson1` call, as its status and parsed body.
-fn lambda(emulator: &Started, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
+pub(crate) fn lambda(
+    emulator: &Started,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> (u16, Value) {
     let payload = body.map(Value::to_string).unwrap_or_default();
     let (status, text) = emulator.call(
         "lambda",
@@ -317,7 +332,7 @@ fn wiring(queue_url: &str, cert_host: &str) -> Value {
 /// The next `expected` reports the subscriber wrote, each DELETED as it is read so a later
 /// wait sees only later ones. Answers what it collected, which is how a case that saw nothing
 /// fails with that.
-fn reported(emulator: &Started, capture_url: &str, expected: usize) -> Vec<Value> {
+pub(crate) fn reported(emulator: &Started, capture_url: &str, expected: usize) -> Vec<Value> {
     let giving_up_at = Instant::now() + SETTLE_DEADLINE;
     let mut collected: Vec<Value> = Vec::new();
     loop {
@@ -352,7 +367,7 @@ fn reported(emulator: &Started, capture_url: &str, expected: usize) -> Vec<Value
 /// The HOST a client reaches this emulator at, out of the `host:port` it is served on: what a
 /// client's own calls are addressed to, and so the host a document this emulator publishes for
 /// that client's subscriber to fetch has to name.
-fn reached_host(emulator: &Started) -> String {
+pub(crate) fn reached_host(emulator: &Started) -> String {
     let authority = emulator.authority();
     match authority.rsplit_once(':') {
         Some((host, _port)) => host.to_string(),
