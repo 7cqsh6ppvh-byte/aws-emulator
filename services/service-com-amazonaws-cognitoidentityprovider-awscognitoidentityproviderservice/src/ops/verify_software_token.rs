@@ -286,6 +286,22 @@ fn code_mismatch() -> VerifySoftwareTokenError {
     .into()
 }
 
+/// This operation's answer to a `Session` value this service never handed out.
+///
+/// Such a value resolves NOTHING: there is no stored session to report the state of, so
+/// what failed is the pair of the session and the code presented with it — which is what
+/// `CodeMismatchException` reports ("thrown if the provided code doesn't match what the
+/// server was expecting", and declared by this operation), in the one sentence this service
+/// words such a pair with ([`crate::state::CHALLENGE_SESSION_MISMATCH_MESSAGE`]), exactly as
+/// a challenge response words it. A session this service DID hand out is reported on its
+/// binding or its state instead, each of which says something about a stored session.
+fn session_resolves_nothing() -> VerifySoftwareTokenError {
+    VerifySoftwareTokenErrorModeled::CodeMismatchException(CodeMismatchException {
+        message: Some(crate::state::CHALLENGE_SESSION_MISMATCH_MESSAGE.to_string()),
+    })
+    .into()
+}
+
 /// This operation's answer to a request for a user that has associated NO private
 /// key: `SoftwareTokenMFANotFoundException` is thrown "when the software token
 /// time-based one-time password (TOTP) multi-factor authentication (MFA) isn't
@@ -308,17 +324,17 @@ fn software_token_mfa_not_found() -> VerifySoftwareTokenError {
 /// "is thrown when a user isn't authorized" (this service's model) — and a request
 /// that presents NO credential at all is such a rejection, since the verification is
 /// authorized by the user's access token or by a session from an association and
-/// this one presents neither. A request that names the user TWICE over is refused
-/// for the parameters it carries, and one whose pool or user is gone answers for the
+/// this one presents neither. A request presenting BOTH is no rejection at all: the
+/// model requires neither member and states no exclusion between them, so the session
+/// names the caller and the call is served
+/// ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::software_token_caller`]).
+/// A request whose pool or user is gone answers for the
 /// resource that is gone — each of which this operation declares its own error for.
 /// No message names a stored value.
 fn caller_rejected(refusal: crate::state::SoftwareTokenRefusal) -> VerifySoftwareTokenError {
     match refusal {
         crate::state::SoftwareTokenRefusal::NoCredential => {
             not_authorized(crate::state::NO_SOFTWARE_TOKEN_CREDENTIAL_MESSAGE)
-        }
-        crate::state::SoftwareTokenRefusal::BothCredentials => {
-            invalid_parameter(crate::state::ONE_SOFTWARE_TOKEN_CREDENTIAL_MESSAGE.to_string())
         }
         crate::state::SoftwareTokenRefusal::AccessToken(rejection) => {
             let message = rejection.message();
@@ -365,6 +381,7 @@ fn caller_rejected(refusal: crate::state::SoftwareTokenRefusal) -> VerifySoftwar
         crate::state::SoftwareTokenRefusal::SessionAlreadyUsed => {
             not_authorized(crate::state::SESSION_ALREADY_USED_MESSAGE)
         }
+        crate::state::SoftwareTokenRefusal::SessionUnissued => session_resolves_nothing(),
         crate::state::SoftwareTokenRefusal::SessionNotForThisRequest => {
             not_authorized(crate::state::SESSION_NOT_FOR_THIS_REQUEST_MESSAGE)
         }
@@ -385,17 +402,6 @@ fn caller_rejected(refusal: crate::state::SoftwareTokenRefusal) -> VerifySoftwar
 fn not_authorized(message: &str) -> VerifySoftwareTokenError {
     VerifySoftwareTokenErrorModeled::NotAuthorizedException(NotAuthorizedException {
         message: Some(message.to_string()),
-    })
-    .into()
-}
-
-/// This operation's `InvalidParameterException`, carrying `message`.
-fn invalid_parameter(message: String) -> VerifySoftwareTokenError {
-    VerifySoftwareTokenErrorModeled::InvalidParameterException(InvalidParameterException {
-        message: Some(message),
-        // `reasonCode` is AWS's own classification of the bad parameter and this
-        // service's model documents no value for it, so nothing is invented here.
-        reason_code: None,
     })
     .into()
 }

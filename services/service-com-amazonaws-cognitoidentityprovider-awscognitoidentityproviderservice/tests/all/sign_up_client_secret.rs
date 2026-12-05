@@ -8,8 +8,10 @@
 //! user pool client and username plus the client ID in the message"
 //! (`smithy_query(query="doc",shape="SignUpRequest",member="SecretHash")`), carried
 //! base64-encoded as the modelled `SecretHashType` pattern `^[\w+=/]+$` admits. A client
-//! that holds NO secret has no such value to verify, so a request to it is served either
-//! way.
+//! that holds NO secret has no such value to verify, so a request to it that carries no
+//! hash is served — and one that DOES carry a hash is refused
+//! `InvalidParameterException`, because there is no secret for that tag to have been
+//! computed from.
 //!
 //! The table's rows differ along what the hash is derived from: the right secret, no hash
 //! at all, a value that is not a hash, another client's secret, the two inputs in the
@@ -246,12 +248,15 @@ async fn sign_up_requires_the_secret_hash_of_an_app_client_that_holds_a_secret()
             None,
         ),
         (
+            // A hash presented to an app client configured with NO secret is an invalid
+            // parameter of the request: there is no secret for such a tag to have been
+            // computed from, so the member should not be sent at all.
             "a client with no secret, and a hash it has no secret to verify",
             open.client_id.clone(),
             "strayhash",
             Some(secret_hash(secret, "strayhash", &open.client_id)),
-            200,
-            None,
+            400,
+            Some("InvalidParameterException"),
         ),
         (
             "a secret client and the hash its own secret produces",

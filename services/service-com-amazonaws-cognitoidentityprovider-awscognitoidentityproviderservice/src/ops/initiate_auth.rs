@@ -1072,7 +1072,7 @@ fn decide_password_sign_in(
     // before the password is checked, so a caller that does not hold the secret
     // learns nothing about the user it named and no stored state moves for it.
     if let Some(defect) = client.secret_hash_defect(username, presented_secret_hash) {
-        return Err(not_authorized(&defect.message(client_id)));
+        return Err(secret_hash_refused(defect, client_id));
     }
     let hides_user_existence = client.hides_user_existence();
     let session_validity = client.auth_session_validity();
@@ -1203,7 +1203,7 @@ async fn custom_sign_in(
         if let Some(defect) = client
             .secret_hash_defect(&username, auth_parameters.get(SECRET_HASH).map(String::as_str))
         {
-            return Err(not_authorized(&defect.message(client_id)));
+            return Err(secret_hash_refused(defect, client_id));
         }
         let user_pool_id = pool.id.clone();
         match pool.user(&username) {
@@ -1378,7 +1378,7 @@ fn srp_sign_in(
             username,
             auth_parameters.get(SECRET_HASH).map(String::as_str),
         ) {
-            return Err(not_authorized(&defect.message(client_id)));
+            return Err(secret_hash_refused(defect, client_id));
         }
         let hides_user_existence = client.hides_user_existence();
         let session_validity = client.auth_session_validity();
@@ -1476,7 +1476,7 @@ fn email_otp_sign_in(
             username,
             auth_parameters.get(SECRET_HASH).map(String::as_str),
         ) {
-            return Err(not_authorized(&defect.message(client_id)));
+            return Err(secret_hash_refused(defect, client_id));
         }
         // `SignInPolicyType.AllowedFirstAuthFactors` is what the POOL admits as a
         // first authentication factor, so a pool that does not list this one does
@@ -1671,7 +1671,7 @@ async fn refresh_sign_in(
             &refreshed.username,
             auth_parameters.get(SECRET_HASH).map(String::as_str),
         ) {
-            return Err(not_authorized(&defect.message(client_id)));
+            return Err(secret_hash_refused(defect, client_id));
         }
         (refreshed.user_pool_id, refreshed.username)
     };
@@ -1883,6 +1883,25 @@ fn user_not_confirmed() -> InitiateAuthError {
 /// worded two ways by two sign-in operations.
 fn missing_auth_parameter(parameter: &str) -> InitiateAuthError {
     invalid_parameter(crate::state::missing_required_parameter_message(parameter))
+}
+
+/// This operation's refusal of a `SECRET_HASH` that is not the one the app client's
+/// configuration requires ([`crate::state::SecretHashDefect`]).
+///
+/// A tag the app client's own secret does not produce — including a request that carries
+/// none at all — is a failure to prove that credential, which is `NotAuthorizedException`.
+/// A hash presented to an app client configured with NO secret is an invalid parameter of
+/// the request instead: there is no secret to prove, so the caller has to stop sending the
+/// entry rather than compute another value for it
+/// ([`crate::state::SecretHashDefect::states_the_app_client_configuration`]).
+fn secret_hash_refused(
+    defect: crate::state::SecretHashDefect,
+    client_id: &str,
+) -> InitiateAuthError {
+    if defect.states_the_app_client_configuration() {
+        return invalid_parameter(defect.message(client_id));
+    }
+    not_authorized(&defect.message(client_id))
 }
 
 /// This operation's `InvalidParameterException`, carrying `message`.

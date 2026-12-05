@@ -554,7 +554,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                     responses.get(SECRET_HASH).map(String::as_str),
                 )
             {
-                return Err(not_authorized(&defect.message(&input.client_id)));
+                return Err(secret_hash_refused(defect, &input.client_id));
             }
 
             // The `PASSWORD_VERIFIER` challenge of the secure-remote-password sign-in
@@ -1675,6 +1675,25 @@ fn device_not_found() -> RespondToAuthChallengeError {
 /// `AdminRespondToAuthChallenge` answers the same absent entry with.
 fn missing_parameter(parameter: &str) -> RespondToAuthChallengeError {
     invalid_parameter(crate::state::missing_required_parameter_message(parameter))
+}
+
+/// This operation's refusal of a `SECRET_HASH` that is not the one the app client's
+/// configuration requires ([`crate::state::SecretHashDefect`]).
+///
+/// A tag the app client's own secret does not produce — including a response that carries
+/// none at all — is a failure to prove that credential, which is `NotAuthorizedException`.
+/// A hash presented to an app client configured with NO secret is an invalid parameter of
+/// the request instead: there is no secret to prove, so the caller has to stop sending the
+/// entry rather than compute another value for it
+/// ([`crate::state::SecretHashDefect::states_the_app_client_configuration`]).
+fn secret_hash_refused(
+    defect: crate::state::SecretHashDefect,
+    client_id: &str,
+) -> RespondToAuthChallengeError {
+    if defect.states_the_app_client_configuration() {
+        return invalid_parameter(defect.message(client_id));
+    }
+    not_authorized(&defect.message(client_id))
 }
 
 /// This operation's `InvalidParameterException`, carrying `message`.

@@ -23,7 +23,9 @@
 //!
 //! The rows of the second table span the rejection classes the operation tells apart:
 //! a value this service never issued, a token of the sign-in that is not the access
-//! token, a token a sign-out already revoked, a token whose user or pool is gone, a
+//! token, a token a sign-out already revoked, a token whose user is gone, a token whose
+//! POOL is gone — which reports that pool as the resource that does not exist rather than
+//! the credential — a
 //! user Amazon Cognito is waiting on a new password from, and a machine-to-machine
 //! token of an app client.
 //!
@@ -706,6 +708,10 @@ const REFUSAL_CASES: &[RefusalCase] = &[
         message: Refusal::Fixed(INVALID_ACCESS_TOKEN),
     },
     RefusalCase {
+        // The pool the token names is GONE, which this operation declares
+        // `ResourceNotFoundException` for: the caller has to recreate the pool, and an
+        // authorization refusal would send it back to authenticate against a pool that
+        // no longer exists.
         case: "an access token whose pool has been deleted",
         presented: Presented::PoolDeleted,
         error_code: RESOURCE_NOT_FOUND,

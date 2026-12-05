@@ -246,8 +246,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// "is thrown when a user isn't authorized" (this service's model) — and a request
 /// that presents NO credential at all is such a rejection, since the operation "can
 /// [be] authorize[d] ... with either the user's access token, or a session string
-/// from a challenge response" and this one presents neither. A request that names
-/// the user TWICE over is refused for the parameters it carries, and one whose pool,
+/// from a challenge response" and this one presents neither. A request presenting BOTH
+/// is served, its session naming the caller
+/// ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::software_token_caller`]).
+/// One whose pool,
 /// app client or user is gone answers for the resource that is gone, naming the pool
 /// or the app client the credential named. This operation models neither
 /// `PasswordResetRequiredException` nor `UserNotFoundException`
@@ -259,9 +261,6 @@ fn caller_rejected(refusal: crate::state::SoftwareTokenRefusal) -> AssociateSoft
     match refusal {
         crate::state::SoftwareTokenRefusal::NoCredential => {
             not_authorized(crate::state::NO_SOFTWARE_TOKEN_CREDENTIAL_MESSAGE)
-        }
-        crate::state::SoftwareTokenRefusal::BothCredentials => {
-            invalid_parameter(crate::state::ONE_SOFTWARE_TOKEN_CREDENTIAL_MESSAGE.to_string())
         }
         crate::state::SoftwareTokenRefusal::AccessToken(rejection) => {
             let message = rejection.message();
@@ -282,7 +281,14 @@ fn caller_rejected(refusal: crate::state::SoftwareTokenRefusal) -> AssociateSoft
         crate::state::SoftwareTokenRefusal::SessionAlreadyUsed => {
             not_authorized(crate::state::SESSION_ALREADY_USED_MESSAGE)
         }
-        crate::state::SoftwareTokenRefusal::SessionNotForThisRequest => {
+        // A value this service never handed out and one it handed out for another
+        // exchange are both refused as the session that is no session of this request:
+        // this operation declares no `CodeMismatchException`
+        // (`smithy_query(query="operation",operation="AssociateSoftwareToken")`), the
+        // shape the verification reports a session resolving nothing with, and it carries
+        // no code for such a sentence to be about.
+        crate::state::SoftwareTokenRefusal::SessionUnissued
+        | crate::state::SoftwareTokenRefusal::SessionNotForThisRequest => {
             not_authorized(crate::state::SESSION_NOT_FOR_THIS_REQUEST_MESSAGE)
         }
         // The session IS this request's and the user it was started for is what is
@@ -320,17 +326,6 @@ fn software_token_mfa_not_found() -> AssociateSoftwareTokenError {
 fn resource_not_found(message: &str) -> AssociateSoftwareTokenError {
     AssociateSoftwareTokenErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(message.to_string()),
-    })
-    .into()
-}
-
-/// This operation's `InvalidParameterException`, carrying `message`.
-fn invalid_parameter(message: String) -> AssociateSoftwareTokenError {
-    AssociateSoftwareTokenErrorModeled::InvalidParameterException(InvalidParameterException {
-        message: Some(message),
-        // `reasonCode` is AWS's own classification of the bad parameter and this
-        // service's model documents no value for it, so nothing is invented here.
-        reason_code: None,
     })
     .into()
 }

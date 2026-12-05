@@ -837,6 +837,19 @@ pub const WEB_AUTHN_NOT_ENABLED_MESSAGE: &str = "WebAuthn not enabled for this p
 pub const DEVICE_REMEMBERING_NOT_CONFIGURED_MESSAGE: &str =
     "Device tracking not currently enabled for this pool.";
 
+/// The message a code resend is refused with on a pool that auto-verifies NOTHING:
+/// `AutoVerifiedAttributes` are "the attributes that are auto-verified in a user pool"
+/// (this service's model) and a confirmation code goes to one of them
+/// ([`UserPool::auto_verifies_any_attribute`]), so a pool that names none has the
+/// mechanism switched off and no such message is ever addressed by it.
+///
+/// Entirely fixed text: it reports the pool configuration that refused the resend and
+/// names neither the pool, the app client nor the user. It is told apart from the pool
+/// that DOES auto-verify an attribute the user holds no verified value for, which is a
+/// fact about the user instead.
+pub const AUTO_VERIFICATION_OFF_MESSAGE: &str =
+    "Cannot resend codes. Auto verification not turned on.";
+
 /// The message a `ResourceNotFoundException` carries when the group an operation
 /// names is not one the named pool holds.
 ///

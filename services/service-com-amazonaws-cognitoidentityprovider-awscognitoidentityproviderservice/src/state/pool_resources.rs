@@ -665,7 +665,10 @@ impl UserPoolClient {
     /// `^[\w+=/]+$` admits.
     ///
     /// A client with NO stored secret has no such secret key, so there is
-    /// nothing to verify and every request to it is accepted. A client that
+    /// nothing to verify — and a request that presents a hash to it has
+    /// computed one from a secret the app client is not configured with, which
+    /// is a fact about the CONFIGURATION rather than about the tag
+    /// ([`SecretHashDefect::NotConfigured`]). A client that
     /// HOLDS a secret accepts only the tag THAT secret produces over
     /// [`secret_hash_message`]: a request that carries none, or one computed
     /// from another secret, another username or another client, proves nothing
@@ -683,7 +686,7 @@ impl UserPoolClient {
         presented: Option<&str>,
     ) -> Option<SecretHashDefect> {
         if self.client_secrets.is_empty() {
-            return None;
+            return presented.map(|_| SecretHashDefect::NotConfigured);
         }
         let Some(presented) = presented else {
             return Some(SecretHashDefect::NotReceived);
@@ -1010,18 +1013,20 @@ pub enum SecretHashDefect {
     /// A hash was presented and the client's secret does not produce it over
     /// this username and app client.
     Unverified,
+    /// A hash was presented to an app client that is configured with NO secret,
+    /// so there is no secret key such a tag could have been computed from.
+    NotConfigured,
 }
 
 impl SecretHashDefect {
     /// The sentence Amazon Cognito refuses this defect with, for a request
     /// naming `client_id`.
     ///
-    /// Both are reported as `NotAuthorizedException`, and both name the app
-    /// client the request named and nothing else: no username, no secret and no
-    /// part of the hash that was presented. The two sentences are the same
-    /// wherever the gate runs — the operations that carry the hash in a
-    /// `SecretHash` member and those that carry it in a parameter map alike —
-    /// so one request's refusal is never worded two ways.
+    /// Each names the app client the request named and nothing else: no
+    /// username, no secret and no part of the hash that was presented. The
+    /// sentences are the same wherever the gate runs — the operations that carry
+    /// the hash in a `SecretHash` member and those that carry it in a parameter
+    /// map alike — so one request's refusal is never worded two ways.
     #[must_use]
     pub fn message(self, client_id: &str) -> String {
         match self {
@@ -1029,6 +1034,25 @@ impl SecretHashDefect {
                 "Client {client_id} is configured with secret but SECRET_HASH was not received"
             ),
             Self::Unverified => format!("Unable to verify secret hash for client {client_id}"),
+            Self::NotConfigured => format!(
+                "App client {client_id} is not configured for secret but secret hash was received"
+            ),
         }
+    }
+
+    /// Whether this defect is one of the app client's CONFIGURATION rather than of the
+    /// credential a request proved itself with.
+    ///
+    /// A hash presented to a secret-less app client proves nothing wrong with the caller's
+    /// credentials: there is no secret to hold, so the request asks for a gate the app
+    /// client does not have — an invalid parameter of the request
+    /// (`InvalidParameterException` is "thrown when the Amazon Cognito service encounters an
+    /// invalid parameter", this service's model). The two defects of a tag presented to a
+    /// client that DOES hold a secret are failures to prove it, which is what
+    /// `NotAuthorizedException` reports. The operations that consult the gate read the
+    /// distinction here, so one condition is not answered with two error classes.
+    #[must_use]
+    pub fn states_the_app_client_configuration(self) -> bool {
+        matches!(self, Self::NotConfigured)
     }
 }

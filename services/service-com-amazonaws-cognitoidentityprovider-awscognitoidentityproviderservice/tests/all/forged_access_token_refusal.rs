@@ -12,9 +12,13 @@
 //! this service as its issuer, and whose signature does NOT check out against that pool's
 //! published key set, is refused `NotAuthorizedException` with "Could not verify signature
 //! for Access Token"; a value that is no signed token of this service at all — an
-//! UNSECURED one (RFC 7519 §6.1 leaves no signature to check), a truncated one, one naming
-//! an issuer this service holds no pool for, a value that is not a JWS — is refused
-//! `NotAuthorizedException` with "Invalid Access Token". Neither refusal writes anything.
+//! UNSECURED one (RFC 7519 §6.1 leaves no signature to check), a truncated one, a value
+//! that is not a JWS — is refused
+//! `NotAuthorizedException` with "Invalid Access Token". One naming the issuer a pool of
+//! this service publishes, for a pool this service does not hold, is refused
+//! `ResourceNotFoundException` with "User pool <id> does not exist.": the pool the
+//! credential names is resolved first, so a caller is told the pool is gone rather than
+//! that its credentials are bad. Neither refusal writes anything.
 //!
 //! The pool, app client, user and tokens are real: they come from `CreateUserPool`,
 //! `CreateUserPoolClient`, `AdminCreateUser`, `AdminSetUserPassword` and `InitiateAuth`,
@@ -367,11 +371,13 @@ impl Forgery {
     }
 }
 
-/// One row of the forgery table: how the token was forged, and the message the refusal
-/// owes it. A row expecting no message is the genuine token, which is served.
+/// One row of the forgery table: how the token was forged, and the error class and message
+/// the refusal owes it. A row expecting no message is the genuine token, which is served.
 struct Row {
     case: &'static str,
     forgery: Forgery,
+    /// The wire error code the refusal carries, where it is refused.
+    expected_code: &'static str,
     expected_message: Option<&'static str>,
 }
 
@@ -379,55 +385,78 @@ struct Row {
 /// computed over OTHER bytes than the ones presented (a rewritten payload, a flipped
 /// signature, another token's signature), one signed by a key the pool does not publish,
 /// and the values that are no signed token of this service at all (the unsecured form, a
-/// truncated one, one naming an issuer no pool of this service publishes, and a value that
-/// is not a JWS) — beside the genuine token, which every row must leave working.
+/// truncated one and a value that is not a JWS) — beside a token naming a pool of this
+/// service that this service does not hold, which reports that POOL rather than the
+/// credential, and the genuine token, which every row must leave working.
 const ROWS: &[Row] = &[
     Row {
         case: "the genuine access token the sign-in issued",
         forgery: Forgery::Genuine,
+        expected_code: NOT_AUTHORIZED,
         expected_message: None,
     },
     Row {
         case: "a group claim injected under the original signature",
         forgery: Forgery::InjectedClaim,
+        expected_code: NOT_AUTHORIZED,
         expected_message: Some(SIGNATURE_UNVERIFIED),
     },
     Row {
         case: "the last byte of the signature flipped",
         forgery: Forgery::FlippedSignature,
+        expected_code: NOT_AUTHORIZED,
         expected_message: Some(SIGNATURE_UNVERIFIED),
     },
     Row {
         case: "the signature of the other token of the same sign-in",
         forgery: Forgery::SignatureOfAnotherToken,
+        expected_code: NOT_AUTHORIZED,
         expected_message: Some(SIGNATURE_UNVERIFIED),
     },
     Row {
         case: "the same claims signed by a key the pool does not publish",
         forgery: Forgery::SignedByAnotherKey,
+        expected_code: NOT_AUTHORIZED,
         expected_message: Some(SIGNATURE_UNVERIFIED),
     },
     Row {
         case: "the unsecured form: alg none and no signature",
         forgery: Forgery::Unsecured,
+        expected_code: NOT_AUTHORIZED,
         expected_message: Some(INVALID_ACCESS_TOKEN),
     },
     Row {
         case: "the signature segment removed",
         forgery: Forgery::Truncated,
+        expected_code: NOT_AUTHORIZED,
         expected_message: Some(INVALID_ACCESS_TOKEN),
     },
     Row {
+        // The issuer is the one a pool of this service PUBLISHES, for a pool id this
+        // service holds no pool under: the pool the credential names is what does not
+        // exist, which is the resource the refusal reports — ahead of anything about the
+        // token itself, since a deleted pool takes its issuance records with it.
         case: "an issuer this service holds no pool for",
         forgery: Forgery::ForeignIssuer,
-        expected_message: Some(INVALID_ACCESS_TOKEN),
+        expected_code: RESOURCE_NOT_FOUND,
+        expected_message: Some(FOREIGN_ISSUER_POOL_NOT_FOUND),
     },
     Row {
         case: "a value that is no compact JWS",
         forgery: Forgery::NotAToken,
+        expected_code: NOT_AUTHORIZED,
         expected_message: Some(INVALID_ACCESS_TOKEN),
     },
 ];
+
+/// The wire error code a refusal reporting a resource that does not exist carries: every
+/// operation of the table below declares `ResourceNotFoundException`
+/// (`smithy_query(query="operation",operation="GetUser,UpdateUserAttributes,ListDevices,GlobalSignOut")`).
+const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
+
+/// The sentence the forged-issuer row earns: the not-found sentence for the pool
+/// [`Forgery::ForeignIssuer`] names in the issuer it writes.
+const FOREIGN_ISSUER_POOL_NOT_FOUND: &str = "User pool us-east-1_nosuchpool does not exist.";
 
 /// The self-service operations each row is presented to: a read of the signed-in user, a
 /// write of its attributes, a read of its devices and the sign-out of its session. Each
@@ -560,8 +589,9 @@ async fn a_token_that_does_not_verify_is_refused_as_a_signature_this_service_can
                     );
                     assert_eq!(
                         error_code(&payload),
-                        NOT_AUTHORIZED,
-                        "case {case:?}: expected {NOT_AUTHORIZED}, got {payload}"
+                        row.expected_code,
+                        "case {case:?}: expected {}, got {payload}",
+                        row.expected_code
                     );
                     assert_eq!(
                         error_message(&payload),

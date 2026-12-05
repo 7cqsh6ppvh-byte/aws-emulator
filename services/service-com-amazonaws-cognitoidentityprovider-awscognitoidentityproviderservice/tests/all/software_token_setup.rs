@@ -828,7 +828,9 @@ async fn the_session_flow_carries_the_setup_from_the_challenge_to_the_response()
 enum Credential {
     /// Neither member: the request names no user at all.
     None,
-    /// Both members, each of which identifies a user on its own.
+    /// Both members. The model requires neither and states no exclusion between them, so
+    /// the request is legal: the SESSION is what names the caller, and this row's session
+    /// is one this service never handed out.
     Both,
     /// A value this emulator never issued as an access token.
     UnknownAccessToken,
@@ -851,6 +853,12 @@ struct CredentialCase {
     code: &'static str,
     /// The sentence it carries.
     message: &'static str,
+    /// What the VERIFICATION answers instead, where it differs: it declares
+    /// `CodeMismatchException`
+    /// (`smithy_query(query="operation",operation="VerifySoftwareToken")`) and the
+    /// association does not, so a session value that resolves NOTHING is reported there as
+    /// the code/session pair failing while the association reports the session.
+    verification: Option<(&'static str, &'static str)>,
 }
 
 /// The status this endpoint answers every refusal with, whatever `@httpError` the
@@ -872,43 +880,52 @@ const CREDENTIAL_CASES: &[CredentialCase] = &[
         credential: Credential::None,
         code: "NotAuthorizedException",
         message: "Invalid Access Token",
+        verification: None,
     },
     CredentialCase {
+        // Presenting both is legal, and the session is what names the caller: this one
+        // resolves nothing, so the row is the unknown-session row with an access token
+        // beside it.
         case: "both an access token and a session",
         credential: Credential::Both,
-        code: "InvalidParameterException",
-        message: "Invalid request. You can provide either an access token or a session ID in the \
-                  request.",
+        code: "NotAuthorizedException",
+        message: "Invalid session for the user.",
+        verification: Some(("CodeMismatchException", "Invalid code/session provided")),
     },
     CredentialCase {
         case: "an access token this service never issued",
         credential: Credential::UnknownAccessToken,
         code: "NotAuthorizedException",
         message: "Invalid Access Token",
+        verification: None,
     },
     CredentialCase {
         case: "the id token of the sign-in rather than its access token",
         credential: Credential::IdToken,
         code: "NotAuthorizedException",
         message: "Invalid Access Token",
+        verification: None,
     },
     CredentialCase {
         case: "an access token a global sign-out revoked",
         credential: Credential::RevokedAccessToken,
         code: "NotAuthorizedException",
         message: "Access Token has been revoked",
+        verification: None,
     },
     CredentialCase {
         case: "a session this service never handed out",
         credential: Credential::UnknownSession,
         code: "NotAuthorizedException",
         message: "Invalid session for the user.",
+        verification: Some(("CodeMismatchException", "Invalid code/session provided")),
     },
     CredentialCase {
         case: "a session whose validity window has closed",
         credential: Credential::ExpiredSession,
         code: "NotAuthorizedException",
         message: "Invalid session for the user, session is expired.",
+        verification: None,
     },
 ];
 
@@ -968,8 +985,9 @@ async fn both_software_token_operations_refuse_the_same_credentials() {
             .await;
         }
         // Both operations resolve their caller by the same rule, so both owe the
-        // same refusal: the verification carries a code as well, which it never
-        // gets as far as checking. The credentials are built per operation because
+        // same refusal, except where only one of them declares the class the condition
+        // belongs to (`row.verification`). The verification carries a code as well, which
+        // it never gets as far as checking. The credentials are built per operation because
         // a session the clock has already expired is SWEPT by the call that reads
         // it — the expiry was owed at that instant — so the second operation is
         // handed one of its own rather than the remains of the first one's.
@@ -999,6 +1017,13 @@ async fn both_software_token_operations_refuse_the_same_credentials() {
             if operation == "VerifySoftwareToken" {
                 body.insert("UserCode".to_string(), json!("000000"));
             }
+            // Both operations resolve their caller by one rule, so both owe the same
+            // refusal — except where only ONE of them declares the error class the
+            // condition belongs to.
+            let (expected_code, expected_message) = match (operation, row.verification) {
+                ("VerifySoftwareToken", Some(answered)) => answered,
+                _ => (row.code, row.message),
+            };
             let (status, payload) =
                 dispatch(&emulator, operation, &Value::Object(body), false).await;
             assert_eq!(
@@ -1008,15 +1033,13 @@ async fn both_software_token_operations_refuse_the_same_credentials() {
             );
             assert_eq!(
                 error_code(&payload),
-                row.code,
-                "case {case:?}: expected {operation} to answer {}, got {payload}",
-                row.code
+                expected_code,
+                "case {case:?}: expected {operation} to answer {expected_code}, got {payload}"
             );
             assert_eq!(
                 error_message(&payload),
-                row.message,
-                "case {case:?}: expected {operation} to report {:?}, got {:?}",
-                row.message,
+                expected_message,
+                "case {case:?}: expected {operation} to report {expected_message:?}, got {:?}",
                 error_message(&payload)
             );
         }

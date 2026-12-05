@@ -56,10 +56,16 @@ const GOOD_PASSWORD: &str = "Passw0rd!2024";
 /// of that client holds is.
 const USER_NOT_FOUND_MESSAGE: &str = "Username/client id combination not found.";
 
-/// What a resend says when the pool auto-verifies nothing the user holds a value for,
-/// so the code has no address to go to.
+/// What a resend says when the pool DOES auto-verify an attribute but the user holds no
+/// value for one of them, so the code has no address to go to.
 const NO_DESTINATION_MESSAGE: &str =
     "Cannot resend codes. No registered/verified email or phone_number";
+
+/// What a resend says when the POOL auto-verifies nothing at all, so auto-verification —
+/// the mechanism a confirmation code travels through — is switched off for every user of
+/// it. A refusal of the request rather than of a parameter it carries, so its class is
+/// `NotAuthorizedException`.
+const AUTO_VERIFICATION_OFF_MESSAGE: &str = "Cannot resend codes. Auto verification not turned on.";
 
 /// A `ClientIdType` value (len 1..128, pattern `^[\w+]+$`) that no pool of these tests
 /// holds, so it resolves to no app client at all.
@@ -316,7 +322,10 @@ async fn stored_status(
 
 /// RULE: a resend addresses the code to the first attribute the pool auto-verifies that
 /// the user holds a value for, reports it masked with that attribute's medium, and the
-/// fresh code supersedes the one the sign-up sent. Rows differ along which attributes
+/// fresh code supersedes the one the sign-up sent. A pool that auto-verifies NOTHING has
+/// the mechanism switched off and refuses the resend on that configuration; one that
+/// auto-verifies an attribute the user holds no value for refuses it on the missing
+/// destination. Rows differ along which attributes
 /// the pool auto-verifies, in which order, and which of them the user holds.
 #[tokio::test]
 async fn a_resend_addresses_the_pools_auto_verified_attribute_and_supersedes_the_code() {
@@ -330,50 +339,50 @@ async fn a_resend_addresses_the_pools_auto_verified_attribute_and_supersedes_the
     // smithy_query(query="shape",shape="VerifiedAttributeType,DeliveryMediumType")).
     //
     // (case, what the pool auto-verifies, the user's attributes,
-    //  the (AttributeName, DeliveryMedium, masked Destination) expected or None for a
-    //  pool with nowhere to send the code)
+    //  the (AttributeName, DeliveryMedium, masked Destination) expected, or the
+    //  (error code, message) the refusal owes where the code has nowhere to go)
     type Row<'a> = (
         &'a str,
         Vec<&'a str>,
         Vec<(&'a str, &'a str)>,
-        Option<(&'a str, &'a str, &'a str)>,
+        Result<(&'a str, &'a str, &'a str), (&'a str, &'a str)>,
     );
     let rows: Vec<Row<'_>> = vec![
         (
             "the one attribute the pool auto-verifies, held by the user",
             vec!["email"],
             vec![("email", "ada@example.com")],
-            Some(("email", "EMAIL", "a***@e***")),
+            Ok(("email", "EMAIL", "a***@e***")),
         ),
         (
             "a pool that auto-verifies the phone number texts the stored number",
             vec!["phone_number"],
             vec![("phone_number", "+15551230001")],
-            Some(("phone_number", "SMS", "+*******0001")),
+            Ok(("phone_number", "SMS", "+*******0001")),
         ),
         (
             "both auto-verified and both held: the first the pool declares",
             vec!["phone_number", "email"],
             vec![("email", "bob@example.org"), ("phone_number", "+15551230002")],
-            Some(("phone_number", "SMS", "+*******0002")),
+            Ok(("phone_number", "SMS", "+*******0002")),
         ),
         (
             "the first auto-verified attribute has no value, so the next one carries it",
             vec!["email", "phone_number"],
             vec![("phone_number", "+15551230003")],
-            Some(("phone_number", "SMS", "+*******0003")),
+            Ok(("phone_number", "SMS", "+*******0003")),
         ),
         (
             "the user holds no value for what the pool auto-verifies",
             vec!["email"],
             vec![("phone_number", "+15551230004")],
-            None,
+            Err(("InvalidParameterException", NO_DESTINATION_MESSAGE)),
         ),
         (
             "a pool that auto-verifies nothing",
             vec![],
             vec![("email", "eve@example.com")],
-            None,
+            Err(("NotAuthorizedException", AUTO_VERIFICATION_OFF_MESSAGE)),
         ),
     ];
 
@@ -407,7 +416,7 @@ async fn a_resend_addresses_the_pools_auto_verified_attribute_and_supersedes_the
         let first = outstanding_code(&engine, &user_pool_id, &username);
         assert_eq!(
             first.is_some(),
-            expected.is_some(),
+            expected.is_ok(),
             "case {case:?}: the sign-up must leave a code outstanding exactly when the \
              pool has a destination for it, got {first:?}"
         );
@@ -421,7 +430,7 @@ async fn a_resend_addresses_the_pools_auto_verified_attribute_and_supersedes_the
         .await;
 
         match expected {
-            Some((attribute, medium, destination)) => {
+            Ok((attribute, medium, destination)) => {
                 assert_eq!(
                     status, 200,
                     "case {case:?}: expected HTTP 200, got {status} with {payload}"
@@ -498,20 +507,20 @@ async fn a_resend_addresses_the_pools_auto_verified_attribute_and_supersedes_the
                     "case {case:?}: the re-sent code confirms the sign-up, got {status_now}"
                 );
             }
-            None => {
+            Err((expected_code, expected_message)) => {
                 assert_eq!(
                     status, 400,
                     "case {case:?}: expected HTTP 400, got {status} with {payload}"
                 );
                 assert_eq!(
                     error_code(&payload),
-                    "InvalidParameterException",
-                    "case {case:?}: expected InvalidParameterException, got {payload}"
+                    *expected_code,
+                    "case {case:?}: expected {expected_code}, got {payload}"
                 );
                 assert_eq!(
                     error_message(&payload),
-                    NO_DESTINATION_MESSAGE,
-                    "case {case:?}: expected the no-destination wording, got {payload}"
+                    *expected_message,
+                    "case {case:?}: expected {expected_message:?}, got {payload}"
                 );
                 assert!(
                     outstanding_code(&engine, &user_pool_id, &username).is_none(),

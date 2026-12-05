@@ -426,8 +426,10 @@ async fn a_confidential_app_client_verifies_the_secret_hash_of_a_challenge_respo
     }
 }
 
-/// A PUBLIC app client holds no secret, so it verifies none: a response with or
-/// without a `SECRET_HASH` entry completes the challenge.
+/// A PUBLIC app client holds no secret, so it verifies none: a response that carries no
+/// `SECRET_HASH` entry completes the challenge, and one that carries an entry anyway is
+/// refused `InvalidParameterException` — the app client is configured with no secret such a
+/// tag could have been computed from, so the entry does not belong in the response at all.
 #[tokio::test]
 async fn a_public_app_client_verifies_no_secret_hash() {
     let router = router();
@@ -451,6 +453,24 @@ async fn a_public_app_client_verifies_no_secret_hash() {
             responses.insert("SECRET_HASH".to_string(), json!(hash));
         }
         let (status, payload) = respond(&router, &public, &session, Value::Object(responses)).await;
+        if hash.is_some() {
+            let expected = format!(
+                "App client {} is not configured for secret but secret hash was received",
+                public.client_id
+            );
+            assert_eq!(
+                (status, error_code(&payload), error_message(&payload)),
+                (400, "InvalidParameterException", expected.as_str()),
+                "case {case:?}: expected the refusal {expected:?}, got {status} with {payload}"
+            );
+            // The response was refused, so the user still owes the password change.
+            let stored = user_status(&router, &public, &username).await;
+            assert_eq!(
+                stored, "FORCE_CHANGE_PASSWORD",
+                "case {case:?}: a refused response answers no challenge, got {stored}"
+            );
+            continue;
+        }
         assert_eq!(
             status, 200,
             "case {case:?}: a public client's challenge response completes, \

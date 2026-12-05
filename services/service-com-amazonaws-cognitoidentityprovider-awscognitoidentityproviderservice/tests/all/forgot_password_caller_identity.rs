@@ -9,7 +9,9 @@
 //! user at all. A client that holds a client secret serves the request only when it
 //! carries the `SecretHash` that secret produces, and that proof is required before any
 //! user is resolved; a client that holds NO secret has no such value to verify, so a
-//! request to it is served either way. A user the pool will not reset is reported as that
+//! request to it carrying no hash is served — and one that carries a hash anyway is
+//! refused `InvalidParameterException`, because that client is configured with no secret
+//! for the tag to have been computed from. A user the pool will not reset is reported as that
 //! client's `PreventUserExistenceErrors` setting decides: `ENABLED` "suppresses messages that
 //! might indicate a valid user exists"
 //! (`smithy_query(query="doc",shape="CreateUserPoolClientRequest",member="PreventUserExistenceErrors")`),
@@ -161,6 +163,10 @@ enum Expected {
     /// The refusal that names the client the request presented no hash for at
     /// all, which is a different fact about the request.
     SecretHashNotReceived,
+    /// The refusal that names the client a hash was presented to although it is
+    /// configured with NO secret, which is a fact about that client's configuration
+    /// rather than about the tag.
+    SecretHashNotConfigured,
 }
 
 /// One table row.
@@ -569,9 +575,9 @@ async fn forgot_password_answers_only_the_pool_its_app_client_names() {
             client: Client::Open,
             subject: Subject::OwnPool,
             hash: Hash::AnotherClientsSecret,
-            status: 200,
-            error: None,
-            message: Expected::Served,
+            status: 400,
+            error: Some("InvalidParameterException"),
+            message: Expected::SecretHashNotConfigured,
         },
         Row {
             case: "a disabled user of the client's own pool",
@@ -681,6 +687,9 @@ async fn forgot_password_answers_only_the_pool_its_app_client_names() {
             }
             Expected::SecretHashNotReceived => format!(
                 "Client {client_id} is configured with secret but SECRET_HASH was not received"
+            ),
+            Expected::SecretHashNotConfigured => format!(
+                "App client {client_id} is not configured for secret but secret hash was received"
             ),
         };
 

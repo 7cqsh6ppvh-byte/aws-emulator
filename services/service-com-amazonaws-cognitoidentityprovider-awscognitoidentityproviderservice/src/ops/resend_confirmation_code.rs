@@ -414,8 +414,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ResendConfirmatio
 
         // "Amazon Cognito sends confirmation codes to the user attribute in the
         // `AutoVerifiedAttributes` property of your user pool" (this operation's own
-        // doc), so a pool that auto-verifies nothing the user holds a value for has
-        // nowhere to send the code.
+        // doc), so the POOL's auto-verification configuration is what a resend depends
+        // on first: a pool that auto-verifies NOTHING has turned the mechanism this
+        // operation delivers through off altogether, which no attribute of the user can
+        // make up for ([`crate::state::AUTO_VERIFICATION_OFF_MESSAGE`]). That is a
+        // refusal of the request rather than of a parameter it carries, so it is
+        // `NotAuthorizedException` — "thrown when a user isn't authorized" (this
+        // service's model) — and it is told apart from the pool that DOES auto-verify
+        // an attribute the user holds no verified value for, which is the invalid
+        // parameter below.
+        if !pool.auto_verifies_any_attribute() {
+            return Err(not_authorized(crate::state::AUTO_VERIFICATION_OFF_MESSAGE));
+        }
         let Some((attribute, destination)) = pool.confirmation_destination(user) else {
             return Err(invalid_parameter(
                 "Cannot resend codes. No registered/verified email or phone_number".to_string(),
@@ -503,14 +513,22 @@ fn client_not_found() -> ResendConfirmationCodeError {
     .into()
 }
 
-/// This operation's `NotAuthorizedException` for a request whose `SecretHash` is not the
-/// one the app client's stored secret requires — including a request that carries none,
-/// which is a different fact about the request and a different sentence
-/// ([`crate::state::SecretHashDefect`]).
+/// This operation's refusal of a `SecretHash` that is not the one the app client's
+/// configuration requires ([`crate::state::SecretHashDefect`]).
+///
+/// A tag the app client's own secret does not produce — including a request that carries
+/// none at all — is a failure to prove that credential, which is `NotAuthorizedException`.
+/// A hash presented to an app client configured with NO secret is an invalid parameter of
+/// the request instead: there is no secret to prove, so the caller has to stop sending the
+/// member rather than compute another value for it
+/// ([`crate::state::SecretHashDefect::states_the_app_client_configuration`]).
 fn secret_hash_refused(
     defect: crate::state::SecretHashDefect,
     client_id: &str,
 ) -> ResendConfirmationCodeError {
+    if defect.states_the_app_client_configuration() {
+        return invalid_parameter(defect.message(client_id));
+    }
     not_authorized(&defect.message(client_id))
 }
 

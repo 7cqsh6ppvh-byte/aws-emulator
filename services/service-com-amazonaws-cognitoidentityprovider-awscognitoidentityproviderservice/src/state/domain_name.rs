@@ -11,7 +11,8 @@
 //! ([`DOMAIN_PREFIX_PATTERN`]), which admits no dot — so it is not the form a custom domain's
 //! name takes, and the operations that address a domain by its name serve a value the pattern
 //! refuses (`crate::service`'s `served_despite`) and judge it here instead, where the request
-//! says which kind it is about.
+//! says which kind it is about. A request that merely ADDRESSES a domain the pool already has
+//! says nothing about its kind and judges no name at all: it resolves the one it was given.
 //!
 //! Every reading here is TOTAL over any text a request can carry: the name is walked as
 //! `char`s and split on a `char`, so nothing indexes into it, takes a byte offset in it or
@@ -67,6 +68,11 @@ pub fn domain_name_form_message(pattern: &str) -> String {
 ///
 /// Both refusals carry [`domain_name_form_message`], which quotes the expression a label is
 /// built from.
+///
+/// Only a request that ASKS FOR a name is judged this way. A request that merely ADDRESSES a
+/// domain the pool already has — the delete — states no kind, so it resolves the name it was
+/// given instead and answers the one not-found sentence for every name that resolves to no
+/// domain, well-formed or not.
 #[must_use]
 pub fn domain_name_form_defect(domain: &str, custom: bool) -> Option<String> {
     let mut labels = domain.split('.');
@@ -80,29 +86,13 @@ pub fn domain_name_form_defect(domain: &str, custom: bool) -> Option<String> {
     (!admitted).then(|| domain_name_form_message(DOMAIN_PREFIX_PATTERN))
 }
 
-/// The refusal `domain` earns as the name a request ADDRESSES an existing domain by, or `None`
-/// when it is a name a domain of either kind may have.
-///
-/// A create or an update STATES which kind of domain it means (it carries a
-/// `CustomDomainConfig` or it does not), so [`domain_name_form_defect`] holds its name to that
-/// kind's form. A delete names a domain the pool already has and says nothing about its kind,
-/// so either form is a name it may address — and a value that is neither names no domain of
-/// any pool, which is the form refusal rather than a lookup that found nothing.
-#[must_use]
-pub fn domain_name_addressed_defect(domain: &str) -> Option<String> {
-    let admitted = domain_name_form_defect(domain, false).is_none()
-        || domain_name_form_defect(domain, true).is_none();
-    (!admitted).then(|| domain_name_form_message(DOMAIN_PREFIX_PATTERN))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// One row: the case, the name, whether the request is about a custom domain, whether
-    /// that kind admits the name, and whether a request that merely ADDRESSES a domain by it
-    /// does.
-    type FormRow<'r> = (&'r str, &'r str, bool, bool, bool);
+    /// One row: the case, the name, whether the request is about a custom domain, and
+    /// whether that kind admits the name.
+    type FormRow<'r> = (&'r str, &'r str, bool, bool);
 
     /// Which names each form admits, and that EVERY name is answered rather than reaching a
     /// panic. The rows differ along the number of labels, the character that puts a label
@@ -114,42 +104,24 @@ mod tests {
         let very_long = "a".repeat(10_000);
         let many_labels = "a.".repeat(5_000);
         let rows: [FormRow<'_>; 16] = [
-            ("one label", "myprefix", false, true, true),
-            ("one label as a custom domain", "myprefix", true, true, true),
-            ("digits and hyphens", "a0-1-2b", false, true, true),
-            ("one character", "a", false, true, true),
-            (
-                "a fully-qualified name",
-                "auth.example.com",
-                true,
-                true,
-                true,
-            ),
-            (
-                "a fully-qualified name as a PREFIX",
-                "auth.example.com",
-                false,
-                false,
-                true,
-            ),
-            ("an upper-case letter", "Prefix", false, false, false),
-            ("an underscore", "my_prefix", false, false, false),
-            ("a leading hyphen", "-prefix", false, false, false),
-            ("a trailing hyphen", "prefix-", false, false, false),
-            ("nothing at all", "", false, false, false),
-            ("a single separator", ".", true, false, false),
-            ("nothing but separators", "....", true, false, false),
-            (
-                "a multi-byte character",
-                "pr\u{e9}fix.example",
-                true,
-                false,
-                false,
-            ),
-            ("a value far past every bound", very_long.as_str(), false, true, true),
-            ("a value of many labels", many_labels.as_str(), true, false, false),
+            ("one label", "myprefix", false, true),
+            ("one label as a custom domain", "myprefix", true, true),
+            ("digits and hyphens", "a0-1-2b", false, true),
+            ("one character", "a", false, true),
+            ("a fully-qualified name", "auth.example.com", true, true),
+            ("a fully-qualified name as a PREFIX", "auth.example.com", false, false),
+            ("an upper-case letter", "Prefix", false, false),
+            ("an underscore", "my_prefix", false, false),
+            ("a leading hyphen", "-prefix", false, false),
+            ("a trailing hyphen", "prefix-", false, false),
+            ("nothing at all", "", false, false),
+            ("a single separator", ".", true, false),
+            ("nothing but separators", "....", true, false),
+            ("a multi-byte character", "pr\u{e9}fix.example", true, false),
+            ("a value far past every bound", very_long.as_str(), false, true),
+            ("a value of many labels", many_labels.as_str(), true, false),
         ];
-        for (case, domain, custom, admitted, addressable) in rows {
+        for (case, domain, custom, admitted) in rows {
             let defect = domain_name_form_defect(domain, custom);
             assert_eq!(
                 defect.is_none(),
@@ -163,13 +135,6 @@ mod tests {
                     "case {case:?}: expected the one form sentence, got {message:?}"
                 );
             }
-            let addressed = domain_name_addressed_defect(domain);
-            assert_eq!(
-                addressed.is_none(),
-                addressable,
-                "case {case:?}: expected a request addressing a domain by it to be served: \
-                 {addressable}, got {addressed:?}"
-            );
         }
     }
 }

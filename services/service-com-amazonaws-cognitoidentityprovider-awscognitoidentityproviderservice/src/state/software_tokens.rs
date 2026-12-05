@@ -36,22 +36,6 @@ const SOFTWARE_TOKEN_CODE_DIGITS: u32 = 6;
 /// from being rejected.
 const SOFTWARE_TOKEN_DRIFT_STEPS: u64 = 1;
 
-/// The message a software-token call owes a request that carries BOTH of the two
-/// credentials it may be authorized with.
-///
-/// Both `AccessToken` and `Session` are optional in the model and each
-/// identifies the user on its own — "you can provide either an access token or a
-/// session ID in the request" (`AssociateSoftwareToken.AccessToken` in this
-/// service's model) — so a request carrying both names the user twice over: the
-/// request's parameters are what is wrong with it, which is what
-/// `InvalidParameterException` reports ("thrown when the Amazon Cognito service
-/// encounters an invalid parameter"), and the sentence names no value from the
-/// request. A request carrying NEITHER presents no credential at all, which is an
-/// authorization failure rather than a request-shape complaint
-/// ([`NO_SOFTWARE_TOKEN_CREDENTIAL_MESSAGE`]).
-pub const ONE_SOFTWARE_TOKEN_CREDENTIAL_MESSAGE: &str =
-    "Invalid request. You can provide either an access token or a session ID in the request.";
-
 /// The message a software-token call owes a request that carries NEITHER of the
 /// two credentials it may be authorized with.
 ///
@@ -244,9 +228,6 @@ pub enum SoftwareTokenRefusal {
     /// could be authorized with
     /// ([`NO_SOFTWARE_TOKEN_CREDENTIAL_MESSAGE`]).
     NoCredential,
-    /// The request carries BOTH credentials, which names the user twice over
-    /// ([`ONE_SOFTWARE_TOKEN_CREDENTIAL_MESSAGE`]).
-    BothCredentials,
     /// The `AccessToken` identifies no signed-in user, for the reason the
     /// rejection names.
     AccessToken(TokenRejection),
@@ -256,9 +237,13 @@ pub enum SoftwareTokenRefusal {
     /// The `Session` resolves a stored session an earlier challenge response
     /// already answered ([`SESSION_ALREADY_USED_MESSAGE`]).
     SessionAlreadyUsed,
-    /// The `Session` resolves no session of this request: a value this emulator
-    /// never handed out, or one a call this operation's `Session` does not come
-    /// from handed out ([`SESSION_NOT_FOR_THIS_REQUEST_MESSAGE`]).
+    /// The `Session` resolves NO session at all: a value this emulator never handed
+    /// out, so the pair of the session and what the request presents with it resolves
+    /// nothing to judge ([`CHALLENGE_SESSION_MISMATCH_MESSAGE`]).
+    SessionUnissued,
+    /// The `Session` resolves a stored session that is no session of this request: one
+    /// a call this operation's `Session` does not come from handed out
+    /// ([`SESSION_NOT_FOR_THIS_REQUEST_MESSAGE`]).
     SessionNotForThisRequest,
     /// The `Session` resolves a session of this request's own exchange, started
     /// for a user the pool no longer holds: the session is this request's, and
@@ -429,6 +414,13 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// comes from ([`SESSIONS_OF_A_SIGN_IN`] and
     /// [`SESSIONS_OF_AN_ASSOCIATION`]), so a live session of a different
     /// exchange is no session of this request whoever it names.
+    ///
+    /// A request carrying BOTH is served, and its SESSION is what names the caller: the
+    /// model makes neither member required and states no exclusion between them
+    /// (`smithy_query(query="operation",operation="VerifySoftwareToken")`), so presenting
+    /// both is a legal request — and a session is the state of the EXCHANGE this call is
+    /// part of, which an access token says nothing about, so it is the credential the call
+    /// is decided by wherever one is presented.
     pub fn software_token_caller(
         &mut self,
         access_token: Option<&str>,
@@ -447,7 +439,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                     session: None,
                 })
             }
-            (None, Some(session)) => {
+            (_, Some(session)) => {
                 let stored = match self.session(session, now) {
                     SessionLookup::Found(stored) => stored,
                     SessionLookup::Expired(_) => {
@@ -457,7 +449,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                         return Err(SoftwareTokenRefusal::SessionAlreadyUsed);
                     }
                     SessionLookup::Unknown => {
-                        return Err(SoftwareTokenRefusal::SessionNotForThisRequest);
+                        return Err(SoftwareTokenRefusal::SessionUnissued);
                     }
                 };
                 // A session this operation's `Session` does not come from
@@ -483,7 +475,6 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                 })
             }
             (None, None) => Err(SoftwareTokenRefusal::NoCredential),
-            (Some(_), Some(_)) => Err(SoftwareTokenRefusal::BothCredentials),
         }
     }
 

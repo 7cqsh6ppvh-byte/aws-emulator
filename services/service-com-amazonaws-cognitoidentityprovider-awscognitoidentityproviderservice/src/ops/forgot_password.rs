@@ -665,14 +665,22 @@ fn client_not_found() -> ForgotPasswordError {
     .into()
 }
 
-/// This operation's `NotAuthorizedException` for a request whose `SecretHash` is not the
-/// one the app client's stored secret requires — including a request that carries none,
-/// which is a different fact about the request and a different sentence
-/// ([`crate::state::SecretHashDefect`]).
+/// This operation's refusal of a `SecretHash` that is not the one the app client's
+/// configuration requires ([`crate::state::SecretHashDefect`]).
+///
+/// A tag the app client's own secret does not produce — including a request that carries
+/// none at all — is a failure to prove that credential, which is `NotAuthorizedException`.
+/// A hash presented to an app client configured with NO secret is an invalid parameter of
+/// the request instead: there is no secret to prove, so the caller has to stop sending the
+/// member rather than compute another value for it
+/// ([`crate::state::SecretHashDefect::states_the_app_client_configuration`]).
 fn secret_hash_refused(
     defect: crate::state::SecretHashDefect,
     client_id: &str,
 ) -> ForgotPasswordError {
+    if defect.states_the_app_client_configuration() {
+        return invalid_parameter(defect.message(client_id));
+    }
     not_authorized(&defect.message(client_id))
 }
 

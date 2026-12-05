@@ -154,16 +154,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut guard = state.lock();
 
-        // The NAME this request addresses a domain by, judged before the pair is resolved.
-        // It says nothing about which KIND of domain it means, so either form is a name it
-        // may address — the prefix the model's pattern states, and the fully-qualified name a
-        // custom domain carries — and a value that is neither names no domain of any pool
-        // ([`crate::state::domain_name_addressed_defect`]). The model's pattern states the
-        // prefix form alone, so this member is not decided by the constraint walk for this
-        // operation (`crate::service`'s `served_despite`).
-        if let Some(defect) = crate::state::domain_name_addressed_defect(&input.domain) {
-            return Err(invalid_parameter(defect));
-        }
+        // The NAME this request addresses a domain by is RESOLVED, not judged: the delete
+        // names a domain the pool already has and says nothing about which kind it is, so
+        // every name is looked up and one that resolves to no domain of the pool — a name
+        // of neither form included — is answered with the one not-found sentence
+        // ([`no_such_domain`]). A delete is idempotent-shaped that way: a teardown that
+        // reads that sentence as "already gone" gets it for every unresolvable name rather
+        // than a validation refusal for some of them. The model's pattern states the prefix
+        // form alone and so does not decide this request either (`crate::service`'s
+        // `served_despite`).
 
         // This operation addresses the domain by the PAIR `UserPoolId` +
         // `Domain` (`UserPoolId` is **required** here, unlike on
@@ -228,17 +227,6 @@ fn no_such_domain() -> DeleteUserPoolDomainError {
 fn domain_of_other_pool() -> DeleteUserPoolDomainError {
     DeleteUserPoolDomainErrorModeled::InvalidParameterException(InvalidParameterException {
         message: Some(crate::state::DOMAIN_OF_OTHER_POOL_MESSAGE.to_string()),
-        reason_code: None,
-    })
-    .into()
-}
-
-/// This operation's `InvalidParameterException` for a `Domain` that is no name a domain may
-/// be addressed by, carrying the sentence this endpoint words a bad domain name with
-/// ([`crate::state::domain_name_form_message`]).
-fn invalid_parameter(message: String) -> DeleteUserPoolDomainError {
-    DeleteUserPoolDomainErrorModeled::InvalidParameterException(InvalidParameterException {
-        message: Some(message),
         reason_code: None,
     })
     .into()

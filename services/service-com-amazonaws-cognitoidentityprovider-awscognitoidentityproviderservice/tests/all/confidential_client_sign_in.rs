@@ -480,8 +480,9 @@ async fn a_confidential_app_client_requires_the_secret_hash_of_every_sign_in() {
 }
 
 /// A PUBLIC app client holds no secret, so there is nothing for a request to prove: every
-/// flow is served whether the request carries a `SECRET_HASH` entry or not, and a stray
-/// entry is not a credential the client could reject.
+/// flow is served when the request carries no `SECRET_HASH` entry — and a request that DOES
+/// carry one is refused `InvalidParameterException`, because the app client is configured
+/// with no secret such a tag could have been computed from.
 #[tokio::test]
 async fn a_public_app_client_asks_for_no_secret_hash() {
     let router = router();
@@ -512,6 +513,7 @@ async fn a_public_app_client_asks_for_no_secret_hash() {
             ),
         ] {
             let case = format!("{flow:?} on a public client with {presented}");
+            let carries_a_hash = hash.is_some();
             let body = flow.body(
                 &fixture.user_pool_id,
                 &fixture.public.client_id,
@@ -519,7 +521,20 @@ async fn a_public_app_client_asks_for_no_secret_hash() {
                 hash,
             );
             let (status, payload) = call(&router, flow.operation(), &body).await;
-            assert_served(&case, flow, status, &payload);
+            if carries_a_hash {
+                let expected = format!(
+                    "App client {} is not configured for secret but secret hash was received",
+                    fixture.public.client_id
+                );
+                assert_eq!(
+                    (status, error_code(&payload), error_message(&payload)),
+                    (400, "InvalidParameterException", expected.as_str()),
+                    "case {case:?}: expected the refusal {expected:?}, got {status} with \
+                     {payload}"
+                );
+            } else {
+                assert_served(&case, flow, status, &payload);
+            }
         }
     }
 }
