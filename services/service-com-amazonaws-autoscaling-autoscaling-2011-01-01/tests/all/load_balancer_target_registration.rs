@@ -1270,14 +1270,14 @@ async fn reported_desired_capacity(router: &MultiServiceRouter, name: &str) -> S
 /// The `StatusMessage` the failed activity of a launch blocked by deleted target groups
 /// carries: Amazon EC2 Auto Scaling's own fixed text for a registration it could not make
 /// ('Failed to update target group ') naming the target groups it could not update, then
-/// Elastic Load Balancing's own `TargetGroupNotFound` refusal for the identifiers a call
-/// names — one identifier, or several, under the plural noun, with the service, status and
-/// code an AWS SDK renders beside it — followed by the launch Amazon EC2 Auto Scaling
-/// therefore did not make.
+/// Elastic Load Balancing's own `TargetGroupNotFound` refusal for a request that SELECTS
+/// target groups — its collection-level wording, which carries no identifier of its own
+/// however many were named, with the service, status and code an AWS SDK renders beside it —
+/// followed by the launch Amazon EC2 Auto Scaling therefore did not make.
 fn blocked_message(unresolved: &[String]) -> String {
     let named = unresolved.join(", ");
     format!(
-        "Failed to update target group {named}: Target groups '{named}' not found (Service: \
+        "Failed to update target group {named}: One or more target groups not found (Service: \
          ElasticLoadBalancingV2, Status Code: 400, Error Code: TargetGroupNotFound). Launching \
          EC2 instance failed."
     )

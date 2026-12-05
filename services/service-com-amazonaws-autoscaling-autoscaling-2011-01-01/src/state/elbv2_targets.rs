@@ -594,17 +594,21 @@ const FAILED_TARGET_GROUP_UPDATE: &str = "Failed to update target group";
 /// load balancing from one blocked by anything else.
 ///
 /// What follows is Elastic Load Balancing v2's own refusal — its `TargetGroupNotFound`
-/// wording for the identifiers a call names (`elbv2::target_groups_not_found_message`),
-/// with the service, status and code an AWS SDK renders beside the message of a failed
-/// call, so a client reads here exactly what it would read from a call of its own against
-/// the deleted target group. The sentence that ends it is Amazon EC2 Auto Scaling's own
-/// again: the launch it did not make.
+/// wording for a request that SELECTS target groups
+/// (`elbv2::target_group_selection_not_found_message`), with the service, status and code an
+/// AWS SDK renders beside the message of a failed call, so a client reads here exactly what
+/// it would read from a call of its own naming those target groups. The selection wording is
+/// the one that belongs here because the launch re-validates the group's whole attachment SET
+/// against that service — a read over a LIST of target group ARNs, whose refusal is about the
+/// selection rather than about one target group a call acts on — so the identifiers appear
+/// only where Amazon EC2 Auto Scaling itself names them, in the text it opens with. The
+/// sentence that ends it is Amazon EC2 Auto Scaling's own again: the launch it did not make.
 pub fn launch_blocked_message(unresolved: &[String]) -> String {
     format!(
         "{} {}",
         failed_target_group_update(
             &unresolved.join(", "),
-            &elbv2::target_groups_not_found_message(unresolved.iter().map(String::as_str)),
+            &elbv2::target_group_selection_not_found_message(),
             TARGET_GROUP_NOT_FOUND_STATUS,
             TARGET_GROUP_NOT_FOUND_CODE,
         ),
