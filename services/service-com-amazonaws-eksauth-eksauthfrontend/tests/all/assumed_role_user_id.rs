@@ -104,8 +104,9 @@ fn pod_name(service_account: &str) -> String {
     format!("{service_account}-pod")
 }
 
-/// The text of the first `<name>…</name>` element of an awsQuery response.
-fn xml_text(body: &str, name: &str) -> Option<String> {
+/// The text of the first `<name>…</name>` element of an awsQuery response. `pub(crate)` for
+/// the same reason as [`iam_call`].
+pub(crate) fn xml_text(body: &str, name: &str) -> Option<String> {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
     let start = body.find(&open)? + open.len();
@@ -115,7 +116,15 @@ fn xml_text(body: &str, name: &str) -> Option<String> {
 
 /// Call IAM's own awsQuery endpoint over the same engine, and answer the response body —
 /// so every role, and every trust policy a chain is decided by, is the one IAM wrote.
-async fn iam_call(harness: &Harness, action: &str, parameters: &[(&str, &str)]) -> String {
+///
+/// `pub(crate)` because a sibling suite makes its IAM fixtures through IAM's own operations
+/// too — every module of `tests/all` is one test binary, so the request shape is shared
+/// rather than copied.
+pub(crate) async fn iam_call(
+    harness: &Harness,
+    action: &str,
+    parameters: &[(&str, &str)],
+) -> String {
     let mut body = format!("Action={action}&Version=2010-05-08");
     for (name, value) in parameters {
         body.push('&');
@@ -366,8 +375,8 @@ fn program(harness: &Harness, associations: &[ProgrammedAssociation]) {
 }
 
 /// A harness with IAM registered beside this service on the same engine — where the trust
-/// policy a chain is decided by lives.
-fn harness_with_iam() -> Harness {
+/// policy a chain is decided by lives. `pub(crate)` for the same reason as [`iam_call`].
+pub(crate) fn harness_with_iam() -> Harness {
     let mut harness = Harness::seeded();
     harness.router.register_service(
         service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(Arc::clone(

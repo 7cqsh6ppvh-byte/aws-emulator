@@ -48,7 +48,11 @@
 //!    otherwise there is no credential to vend and the answer is the modelled
 //!    `AccessDeniedException` (400). They are minted through the emulator's credential
 //!    store, so the session they identify is one the emulator will accept, and the
-//!    session record is stored under its access key id with the instant it expires.
+//!    session record is stored under its access key id with the instant it expires. The
+//!    session records the id the account's IAM holds that role under where it holds a
+//!    record of it, which is the principal the credential goes with: deleting that role —
+//!    or creating one again under the same name — withdraws the credential, while a
+//!    session of a role the account's IAM holds no record of stands until it expires.
 //!
 //! A value that fails a constraint the MODEL declares never reaches this handler at all:
 //! the framework refuses it first, and `crate::service` words that refusal as this

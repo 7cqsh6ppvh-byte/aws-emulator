@@ -156,7 +156,10 @@ pub fn vend_scoped_role_session<Eng: Send + Sync + 'static>(
     let role = sts_store::parse_role_arn(role_arn)?;
     // The role's own id when the account's IAM holds the role, and the id STS derives from
     // the ARN otherwise: a queue may name a role provisioned out of band.
-    let role_id = held_role_id(engine, role_arn);
+    let iam_role_id = iam_role_id(engine, role_arn);
+    let role_id = iam_role_id
+        .clone()
+        .unwrap_or_else(|| sts_store::role_id(role_arn));
     let session_arn = sts_store::sts_arn(
         &role.account,
         &format!("assumed-role/{}/{session_name}", role.name),
@@ -177,6 +180,13 @@ pub fn vend_scoped_role_session<Eng: Send + Sync + 'static>(
             // what is in force on it; a scope this vend passed caps them.
             policies,
             role_arn: Some(role_arn.to_string()),
+            // The id the account's IAM holds the role under, as this mint read it: the
+            // session speaks for THAT principal, so deleting the role — or creating one
+            // again under the same name, which is a new id behind the same ARN — takes this
+            // session with it. `None` for a role the account's IAM holds no record of, which
+            // names no principal of the account that could be taken away
+            // (`sts_store::Session::role_id`).
+            role_id: iam_role_id,
             ..sts_store::NewSession::new(
                 identity,
                 sts_store::SessionKind::AssumedRole,
@@ -193,18 +203,17 @@ pub fn vend_scoped_role_session<Eng: Send + Sync + 'static>(
     })
 }
 
-/// The id the account's IAM holds for the role `role_arn`, and the id STS derives from the
-/// ARN when that store holds no such role.
-fn held_role_id<Eng: Send + Sync + 'static>(engine: &Eng, role_arn: &str) -> String {
-    let held = sts_store::iam_state(engine).and_then(|iam| {
+/// The id the account's IAM holds for the role `role_arn`, and `None` when that store holds
+/// no such role.
+fn iam_role_id<Eng: Send + Sync + 'static>(engine: &Eng, role_arn: &str) -> Option<String> {
+    sts_store::iam_state(engine).and_then(|iam| {
         let store = iam.lock();
         store
             .roles
             .values()
             .find(|role| role.arn == role_arn)
             .map(|role| role.role_id.clone())
-    });
-    held.unwrap_or_else(|| sts_store::role_id(role_arn))
+    })
 }
 
 /// The 409 this service answers a worker that asks for a queue's role while it is working on

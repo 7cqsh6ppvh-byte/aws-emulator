@@ -4073,6 +4073,11 @@ pub fn mint_vended_role_session<Eng: Send + Sync + 'static>(
         now,
         sts::NewSession {
             role_arn: Some(role.arn.clone()),
+            // The id the account's IAM holds the role under, as this mint read it: the
+            // session speaks for THAT principal, so deleting the role — or creating one
+            // again under the same name, which is a new id behind the same ARN — takes this
+            // session with it (`sts::Session::role_id`).
+            role_id: Some(role.role_id.clone()),
             // The identity the exchanged token stands for travels with the session, so a
             // policy in force on the role can scope what the session may do to its own
             // federated subject.

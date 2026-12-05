@@ -127,6 +127,11 @@ pub fn assume_for_run<'e, Eng: Send + Sync + 'static>(
         now,
         sts_store::NewSession {
             role_arn: Some(role.arn.clone()),
+            // The id the account's IAM holds the role under, as this mint read it: the
+            // session speaks for THAT principal, so deleting the role — or creating one
+            // again under the same name, which is a new id behind the same ARN — takes this
+            // session with it (`sts_store::Session::role_id`).
+            role_id: Some(role.id.clone()),
             ..sts_store::NewSession::new(
                 identity,
                 sts_store::SessionKind::AssumedRole,

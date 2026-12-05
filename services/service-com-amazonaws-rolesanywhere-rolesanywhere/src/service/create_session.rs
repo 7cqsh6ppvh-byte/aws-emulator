@@ -352,6 +352,11 @@ impl<Eng: Send + Sync + 'static> NativeCreateSession<Eng> {
             now,
             sts::NewSession {
                 role_arn: Some(role.arn.clone()),
+                // The id the account's IAM holds the role under, as this mint read it: the
+                // session speaks for THAT principal, so deleting the role — or creating one
+                // again under the same name, which is a new id behind the same ARN — takes
+                // this session with it (`sts::Session::role_id`).
+                role_id: Some(role.role_id.clone()),
                 // A profile's session policy and managed policies scope what the session
                 // it vends may do, exactly as the policies passed to an assume do.
                 policies: sts::SessionPolicies {

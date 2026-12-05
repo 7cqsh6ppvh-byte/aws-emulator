@@ -266,7 +266,11 @@ pub struct Session {
     /// identifying the role" (`Role$RoleId`) — so a role deleted and created again under
     /// the same name is a different principal behind the same ARN, and a session minted
     /// from the first one speaks for nobody once that role is gone
-    /// ([`session_principal_is_withdrawn`]). `None` for a session that is not a role's.
+    /// ([`role_principal_is_withdrawn`]).
+    ///
+    /// `None` for a session that is not a role's, and for one whose mint READ no id: a
+    /// session of a role the account's IAM holds no record of names no principal of the
+    /// account that could later be taken away, so it stands until it expires.
     pub role_id: Option<String>,
     /// The ARN of the IAM user whose LONG-TERM credentials minted a `GetFederationToken`
     /// session: the identity whose own policies the session's permissions are the
@@ -1373,11 +1377,12 @@ impl Caller {
     ///
     /// A role session's principal is the role it was minted from, and a role is identified by
     /// its id rather than by its name: "the stable and unique string identifying the role"
-    /// (`Role$RoleId`). So deleting the role withdraws every session of it, and creating a
-    /// role again under the same name — a new id behind the same ARN — does not revive one:
-    /// the session names a principal the account no longer holds. `iam` is the account's IAM
-    /// records, or `None` where there are none to read, which withdraws nothing: an engine
-    /// carrying no IAM store holds no evidence that a role is gone.
+    /// (`Role$RoleId`). So deleting the role withdraws every session the mint recorded that
+    /// role's id for, and creating a role again under the same name — a new id behind the same
+    /// ARN — does not revive one: the session names a principal the account no longer holds.
+    /// `iam` is the account's IAM records, or `None` where there are none to read, which
+    /// withdraws nothing: an engine carrying no IAM store holds no evidence that a role is
+    /// gone.
     ///
     /// Every other credential is left alone. A long-term access key's own principal is the
     /// identity it resolved to, and a federated-user or `GetSessionToken` session stands on
@@ -1398,8 +1403,8 @@ impl Caller {
 }
 
 /// WHICH role the session `access_key_id` names was minted from: its ARN, and the id the mint
-/// read for it ([`Session::role_id`], `None` for a record made before this registry carried
-/// one).
+/// read for it ([`Session::role_id`], `None` for a mint that read none — a session of a role
+/// the account's IAM holds no record of).
 ///
 /// `None` for a key this registry holds no session for, and for a session that is not a
 /// role's. A READ, so a service may ask it while holding nothing else, and the two facts are
@@ -1494,13 +1499,18 @@ pub fn caller_identity_denies(
 /// A role is identified by its id and not by its name — "the stable and unique string
 /// identifying the role" (`Role$RoleId`) — so the role at `role_arn` is the principal a
 /// session was minted from only while the id the account holds it under is still the one the
-/// mint read (`minted_from`). A role deleted and created again under the same name is another
-/// principal behind the same ARN.
+/// mint read (`minted_from`). Both ways that stops being so withdraw the session: the account
+/// holds no role at that ARN any more, or it holds one under another id — a role deleted and
+/// created again under the same name is another principal behind the same ARN.
+///
+/// WHAT THE MINT RECORDED is what withdrawal is measured against. `minted_from` `None` is a
+/// session whose mint read no id at all, because the account's IAM held no record of the role
+/// it vended a session of — a vend this emulator makes rather than refuses — so the account
+/// holds no principal for that session to have lost, and the credential stands until it
+/// expires. Only an id the mint recorded can stop matching what the account holds.
 ///
 /// `iam` is the account's IAM records, or `None` where there are none to read, which
 /// withdraws nothing: an engine carrying no IAM store holds no evidence that a role is gone.
-/// A session whose record carries no id (`minted_from` `None`) is withdrawn only by the
-/// role's absence: nothing says the role behind it is another.
 ///
 /// ONE answer, so the service that RESOLVES such a credential refuses the same dead sessions
 /// whichever service it is; what a service then ANSWERS such a request with is its own
@@ -1514,11 +1524,16 @@ pub fn role_principal_is_withdrawn(
     let Some(iam) = iam else {
         return false;
     };
+    // A mint that recorded no id recorded no principal of this account, so there is nothing
+    // for the account to have dropped or replaced.
+    let Some(minted_from) = minted_from else {
+        return false;
+    };
     match resolve_role(iam, role_arn) {
-        // The account holds no role at that ARN at all.
+        // The account holds no role at that ARN at all any more.
         None => true,
         // It holds one, but not the one this session was minted from.
-        Some(held) => minted_from.is_some_and(|minted_from| minted_from != held.role_id),
+        Some(held) => minted_from != held.role_id,
     }
 }
 
@@ -1538,8 +1553,8 @@ pub fn role_principal_is_withdrawn(
 /// is what [`session_minted_from_role`] copying the two facts out is for.
 ///
 /// `false` for every request that presents no session of this engine: an engine carrying no
-/// session registry, a key no session was minted under, a session that is no role's, and every
-/// credential whose principal stands.
+/// session registry, a key no session was minted under, a session that is no role's, a session
+/// whose mint recorded no role id, and every credential whose principal stands.
 #[must_use]
 pub fn credential_principal_is_withdrawn<Eng: Send + Sync + 'static>(
     engine: &Eng,

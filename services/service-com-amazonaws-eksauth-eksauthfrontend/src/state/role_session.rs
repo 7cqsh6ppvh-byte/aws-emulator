@@ -245,7 +245,8 @@ fn chained_role<Eng: Send + Sync + 'static>(
     Ok(ResolvedRole {
         arn: target.arn.clone(),
         name: target.role_name,
-        id: target.role_id,
+        id: target.role_id.clone(),
+        iam_role_id: Some(target.role_id),
         account: target.account,
         partition: parsed.partition.to_string(),
     })
@@ -292,6 +293,13 @@ fn mint<Eng: Send + Sync + 'static>(
             },
             external_id: plan.external_id.clone(),
             role_arn: Some(role.arn.clone()),
+            // The id the account's IAM holds the role under, as this mint read it: what
+            // IDENTIFIES the principal the session speaks for, so the session goes with the
+            // role — a role deleted, or deleted and created again under the same name, no
+            // longer has this session (`sts_store::Session::role_id`). `None` for a role the
+            // account's IAM holds no record of, which names no principal of the account that
+            // could be taken away.
+            role_id: role.iam_role_id.clone(),
             ..sts_store::NewSession::new(
                 identity,
                 sts_store::SessionKind::AssumedRole,
@@ -333,8 +341,16 @@ struct ResolvedRole {
     arn: String,
     /// Its name, which the session's own ARN carries.
     name: String,
-    /// Its unique id, which `assumeRoleId` is built from.
+    /// Its unique id, which `assumeRoleId` is built from: IAM's own id for the role where
+    /// the account holds a record of it, and the id this service minted for the role
+    /// otherwise.
     id: String,
+    /// That id where it is IAM's OWN record of the role, and `None` for a role the account's
+    /// IAM holds no record of — which is what the session records as the principal it was
+    /// minted from, so a session of a role the account holds goes with that role and one of
+    /// a role it never held stands on its own
+    /// ([`sts_store::role_principal_is_withdrawn`]).
+    iam_role_id: Option<String>,
     /// The account whose IAM holds it, read off its ARN.
     account: String,
     /// The partition that ARN names, so a session of a role of another partition is named
@@ -348,6 +364,9 @@ struct ResolvedRole {
 /// An emulator whose IAM holds no record of the role still vends a session of it — the
 /// association named it, and refusing here would make the exchange depend on a record EKS
 /// does not require — with the id this service minted for the role standing in for IAM's.
+/// That substitute names the session; it is NOT recorded as the principal the session was
+/// minted from ([`ResolvedRole::iam_role_id`]), since the account holds no role that could
+/// later be taken away from the pod.
 ///
 /// `None` only for a value that is not an ARN at all, which names no role in any account.
 fn resolved_role<Eng: Send + Sync + 'static>(
@@ -373,14 +392,15 @@ fn resolved_role<Eng: Send + Sync + 'static>(
             .find(|role| role.arn == role_arn)
             .map(|role| (role.role_name.clone(), role.role_id.clone()))
     });
-    let (name, id) = match held {
-        Some((held_name, held_id)) => (held_name, held_id),
-        None => (name, fallback_role_id.to_string()),
+    let (name, id, iam_role_id) = match held {
+        Some((held_name, held_id)) => (held_name, held_id.clone(), Some(held_id)),
+        None => (name, fallback_role_id.to_string(), None),
     };
     Some(ResolvedRole {
         arn: role_arn.to_string(),
         name,
         id,
+        iam_role_id,
         account: parsed.account.to_string(),
         partition: parsed.partition.to_string(),
     })
