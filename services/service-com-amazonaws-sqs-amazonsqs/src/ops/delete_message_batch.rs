@@ -307,15 +307,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // it.
                     queue.remove_message(&message_id);
                     // One more message deleted out of this queue by a consumer, which is
-                    // what the `AWS/SQS` deleted counter counts. An entry repeating a
-                    // delete that already succeeded deletes nothing, so the arm below
-                    // leaves it uncounted.
+                    // what the `AWS/SQS` deleted counter counts.
                     queue.count_traffic(sqs::QueueTraffic::MessagesDeleted, 1.0, now);
                     successful.push(DeleteMessageBatchResultEntry {
                         id: entry.id.clone(),
                     });
                 }
                 Err(_) if queue.deleted_handle(&entry.receipt_handle) => {
+                    // The entry deleted nothing, and it is a successful delete on a handle
+                    // this queue minted, which is what the counter counts: a delete
+                    // repeated on the same receipt handle "returns a success status,
+                    // increasing the value of the NumberOfMessagesDeleted metric".
+                    queue.count_traffic(sqs::QueueTraffic::MessagesDeleted, 1.0, now);
                     successful.push(DeleteMessageBatchResultEntry {
                         id: entry.id.clone(),
                     });

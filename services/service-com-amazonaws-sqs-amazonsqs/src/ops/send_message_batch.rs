@@ -524,13 +524,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_ref()
                 .and_then(|key| queue.deduplication.get(key))
             {
+                let (admitted_message_id, admitted_sequence_number) = (
+                    admitted.message_id.clone(),
+                    admitted.sequence_number.clone(),
+                );
+                // The entry was accepted and delivered NOTHING, so it added no message to
+                // count as sent and is counted as the deduplicated send it is instead
+                // (`sqs::QueueTraffic::DeduplicatedSentMessages`).
+                queue.count_traffic(sqs::QueueTraffic::DeduplicatedSentMessages, 1.0, now);
                 successful.push(SendMessageBatchResultEntry {
                     id: prepared.id,
-                    message_id: admitted.message_id.clone(),
+                    message_id: admitted_message_id,
                     md5_of_message_body: prepared.md5_of_body,
                     md5_of_message_attributes: prepared.md5_of_attributes,
                     md5_of_message_system_attributes: prepared.md5_of_system_attributes,
-                    sequence_number: Some(admitted.sequence_number.clone()),
+                    sequence_number: Some(admitted_sequence_number),
                 });
                 continue;
             }
@@ -539,6 +547,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Only a FIFO queue sequences its messages; `SequenceNumber` "applies only
             // to FIFO (first-in-first-out) queues".
             let sequence_number = fifo.then(|| queue.next_sequence_number());
+            // The group this entry named, kept for the group bookkeeping below: the message
+            // itself takes the value.
+            let noted_group = prepared.group_id.clone().unwrap_or_default();
             queue.messages.push_back(sqs::StoredMessage {
                 message_id: message_id.clone(),
                 body: prepared.body,
@@ -552,6 +563,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The queue this send enqueues the entry in is the one it was sent to, so
                 // its retention runs from the same instant.
                 retention_from: now,
+                // The queue took it in at this send, so the age of the oldest message it
+                // holds is counted from the same instant.
+                arrived_at: now,
                 sender_id: sender_id.clone(),
                 available_at: sqs::after(now, prepared.delay),
                 invisible_until: None,
@@ -585,6 +599,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // entry the batch refused added none, and a resend the deduplication token
             // suppressed added none either — both left this loop before here.
             queue.count_sent(prepared.size, now);
+            // And the group it went into is one this queue has held a message in, which is
+            // what gives that group a reading of its own.
+            queue.note_message_group(&noted_group, now);
 
             successful.push(SendMessageBatchResultEntry {
                 id: prepared.id,

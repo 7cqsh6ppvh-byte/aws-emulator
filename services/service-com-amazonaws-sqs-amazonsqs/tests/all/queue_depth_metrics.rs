@@ -54,9 +54,10 @@ use serde_json::{json, Value};
 // The namespace, dimension, metric names and unit under test, read from this service's own
 // publication rule so the suite and the publisher cannot disagree about which series is meant.
 use service_com_amazonaws_sqs_amazonsqs::state::queue_depth_metrics::{
-    APPROXIMATE_AGE_OF_OLDEST_MESSAGE, APPROXIMATE_NUMBER_OF_MESSAGES_DELAYED,
-    APPROXIMATE_NUMBER_OF_MESSAGES_NOT_VISIBLE, APPROXIMATE_NUMBER_OF_MESSAGES_VISIBLE,
-    BYTES_UNIT, COUNT_UNIT, DEPTH_PUBLISH_INTERVAL, NAMESPACE, NUMBER_OF_EMPTY_RECEIVES,
+    APPROXIMATE_AGE_OF_OLDEST_MESSAGE, APPROXIMATE_NUMBER_OF_GROUPS_WITH_INFLIGHT_MESSAGES,
+    APPROXIMATE_NUMBER_OF_MESSAGES_DELAYED, APPROXIMATE_NUMBER_OF_MESSAGES_NOT_VISIBLE,
+    APPROXIMATE_NUMBER_OF_MESSAGES_VISIBLE, BYTES_UNIT, COUNT_UNIT, DEPTH_PUBLISH_INTERVAL,
+    NAMESPACE, NUMBER_OF_DEDUPLICATED_SENT_MESSAGES, NUMBER_OF_EMPTY_RECEIVES,
     NUMBER_OF_MESSAGES_DELETED, NUMBER_OF_MESSAGES_RECEIVED, NUMBER_OF_MESSAGES_SENT,
     QUEUE_NAME_DIMENSION, SECONDS_UNIT, SENT_MESSAGE_SIZE,
 };
@@ -229,6 +230,12 @@ async fn every_message_a_queue_holds_is_counted_in_exactly_one_aws_sqs_series() 
             .chain(EVENT_COUNTERS.iter())
             .map(|name| (*name).to_string())
             .collect();
+        if row.name.ends_with(".fifo") {
+            // Two series belong to a FIFO queue alone: how many of its message groups hold a
+            // message with a consumer, and how many sends its deduplication suppressed.
+            discoverable.push(APPROXIMATE_NUMBER_OF_GROUPS_WITH_INFLIGHT_MESSAGES.to_string());
+            discoverable.push(NUMBER_OF_DEDUPLICATED_SENT_MESSAGES.to_string());
+        }
         if !row.sent.is_empty() {
             discoverable.push(SENT_MESSAGE_SIZE.to_string());
         }
@@ -912,7 +919,7 @@ async fn the_series_reads_the_same_over_the_query_wire_a_legacy_client_speaks() 
 /// engine seam — the recorded sample moves a minute into the past, exactly as the
 /// clock-driven suites move a message's instants — and then one SQS call takes it, which is
 /// what every request of this service does on its way out.
-async fn sample_again(router: &MultiServiceRouter, engine: &engine::InMemoryEngine) {
+pub(crate) async fn sample_again(router: &MultiServiceRouter, engine: &engine::InMemoryEngine) {
     reopen_sample_slot(engine);
     ok(router, "ListQueues", json!({})).await;
 }
@@ -935,7 +942,7 @@ fn reopen_sample_slot(engine: &engine::InMemoryEngine) {
 /// Assembled here rather than in [`super::support`] because mounting CloudWatch beside this
 /// service is this suite's own concern; the engine is handed back so the suite can reach the
 /// clock's bookkeeping ([`reopen_sample_slot`]) and a message's instants.
-fn emulator_with_cloudwatch() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn emulator_with_cloudwatch() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -1052,7 +1059,7 @@ async fn drive(router: &MultiServiceRouter, url: &str, driven: Driven) -> f64 {
 /// is how a test reaches the end of a visibility timeout without sleeping for it: the delivery
 /// was never acknowledged, so the message is eligible again — and, past the deliveries its
 /// `RedrivePolicy` allows, eligible to be MOVED.
-fn lapse_in_flight(engine: &engine::InMemoryEngine, url: &str) {
+pub(crate) fn lapse_in_flight(engine: &engine::InMemoryEngine, url: &str) {
     let name = queue_name_from_url(url)
         .unwrap_or_else(|| panic!("case lapsing the timeout of {url}: the url names no queue"))
         .to_string();
@@ -1070,9 +1077,9 @@ fn lapse_in_flight(engine: &engine::InMemoryEngine, url: &str) {
 }
 
 /// Make every message the queue at `url` holds as if the queue had enqueued it `ago`: the
-/// instant its retention runs from, which is the instant the age of the oldest message is
-/// counted from.
-fn enqueued_earlier(engine: &engine::InMemoryEngine, url: &str, ago: Duration) {
+/// instant its retention runs from, and the instant the queue took it in, which is what the
+/// age of the oldest message is counted from.
+pub(crate) fn enqueued_earlier(engine: &engine::InMemoryEngine, url: &str, ago: Duration) {
     let name = queue_name_from_url(url)
         .unwrap_or_else(|| panic!("case ageing {url}: the url names no queue"))
         .to_string();
@@ -1086,6 +1093,10 @@ fn enqueued_earlier(engine: &engine::InMemoryEngine, url: &str, ago: Duration) {
             .retention_from
             .checked_sub(ago)
             .unwrap_or(message.retention_from);
+        message.arrived_at = message
+            .arrived_at
+            .checked_sub(ago)
+            .unwrap_or(message.arrived_at);
     }
 }
 
@@ -1191,7 +1202,7 @@ async fn unit_of(router: &MultiServiceRouter, queue: &str, metric: &str) -> Opti
 
 /// `GetMetricStatistics` over one `AWS/SQS` series across the window around the calls: its
 /// datapoints, each carrying the statistics asked for and the unit they were published in.
-async fn read_series(
+pub(crate) async fn read_series(
     router: &MultiServiceRouter,
     metric: &str,
     dimensions: Value,

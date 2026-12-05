@@ -2129,6 +2129,8 @@ mod tests {
             sequence_number: None,
             sent_at: at_millis(SENT_AT_MILLIS),
             retention_from: at_millis(SENT_AT_MILLIS),
+            // The queue it was sent to took it in at that same instant.
+            arrived_at: at_millis(SENT_AT_MILLIS),
             sender_id: "AIDACKCEVSQ6C2EXAMPLE".to_string(),
             available_at: at_millis(SENT_AT_MILLIS),
             invisible_until: None,

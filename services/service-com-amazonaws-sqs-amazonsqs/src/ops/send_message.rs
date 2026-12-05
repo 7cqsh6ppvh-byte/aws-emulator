@@ -530,12 +530,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_ref()
             .and_then(|key| queue.deduplication.get(key))
         {
+            let (admitted_message_id, admitted_sequence_number) =
+                (admitted.message_id.clone(), admitted.sequence_number.clone());
+            // The send was accepted and delivered NOTHING, so it added no message to count
+            // as sent and is counted as the deduplicated send it is instead
+            // (`sqs::QueueTraffic::DeduplicatedSentMessages`).
+            queue.count_traffic(sqs::QueueTraffic::DeduplicatedSentMessages, 1.0, now);
             return Ok(SendMessageOutput {
                 md5_of_message_body: Some(md5_of_body),
                 md5_of_message_attributes,
                 md5_of_message_system_attributes,
-                message_id: Some(admitted.message_id.clone()),
-                sequence_number: Some(admitted.sequence_number.clone()),
+                message_id: Some(admitted_message_id),
+                sequence_number: Some(admitted_sequence_number),
             });
         }
 
@@ -558,6 +564,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // of the send that arrived.
         let sender_id = sqs::authorization::sender_id(&*self.engine, ctx);
 
+        // The group the send named, kept for the group bookkeeping below: the message itself
+        // takes the value.
+        let noted_group = group_id.clone().unwrap_or_default();
         queue.messages.push_back(sqs::StoredMessage {
             message_id: message_id.clone(),
             body: input.message_body,
@@ -571,6 +580,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The queue this send enqueues the message in is the one it was sent to, so
             // its retention runs from the same instant.
             retention_from: now,
+            // The queue took it in at this send, so the age of the oldest message it holds
+            // is counted from the same instant.
+            arrived_at: now,
             sender_id,
             available_at: sqs::after(now, delay),
             invisible_until: None,
@@ -600,6 +612,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // One message was added to this queue, of the size Amazon SQS measures a message at:
         // what the `AWS/SQS` sent counters count (`sqs::QueueTraffic`).
         queue.count_sent(size, now);
+        // And the group it went into is one this queue has held a message in, which is what
+        // gives that group a reading of its own.
+        queue.note_message_group(&noted_group, now);
         // And a consumer waiting for this store's next message is told there is one, so it is
         // handed the message as soon as it is enqueued rather than on the next tick of a
         // cadence of its own ([`sqs::message_arrivals`]).

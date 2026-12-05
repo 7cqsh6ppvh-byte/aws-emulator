@@ -249,12 +249,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // bring it back; every other handle minted for it goes with it.
                 queue.remove_message(&message_id);
                 // One message deleted out of this queue by a consumer, which is what the
-                // `AWS/SQS` deleted counter counts. A repeat of a delete that already
-                // succeeded deletes nothing, so it counts nothing: the arm below leaves it
-                // uncounted.
+                // `AWS/SQS` deleted counter counts.
                 queue.count_traffic(sqs::QueueTraffic::MessagesDeleted, 1.0, now);
             }
-            Err(_) if queue.deleted_handle(&input.receipt_handle) => {}
+            Err(_) if queue.deleted_handle(&input.receipt_handle) => {
+                // The repeat deleted nothing, and it is a successful delete on a handle
+                // this queue minted, which is what the counter counts: "if the message is
+                // processed and deleted but you call the DeleteMessage action again using
+                // the same receipt handle, a success status is returned, increasing the
+                // value of the NumberOfMessagesDeleted metric".
+                queue.count_traffic(sqs::QueueTraffic::MessagesDeleted, 1.0, now);
+            }
             // A handle whose lease a later receive took is refused as the parameter value
             // it is: the message is another consumer's now, so the caller receives again
             // rather than retrying or re-addressing.

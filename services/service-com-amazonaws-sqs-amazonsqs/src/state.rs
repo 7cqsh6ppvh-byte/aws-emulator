@@ -958,6 +958,17 @@ pub const MAX_DELETED_HANDLES_PER_QUEUE: usize = 1_000;
 /// bounds are not.
 pub const MAX_DEDUPLICATION_TOKENS_PER_QUEUE: usize = 1_000;
 
+/// How many message groups one queue remembers having held a message in (see
+/// [`Queue::message_groups`]).
+///
+/// A group outlives the messages it held, because the reading of a group that has gone quiet
+/// is what tells a tenant whose messages are all worked off from one this queue has never
+/// held a message for. Past this bound the queue forgets the groups whose last message is
+/// oldest: like a deduplication token, a remembered group is derived data bounded by
+/// EVICTION, and forgetting one loses nothing a client was told had been accepted — the
+/// messages themselves are bounded by the message budgets below.
+pub const MAX_MESSAGE_GROUPS_PER_QUEUE: usize = 100;
+
 /// How many `ReceiveRequestAttemptId` batches one queue remembers. Each one lapses with
 /// [`RECEIVE_REQUEST_ATTEMPT_INTERVAL`] and names at most the messages one receive can
 /// hand over, and its only effect is replaying that batch to a retry — derived data, so
@@ -1037,6 +1048,17 @@ pub struct StoredMessage {
     /// message it was handed rather than one a sender gave it (see
     /// [`ComAmazonawsSqsAmazonsqsState::dead_letter_due`]).
     pub retention_from: SystemTime,
+    /// When the queue HOLDING this message took it in: the instant a send enqueued it, or
+    /// the instant a redrive or a movement task moved it into this queue.
+    ///
+    /// What the age of the oldest message of that queue is counted from, which is why it
+    /// parts company with [`retention_from`](Self::retention_from). A standard queue keeps a
+    /// moved message's original retention — "the expiration of a message is always based on
+    /// its original enqueue timestamp" — while the age of the oldest message of a queue a
+    /// message was MOVED into is counted from that move whatever the queue's type, so a
+    /// dead-letter queue's age gauge reports how long the message has been dead-lettered
+    /// rather than how long ago it was sent.
+    pub arrived_at: SystemTime,
     /// The principal id of the caller whose send this message arrived on — what
     /// `ReceiveMessage` reports under `SenderId`: "the Amazon Web Services account number
     /// (or the IP address, if anonymous access is allowed) of the sender", which for an
@@ -1333,6 +1355,17 @@ pub struct Queue {
     /// explicit zero ([`Queue::counter_zeroes`]). At most one entry per counter, so this
     /// never holds more than [`QueueTraffic`] has variants.
     pub counted_minutes: BTreeMap<QueueTraffic, u64>,
+    /// The message groups this queue has taken a message into, and when it last took one,
+    /// keyed by `MessageGroupId`.
+    ///
+    /// A group this queue has held a message in has a reading of its own published for as
+    /// long as the queue remembers it ([`queue_depth_metrics::group_readings`]), so a group
+    /// that has gone QUIET reports the empty backlog it stands at rather than losing its
+    /// series: a reader has to be able to tell a tenant whose messages are all worked off
+    /// from a tenant the queue has never held one for. Bounded by
+    /// [`MAX_MESSAGE_GROUPS_PER_QUEUE`]: past it the groups whose last message is oldest are
+    /// forgotten first, exactly as the deduplication tokens are.
+    pub message_groups: BTreeMap<String, SystemTime>,
 }
 
 impl Queue {
@@ -1391,6 +1424,9 @@ impl Queue {
             // Nor has any period of this queue counted an event, so the first reading of it
             // owes a zero in every counter.
             counted_minutes: BTreeMap::new(),
+            // And nothing has been sent to any message group of it, so it has no group to
+            // read either.
+            message_groups: BTreeMap::new(),
         }
     }
 
@@ -2927,6 +2963,10 @@ impl ComAmazonawsSqsAmazonsqsState {
             // once, and `SentTimestamp` is the instant its sender was answered under
             // whichever queue holds it now.
             let enqueued_at = target.is_fifo().then_some(now);
+            let groups: Vec<String> = moved
+                .iter()
+                .map(|message| message.group().to_string())
+                .collect();
             for message in moved {
                 target.messages.push_back(StoredMessage {
                     // "SQS moves the message to the dead-letter queue", where a consumer
@@ -2940,6 +2980,9 @@ impl ComAmazonawsSqsAmazonsqsState {
                     // of this one; its cross-queue `receive_count` is untouched.
                     queue_receive_count: 0,
                     retention_from: enqueued_at.unwrap_or(message.retention_from),
+                    // Whatever the dead-letter queue's type, it took the message in at the
+                    // move: the age of the oldest message it holds is counted from there.
+                    arrived_at: now,
                     // Where the message came FROM: a dead-letter queue is routinely shared
                     // by several source queues, so the moved message carries the ARN of
                     // the queue the move took it out of and a consumer of the dead-letter
@@ -2947,6 +2990,11 @@ impl ComAmazonawsSqsAmazonsqsState {
                     dead_letter_source_arn: Some(source_arn.clone()),
                     ..message
                 });
+            }
+            // The groups the moved messages are in are groups this queue now holds a message
+            // in, which is what gives each of them a reading of its own.
+            for group in groups {
+                target.note_message_group(&group, now);
             }
         }
         count
@@ -3126,6 +3174,10 @@ impl ComAmazonawsSqsAmazonsqsState {
         }
         let moved = u64::try_from(taken.len()).unwrap_or(u64::MAX);
         if let Some(destination) = self.queues.get_mut(&destination_key) {
+            let groups: Vec<String> = taken
+                .iter()
+                .map(|message| message.group().to_string())
+                .collect();
             for message in taken {
                 destination.messages.push_back(StoredMessage {
                     // The message is deliverable from the move: the destination queue has
@@ -3141,6 +3193,9 @@ impl ComAmazonawsSqsAmazonsqsState {
                     // not deliveries of this one. Neither re-SENDS it — `SentTimestamp` is
                     // the instant its sender was answered, whichever queue holds it now.
                     retention_from: now,
+                    // The destination queue took the message in at the move, so the age of
+                    // the oldest message it holds is counted from there.
+                    arrived_at: now,
                     queue_receive_count: 0,
                     // A task moves the message it is handed: what it already recorded
                     // about an earlier redrive travels with it, so a message driven back
@@ -3148,6 +3203,11 @@ impl ComAmazonawsSqsAmazonsqsState {
                     // dead-lettered from.
                     ..message
                 });
+            }
+            // The groups the moved messages are in are groups this queue now holds a message
+            // in, which is what gives each of them a reading of its own.
+            for group in groups {
+                destination.note_message_group(&group, now);
             }
         }
         let drained = self

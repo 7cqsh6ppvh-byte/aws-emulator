@@ -31,7 +31,36 @@
 //! A message that arrives in a queue because a redrive MOVED it there is not a message sent to
 //! that queue, so nothing counts it as one — that queue's sent counter keeps reporting the
 //! zero it owes — and the message shows up in its depth instead, which is where a dead-letter
-//! queue's growth is read.
+//! queue's growth is read. Its AGE in that queue is counted from the move: the queue took the
+//! message in there, so [`APPROXIMATE_AGE_OF_OLDEST_MESSAGE`] of a dead-letter queue reports
+//! how long the message has been dead-lettered rather than how long ago it was sent.
+//!
+//! # The series only some queues have
+//!
+//! Two of them belong to a queue whose messages are organised in MESSAGE GROUPS — a FIFO
+//! queue, and a fair queue, which is a standard queue whose sends carry a group.
+//! [`APPROXIMATE_NUMBER_OF_GROUPS_WITH_INFLIGHT_MESSAGES`] is the gauge of how many of those
+//! groups are holding a message that is with a consumer: a FIFO queue hands over nothing
+//! further from such a group until that message comes back or goes, so it says how much of its
+//! backlog can be worked on at once, and a fair queue's says how many of its tenants are being
+//! worked on. [`NUMBER_OF_DEDUPLICATED_SENT_MESSAGES`] is a FIFO queue's alone: it counts the
+//! sends its deduplication suppressed — a send accepted under a token the queue has already
+//! admitted is "accepted successfully but aren't delivered", so it added no message and is
+//! counted here instead of in [`NUMBER_OF_MESSAGES_SENT`].
+//!
+//! One pair belongs to a FAIR queue — a standard queue whose sends carry a message group, whose
+//! groups are worked on side by side, so one group can take more than its share of the
+//! consumers working on the queue and hold the others up.
+//! [`APPROXIMATE_NUMBER_OF_NOISY_GROUPS`] is how many of its groups are doing that, and
+//! [`APPROXIMATE_NUMBER_OF_MESSAGES_VISIBLE_IN_QUIET_GROUPS`] is how much of its available
+//! backlog is waiting in the groups that are not — the two readings a client watching such a
+//! queue needs to tell a noisy neighbour from a queue that is simply busy. A FIFO queue hands
+//! one message of a group over at a time, so it has no such split to report, and a queue whose
+//! sends carry no group has no groups to split.
+//!
+//! Every one of those series is dimensioned by the QUEUE ([`QUEUE_NAME_DIMENSION`]) and by
+//! nothing else: what each of them reports is a reading of the queue, taken over the message
+//! groups it holds rather than of one group on its own.
 //!
 //! # What one sample says
 //!
@@ -86,7 +115,9 @@ use std::time::{Duration, SystemTime};
 
 use ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801 as cloudwatch;
 
-use super::{service_state, ComAmazonawsSqsAmazonsqsState, Queue, Visibility};
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{service_state, ComAmazonawsSqsAmazonsqsState, Queue, StoredMessage, Visibility};
 
 /// The namespace Amazon SQS publishes a queue's own metrics under.
 pub const NAMESPACE: &str = "AWS/SQS";
@@ -125,6 +156,23 @@ pub const NUMBER_OF_EMPTY_RECEIVES: &str = "NumberOfEmptyReceives";
 
 /// How many messages a consumer deleted from the queue.
 pub const NUMBER_OF_MESSAGES_DELETED: &str = "NumberOfMessagesDeleted";
+
+/// How many of a queue's message groups are holding a message that is with a consumer.
+pub const APPROXIMATE_NUMBER_OF_GROUPS_WITH_INFLIGHT_MESSAGES: &str =
+    "ApproximateNumberOfGroupsWithInflightMessages";
+
+/// How many sends a FIFO queue's deduplication suppressed: accepted, and delivering no
+/// message.
+pub const NUMBER_OF_DEDUPLICATED_SENT_MESSAGES: &str = "NumberOfDeduplicatedSentMessages";
+
+/// How many of a fair queue's message groups are NOISY: taking more than an even share of the
+/// messages its consumers are working on.
+pub const APPROXIMATE_NUMBER_OF_NOISY_GROUPS: &str = "ApproximateNumberOfNoisyGroups";
+
+/// How many of a fair queue's available messages belong to its QUIET message groups — the
+/// backlog waiting behind the noisy ones.
+pub const APPROXIMATE_NUMBER_OF_MESSAGES_VISIBLE_IN_QUIET_GROUPS: &str =
+    "ApproximateNumberOfMessagesVisibleInQuietGroups";
 
 /// The unit a count of messages is published in: `Count`, the `StandardUnit` value for a
 /// number of things.
@@ -198,14 +246,35 @@ impl QueueDepth {
     }
 }
 
-/// One READING of a queue: the split its messages stood in, and how long the oldest of them
-/// had been there.
+/// One READING of a queue: the split its messages stood in, how long the oldest of them had
+/// been there, and — where the queue's messages are organised in groups — how those groups
+/// stood beside each other.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct QueueReading {
     /// What the three depth gauges report.
     pub depth: QueueDepth,
     /// What [`APPROXIMATE_AGE_OF_OLDEST_MESSAGE`] reports.
     pub oldest_message_age: Duration,
+    /// What [`APPROXIMATE_NUMBER_OF_GROUPS_WITH_INFLIGHT_MESSAGES`] reports, and `None` for a
+    /// reading that does not report it at all: that series is a FIFO queue's, and a reading of
+    /// ONE group is not a reading of how many groups there are.
+    pub groups_with_inflight_messages: Option<usize>,
+    /// How the queue's message groups stood BESIDE EACH OTHER when it was read, and `None`
+    /// for a reading that does not report it at all: that split is a FAIR queue's — a standard
+    /// queue whose messages carry a group — and a reading of ONE group is not a reading of how
+    /// the queue's groups stand beside each other.
+    pub fairness: Option<FairnessReading>,
+}
+
+/// How a fair queue's message groups stood beside each other when it was read: how many of
+/// them were taking more than their share of its consumers, and how much of its available
+/// backlog was waiting in the groups that were not.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FairnessReading {
+    /// What [`APPROXIMATE_NUMBER_OF_NOISY_GROUPS`] reports.
+    pub noisy_groups: usize,
+    /// What [`APPROXIMATE_NUMBER_OF_MESSAGES_VISIBLE_IN_QUIET_GROUPS`] reports.
+    pub visible_messages_in_quiet_groups: usize,
 }
 
 impl QueueReading {
@@ -213,14 +282,28 @@ impl QueueReading {
     pub fn of(queue: &Queue, now: SystemTime) -> Self {
         Self {
             depth: QueueDepth::of(queue, now),
-            oldest_message_age: oldest_message_age(queue, now),
+            oldest_message_age: oldest_message_age(queue.messages.iter(), now),
+            // A queue whose messages are organised in message groups is one whose groups can
+            // each be holding a message a consumer has: a FIFO queue, which hands a group's
+            // messages over "one at a time, in strict order", and a fair queue, whose groups
+            // are worked on side by side. A queue with no group has no such count to report,
+            // and publishes no datapoint for it rather than a zero.
+            groups_with_inflight_messages: (queue.is_fifo() || !queue.message_groups.is_empty())
+                .then(|| groups_with_inflight_messages(queue, now)),
+            // And only a queue whose groups are worked on SIDE BY SIDE can have one of them
+            // take more than its share of the consumers working on it, which is what makes the
+            // split between its noisy groups and its quiet ones a measurement of it: a
+            // standard queue whose sends carry a group — a fair queue — has it, and a queue
+            // with no group has no such split to report.
+            fairness: (!queue.is_fifo() && !queue.message_groups.is_empty())
+                .then(|| fairness_reading(queue, now)),
         }
     }
 
     /// What this reading reports in each series: the metric, the value and the unit it is
     /// measured in.
-    fn observations(self) -> [(&'static str, f64, &'static str); 4] {
-        [
+    fn observations(self) -> Vec<(&'static str, f64, &'static str)> {
+        let mut observations = vec![
             (
                 APPROXIMATE_NUMBER_OF_MESSAGES_VISIBLE,
                 count_as_f64(self.depth.visible),
@@ -241,12 +324,99 @@ impl QueueReading {
                 self.oldest_message_age.as_secs_f64().round(),
                 SECONDS_UNIT,
             ),
-        ]
+        ];
+        if let Some(groups) = self.groups_with_inflight_messages {
+            observations.push((
+                APPROXIMATE_NUMBER_OF_GROUPS_WITH_INFLIGHT_MESSAGES,
+                count_as_f64(groups),
+                COUNT_UNIT,
+            ));
+        }
+        if let Some(fairness) = self.fairness {
+            observations.extend([
+                (
+                    APPROXIMATE_NUMBER_OF_NOISY_GROUPS,
+                    count_as_f64(fairness.noisy_groups),
+                    COUNT_UNIT,
+                ),
+                (
+                    APPROXIMATE_NUMBER_OF_MESSAGES_VISIBLE_IN_QUIET_GROUPS,
+                    count_as_f64(fairness.visible_messages_in_quiet_groups),
+                    COUNT_UNIT,
+                ),
+            ]);
+        }
+        observations
     }
 }
 
-/// How long the oldest message `queue` could deliver at `now` has been in it, and no time at
-/// all when it has none to deliver.
+/// How `queue`'s message groups stood beside each other at `now`.
+///
+/// A fair queue hands its groups' messages over SIDE BY SIDE, so what one group can take from
+/// the others is the consumers' attention: the messages of the queue that are in flight. A
+/// group holding more of those than the queue's in-flight messages spread evenly over the
+/// groups holding messages is taking more than its share — the NOISY neighbour — and every
+/// other group is QUIET, including one holding its share of them. A queue nothing is in flight
+/// on has no noisy group at all, so all of its backlog is waiting in quiet groups.
+///
+/// What the quiet groups are waiting WITH is counted exactly as
+/// [`APPROXIMATE_NUMBER_OF_MESSAGES_VISIBLE`] counts a queue's: a message inside its delay
+/// cannot be handed to any consumer yet, and one in flight is already with one, so neither is
+/// part of the backlog a quiet group is waiting to have taken.
+///
+/// A group the queue holds no message in is no part of the split: it has nothing waiting and
+/// takes nothing, so it neither counts towards the share nor can be noisy.
+fn fairness_reading(queue: &Queue, now: SystemTime) -> FairnessReading {
+    let mut held: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut in_flight: BTreeMap<&str, usize> = BTreeMap::new();
+    for message in &queue.messages {
+        *held.entry(message.group()).or_default() += 1;
+        if message.visibility(now) == Visibility::InFlight {
+            *in_flight.entry(message.group()).or_default() += 1;
+        }
+    }
+    let groups = held.len();
+    let working: usize = in_flight.values().sum();
+    // `taken * groups > working` is "this group holds more than `working / groups`" — more than
+    // the even share — without dividing.
+    let noisy: BTreeSet<&str> = held
+        .into_keys()
+        .filter(|group| {
+            let taken = in_flight.get(group).copied().unwrap_or_default();
+            taken.saturating_mul(groups) > working
+        })
+        .collect();
+    FairnessReading {
+        noisy_groups: noisy.len(),
+        visible_messages_in_quiet_groups: queue
+            .messages
+            .iter()
+            .filter(|message| message.visibility(now) == Visibility::Visible)
+            .filter(|message| !noisy.contains(message.group()))
+            .count(),
+    }
+}
+
+/// How many of `queue`'s message groups are holding a message that is in flight with a
+/// consumer at `now`.
+///
+/// A FIFO queue hands over nothing further from a group holding one until that message comes
+/// back or goes, so this counts the groups it cannot deliver from; on a fair queue, whose
+/// groups are worked on side by side, it counts the groups being worked on. Either way it
+/// counts GROUPS rather than the messages they hold: one group holding ten in-flight messages
+/// is one group.
+fn groups_with_inflight_messages(queue: &Queue, now: SystemTime) -> usize {
+    queue
+        .messages
+        .iter()
+        .filter(|message| message.visibility(now) == Visibility::InFlight)
+        .map(StoredMessage::group)
+        .collect::<BTreeSet<&str>>()
+        .len()
+}
+
+/// How long the oldest message of `messages` that could be delivered at `now` has been in the
+/// queue holding it, and no time at all when there is none to deliver.
 ///
 /// The age is of the oldest message the queue could HAND OVER: a message still inside its
 /// `DelaySeconds` cannot be retrieved at all, so it is not part of the backlog whose age this
@@ -254,16 +424,18 @@ impl QueueReading {
 /// while the delay is in force. One in flight with a consumer is a message the queue is
 /// waiting to hear about, so it does count: it is still an undeleted message of the queue.
 ///
-/// The span is counted from the instant the queue HOLDING the message enqueued it
-/// ([`StoredMessage::retention_from`](super::StoredMessage::retention_from)) rather than from
-/// the send that first created it, so the age a dead-letter queue reports is how long the
-/// message has been in that queue — which is what the gauge is read for.
-fn oldest_message_age(queue: &Queue, now: SystemTime) -> Duration {
-    queue
-        .messages
-        .iter()
+/// The span is counted from the instant the queue HOLDING the message took it in
+/// ([`StoredMessage::arrived_at`](super::StoredMessage::arrived_at)) rather than from the send
+/// that first created it, so the age a dead-letter queue reports is how long the message has
+/// been in that queue — restarting at the move that put it there, which is what the gauge of a
+/// dead-letter queue is read for.
+fn oldest_message_age<'a>(
+    messages: impl Iterator<Item = &'a StoredMessage>,
+    now: SystemTime,
+) -> Duration {
+    messages
         .filter(|message| message.visibility(now) != Visibility::Delayed)
-        .filter_map(|message| now.duration_since(message.retention_from).ok())
+        .filter_map(|message| now.duration_since(message.arrived_at).ok())
         .max()
         .unwrap_or_default()
 }
@@ -285,6 +457,9 @@ pub enum QueueTraffic {
     EmptyReceives,
     /// [`NUMBER_OF_MESSAGES_DELETED`].
     MessagesDeleted,
+    /// [`NUMBER_OF_DEDUPLICATED_SENT_MESSAGES`]: a send a FIFO queue's deduplication
+    /// suppressed, which delivered no message.
+    DeduplicatedSentMessages,
 }
 
 impl QueueTraffic {
@@ -302,6 +477,10 @@ impl QueueTraffic {
         Self::MessagesDeleted,
     ];
 
+    /// The counters of events only a FIFO queue has: deduplication is a FIFO queue's, so a
+    /// standard queue has no such series at all rather than one reporting zero.
+    pub const FIFO_EVENT_COUNTERS: [Self; 1] = [Self::DeduplicatedSentMessages];
+
     /// The metric this traffic is counted into.
     pub fn metric_name(self) -> &'static str {
         match self {
@@ -310,6 +489,7 @@ impl QueueTraffic {
             Self::MessagesReceived => NUMBER_OF_MESSAGES_RECEIVED,
             Self::EmptyReceives => NUMBER_OF_EMPTY_RECEIVES,
             Self::MessagesDeleted => NUMBER_OF_MESSAGES_DELETED,
+            Self::DeduplicatedSentMessages => NUMBER_OF_DEDUPLICATED_SENT_MESSAGES,
         }
     }
 
@@ -387,10 +567,16 @@ impl Queue {
     /// is counted — because an absent series could not be told from a zero.
     ///
     /// A counter whose own observations already report the period is left to them, so a period
-    /// that carried traffic is reported by that traffic alone.
+    /// that carried traffic is reported by that traffic alone. A counter only a FIFO queue has
+    /// ([`QueueTraffic::FIFO_EVENT_COUNTERS`]) owes a zero only where that queue is one: a
+    /// standard queue publishes no such series rather than a series of zeroes.
     pub fn counter_zeroes(&self, at: SystemTime) -> Vec<CountedTraffic> {
         let minute = minute_of(at);
-        QueueTraffic::EVENT_COUNTERS
+        let mut counters: Vec<QueueTraffic> = QueueTraffic::EVENT_COUNTERS.to_vec();
+        if self.is_fifo() {
+            counters.extend(QueueTraffic::FIFO_EVENT_COUNTERS);
+        }
+        counters
             .into_iter()
             .filter(|traffic| self.counted_minutes.get(traffic) != Some(&minute))
             .map(|traffic| CountedTraffic {
@@ -409,6 +595,31 @@ impl Queue {
     pub fn count_sent(&mut self, size: usize, at: SystemTime) {
         self.count_traffic(QueueTraffic::MessagesSent, 1.0, at);
         self.count_traffic(QueueTraffic::SentMessageSize, count_as_f64(size), at);
+    }
+
+    /// Remember that this queue took a message into message group `group` at `at`, so the
+    /// group is read into a series of its own from here on — including after its messages are
+    /// worked off, when it reports the empty backlog it stands at.
+    ///
+    /// A message carrying no group id belongs to no group and is remembered as none. Past
+    /// [`MAX_MESSAGE_GROUPS_PER_QUEUE`](super::MAX_MESSAGE_GROUPS_PER_QUEUE) the groups whose
+    /// last message is oldest are forgotten first.
+    pub fn note_message_group(&mut self, group: &str, at: SystemTime) {
+        if group.is_empty() {
+            return;
+        }
+        self.message_groups.insert(group.to_string(), at);
+        while self.message_groups.len() > super::MAX_MESSAGE_GROUPS_PER_QUEUE {
+            let Some(oldest) = self
+                .message_groups
+                .iter()
+                .min_by_key(|(_, held)| **held)
+                .map(|(group, _)| group.clone())
+            else {
+                break;
+            };
+            self.message_groups.remove(&oldest);
+        }
     }
 
     /// Take the counter observations recorded so far, leaving none behind: publishing is
