@@ -2,9 +2,10 @@
 
 //! @op GetDecryptedAPIKey
 //! Answers the API key the request names "in decrypted form": the token domains the
-//! key was DEFINED with and the instant it was created, both read out of the key's
-//! stored record — the only place they are kept, since the key value itself is
-//! opaque (see [`crate::state::new_api_key`]).
+//! key was DEFINED with and the instant it was created, both read out of the KEY VALUE
+//! itself, which is that definition sealed (see [`crate::state::new_api_key`]) — which
+//! is what lets a caller holding a key "check the token domains that you have defined
+//! for the key".
 //!
 //! A key value is the key's identity within its scope, and a scope is a namespace, so
 //! the three ways a request can name no key of this service are reported apart: a
@@ -214,12 +215,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The DECRYPTED key: the token is opened first, because only a token this
-        // service sealed — in THIS scope — is a key it can report anything for, and
-        // the definition it was minted over comes out of the key's own record, which
-        // is the one place this service holds it and the same place `ListAPIKeys`
-        // reports it from. A key the scope holds whose token this service cannot open
-        // is a system problem, not a bad parameter.
+        // The DECRYPTED key: the token is opened, and what it reports is what the
+        // token itself carries — the definition the key was minted over — because the
+        // key value IS that definition sealed, and "in decrypted form" is what the
+        // value decrypts to. Only a token this service sealed, in THIS scope, is a key
+        // it can report anything for. A key the scope holds whose token this service
+        // cannot open is a system problem, not a bad parameter.
         let Some(decrypted) = crate::state::decrypt_api_key(&entry.api_key)
             .filter(|decrypted| decrypted.scope == entry.scope)
         else {
@@ -232,7 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         Ok(GetDecryptedAPIKeyOutput {
-            token_domains: Some(entry.token_domains.clone()),
+            token_domains: Some(decrypted.token_domains),
             creation_timestamp: Some(::aws_smithy_types::DateTime::from_millis(
                 decrypted.created_at_millis,
             )),

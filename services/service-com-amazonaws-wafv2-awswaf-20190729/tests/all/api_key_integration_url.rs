@@ -13,10 +13,9 @@
 //! WHERE that URL is published, and that the integration is served there, is the
 //! sibling suite `crate::captcha_integration_endpoint`'s subject; this one asserts the
 //! published FORM through that suite's own reading of it, so the two cannot disagree:
-//! the account's TWELVE-character lowercase hex integration id as the leading host
-//! label, the Region the call was signed for, the integration label, and the same id as
-//! the single path segment with its trailing slash, over the zone and port this
-//! emulator answers on.
+//! the authority this emulator answered the request on, then the account's
+//! TWELVE-character lowercase hex integration id as the single path segment with its
+//! trailing slash.
 //!
 //! Each suite asserts that over a TABLE spanning the class: both scopes (and so both
 //! endpoint regions), a scope with no keys, with one and with several, and every way

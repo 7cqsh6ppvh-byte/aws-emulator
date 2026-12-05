@@ -6,22 +6,23 @@
 //! answers "the generated, encrypted API key", and `GetDecryptedAPIKey` "returns
 //! your API key in decrypted form" so a caller "can check the token domains that you
 //! have defined for the key". The RULE asserted here is what that makes the value:
-//! an opaque sealed token, handed out in ONE rendering and at ONE width for every
-//! key, whose definition is read back from the key's own record rather than spelled
-//! into the token. Concretely, for every definition a key can be minted over:
+//! an ENCODING OVER THE KEY'S DEFINITION, sealed — the scope, the set of token
+//! domains and the creation instant written into the value itself, so a caller holding
+//! a key can decrypt it and check them. Concretely, for every definition a key can be
+//! minted over:
 //!
 //! * the value satisfies `APIKey`'s own modelled form (`length 1..2048`,
 //!   `pattern \S`) and the form this service mints a key in;
 //! * it is rendered in the standard base64 alphabet (`A-Za-z0-9+/`) with that
 //!   alphabet's `=` padding, and carries no character outside it;
-//! * it is the same width for every definition — one domain or the documented
-//!   maximum of five, the shortest domain the model allows or the longest — so a
-//!   key's width tells a reader nothing about what it was defined over;
-//! * that one width is the SERVICE's own: a short envelope, narrower than the widest
-//!   definition a key could be minted over, so a key carries no definition and is
-//!   not one padded out to the maxima the model allows a definition;
-//! * it reads back to exactly that definition, through `GetDecryptedAPIKey` and
-//!   through the key's `ListAPIKeys` summary, both out of the key's own record;
+//! * its WIDTH follows the definition it encodes: one byte of key per byte of token
+//!   domain, and a wider key for every further domain — so a key minted over one short
+//!   domain is narrower than one minted over the documented maximum of five long ones,
+//!   and nothing is padded out to a width of the service's own choosing;
+//! * the value itself decrypts back to the definition — the scope, the domains and the
+//!   creation instant — rather than to a bookkeeping record beside it;
+//! * it reads back to exactly that definition over the wire too, through
+//!   `GetDecryptedAPIKey` and through the key's `ListAPIKeys` summary;
 //! * two different definitions are two different keys, and no two mints answer one
 //!   value by accident.
 //!
@@ -33,7 +34,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{
-    is_api_key_shaped, API_KEY_ENVELOPE_LEN, MAX_API_KEYS_PER_SCOPE,
+    decrypt_api_key, is_api_key_shaped, API_KEY_ENVELOPE_OVERHEAD_LEN, MAX_API_KEYS_PER_SCOPE,
     MAX_TOKEN_DOMAINS_PER_API_KEY, SCOPE_CLOUDFRONT, SCOPE_REGIONAL,
 };
 
@@ -130,51 +131,47 @@ fn definitions() -> Vec<Definition> {
     ]
 }
 
-/// The table the width rule is asserted over: the two dimensions a definition can
-/// grow along — how long one domain is, from `TokenDomain`'s shortest to its
-/// longest, and how many domains there are, up to the documented maximum of five —
-/// spread over both scopes so no scope is filled past its bound.
-fn width_cases() -> Vec<Definition> {
-    let mut table: Vec<Definition> = Vec::new();
-    for (index, width) in [1_usize, 2, 17, 64, MAX_TOKEN_DOMAIN_LENGTH]
+/// The widths a single token domain is minted at, spanning `TokenDomain`'s own
+/// bounds: the shortest the model allows, the next one up, two in between and the
+/// longest it allows
+/// (`smithy_query(query="shape",shape="TokenDomain")` → `length 1..253`).
+const SINGLE_DOMAIN_WIDTHS: [usize; 5] = [1, 2, 17, 64, MAX_TOKEN_DOMAIN_LENGTH];
+
+/// One row per width in [`SINGLE_DOMAIN_WIDTHS`]: a definition of ONE domain, in one
+/// scope, so two rows differ in nothing but how long that domain is.
+fn length_cases() -> Vec<Definition> {
+    let table: Vec<Definition> = SINGLE_DOMAIN_WIDTHS
         .into_iter()
-        .enumerate()
-    {
-        table.push(Definition {
+        .map(|width| Definition {
             case: format!("a single domain of {width} characters"),
-            scope: if index % 2 == 0 {
-                SCOPE_REGIONAL
-            } else {
-                SCOPE_CLOUDFRONT
-            },
+            scope: SCOPE_REGIONAL,
             domains: vec![domain_of_width("one", width)],
-        });
-    }
-    for count in 1..=MAX_TOKEN_DOMAINS_PER_API_KEY {
-        table.push(Definition {
+        })
+        .collect();
+    assert_within_scope_bound(&table);
+    table
+}
+
+/// One row per count from one domain to the documented maximum of five, every domain
+/// of the same width and in one scope, so two rows differ in nothing but HOW MANY
+/// domains the definition names.
+fn count_cases() -> Vec<Definition> {
+    let table: Vec<Definition> = (1..=MAX_TOKEN_DOMAINS_PER_API_KEY)
+        .map(|count| Definition {
             case: format!("{count} domains"),
-            scope: if count % 2 == 0 {
-                SCOPE_REGIONAL
-            } else {
-                SCOPE_CLOUDFRONT
-            },
+            scope: SCOPE_REGIONAL,
             domains: (0..count)
                 .map(|index| format!("c{count}-host{index}.example.com"))
                 .collect(),
-        });
-    }
-    // The largest definition a key can be minted over at all: the documented
-    // maximum of domains, each as long as the model allows.
-    table.push(Definition {
-        case: format!(
-            "{MAX_TOKEN_DOMAINS_PER_API_KEY} domains of \
-             {MAX_TOKEN_DOMAIN_LENGTH} characters"
-        ),
-        scope: SCOPE_REGIONAL,
-        domains: (0..MAX_TOKEN_DOMAINS_PER_API_KEY)
-            .map(|index| domain_of_width(&format!("max{index}"), MAX_TOKEN_DOMAIN_LENGTH))
-            .collect(),
-    });
+        })
+        .collect();
+    assert_within_scope_bound(&table);
+    table
+}
+
+/// Every table stays within [`MAX_API_KEYS_PER_SCOPE`] keys per scope, the bound a
+/// mint is refused past.
+fn assert_within_scope_bound(table: &[Definition]) {
     for scope in [SCOPE_REGIONAL, SCOPE_CLOUDFRONT] {
         let mints = table.iter().filter(|case| case.scope == scope).count();
         assert!(
@@ -183,7 +180,6 @@ fn width_cases() -> Vec<Definition> {
              {mints} in {scope}"
         );
     }
-    table
 }
 
 /// Mint one key; the call must succeed and answer a key value.
@@ -294,95 +290,149 @@ async fn a_minted_key_has_the_modelled_form() {
     }
 }
 
-/// The key's WIDTH is a property of the key, not of the definition it was minted
-/// for: every key this service mints carries the one envelope width the service
-/// renders a key at and is the same number of characters, so neither how many token
-/// domains a request named nor how long they are can be read off the value.
+/// A key's WIDTH follows the definition it encodes, one byte of key per byte of token
+/// domain: two keys whose definitions differ only in how long their single domain is
+/// differ in width by exactly that difference, so the value is an encoding over the
+/// definition rather than a record of a width the service picked.
 #[tokio::test]
-async fn a_minted_keys_width_does_not_depend_on_its_definition() {
+async fn a_minted_keys_width_grows_with_the_length_of_its_definition() {
     let waf = Waf::new();
-    let mut first: Option<(String, usize, usize)> = None;
-    for definition in width_cases() {
+    // `(case, the characters of token domain the definition names, the bytes the key
+    // carries)`, one row per width in the table.
+    let mut measured: Vec<(String, usize, usize)> = Vec::new();
+    for definition in length_cases() {
         let case = definition.case.clone();
+        let defined: usize = definition.domains.iter().map(String::len).sum();
         let api_key = mint(&waf, &definition).await;
-        let widths = (api_key.len(), carried_bytes(&api_key, &case));
-        // The absolute width, not only agreement between rows: a key carries the one
-        // envelope every key is sealed in.
+        measured.push((case.clone(), defined, carried_bytes(&api_key, &case)));
+    }
+    assert_eq!(
+        measured.len(),
+        SINGLE_DOMAIN_WIDTHS.len(),
+        "the table must mint one key per width, got {measured:?}"
+    );
+    for pair in measured.windows(2) {
+        let [(narrower_case, narrower_defined, narrower_carried), (case, defined, carried)] = pair
+        else {
+            continue;
+        };
+        // Signed, so a key that came back NARROWER than the one before it reports what
+        // diverged rather than overflowing the subtraction.
+        let widened = width_delta(*carried, *narrower_carried);
+        let defined_wider = width_delta(*defined, *narrower_defined);
         assert_eq!(
-            widths.1, API_KEY_ENVELOPE_LEN,
-            "case {case:?}: a key must carry the one envelope width \
-             ({API_KEY_ENVELOPE_LEN} bytes), got {} from {api_key:?}",
-            widths.1
+            widened, defined_wider,
+            "case {case:?}: a definition {defined_wider} characters wider than case \
+             {narrower_case:?}'s ({narrower_carried} bytes) must mint a key that many \
+             bytes wider, got {carried} bytes, {widened} more"
         );
-        match &first {
-            None => first = Some((case, widths.0, widths.1)),
-            Some((first_case, rendered, carried)) => {
-                assert_eq!(
-                    widths,
-                    (*rendered, *carried),
-                    "case {case:?}: a key must be the same width as the key of case \
-                     {first_case:?} ({rendered} characters, {carried} bytes), got \
-                     {widths:?}"
-                );
-            }
+    }
+}
+
+/// How much wider `wider` is than `narrower`, as a signed difference: a value that is
+/// not wider reports a negative difference instead of wrapping.
+fn width_delta(wider: usize, narrower: usize) -> i64 {
+    i64::try_from(wider).unwrap_or(i64::MAX) - i64::try_from(narrower).unwrap_or(i64::MAX)
+}
+
+/// A key's width also grows with HOW MANY domains its definition names: every further
+/// token domain the key "contains" widens the value by at least that domain's own
+/// characters, up to the documented maximum of five domains.
+#[tokio::test]
+async fn a_minted_keys_width_grows_with_how_many_domains_its_definition_names() {
+    let waf = Waf::new();
+    let mut previous: Option<(String, usize)> = None;
+    for definition in count_cases() {
+        let case = definition.case.clone();
+        let added: usize = definition
+            .domains
+            .last()
+            .map(String::len)
+            .unwrap_or_default();
+        let api_key = mint(&waf, &definition).await;
+        let carried = carried_bytes(&api_key, &case);
+        if let Some((fewer_case, fewer_carried)) = &previous {
+            assert!(
+                carried >= fewer_carried + added,
+                "case {case:?}: one domain more than case {fewer_case:?} \
+                 ({fewer_carried} bytes) must widen the key by at least that domain's \
+                 {added} characters, got {carried} bytes"
+            );
         }
+        previous = Some((case, carried));
     }
     assert!(
-        first.is_some(),
+        previous.is_some(),
         "the table must mint at least one key, got none"
     );
 }
 
-/// The widest definition a single key can be minted over, in bytes of token domain:
-/// the documented maximum of five domains (`CreateAPIKey`'s own doc), each as long
-/// as `TokenDomain` allows.
-const WIDEST_DEFINITION_BYTES: usize = MAX_TOKEN_DOMAINS_PER_API_KEY * MAX_TOKEN_DOMAIN_LENGTH;
-
-/// The one width a key is rendered at is a width of the SERVICE's choosing, not one
-/// drawn from the definition a key was minted over nor from the maxima the model
-/// puts on one: the envelope a key carries is narrower than the widest definition a
-/// key could be minted over — and narrower than its OWN definition wherever that
-/// definition is wider than the envelope — so no key can be carrying a definition,
-/// and none is a definition padded out to the widest the model permits.
+/// The VALUE carries the definition: a minted key decrypts, on its own, back to the
+/// scope it was minted in, the set of token domains it was minted over and the instant
+/// it was minted at — the three things `GetDecryptedAPIKey` reports — and it is wide
+/// enough to be carrying them, while still fitting inside `APIKey`'s own ceiling for
+/// every definition a key can be minted over.
 #[tokio::test]
-async fn a_minted_keys_width_is_narrower_than_any_definition_it_could_carry() {
+async fn a_minted_key_decrypts_on_its_own_to_the_definition_it_encodes() {
     let waf = Waf::new();
-    for definition in width_cases() {
+    for definition in definitions() {
         let case = definition.case.clone();
-        let definition_bytes: usize = definition.domains.iter().map(String::len).sum();
+        let defined: usize = definition.domains.iter().map(String::len).sum();
+        let mut expected = definition.domains.clone();
+        expected.sort();
+        expected.dedup();
         let api_key = mint(&waf, &definition).await;
-        let carried = carried_bytes(&api_key, &case);
+
+        let decrypted = decrypt_api_key(&api_key).unwrap_or_else(|| {
+            panic!("case {case:?}: the key value itself must decrypt, got {api_key:?}")
+        });
         assert_eq!(
-            carried, API_KEY_ENVELOPE_LEN,
-            "case {case:?}: a key must carry the one envelope width \
-             ({API_KEY_ENVELOPE_LEN} bytes), got {carried} from {api_key:?}"
+            (decrypted.scope.as_str(), &decrypted.token_domains),
+            (definition.scope, &expected),
+            "case {case:?}: the value must carry the scope and the domains it was \
+             minted over, got {decrypted:?}"
+        );
+
+        // The instant the value carries is the instant the service reports for the
+        // key, in the epoch seconds the wire renders a modelled timestamp as.
+        let reported: Value = waf
+            .ok(
+                "GetDecryptedAPIKey",
+                json!({ "Scope": definition.scope, "APIKey": &api_key }),
+            )
+            .await;
+        let seconds = reported["CreationTimestamp"].as_f64().unwrap_or_else(|| {
+            panic!("case {case:?}: a decrypted read must report a CreationTimestamp, got {reported}")
+        });
+        #[allow(clippy::cast_possible_truncation)]
+        let reported_millis = (seconds * 1000.0).round() as i64;
+        assert_eq!(
+            decrypted.created_at_millis, reported_millis,
+            "case {case:?}: the value must carry the creation instant the service \
+             reports ({reported_millis} ms), got {} ms",
+            decrypted.created_at_millis
+        );
+
+        // Wide enough to be carrying that definition — the sealing's own overhead
+        // plus the domains themselves — and inside the length the model allows.
+        assert!(
+            carried_bytes(&api_key, &case) > API_KEY_ENVELOPE_OVERHEAD_LEN + defined,
+            "case {case:?}: a key must carry its {defined} characters of definition \
+             beside the {API_KEY_ENVELOPE_OVERHEAD_LEN} bytes of sealing, got {} bytes",
+            carried_bytes(&api_key, &case)
         );
         assert!(
-            carried < WIDEST_DEFINITION_BYTES,
-            "case {case:?}: a key ({carried} bytes) must be narrower than the widest \
-             definition a key could be minted over ({WIDEST_DEFINITION_BYTES} bytes), so \
-             the width is not drawn from one"
-        );
-        if definition_bytes > API_KEY_ENVELOPE_LEN {
-            assert!(
-                carried < definition_bytes,
-                "case {case:?}: a key ({carried} bytes) must be narrower than its own \
-                 definition ({definition_bytes} bytes), so the definition is not inside it"
-            );
-        }
-        assert!(
-            api_key.len() < MAX_API_KEY_LENGTH,
-            "case {case:?}: a key must be well inside APIKey's \
+            (1..=MAX_API_KEY_LENGTH).contains(&api_key.len()),
+            "case {case:?}: a key must stay inside APIKey's \
              {MAX_API_KEY_LENGTH}-character ceiling, got {} characters",
             api_key.len()
         );
     }
 }
 
-/// Keeping the definition OUT of the token loses nothing: both reads of a key — its
-/// decrypted form and its listing summary — report exactly the token domains the
-/// mint named, out of the key's own record, for every definition a key can be minted
-/// over.
+/// Both reads of a key — its decrypted form, out of the value itself, and its listing
+/// summary, out of the key's own record — report exactly the token domains the mint
+/// named, for every definition a key can be minted over, so the two agree.
 #[tokio::test]
 async fn both_reads_of_a_key_report_the_definition_it_was_minted_over() {
     let waf = Waf::new();

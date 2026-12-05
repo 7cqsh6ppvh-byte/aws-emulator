@@ -6,11 +6,12 @@
 //! is what `ListAPIKeys` enumerates and what `GetDecryptedAPIKey` reads the key's
 //! definition back out of.
 //!
-//! The key value itself is opaque ([`crate::state::new_api_key`]): "the generated,
-//! encrypted API key", unique and unpredictable per call, and rendered at the one
-//! width every key is rendered at whatever definition it was minted over, which a
-//! client copies into its JavaScript CAPTCHA integration and hands back to this
-//! service. It
+//! The key value itself is "the generated, encrypted API key"
+//! ([`crate::state::new_api_key`]): the key's own DEFINITION — the scope, the set of
+//! token domains the key "contains" and the instant it was minted — sealed under a key
+//! only this service holds, so the value encodes what it was minted over and a caller
+//! holding it can decrypt it to check those domains. A client copies it into its
+//! JavaScript CAPTCHA integration and hands it back to this service. It
 //! is not an AWS credential — no request is signed with it, and the credential store
 //! mints only the kinds that are (an access key, a session) — so it is minted here,
 //! as the key's own record, and the response is the only place it appears.
@@ -274,7 +275,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
-        let Some(api_key) = crate::state::new_api_key(&input.scope, created_at_millis) else {
+        // The key value is an encoding over the definition it is minted for, so the
+        // mint is handed the whole definition: the scope, the token-domain SET and the
+        // creation instant the record is written with.
+        let Some(api_key) =
+            crate::state::new_api_key(&input.scope, &token_domains, created_at_millis)
+        else {
             // The token could not be sealed, so there is no key to answer: the
             // mint failed inside the service, which is the system problem WAF
             // reports rather than a key a client could not decrypt.

@@ -13,6 +13,34 @@ Issue-Commit: f849c68f02fb51f19301e16097d30fa3aa9e54bb
 
 # wafv2: synthesized API-key and CAPTCHA-integration values diverge — fixed-width key envelope and an unresolvable ApplicationIntegrationURL host
 
+## Resolution (Cause 3 fixed; Cause 1 implemented as far as a rule reaches, its residue declined; Cause 2 already satisfied, its residue declined)
+
+Cause 1 — IMPLEMENTED, residue DECLINED. The grounded half of this cause was real and is fixed:
+`CreateAPIKey` "creates an API key that CONTAINS a set of token domains" and `GetDecryptedAPIKey`
+"returns your API key in decrypted form. Use this to check the token domains that you have defined
+for the key", so an API key value is its own definition SEALED — not a fixed-width bookkeeping
+record beside it. `src/state/api_keys.rs` now seals the key's definition itself (the scope, the
+normalized token-domain set and the creation instant, beside the key's own fresh identifier) and
+`GetDecryptedAPIKey` reports what the VALUE decrypts to rather than a side record, so a key's width
+follows what it encodes. What is left of the replay divergence is how many characters AWS's own
+encrypted envelope renders as: the recorded value is a per-run generated secret the recording does
+not even compare (`<shaped-not-asserted>`), no rule of the service produces its literal width, and
+fitting one is fitting one run — the same conclusion the accepted resolution of
+`20261122T142826Z-wafv2-createapikey-mints-an-api-key-whose-rendered.md` reached. Do NOT re-file
+that residue as another width.
+
+Cause 2 — ALREADY SATISFIED, residue DECLINED. The emulator no longer publishes the labelled
+`.captcha-sdk.localhost` host this report quotes: `state::captcha_integration::application_integration_url`
+publishes the authority the answering request arrived at, with WAF's integration id as the single
+path segment, and `src/service/captcha_integration.rs` SERVES the integration there — which is what
+this report's own Fix line asks for, and what Cause 3's now-passing key confirms for the same shared
+composition. The one remaining difference is that the recorded value names AWS's own
+`captcha-sdk.awswaf.com` host: announcing that host is announcing an address this emulator is not
+reached at and does not serve, which is the defect Cause 2 itself describes, so the two halves of
+the recorded expectation cannot both hold and the address a client can FETCH is the half kept.
+
+Cause 3 — FIXED (the shared composition above; the replay reports this key fixed).
+
 > _Note: this issue was identified against the code base at commit `f849c68f02fb51f19301e16097d30fa3aa9e54bb`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
