@@ -30,6 +30,14 @@
 //! * a member documented as an amount of time in SECONDS states a span, and no span is negative
 //!   ([`duration_members`] lists them and the sentences that make them durations), so a negative
 //!   value names no duration the configuration could run under;
+//! * an origin's response and keep-alive timeouts each document the seconds they admit ("the
+//!   minimum timeout is 1 second, the maximum is 120 seconds" — [`ORIGIN_TIMEOUT_SECONDS`]), so a
+//!   value outside that range is a timeout no origin could be reached under and is refused with
+//!   the error the model declares for that member ([`origin_timeout_refusal`]);
+//! * `OriginGroupFailoverCriteria$StatusCodes` are the statuses that "will trigger CloudFront to
+//!   failover to the second origin", and the service fails over on the statuses
+//!   [`ORIGIN_GROUP_FAILOVER_STATUS_CODES`] names — a criteria naming any other describes a
+//!   failover that could never happen ([`origin_group_status_code_refusal`]);
 //! * `GeoRestriction` states the agreement between its members: the `Location` items "specify
 //!   the countries" a `whitelist` or a `blacklist` covers, and "when it is not enabled,
 //!   `Quantity` is `0`, and you can omit `Items`" — so an enabled restriction covering no
@@ -56,7 +64,8 @@
 //!   not names a header no origin could send;
 //! * `OriginCustomHeader$HeaderName` is "the name of a header that you want CloudFront to send
 //!   to your origin", and the service documents the headers it will not add for one
-//!   ([`RESERVED_ORIGIN_CUSTOM_HEADERS`]);
+//!   ([`RESERVED_ORIGIN_CUSTOM_HEADERS`]) beside the namespace it keeps for its own
+//!   ([`RESERVED_ORIGIN_CUSTOM_HEADER_PREFIXES`]);
 //! * `TrustedKeyGroups$Items` are "the identifiers of key groups" whose public keys verify a
 //!   signed URL, so each one resolves against the key groups the account holds.
 //!
@@ -126,6 +135,12 @@ pub enum ConfigMemberRefusal {
     /// `TrustedKeyGroupDoesNotExist` (HTTP 400): a behaviour trusts a key group the account
     /// does not hold.
     TrustedKeyGroupDoesNotExist(crate::ops::types::TrustedKeyGroupDoesNotExist),
+    /// `InvalidOriginReadTimeout` (HTTP 400): an origin is given a response timeout outside
+    /// the seconds the member admits ([`origin_timeout_refusal`]).
+    InvalidOriginReadTimeout(crate::ops::types::InvalidOriginReadTimeout),
+    /// `InvalidOriginKeepaliveTimeout` (HTTP 400): an origin is given a keep-alive timeout
+    /// outside the seconds the member admits ([`origin_timeout_refusal`]).
+    InvalidOriginKeepaliveTimeout(crate::ops::types::InvalidOriginKeepaliveTimeout),
     /// `InvalidArgument` (HTTP 400): a member whose value CloudFront refuses as the
     /// PARAMETER it arrived in ([`invalid_parameter`]) rather than under a code of its own.
     InvalidArgument(crate::ops::types::InvalidArgument),
@@ -242,6 +257,14 @@ pub const CUSTOM_ERROR_STATUS_CODES: std::ops::RangeInclusive<i32> = 400..=599;
 /// configuration resolves against ITSELF (the origin a cache behaviour targets). The order is
 /// what decides which refusal a configuration carrying several faults is answered with, and
 /// it is stated once here so every handler answers the same one.
+///
+/// The ORIGIN a cache behaviour targets is resolved BEFORE the cache key that behaviour
+/// caches under is demanded of it ([`missing_legacy_cache_key_member`]): a behaviour whose
+/// `TargetOriginId` names nothing the configuration carries describes no route at all, so the
+/// reference is what the service answers of such a behaviour rather than a member of the cache
+/// key it would have cached the route's responses under. Recorded behaviour: a configuration
+/// whose behaviour both targets an absent origin and states no cache key is refused with
+/// `NoSuchOrigin`.
 pub fn config_member_refusal(config: &DistributionConfig) -> Option<ConfigMemberRefusal> {
     if let Some(refusal) = config_count_refusal(config) {
         return Some(refusal);
@@ -255,10 +278,23 @@ pub fn config_member_refusal(config: &DistributionConfig) -> Option<ConfigMember
     if let Some(refusal) = duration_member_refusal(config) {
         return Some(refusal);
     }
+    if let Some(refusal) = origin_timeout_refusal(config) {
+        return Some(refusal);
+    }
+    if let Some(refusal) = origin_group_status_code_refusal(config) {
+        return Some(refusal);
+    }
     if let Some(refusal) = geo_restriction_refusal(config) {
         return Some(refusal);
     }
     if let Some(refusal) = behavior_member_refusal(config) {
+        return Some(refusal);
+    }
+    if let Some(refusal) = unresolved_target_origin(config).map(|_| {
+        ConfigMemberRefusal::NoSuchOrigin(crate::ops::types::NoSuchOrigin {
+            message: Some(NO_SUCH_ORIGIN_MESSAGE.to_string()),
+        })
+    }) {
         return Some(refusal);
     }
     if let Some(member) = missing_legacy_cache_key_member(config) {
@@ -270,14 +306,7 @@ pub fn config_member_refusal(config: &DistributionConfig) -> Option<ConfigMember
     if let Some(refusal) = cache_tag_config_refusal(config) {
         return Some(refusal);
     }
-    if let Some(refusal) = origin_custom_header_refusal(config) {
-        return Some(refusal);
-    }
-    unresolved_target_origin(config).map(|_| {
-        ConfigMemberRefusal::NoSuchOrigin(crate::ops::types::NoSuchOrigin {
-            message: Some(NO_SUCH_ORIGIN_MESSAGE.to_string()),
-        })
-    })
+    origin_custom_header_refusal(config)
 }
 
 /// The first count in `config` past the published quota for that list, or `None`.
@@ -438,6 +467,164 @@ fn duration_member_refusal(config: &DistributionConfig) -> Option<ConfigMemberRe
         .into_iter()
         .find(|(_, seconds)| *seconds < 0)
         .map(|(parameter, _)| parameter_out_of_range(parameter))
+}
+
+/// The seconds an origin's response timeout and keep-alive timeout may name.
+///
+/// Every origin configuration states the same bounds for them: `OriginReadTimeout` is "how
+/// long, in seconds, CloudFront waits for a response from the origin … the minimum timeout is
+/// 1 second, the maximum is 120 seconds", and `OriginKeepaliveTimeout` is "how long, in
+/// seconds, CloudFront persists its connection to the origin … the minimum timeout is 1
+/// second, the maximum is 120 seconds" — stated in those words on `CustomOriginConfig`, on
+/// `S3OriginConfig` (the read timeout) and on `VpcOriginConfig`, so the range is read from
+/// here for all three rather than restated per origin kind.
+pub const ORIGIN_TIMEOUT_SECONDS: std::ops::RangeInclusive<i32> = 1..=120;
+
+/// The name CloudFront's refusal of an origin's response timeout carries, as the service
+/// words the member in that sentence.
+pub const ORIGIN_READ_TIMEOUT_PARAMETER: &str = "originReadTimeout";
+
+/// The name CloudFront's refusal of an origin's keep-alive timeout carries, worded the way
+/// [`ORIGIN_READ_TIMEOUT_PARAMETER`] is.
+pub const ORIGIN_KEEPALIVE_TIMEOUT_PARAMETER: &str = "originKeepaliveTimeout";
+
+/// The sentence CloudFront refuses an origin TIMEOUT outside the seconds its member admits
+/// with: fixed text around the name of the member, and nothing of the value it carried or of
+/// the range itself.
+///
+/// Recorded behaviour, and ONE template for both timeouts, so neither of the two modelled
+/// refusals words the same condition differently.
+pub fn origin_timeout_out_of_range_message(parameter: &str) -> String {
+    format!("Your request of setting {parameter} is not within the valid range.")
+}
+
+/// The refusal the first origin of `config` whose response or keep-alive timeout is outside
+/// [`ORIGIN_TIMEOUT_SECONDS`] carries, or `None` when every timeout every origin states is
+/// inside it.
+///
+/// Each of the two timeouts has a modelled error of its OWN — `InvalidOriginReadTimeout`
+/// ("The read timeout specified for the origin is not valid.") and
+/// `InvalidOriginKeepaliveTimeout` ("The keep alive timeout specified for the origin is not
+/// valid."), both HTTP 400 and both declared by every operation that writes a whole
+/// `DistributionConfig` — so a value outside the member's range is answered under that code
+/// rather than as an unusable parameter.
+///
+/// The timeouts are read in the order the shapes declare them, over all three kinds of origin
+/// configuration, since the bounds belong to the MEMBER rather than to the kind of origin that
+/// carries it — EVERY value outside the range the member documents, a negative one included.
+/// A negative timeout of a CUSTOM origin is answered before this rule is reached, by the span
+/// rule above ([`duration_member_refusal`]) over the duration members that one enumerates; the
+/// range here is what covers the same member on the other two kinds of origin, and the whole
+/// range on all three.
+fn origin_timeout_refusal(config: &DistributionConfig) -> Option<ConfigMemberRefusal> {
+    for origin in &config.origins.items {
+        let s3 = origin.s3_origin_config.as_ref();
+        let custom = origin.custom_origin_config.as_ref();
+        let vpc = origin.vpc_origin_config.as_ref();
+        let read = [
+            s3.and_then(|s3| s3.origin_read_timeout),
+            custom.and_then(|custom| custom.origin_read_timeout),
+            vpc.and_then(|vpc| vpc.origin_read_timeout),
+        ];
+        if read.into_iter().flatten().any(outside_origin_timeouts) {
+            return Some(ConfigMemberRefusal::InvalidOriginReadTimeout(
+                crate::ops::types::InvalidOriginReadTimeout {
+                    message: Some(origin_timeout_out_of_range_message(
+                        ORIGIN_READ_TIMEOUT_PARAMETER,
+                    )),
+                },
+            ));
+        }
+        let keepalive = [
+            custom.and_then(|custom| custom.origin_keepalive_timeout),
+            vpc.and_then(|vpc| vpc.origin_keepalive_timeout),
+        ];
+        if keepalive.into_iter().flatten().any(outside_origin_timeouts) {
+            return Some(ConfigMemberRefusal::InvalidOriginKeepaliveTimeout(
+                crate::ops::types::InvalidOriginKeepaliveTimeout {
+                    message: Some(origin_timeout_out_of_range_message(
+                        ORIGIN_KEEPALIVE_TIMEOUT_PARAMETER,
+                    )),
+                },
+            ));
+        }
+    }
+    None
+}
+
+/// Whether `seconds` is outside the timeout an origin may be given
+/// ([`ORIGIN_TIMEOUT_SECONDS`]).
+fn outside_origin_timeouts(seconds: i32) -> bool {
+    !ORIGIN_TIMEOUT_SECONDS.contains(&seconds)
+}
+
+/// The HTTP statuses an origin group FAILS OVER on.
+///
+/// `OriginGroupFailoverCriteria$StatusCodes` is "the status codes that, when returned from the
+/// primary origin, will trigger CloudFront to failover to the second origin", and the service
+/// states the set it will fail over on: a status outside it is one CloudFront never treats as
+/// an origin failure, so a criteria naming one describes a failover that could not happen.
+/// Recorded behaviour — the model puts no enumeration on the list — and the set is named in
+/// the refusal itself ([`origin_group_status_codes_message`]).
+pub const ORIGIN_GROUP_FAILOVER_STATUS_CODES: [i32; 9] =
+    [400, 403, 404, 416, 429, 500, 502, 503, 504];
+
+/// The sentence CloudFront refuses an origin group's failover criteria naming statuses it does
+/// not fail over on with.
+///
+/// Every word is fixed text except the statuses the REQUEST named that are not failover
+/// statuses, which are listed in the order the criteria stated them; the second list is the
+/// service's own catalogue ([`ORIGIN_GROUP_FAILOVER_STATUS_CODES`]), the same values in the
+/// order it publishes them.
+pub fn origin_group_status_codes_message(rejected: &[i32]) -> String {
+    format!(
+        "The parameter StatusCodes cannot include [{}] status codes for an origin group. Valid \
+         status codes are the following: [{}].",
+        joined_status_codes(rejected),
+        joined_status_codes(&ORIGIN_GROUP_FAILOVER_STATUS_CODES)
+    )
+}
+
+/// `codes` as the refusal above lists them: each status in order, separated by a comma and a
+/// space.
+fn joined_status_codes(codes: &[i32]) -> String {
+    codes
+        .iter()
+        .map(i32::to_string)
+        .collect::<Vec<String>>()
+        .join(", ")
+}
+
+/// The refusal the first origin group of `config` whose failover criteria name a status
+/// CloudFront does not fail over on carries, or `None` when every status every group names is
+/// one of [`ORIGIN_GROUP_FAILOVER_STATUS_CODES`].
+///
+/// The condition is served as the `InvalidArgument` every distribution-writing operation
+/// models, naming the statuses the criteria stated that are not failover statuses.
+fn origin_group_status_code_refusal(config: &DistributionConfig) -> Option<ConfigMemberRefusal> {
+    let groups = config
+        .origin_groups
+        .as_ref()
+        .map(|groups| groups.items.as_deref().unwrap_or_default())
+        .unwrap_or_default();
+    for group in groups {
+        let rejected: Vec<i32> = group
+            .failover_criteria
+            .status_codes
+            .items
+            .iter()
+            .copied()
+            .filter(|status| !ORIGIN_GROUP_FAILOVER_STATUS_CODES.contains(status))
+            .collect();
+        if !rejected.is_empty() {
+            return Some(ConfigMemberRefusal::InvalidArgument(
+                crate::ops::types::InvalidArgument {
+                    message: Some(origin_group_status_codes_message(&rejected)),
+                },
+            ));
+        }
+    }
+    None
 }
 
 /// Every member of `config` that states an amount of time in seconds, each under the name the
@@ -701,42 +888,80 @@ pub fn cache_tag_header_name_message(header_name: &str) -> String {
     )
 }
 
-/// The refusal the first origin custom header of `config` that names a header CloudFront
-/// reserves carries, or `None` when every one of them names a header CloudFront may add.
+/// The refusal the first origin custom header of `config` that CloudFront will not add
+/// carries, or `None` when every one of them names a header CloudFront may add once.
 ///
 /// `OriginCustomHeader$HeaderName` is "the name of a header that you want CloudFront to send
-/// to your origin", and the service documents the headers it will not add for you
-/// ([`RESERVED_ORIGIN_CUSTOM_HEADERS`]): each of them is part of how the edge itself
-/// addresses the origin or is the viewer's own, so a configuration naming one describes a
-/// request CloudFront would never make. The refusal names the member and the header the
-/// caller has to drop ([`reserved_origin_custom_header_message`]).
+/// to your origin", and two things keep a configuration from naming one:
+///
+/// * the service documents the headers it will not add for you
+///   ([`RESERVED_ORIGIN_CUSTOM_HEADERS`], and the namespace it keeps for its own headers):
+///   each of them is part of how the edge itself addresses the origin, or is the viewer's own,
+///   so a configuration naming one describes a request CloudFront would never make
+///   ([`reserved_origin_custom_header_message`]);
+/// * a header is sent with ONE value, so an origin that names the same header twice says two
+///   things about the request CloudFront makes to it and the second entry is refused as the
+///   duplicate it is ([`duplicate_origin_custom_header_message`]). A field name is
+///   case-insensitive, so the two spellings of one name are one header.
+///
+/// The duplicate is read PER ORIGIN, since each origin states the headers CloudFront adds to
+/// the requests it sends to THAT origin: two origins naming the same header each add their own.
 ///
 /// The origins are walked in the order the configuration states them, and each origin's
-/// headers in the order it lists them, so a configuration naming several reserved headers is
+/// headers in the order it lists them, so a configuration carrying several such headers is
 /// always refused for the same one.
 fn origin_custom_header_refusal(config: &DistributionConfig) -> Option<ConfigMemberRefusal> {
-    config
-        .origins
-        .items
+    for origin in &config.origins.items {
+        let headers = origin
+            .custom_headers
+            .as_ref()
+            .and_then(|headers| headers.items.as_deref())
+            .unwrap_or_default();
+        let mut named: BTreeSet<String> = BTreeSet::new();
+        for header in headers {
+            let message = if is_reserved_origin_custom_header(&header.header_name) {
+                reserved_origin_custom_header_message(&header.header_name)
+            } else if named.insert(header.header_name.trim().to_ascii_lowercase()) {
+                continue;
+            } else {
+                duplicate_origin_custom_header_message(&header.header_name)
+            };
+            return Some(ConfigMemberRefusal::InvalidArgument(
+                crate::ops::types::InvalidArgument {
+                    message: Some(message),
+                },
+            ));
+        }
+    }
+    None
+}
+
+/// Whether `header_name` names a header CloudFront reserves: one the published catalogue
+/// lists ([`RESERVED_ORIGIN_CUSTOM_HEADERS`]), or one in a namespace the service keeps for
+/// its own headers ([`RESERVED_ORIGIN_CUSTOM_HEADER_PREFIXES`]). A field name is
+/// case-insensitive, so both comparisons are too.
+pub fn is_reserved_origin_custom_header(header_name: &str) -> bool {
+    let header_name = header_name.trim();
+    RESERVED_ORIGIN_CUSTOM_HEADERS
         .iter()
-        .filter_map(|origin| origin.custom_headers.as_ref())
-        .flat_map(|headers| headers.items.as_deref().unwrap_or_default())
-        .find(|header| is_reserved_origin_custom_header(&header.header_name))
-        .map(|header| {
-            ConfigMemberRefusal::InvalidArgument(crate::ops::types::InvalidArgument {
-                message: Some(reserved_origin_custom_header_message(&header.header_name)),
-            })
+        .any(|reserved| reserved.eq_ignore_ascii_case(header_name))
+        || RESERVED_ORIGIN_CUSTOM_HEADER_PREFIXES.iter().any(|prefix| {
+            header_name
+                .get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
         })
 }
 
-/// Whether `header_name` names a header CloudFront reserves
-/// ([`RESERVED_ORIGIN_CUSTOM_HEADERS`]). A field name is case-insensitive, so the comparison
-/// is too.
-pub fn is_reserved_origin_custom_header(header_name: &str) -> bool {
-    RESERVED_ORIGIN_CUSTOM_HEADERS
-        .iter()
-        .any(|reserved| reserved.eq_ignore_ascii_case(header_name.trim()))
-}
+/// The namespaces CloudFront keeps for the headers IT sends, so no origin custom header may
+/// name a header inside one.
+///
+/// `X-Amz-` is the prefix every header Amazon Web Services sends for itself is written under —
+/// the signing and request-metadata headers the edge adds to the origin request it makes, and
+/// the ones it stamps on the answer it serves (`X-Amz-Cf-Id`) — so a distribution cannot ask
+/// CloudFront to send one of its own. Recorded behaviour: a custom header named inside this
+/// namespace is refused with the sentence a reserved header earns
+/// ([`reserved_origin_custom_header_message`]), the same way one the catalogue lists is.
+pub const RESERVED_ORIGIN_CUSTOM_HEADER_PREFIXES: &[&str] = &["X-Amz-"];
 
 /// The headers CloudFront will not add to an origin request on a distribution's behalf, so
 /// none of them may be named by an origin's `CustomHeaders`.
@@ -777,6 +1002,15 @@ pub const RESERVED_ORIGIN_CUSTOM_HEADERS: &[&str] = &[
 /// the header name submitted, taken from the request. Recorded behaviour.
 pub fn reserved_origin_custom_header_message(header_name: &str) -> String {
     format!("The parameter HeaderName : {header_name} is not allowed.")
+}
+
+/// The sentence CloudFront refuses an origin custom header naming a header the SAME origin
+/// already names with, on the wire: the fixed text names the member the value arrived in and
+/// says what is wrong with it, and the one variable part is the header name submitted, taken
+/// from the request. Recorded behaviour, worded like
+/// [`reserved_origin_custom_header_message`], the other refusal of that member.
+pub fn duplicate_origin_custom_header_message(header_name: &str) -> String {
+    format!("The parameter HeaderName : {header_name} is invalid as it is a duplicate.")
 }
 
 /// The `TargetOriginId` of the first cache behaviour of `config` that names neither an origin
@@ -1191,6 +1425,12 @@ macro_rules! config_member_error {
             }
             $crate::state::ConfigMemberRefusal::TrustedKeyGroupDoesNotExist(error) => {
                 $error::TrustedKeyGroupDoesNotExist(error)
+            }
+            $crate::state::ConfigMemberRefusal::InvalidOriginReadTimeout(error) => {
+                $error::InvalidOriginReadTimeout(error)
+            }
+            $crate::state::ConfigMemberRefusal::InvalidOriginKeepaliveTimeout(error) => {
+                $error::InvalidOriginKeepaliveTimeout(error)
             }
             $crate::state::ConfigMemberRefusal::InvalidArgument(error) => {
                 $error::InvalidArgument(error)
