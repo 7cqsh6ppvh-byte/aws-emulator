@@ -232,10 +232,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The same gates the put passes through, on the destinations THIS request names: a
-        // FIFO queue or FIFO topic is not one of the kinds an asynchronous invocation's
-        // record is delivered to, and a role that may not write a destination names one no
-        // record could ever reach — so in both cases the configuration is left exactly as it
-        // stands.
+        // resource of a service no record is delivered to, a FIFO queue or FIFO topic, and an
+        // Amazon S3 bucket in the on-success slot are none of them a destination an
+        // asynchronous invocation's record is delivered to, and a role that may not write a
+        // destination names one no record could ever reach — so in every case the
+        // configuration is left exactly as it stands.
         if let Some(message) =
             crate::state::invalid_destination_config(input.destination_config.as_ref())
         {

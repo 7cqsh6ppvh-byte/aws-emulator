@@ -273,12 +273,26 @@ pub fn names_fifo_destination(destination: &str) -> bool {
 /// destination it names is one that can be, which includes a configuration naming none.
 ///
 /// An asynchronous-invocation destination is a resource Lambda writes ONE record to per
-/// event, with no ordering and no deduplication to honour, so the kinds it may be is the
-/// STANDARD resource of each service the member enumerates ("Queue - The ARN of a standard
-/// SQS queue", "Topic - The ARN of a standard SNS topic"): a FIFO queue or FIFO topic in
-/// either slot is a destination no record is ever delivered to, so the pair is refused by
-/// the call that CONFIGURES it, before anything is persisted, rather than stored as a
-/// delivery path that silently drops every record.
+/// event, and WHICH resources those are is enumerated on the member itself: "Function - The
+/// Amazon Resource Name (ARN) of a Lambda function. Queue - The ARN of a standard SQS queue.
+/// Bucket - The ARN of an Amazon S3 bucket. Topic - The ARN of a standard SNS topic. Event Bus
+/// - The ARN of an Amazon EventBridge event bus", with the one slot restriction the same
+/// member states: "S3 buckets are supported only for on-failure destinations. To retain
+/// records of successful invocations, use another destination type"
+/// (`smithy_query(query="doc",shape="FunctionEventInvokeConfig",member="DestinationConfig")`).
+/// So three kinds of value are a destination no record is ever delivered to, and each is
+/// refused by the call that CONFIGURES the pair, before anything is persisted, rather than
+/// stored as a delivery path that silently drops every record:
+///
+/// * a value naming none of those KINDS — a resource of another service, another resource of
+///   one of those services (a layer, a rule), or a value that is no ARN at all, such as the
+///   Kafka topic the shared member pattern admits for an event source mapping
+///   ([`is_deliverable_invoke_destination`]);
+/// * a FIFO queue or FIFO topic, since each of those two kinds is documented as the STANDARD
+///   resource of its service and such a write honours no ordering and no deduplication
+///   ([`names_fifo_destination`]);
+/// * an Amazon S3 bucket in the ON-SUCCESS slot, which is the one kind that slot does not
+///   take.
 ///
 /// The sentence renders the `DestinationConfig` the request carried WHOLE
 /// ([`rendered_destination_config`]) rather than the one slot at fault, because what is
@@ -291,18 +305,126 @@ pub fn invalid_destination_config(
     destination_config: Option<&DestinationConfig>,
 ) -> Option<String> {
     let config = destination_config?;
-    // The destinations the request STATES, in the one reading of a `DestinationConfig` this
-    // crate has — which holds the empty string the member's pattern admits as no destination
-    // at all, so taking a destination away is not judged as a destination of anything.
-    requested_destinations(Some(config))
+    // The destinations the request STATES, slot by slot, in the one reading of a
+    // `DestinationConfig` this crate has — which holds the empty string the member's pattern
+    // admits as no destination at all, so taking a destination away is not judged as a
+    // destination of anything.
+    slot_destinations(config)
         .iter()
-        .any(|destination| names_fifo_destination(destination))
+        .any(|(on_success, destination)| {
+            !is_deliverable_invoke_destination(destination, *on_success)
+        })
         .then(|| {
             format!(
                 "The provided destination config {} is invalid.",
                 rendered_destination_config(config)
             )
         })
+}
+
+/// ONE kind of resource an asynchronous invocation's record is delivered to.
+struct InvokeDestinationKind {
+    /// The ARN vendor field of the service that owns it, as [`service_common::arn::vendor`]
+    /// reads one.
+    vendor: &'static str,
+    /// What the RESOURCE half of such an ARN opens with, and `None` for a service whose ARNs
+    /// carry no resource type at all — the resource field is then the resource's own name.
+    resource_type: Option<&'static str>,
+    /// Whether the kind is admitted in the ON-SUCCESS slot as well as the on-failure one.
+    on_success: bool,
+}
+
+/// Every kind `FunctionEventInvokeConfig$DestinationConfig` enumerates, one row each:
+/// "Function - The Amazon Resource Name (ARN) of a Lambda function. Queue - The ARN of a
+/// standard SQS queue. Bucket - The ARN of an Amazon S3 bucket. Topic - The ARN of a standard
+/// SNS topic. Event Bus - The ARN of an Amazon EventBridge event bus", with the one slot
+/// restriction the same member states: "S3 buckets are supported only for on-failure
+/// destinations."
+///
+/// A row names the resource TYPE as well as the service, because the kind is what the member
+/// enumerates: another resource of the same service — a layer, a rule — is no destination an
+/// invocation record is delivered to. Amazon SQS, Amazon SNS and Amazon S3 ARNs carry no
+/// resource type, so the resource field of one is the queue's, the topic's or the bucket's own
+/// name.
+const INVOKE_DESTINATION_KINDS: &[InvokeDestinationKind] = &[
+    InvokeDestinationKind {
+        vendor: "lambda",
+        resource_type: Some("function:"),
+        on_success: true,
+    },
+    InvokeDestinationKind {
+        vendor: "sqs",
+        resource_type: None,
+        on_success: true,
+    },
+    InvokeDestinationKind {
+        vendor: "sns",
+        resource_type: None,
+        on_success: true,
+    },
+    InvokeDestinationKind {
+        vendor: "events",
+        resource_type: Some("event-bus/"),
+        on_success: true,
+    },
+    InvokeDestinationKind {
+        vendor: "s3",
+        resource_type: None,
+        on_success: false,
+    },
+];
+
+/// Whether `destination` is a resource an asynchronous invocation's record is delivered to in
+/// the slot it was stated in — `on_success` saying which slot that is.
+///
+/// A value that is no ARN names no resource of any service, so it is no such destination
+/// either, whatever else the member's own pattern admits it to be.
+#[must_use]
+pub fn is_deliverable_invoke_destination(destination: &str, on_success: bool) -> bool {
+    let Some(arn) = service_common::arn::parse(destination) else {
+        return false;
+    };
+    let Some(kind) = INVOKE_DESTINATION_KINDS
+        .iter()
+        .find(|kind| kind.vendor == arn.vendor)
+    else {
+        return false;
+    };
+    let names_that_kind = match kind.resource_type {
+        // A resource type the ARNs of that service carry: the resource half opens with it.
+        Some(resource_type) => arn.resource.starts_with(resource_type),
+        // No resource type at all: the whole resource field is the resource's own name, which
+        // carries neither the separator a type is written with nor a path.
+        None => !arn.resource.is_empty() && !arn.resource.contains(':'),
+    };
+    names_that_kind && !names_fifo_destination(destination) && (kind.on_success || !on_success)
+}
+
+/// Every destination a request's `DestinationConfig` names, each with whether it was stated in
+/// the ON-SUCCESS slot — the pairs [`invalid_destination_config`] decides, since one kind of
+/// destination is admitted in one slot and not in the other.
+fn slot_destinations(config: &DestinationConfig) -> Vec<(bool, String)> {
+    [
+        (
+            true,
+            config
+                .on_success
+                .as_ref()
+                .and_then(|slot| slot.destination.as_deref()),
+        ),
+        (
+            false,
+            config
+                .on_failure
+                .as_ref()
+                .and_then(|slot| slot.destination.as_deref()),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(on_success, destination)| {
+        named_destination(destination).map(|destination| (on_success, destination))
+    })
+    .collect()
 }
 
 /// The `DestinationConfig` of a request as the refusal above quotes it: the structure's own

@@ -71,7 +71,10 @@
 //! identity-based policies — so a key whose own policy withholds that use from this service is
 //! refused with that same modelled 400 and no mapping is created, rather than stored as
 //! criteria no record could ever be matched against (see
-//! [`crate::state::filter_criteria_key_denial`]).
+//! [`crate::state::filter_criteria_key_denial`]). That key has to be a key at all first: the
+//! member's own pattern admits any ARN of any service, so a value naming no key of the key
+//! service is refused with that same modelled 400 on the REQUEST, before anything is looked
+//! up or created (see [`crate::state::invalid_filter_criteria_key_arn`]).
 //!
 //! The two settings the model leaves optional because only SOME of those sources need them
 //! — the position a stream is read from, and the instant a position stated as a timestamp
@@ -94,7 +97,13 @@
 //! source supports; in either case no mapping is created (see
 //! [`crate::state::metrics_config_refusal`]).
 //!
-//! Where a record of a failed batch is handed to is held to the same source: a destination
+//! Where a record of a failed batch is handed to is held to the same source, and WHICH SLOT of
+//! `DestinationConfig` states it is decided before the destination itself: a mapping records
+//! the batch it gave up on and nothing of one it handed over, so only the on-failure slot
+//! configures a mapping — "OnSuccess is not supported in CreateEventSourceMapping or
+//! UpdateEventSourceMapping requests" — and a request stating the on-success slot is refused
+//! with that same modelled 400, whatever it states inside it (see
+//! [`crate::state::on_success_destination_refusal`]). A destination
 //! of `DestinationConfig` is a resource Lambda WRITES that record to, and the kinds
 //! `OnFailure$Destination` enumerates are the ones it writes to, so a destination naming a
 //! resource of any other service is refused with that same modelled 400 and no mapping is
@@ -530,6 +539,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
 
+        // And a `KMSKeyArn` that satisfies that expression still has to NAME a key: the member
+        // is "the ARN of the ... customer managed key", while its pattern admits any ARN of any
+        // service, so a value naming no key of the key service is refused here, on the request
+        // and before anything is looked up or created, rather than stored as criteria sealed
+        // under a reference with nothing to resolve (see
+        // [`crate::state::invalid_filter_criteria_key_arn`]).
+        if let Some(message) =
+            crate::state::invalid_filter_criteria_key_arn(input.kms_key_arn.as_deref())
+        {
+            return Err(invalid_parameter(message.to_string()));
+        }
+
         // "Creates a mapping between an event source and an Lambda Event Function." The
         // event source is either a resource ARN (`EventSourceArn`) or a self-managed
         // Apache Kafka cluster (`SelfManagedEventSource`: "The self-managed Apache Kafka
@@ -623,6 +644,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             self_managed,
         ) {
             return Err(invalid_parameter(message));
+        }
+
+        // WHICH SLOT of a destination configuration this operation takes is decided before the
+        // destination inside it: a mapping records the batch it GAVE UP on, so only the
+        // on-failure slot configures one — "OnSuccess is not supported in
+        // CreateEventSourceMapping or UpdateEventSourceMapping requests" — and a request
+        // stating the on-success slot is refused here, whatever it states inside it (see
+        // [`crate::state::on_success_destination_refusal`]).
+        if let Some(message) =
+            crate::state::on_success_destination_refusal(input.destination_config.as_ref())
+        {
+            return Err(invalid_parameter(message.to_string()));
         }
 
         // A destination of the mapping is a resource LAMBDA WRITES a record of a failed

@@ -19,6 +19,13 @@
 //! UpdateEventSourceMapping")`), creating and changing nothing. Every other destination kind
 //! the member enumerates is unaffected.
 //!
+//! Ahead of all of it sits the SLOT the destination is stated in: "`OnSuccess` is not supported
+//! in `CreateEventSourceMapping` or `UpdateEventSourceMapping` requests"
+//! (`smithy_query(query="shape", shape="OnSuccess")`), so a row stating the on-success slot is
+//! refused for the slot whatever it names inside it — the rule
+//! [`crate::event_source_mapping_on_success_slot`] owns — and the Kafka rules are reached only
+//! by a destination stated on failure.
+//!
 //! The rows differ along what the rule generalises over: the PROVISIONED-POLLER
 //! CONFIGURATION in force (none at all, one stating the minimum, one stating both bounds, one
 //! stating only the maximum), the FORM of the destination (the Kafka URI, and the ARNs of the
@@ -38,7 +45,7 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_lambda_awsgirapiservice::state::{
     kafka_destination_is_a_consumed_topic_message,
-    KAFKA_DESTINATION_WITHOUT_PROVISIONED_MODE_MESSAGE,
+    KAFKA_DESTINATION_WITHOUT_PROVISIONED_MODE_MESSAGE, ON_SUCCESS_UNSUPPORTED_FOR_MAPPING_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -242,9 +249,16 @@ fn rows() -> Vec<Row> {
 
 impl Row {
     /// The whole refusal this row's destination earns, and `None` when the call stating it
-    /// must be accepted: a destination that is no Kafka topic is not judged by this rule, and
-    /// a Kafka topic is judged on the MODE first and on the consumed topic after it.
+    /// must be accepted: a destination stated in the ON-SUCCESS slot is refused for the slot
+    /// before anything about the destination is read, since "`OnSuccess` is not supported in
+    /// `CreateEventSourceMapping` or `UpdateEventSourceMapping` requests"
+    /// (`smithy_query(query="shape", shape="OnSuccess")`); a destination that is no Kafka
+    /// topic is not judged by this rule; and a Kafka topic is judged on the MODE first and on
+    /// the consumed topic after it.
     fn refusal(&self) -> Option<String> {
+        if self.slot == Slot::OnSuccess {
+            return Some(ON_SUCCESS_UNSUPPORTED_FOR_MAPPING_MESSAGE.to_string());
+        }
         let topic = self.destination.strip_prefix("kafka://")?;
         if !self.pollers.provisioned() {
             return Some(KAFKA_DESTINATION_WITHOUT_PROVISIONED_MODE_MESSAGE.to_string());
@@ -335,6 +349,22 @@ impl Row {
 /// `UpdateEventSourceMapping` on the mapping `uuid` names.
 async fn update_mapping(router: &MultiServiceRouter, uuid: &str, body: &Value) -> Answer {
     call(router, "PUT", &format!("{MAPPINGS_URI}/{uuid}"), body).await
+}
+
+/// The `DestinationConfig` every seed mapping of the update tests is created holding: the
+/// queue [`HELD_DESTINATION`] names, in the ON-FAILURE slot, which is the only slot a mapping
+/// takes at all (the rule [`crate::event_source_mapping_on_success_slot`] owns).
+fn held_config() -> Value {
+    json!({ "OnFailure": { "Destination": HELD_DESTINATION } })
+}
+
+/// The destination the answer `answer` reports in that slot.
+fn held_destination(answer: &Answer) -> Option<String> {
+    answer
+        .json()
+        .pointer("/DestinationConfig/OnFailure/Destination")
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 /// Lambda alone: the rule is about what the control plane refuses, so nothing the values name
@@ -433,11 +463,12 @@ async fn an_update_states_a_kafka_topic_only_in_provisioned_mode() {
         let function = format!("kafka-destination-update-{index}");
         create_function(&router, &function).await;
 
-        // The mapping starts out holding a queue in the row's own slot, so a refused update is
-        // visible as the destination that is still held afterwards.
+        // The mapping starts out holding a queue in the ON-FAILURE slot — the only slot a
+        // mapping takes — so a refused update is visible as the destination that is still held
+        // afterwards.
         let created = create_mapping(
             &router,
-            &row.create_body(&function, Some(row.config_with(HELD_DESTINATION))),
+            &row.create_body(&function, Some(held_config())),
         )
         .await;
         assert_eq!(
@@ -505,7 +536,7 @@ async fn an_update_states_a_kafka_topic_only_in_provisioned_mode() {
 
         // Nothing changed: the mapping still holds the destination its create stored.
         let reading = get_mapping(&router, &uuid).await;
-        let held = row.reported_destination(&reading);
+        let held = held_destination(&reading);
         assert_eq!(
             held.as_deref(),
             Some(HELD_DESTINATION),
@@ -531,11 +562,7 @@ async fn an_update_that_turns_provisioned_mode_on_may_state_a_kafka_topic() {
         destination: "kafka://failed-batches",
         slot: Slot::OnFailure,
     };
-    let created = create_mapping(
-        &router,
-        &row.create_body(function, Some(row.config_with(HELD_DESTINATION))),
-    )
-    .await;
+    let created = create_mapping(&router, &row.create_body(function, Some(held_config()))).await;
     assert_eq!(
         created.status,
         202,

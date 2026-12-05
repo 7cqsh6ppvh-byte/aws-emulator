@@ -26,6 +26,13 @@
 //! not be a topic that mapping consumes — so the same two calls hold a Kafka topic to both
 //! ([`unsupported_kafka_topic_destination`]).
 //!
+//! WHICH SLOT of the configuration may be stated at all is decided before any of that: a
+//! mapping's record is the one of a batch it GAVE UP on, so only the on-failure slot
+//! configures one — "`OnSuccess` is not supported in `CreateEventSourceMapping` or
+//! `UpdateEventSourceMapping` requests" — and a request stating the on-success slot is refused
+//! with that same modelled error ([`on_success_destination_refusal`]), whatever it states
+//! inside it.
+//!
 //! And WHETHER the mapping has a destination configuration at all follows from the source it
 //! polls: the configuration is documented for the STREAM sources alone — "(Kinesis, DynamoDB
 //! Streams, Amazon MSK, and self-managed Apache Kafka)" — so a destination stated for a
@@ -88,6 +95,43 @@ pub fn unsupported_mapping_destination(
         .iter()
         .any(|destination| !is_supported_mapping_destination(destination))
         .then(|| UNSUPPORTED_MAPPING_DESTINATION_MESSAGE.to_string())
+}
+
+/// The sentence a request stating the ON-SUCCESS slot of a mapping's `DestinationConfig` is
+/// refused with (see [`on_success_destination_refusal`]).
+///
+/// Entirely FIXED text — it names neither the destination nor the slot's own supported calls,
+/// so a caller compares it exactly — and it states the one thing the request got wrong: that
+/// slot is not one an event source mapping takes.
+pub const ON_SUCCESS_UNSUPPORTED_FOR_MAPPING_MESSAGE: &str =
+    "OnSuccess configuration is not supported for event source mappings.";
+
+/// The refusal for a request whose `DestinationConfig` states the ON-SUCCESS slot at all — and
+/// `None` for a request that states no such slot, which includes a configuration stating only
+/// the on-failure one and a request stating no configuration at all.
+///
+/// `DestinationConfig$OnSuccess` is "the destination configuration for successful invocations.
+/// Not supported in `CreateEventSourceMapping` or `UpdateEventSourceMapping`", and the slot
+/// structure itself repeats it: "`OnSuccess` is not supported in `CreateEventSourceMapping` or
+/// `UpdateEventSourceMapping` requests"
+/// (`smithy_query(query="shape",shape="DestinationConfig,OnSuccess")`). A mapping records the
+/// batch it GAVE UP on and nothing of a batch it handed over successfully, so a mapping stored
+/// with such a slot would report a delivery path no record is ever written to.
+///
+/// It is the SLOT's presence that is refused, not the destination inside it: a slot stating no
+/// destination at all is still a slot this operation does not take, and nothing about the
+/// mapping's source or the destination's own kind is read to decide it — which is why the two
+/// calls that state a mapping's destinations ask this FIRST of a configuration, before the
+/// destination it carries is judged ([`unsupported_mapping_destination`]).
+///
+/// A READ of the request: it decides, and changes nothing.
+#[must_use]
+pub fn on_success_destination_refusal(
+    destination_config: Option<&DestinationConfig>,
+) -> Option<&'static str> {
+    destination_config
+        .and_then(|config| config.on_success.as_ref())
+        .map(|_| ON_SUCCESS_UNSUPPORTED_FOR_MAPPING_MESSAGE)
 }
 
 /// The sentence a request stating a destination for a mapping on an event source that HAS no

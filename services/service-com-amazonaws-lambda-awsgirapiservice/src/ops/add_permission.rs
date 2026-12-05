@@ -23,7 +23,10 @@
 //!
 //! One refusal is about the request alone and is therefore answered first: a `Principal`
 //! that names none of the documented identity forms is an `InvalidParameterValueException`
-//! (`crate::state::policy_principal`), because such a grant would be made to nobody.
+//! (`crate::state::policy_principal`), because such a grant would be made to nobody. So is
+//! the pair of narrowings that cannot hold together — an `EventSourceToken`, which admits an
+//! invocation on what the caller PRESENTS, beside a `SourceArn` or `SourceAccount`, which
+//! admits one on where it COMES FROM (`crate::state::permission_scope`).
 //!
 //! `PublicPolicyException` is not answered here: whether a grant counts as public access
 //! depends on the account's block-public-access setting, which this emulator does not
@@ -265,6 +268,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 InvalidParameterValueException {
                     r#type: None,
                     message: Some(crate::state::INVALID_PRINCIPAL_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // And the narrowings the grant states have to be ones that hold together: a token the
+        // invoker must supply admits an invocation on what the CALLER presents, while a source
+        // ARN or source account admits one on where it COMES FROM, so a request stating both
+        // describes no grant at all and is refused here, on the request alone and before
+        // anything is looked up (`crate::state::event_source_token_scope_refusal`).
+        if let Some(message) = crate::state::event_source_token_scope_refusal(
+            input.event_source_token.as_deref(),
+            input.source_arn.as_deref(),
+            input.source_account.as_deref(),
+        ) {
+            return Err(AddPermissionErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    r#type: None,
+                    message: Some(message.to_string()),
                 },
             )
             .into());

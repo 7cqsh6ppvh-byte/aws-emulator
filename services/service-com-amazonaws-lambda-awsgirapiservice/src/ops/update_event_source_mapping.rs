@@ -30,7 +30,11 @@
 //! fixed sentence; in either case nothing changes (see
 //! [`crate::state::metrics_config_refusal`]).
 //!
-//! A `DestinationConfig` the update states is held to the same rule the create's is too:
+//! A `DestinationConfig` the update states is held to the same rule the create's is too, the
+//! SLOT it states first: only the on-failure slot configures a mapping — "OnSuccess is not
+//! supported in CreateEventSourceMapping or UpdateEventSourceMapping requests" — so an update
+//! stating the on-success slot is refused with that same modelled 400 and changes nothing (see
+//! [`crate::state::on_success_destination_refusal`]). Then
 //! each destination it names has to be one of the resources Lambda writes a record of a
 //! failed batch to — the kinds `OnFailure$Destination` enumerates — and one of any other
 //! service is refused with that same modelled 400 and changes nothing (see
@@ -62,7 +66,9 @@
 //! after the update is the customer managed key the criteria in force after it are sealed
 //! under, which Lambda opens again as its own service principal: a key whose policy withholds
 //! that use is refused with that same modelled 400 and the mapping keeps the key and criteria
-//! it had (see [`crate::state::filter_criteria_key_denial`]).
+//! it had (see [`crate::state::filter_criteria_key_denial`]), and a value naming no key of the
+//! key service at all is refused with that same modelled 400 on the request alone (see
+//! [`crate::state::invalid_filter_criteria_key_arn`]).
 //!
 //! A setting whose own documentation gives an EMPTY value a meaning is read that way rather
 //! than stored as it arrived: "To delete the filter criteria, specify an empty FilterCriteria
@@ -459,6 +465,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
 
+        // And a `KMSKeyArn` this update states still has to NAME a key, exactly as the create's
+        // does: the member admits any ARN of any service, so a value naming no key of the key
+        // service changes nothing and is refused on the request alone (see
+        // [`crate::state::invalid_filter_criteria_key_arn`]).
+        if let Some(message) =
+            crate::state::invalid_filter_criteria_key_arn(input.kms_key_arn.as_deref())
+        {
+            return Err(invalid_parameter(message.to_string()));
+        }
+
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx);
         let mut store = state.lock();
@@ -517,10 +533,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(message));
         }
 
-        // A `DestinationConfig` this update states is held to exactly what the create's is:
-        // every destination it names has to be one of the resources Lambda writes a record
-        // of a failed batch to (see [`crate::state::unsupported_mapping_destination`]). One
-        // of any other service changes nothing.
+        // A `DestinationConfig` this update states is held to exactly what the create's is,
+        // the SLOT it states first: only the on-failure slot configures a mapping —
+        // "OnSuccess is not supported in CreateEventSourceMapping or UpdateEventSourceMapping
+        // requests" — so an update stating the on-success slot changes nothing and is refused
+        // whatever it states inside it (see
+        // [`crate::state::on_success_destination_refusal`]).
+        if let Some(message) =
+            crate::state::on_success_destination_refusal(input.destination_config.as_ref())
+        {
+            return Err(invalid_parameter(message.to_string()));
+        }
+
+        // Then every destination it names has to be one of the resources Lambda writes a
+        // record of a failed batch to (see
+        // [`crate::state::unsupported_mapping_destination`]). One of any other service changes
+        // nothing.
         if let Some(message) =
             crate::state::unsupported_mapping_destination(input.destination_config.as_ref())
         {

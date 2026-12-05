@@ -103,6 +103,15 @@ const BODY_QUOTAS: &[BodyQuota] = &[
         operation: "AddPermission",
         max_bytes: 5_120,
     },
+    // CreateEventSourceMapping: 5 KB, the same envelope quota. Recorded behaviour (corpus
+    // `simparity-wire-aws-v1`, fixture
+    // `lambda-esm-kms-key-arn-at-model-maximum-refused-by-request-size-cap`): a create whose
+    // body is pushed past it — by a member the model admits thousands of characters in — is
+    // answered 413 naming this quota and this operation, and no mapping is created.
+    BodyQuota {
+        operation: "CreateEventSourceMapping",
+        max_bytes: 5_120,
+    },
     // The operations that carry an ARCHIVE INLINE — a deployment package
     // (`FunctionCode$ZipFile` on a create, `UpdateFunctionCodeRequest$ZipFile` on an update)
     // or a layer archive (`LayerVersionContentInput$ZipFile`) — each have a published

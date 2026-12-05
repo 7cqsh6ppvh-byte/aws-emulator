@@ -16,7 +16,9 @@
 //!
 //! The rows differ along what the rule generalises over: WHICH source the mapping polls (every
 //! vendor `EventSourceArn` enumerates, plus the self-managed Apache Kafka cluster that carries
-//! no ARN at all), WHICH slot of the configuration states the destination, and WHAT the
+//! no ARN at all), WHICH slot of the configuration states the destination — the on-success one
+//! being refused for the slot itself whatever source it is stated for, which is the rule
+//! [`crate::event_source_mapping_on_success_slot`] owns — and WHAT the
 //! configuration states (one slot, both, neither, and the empty destination the member's own
 //! pattern admits, which takes a destination away rather than naming one). Every row is driven
 //! through `CreateEventSourceMapping` and the refusal is read back through
@@ -26,6 +28,7 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_lambda_awsgirapiservice::state::ON_SUCCESS_UNSUPPORTED_FOR_MAPPING_MESSAGE;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_source_mappings::{
@@ -164,7 +167,16 @@ impl Row {
     }
 
     /// The refusal this row's request earns, and `None` for one that is accepted.
+    ///
+    /// A row stating the ON-SUCCESS slot is refused for the slot before the mapping's source
+    /// is read at all: "`OnSuccess` is not supported in `CreateEventSourceMapping` or
+    /// `UpdateEventSourceMapping` requests" (`smithy_query(query="shape",
+    /// shape="OnSuccess")`) — the rule [`crate::event_source_mapping_on_success_slot`] owns —
+    /// so the SOURCE is what decides every row that states the on-failure slot alone.
     fn refusal(&self) -> Option<String> {
+        if self.states_config && self.on_success.is_some() {
+            return Some(ON_SUCCESS_UNSUPPORTED_FOR_MAPPING_MESSAGE.to_string());
+        }
         self.refused
             .then(|| UNSUPPORTED_DESTINATION_FOR_SOURCE.to_string())
     }

@@ -1365,6 +1365,14 @@ pub use policy_principal::{
     INVALID_PRINCIPAL_MESSAGE,
 };
 
+/// WHICH of a grant's narrowing members may be stated together lives in [`permission_scope`],
+/// beside the reading above, and is re-exported here for the same reason: the call that writes
+/// a grant names it as `crate::state::…`.
+pub mod permission_scope;
+pub use permission_scope::{
+    event_source_token_scope_refusal, EVENT_SOURCE_TOKEN_WITH_SOURCE_MESSAGE,
+};
+
 /// The `InvokeMode` a function URL SERVES IN when no caller ever configured one, which
 /// the model's own member documentation states: "BUFFERED – This is the default option.
 /// Lambda invokes your function using the Invoke API operation."
@@ -2707,7 +2715,8 @@ pub use kms_key_lookup::{key_region, mounted_key_store, named_key};
 /// own header.
 pub mod filter_criteria_key;
 pub use filter_criteria_key::{
-    filter_criteria_key_denial, regional_service_principal, FILTER_CRITERIA_KEY_DENIED_MESSAGE,
+    filter_criteria_key_denial, invalid_filter_criteria_key_arn, regional_service_principal,
+    FILTER_CRITERIA_KEY_DENIED_MESSAGE, INVALID_FILTER_CRITERIA_KEY_ARN_MESSAGE,
 };
 
 /// Whether the customer managed key a function's DURABLE configuration names is one Lambda
@@ -2731,9 +2740,11 @@ pub mod event_source_mapping_destination;
 pub use event_source_mapping_destination::{
     destination_unsupported_for_source, is_supported_mapping_destination,
     kafka_destination_is_a_consumed_topic_message, kafka_destination_topic,
-    unsupported_kafka_topic_destination, unsupported_mapping_destination,
-    unwritable_mapping_destination, KAFKA_DESTINATION_WITHOUT_PROVISIONED_MODE_MESSAGE,
-    UNSUPPORTED_DESTINATION_FOR_SOURCE_MESSAGE, UNSUPPORTED_MAPPING_DESTINATION_MESSAGE,
+    on_success_destination_refusal, unsupported_kafka_topic_destination,
+    unsupported_mapping_destination, unwritable_mapping_destination,
+    KAFKA_DESTINATION_WITHOUT_PROVISIONED_MODE_MESSAGE,
+    ON_SUCCESS_UNSUPPORTED_FOR_MAPPING_MESSAGE, UNSUPPORTED_DESTINATION_FOR_SOURCE_MESSAGE,
+    UNSUPPORTED_MAPPING_DESTINATION_MESSAGE,
 };
 
 /// What such a mapping's KAFKA SCHEMA REGISTRY configuration has to state lives in

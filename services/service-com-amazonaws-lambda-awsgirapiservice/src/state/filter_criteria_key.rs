@@ -31,6 +31,11 @@
 //! account does not manage itself, whose policy AWS manages for the service that owns it; and a
 //! key that cannot be used in a cryptographic operation at all, which is a different failure
 //! from a permission the key withholds.
+//!
+//! Ahead of all of that sits the question that needs no lookup: whether the value names a KMS
+//! key AT ALL ([`invalid_filter_criteria_key_arn`]). The member admits any ARN of any service,
+//! so a value naming no key is a reference with nothing to resolve — no policy to read and
+//! nothing to seal criteria under — and it is refused on the request alone.
 
 use ::service_com_amazonaws_kms_trentservice::state as kms_store;
 use ::service_com_amazonaws_kms_trentservice::state::authorization as kms_authorization;
@@ -85,6 +90,42 @@ pub fn regional_service_principal(region: &str) -> String {
 #[must_use]
 fn via_service(region: &str) -> String {
     regional_service_principal(region)
+}
+
+/// The ARN vendor field of the key service, as [`service_common::arn::vendor`] reads one: what
+/// an ARN naming a KMS key carries there.
+const KEY_ARN_VENDOR: &str = "kms";
+
+/// How Lambda words the refusal of a mapping whose `KMSKeyArn` is no key ARN at all.
+///
+/// Fixed text with NO variable part — the value the caller sent is not read back to it — and it
+/// states both what Lambda could not do and the value to go and check.
+pub const INVALID_FILTER_CRITERIA_KEY_ARN_MESSAGE: &str =
+    "Lambda was unable to use your KMS key because the KMS key ARN provided was invalid. Please \
+     check the validity of your KMS key ARN";
+
+/// The refusal for a mapping whose `KMSKeyArn` names no KMS key — and `None` when it names one,
+/// which includes the empty value the member's own pattern admits.
+///
+/// The member is "The ARN of the Key Management Service (KMS) customer managed key that Lambda
+/// uses to encrypt your function's filter criteria"
+/// (`smithy_query(query="doc",shape="CreateEventSourceMappingRequest",member="KMSKeyArn")`), so
+/// the value has to BE such an ARN: a resource of the key service, named in one of the forms a
+/// key identifier takes ([`::service_common::kms_key::could_name_a_key`], the tree's one
+/// reading of those forms). The member's own pattern is far wider than that —
+/// `^(arn:(aws[a-zA-Z-]*)?:[a-z0-9-.]+:.*)|()$` admits any ARN of any service, of any length up
+/// to its maximum — so the FORM is read here, on the REQUEST, before anything is looked up or
+/// created: a value that names no key is a reference with nothing to resolve, which no key
+/// policy could admit and under which no criteria could ever be sealed.
+///
+/// A READ of the request: it decides, and changes nothing.
+#[must_use]
+pub fn invalid_filter_criteria_key_arn(kms_key_arn: Option<&str>) -> Option<&'static str> {
+    let key_arn = super::kms_key_lookup::named_key(kms_key_arn)?;
+    let names_a_key = ::service_common::arn::vendor(key_arn)
+        .is_some_and(|vendor| vendor == KEY_ARN_VENDOR)
+        && ::service_common::kms_key::could_name_a_key(key_arn);
+    (!names_a_key).then_some(INVALID_FILTER_CRITERIA_KEY_ARN_MESSAGE)
 }
 
 /// Why the key `kms_key_arn` names does not let this service decrypt the filter criteria of the

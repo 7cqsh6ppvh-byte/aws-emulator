@@ -234,10 +234,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::ResolveFailure::NotFound(message) => not_found(message),
         })?;
 
-        // An asynchronous-invocation destination is the STANDARD resource of each service
-        // the member enumerates, so a configuration naming a FIFO queue or FIFO topic in
-        // either slot is refused before anything is persisted rather than stored as a
-        // delivery path no record is ever written to.
+        // An asynchronous-invocation destination is a resource of one of the kinds the member
+        // enumerates, in the slot that kind is documented for: a configuration naming a
+        // resource of any other service, a FIFO queue or FIFO topic in either slot, or an
+        // Amazon S3 bucket in the on-success slot is refused before anything is persisted
+        // rather than stored as a delivery path no record is ever written to.
         if let Some(message) =
             crate::state::invalid_destination_config(input.destination_config.as_ref())
         {

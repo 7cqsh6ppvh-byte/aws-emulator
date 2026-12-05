@@ -17,7 +17,9 @@
 //! Amazon S3 bucket and a Kafka topic — and six resources of services no record is delivered
 //! to), the FORM of the value (an ARN, the one non-ARN URI the member's pattern admits, a
 //! bare name that is no ARN, an ARN of another partition) and which SLOT of the
-//! configuration states it. Each row is driven through `CreateEventSourceMapping` and
+//! configuration states it — the on-success one being refused for the slot itself, whatever it
+//! names, which is the rule [`crate::event_source_mapping_on_success_slot`] owns. Each row is
+//! driven through `CreateEventSourceMapping` and
 //! through `UpdateEventSourceMapping` on a mapping that already holds a supported
 //! destination, so neither call can drift from the rule, and the destinations the create
 //! accepts are read back through `GetEventSourceMapping`.
@@ -25,7 +27,9 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_lambda_awsgirapiservice::state::UNSUPPORTED_MAPPING_DESTINATION_MESSAGE;
+use service_com_amazonaws_lambda_awsgirapiservice::state::{
+    ON_SUCCESS_UNSUPPORTED_FOR_MAPPING_MESSAGE, UNSUPPORTED_MAPPING_DESTINATION_MESSAGE,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_source_mappings::{
@@ -178,7 +182,7 @@ fn rows() -> Vec<Row> {
             verdict: Verdict::Unsupported,
         },
         Row {
-            case: "a table stated in the on-success slot of the same configuration",
+            case: "a table stated in the on-success slot, which is no slot a mapping takes",
             destination: "arn:aws:dynamodb:us-east-1:000000000000:table/failed-batches",
             slot: Slot::OnSuccess,
             event_source: DYNAMODB_SOURCE,
@@ -236,6 +240,26 @@ impl Row {
             .get("Destination")?
             .as_str()
             .map(str::to_string)
+    }
+
+    /// The sentence a refused call answers this row with, and `None` for a row whose refusal
+    /// is the request walk's own (which carries the clause about the value, not a rule of
+    /// this operation).
+    ///
+    /// A row stating the ON-SUCCESS slot is refused for the slot itself, whatever destination
+    /// it names: "`OnSuccess` is not supported in `CreateEventSourceMapping` or
+    /// `UpdateEventSourceMapping` requests" (`smithy_query(query="shape", shape="OnSuccess")`)
+    /// — the rule [`crate::event_source_mapping_on_success_slot`] owns — so the destination's
+    /// own service is judged only for a destination stated on failure.
+    fn expected_message(&self) -> Option<String> {
+        match self.verdict {
+            Verdict::Malformed => None,
+            _ if self.slot == Slot::OnSuccess => {
+                Some(ON_SUCCESS_UNSUPPORTED_FOR_MAPPING_MESSAGE.to_string())
+            }
+            Verdict::Unsupported => Some(unsupported_destination_refusal()),
+            Verdict::Accepted => None,
+        }
     }
 }
 
@@ -317,13 +341,11 @@ async fn a_create_naming_a_destination_of_an_undelivered_service_is_refused() {
             code.contains(expected_code),
             "case {case:?}: the refusal must be {expected_code}, got {code:?}"
         );
-        if row.verdict == Verdict::Unsupported {
+        if let Some(expected) = row.expected_message() {
             let message = answer.string("message").unwrap_or_default();
             assert_eq!(
-                message,
-                unsupported_destination_refusal(),
-                "case {case:?}: the refusal must state that the destination's service is not \
-                 one a mapping delivers to, got {message:?}"
+                message, expected,
+                "case {case:?}: expected the create to be refused {expected:?}, got {message:?}"
             );
         }
         assert_eq!(
@@ -415,13 +437,11 @@ async fn an_update_naming_a_destination_of_an_undelivered_service_changes_nothin
             code.contains(expected_code),
             "case {case:?}: the refusal must be {expected_code}, got {code:?}"
         );
-        if row.verdict == Verdict::Unsupported {
+        if let Some(expected) = row.expected_message() {
             let message = answer.string("message").unwrap_or_default();
             assert_eq!(
-                message,
-                unsupported_destination_refusal(),
-                "case {case:?}: the refusal must state that the destination's service is not \
-                 one a mapping delivers to, got {message:?}"
+                message, expected,
+                "case {case:?}: expected the update to be refused {expected:?}, got {message:?}"
             );
         }
 
