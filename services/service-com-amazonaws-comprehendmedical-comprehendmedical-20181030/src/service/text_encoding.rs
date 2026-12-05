@@ -29,7 +29,8 @@
 //! The decoder is in the agent-immutable `vendor/` tree, so this service answers the
 //! class at the one seam that sees the request BEFORE the walk begins: the operation
 //! wrapper `Service::override_operation` hands back. The wrapper asks the body one
-//! question — does it escape an unpaired surrogate — and, for an operation that declares
+//! question — does it escape an unpaired surrogate — through the workspace's one reading
+//! of it ([`::service_common::json_text_encoding`]), and, for an operation that declares
 //! the modelled error, answers that error in this service's own envelope. Everything
 //! else, including every valid request and every other refusal, is served by the layer
 //! this one delegates to ([`super::error_message_member::SERVED_OPERATION_LAYER`]), so
@@ -65,77 +66,13 @@ const TEXT_ANALYSIS_OPERATIONS: [&str; 6] = [
     "InferSNOMEDCT",
 ];
 
-/// The first and the last UTF-16 code unit of the surrogate range: a unit in it is HALF of
-/// an astral character's encoding and denotes no character on its own.
-const FIRST_SURROGATE: u32 = 0xD800;
-const LAST_SURROGATE: u32 = 0xDFFF;
-
-/// The header a request declares the media type of its body in, and the media type a
-/// request of this model's JSON protocol declares (`application/x-amz-json-1.1`) — matched
-/// on the family rather than on the whole value, which carries the protocol's version.
-const CONTENT_TYPE_HEADER: &str = "content-type";
-const JSON_MEDIA_TYPE: &str = "json";
-
-/// The last HIGH surrogate: a high unit is the first half of a pair, a low unit the
-/// second.
-const LAST_HIGH_SURROGATE: u32 = 0xDBFF;
-
-/// Whether `body` escapes a UTF-16 surrogate that is not part of a high-then-low pair.
-///
-/// Reads the escapes alone, which is all this question needs: `\\` is one escaped
-/// backslash (and so NOT the start of an escape), `\uXXXX` is one code unit, and any other
-/// escape is two bytes. A high unit must be followed immediately by the `\uXXXX` escape of
-/// a low unit, and a low unit must follow a high one; anything else is an unpaired half.
-/// An escape that is not four hex digits is malformed JSON rather than text in the wrong
-/// encoding, and is left to the codec.
-fn escapes_an_unpaired_surrogate(body: &[u8]) -> bool {
-    /// One `\uXXXX` escape's code unit, from the bytes that follow the `u`.
-    fn code_unit(hex: &[u8]) -> Option<u32> {
-        let digits = hex.get(..4)?;
-        let text = std::str::from_utf8(digits).ok()?;
-        u32::from_str_radix(text, 16).ok()
-    }
-
-    // The high half this scan has read and not yet paired.
-    let mut pending_high = false;
-    let mut at = 0usize;
-    while at < body.len() {
-        let (step, unit) = match (body.get(at), body.get(at + 1)) {
-            // An escaped backslash: the two bytes are one character, and the `u` of any
-            // `\\uXXXX` that follows is a literal `u`.
-            (Some(b'\\'), Some(b'\\')) => (2, None),
-            (Some(b'\\'), Some(b'u')) => match code_unit(body.get(at + 2..).unwrap_or_default()) {
-                Some(unit) => (6, Some(unit)),
-                // Not an escape of a code unit at all.
-                None => (2, None),
-            },
-            // Every other escape, and every byte that is not one.
-            (Some(b'\\'), Some(_)) => (2, None),
-            _ => (1, None),
-        };
-        at += step;
-        match unit {
-            Some(unit) if (FIRST_SURROGATE..=LAST_HIGH_SURROGATE).contains(&unit) => {
-                // A high half where one was already pending leaves the first unpaired.
-                if pending_high {
-                    return true;
-                }
-                pending_high = true;
-            }
-            Some(unit) if (FIRST_SURROGATE..=LAST_SURROGATE).contains(&unit) => {
-                // A low half pairs with the high one before it, and is unpaired without.
-                if !pending_high {
-                    return true;
-                }
-                pending_high = false;
-            }
-            // Anything else — another code unit, or no escape — cannot complete a pending
-            // high half.
-            _ if pending_high => return true,
-            _ => {}
-        }
-    }
-    pending_high
+/// Whether `req` carries clinical text that has no encoding — the workspace's one reading
+/// of that question ([`::service_common::json_text_encoding::carries_unencodable_text`]),
+/// which asks the body alone and only for a JSON request, because a `\uXXXX` escape is
+/// JSON's notation: the body of a request in this model's other protocol is binary, and
+/// bytes that happen to read like an escape are not one.
+fn carries_unencodable_text(req: &RtRequest) -> bool {
+    ::service_common::json_text_encoding::carries_unencodable_text(req)
 }
 
 /// The operation every request of this service is served through: the encoding of the
@@ -159,21 +96,7 @@ impl ErasedOperation for TextEncodingCheckedOperation {
                 .protocol()
                 .routing_key(req)
                 .is_ok_and(|key| TEXT_ANALYSIS_OPERATIONS.contains(&key));
-            // A `\uXXXX` escape is JSON's, so only a JSON request carries one: the body of
-            // a request in this model's other protocol is binary, and bytes that happen to
-            // read like an escape are not one.
-            let json = req
-                .headers()
-                .get(CONTENT_TYPE_HEADER)
-                .is_some_and(|declared| declared.contains(JSON_MEDIA_TYPE));
-            // `bytes()` is the whole body of an in-memory request, which is what this
-            // protocol's requests carry; a body that cannot be read without consuming it
-            // is left to the walk rather than guessed at.
-            let unpaired = req
-                .body()
-                .bytes()
-                .is_some_and(escapes_an_unpaired_surrogate);
-            if analyses_text && json && unpaired {
+            if analyses_text && carries_unencodable_text(req) {
                 // The envelope and the status of a client-input refusal are the
                 // protocol's own — the same ones every refused request of this service
                 // answers in — and the code and the sentence are the modelled error's.
@@ -209,12 +132,16 @@ pub(crate) static TEXT_ENCODING_CHECKED_OPERATION: TextEncodingCheckedOperation 
 mod tests {
     use super::*;
 
-    /// RULE: a body escapes an unpaired surrogate when a high half is not followed by the
-    /// escape of a low one, or a low half follows no high one — and a complete pair,
-    /// wherever it sits and whatever escapes surround it, is not unpaired.
+    /// RULE: a request carries clinical text with no encoding when its JSON body escapes a
+    /// surrogate half the other half of which is not there — and a complete pair, wherever
+    /// it sits and whatever escapes surround it, is not unpaired.
+    ///
+    /// The scan itself is the workspace's ([`::service_common::json_text_encoding`], which
+    /// holds its own table); these rows drive it through THIS service's question, over the
+    /// bodies its own operations carry.
     #[test]
     fn only_a_surrogate_escape_outside_a_pair_is_unpaired() {
-        // (case, the request body, whether it escapes an unpaired surrogate)
+        // (case, the request body, whether it carries text with no encoding)
         let rows: &[(&str, &str, bool)] = &[
             ("no escape at all", r#"{"Text":"Patient Jane Doe."}"#, false),
             (
@@ -280,7 +207,15 @@ mod tests {
             ("an empty body", "", false),
         ];
         for (case, body, expected) in rows {
-            let actual = escapes_an_unpaired_surrogate(body.as_bytes());
+            let request = ::http::Request::builder()
+                .method("POST")
+                .uri("/")
+                .header("content-type", "application/x-amz-json-1.1")
+                .body(::aws_smithy_types::body::SdkBody::from(*body))
+                .expect("a well-formed request");
+            let request =
+                RtRequest::try_from(request).expect("a request the runtime reads");
+            let actual = carries_unencodable_text(&request);
             assert_eq!(
                 actual, *expected,
                 "case {case:?}: expected unpaired={expected}, got {actual} for {body:?}"

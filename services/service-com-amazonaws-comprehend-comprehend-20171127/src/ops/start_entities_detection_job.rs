@@ -347,6 +347,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The reading of the submission's two locations every family shares
+        // (`crate::state::data_config_refusal`): an output location sitting under the
+        // input location is one the run would read back as input, so the submission
+        // mints no job. The input-configuration half of that reading cannot refuse
+        // anything this operation has not already refused above.
+        if let Some(message) = crate::state::data_config_refusal(
+            &input.input_data_config,
+            &input.output_data_config,
+        ) {
+            return Err(
+                StartEntitiesDetectionJobErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message),
+                        reason: None,
+                        detail: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
         let region = crate::state::request_region(ctx.parts());
         let now = SystemTime::now();
         // The submission's identity, beside its token: what makes a second call a

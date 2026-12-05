@@ -452,6 +452,73 @@ pub fn input_data_config_refusal(config: &InputDataConfig) -> Option<String> {
     ))
 }
 
+/// The message an analysis-job submission whose OUTPUT location sits under its INPUT
+/// location is refused with.
+///
+/// Fixed text, with no variable part: the refusal is about the RELATION between the two
+/// locations the submission named, so neither URI, nor the bucket, nor the prefix is
+/// echoed back into it. `INPUT_S3_URI_INVALID` is the reason code Amazon Comprehend
+/// states this class of `InvalidRequestException` under.
+pub const INPUT_PREFIX_OF_OUTPUT_MESSAGE: &str =
+    "INPUT_S3_URI_INVALID: Input S3 URI cannot be a prefix of Output S3 URI.";
+
+/// Whether the place `output_uri` names lies UNDER the place `input_uri` names: the same
+/// bucket, and the output's key path at or below the input's.
+///
+/// Read through this crate's one reading of a modelled `S3Uri` ([`parse_s3_uri`]), so a
+/// location is split the same way here as it is when a run reads or writes it. The
+/// comparison is by key SEGMENT rather than by characters: a trailing `/` names the same
+/// place as none (`in` and `in/` are one prefix), the input's bucket ROOT holds
+/// everything in that bucket, and a sibling whose name merely STARTS with the input's
+/// (`corpus-out/` beside `corpus/`) is a different place and lies under nothing.
+fn output_lies_under_input(input_uri: &str, output_uri: &str) -> bool {
+    let (Some(input), Some(output)) = (parse_s3_uri(input_uri), parse_s3_uri(output_uri)) else {
+        // A URI the modelled pattern would not have admitted names no place to compare;
+        // the boundary refuses it before any handler runs.
+        return false;
+    };
+    if input.bucket != output.bucket {
+        return false;
+    }
+    let input_key = input.key.trim_end_matches('/');
+    let output_key = output.key.trim_end_matches('/');
+    input_key.is_empty()
+        || output_key == input_key
+        || output_key
+            .strip_prefix(input_key)
+            .is_some_and(|under| under.starts_with('/'))
+}
+
+/// Why this pair of data configurations names a job no `Start*DetectionJob` accepts, or
+/// `None` for a pair every one of them admits.
+///
+/// The ONE reading of a submitted PAIR of locations every family's `Start*DetectionJob`
+/// shares, beside [`input_data_config_refusal`]'s reading of the input configuration on
+/// its own. A job reads every object under `InputDataConfig$S3Uri` and writes its output
+/// archive to `OutputDataConfig$S3Uri`, so an output location sitting under the input
+/// location is one the job would read back as input: the submission is refused with the
+/// service's own fixed sentence ([`INPUT_PREFIX_OF_OUTPUT_MESSAGE`]) and mints no job.
+pub fn output_data_config_refusal(
+    input: &InputDataConfig,
+    output: &OutputDataConfig,
+) -> Option<String> {
+    output_lies_under_input(&input.s3_uri, &output.s3_uri)
+        .then(|| INPUT_PREFIX_OF_OUTPUT_MESSAGE.to_string())
+}
+
+/// Why this submission's data configurations name a job no `Start*DetectionJob` accepts,
+/// or `None` for configurations every one of them admits.
+///
+/// The whole reading of a submission's two locations, in the order the service applies
+/// it: the input configuration on its own ([`input_data_config_refusal`]) and then the
+/// pair ([`output_data_config_refusal`]). Every family's `Start*DetectionJob` reads it
+/// through this one function, so no two of them can disagree about which submissions
+/// start a job, and a family that also applies a reading of its OWN (the entities
+/// family's stricter rule about a reader configuration) states that one beside this.
+pub fn data_config_refusal(input: &InputDataConfig, output: &OutputDataConfig) -> Option<String> {
+    input_data_config_refusal(input).or_else(|| output_data_config_refusal(input, output))
+}
+
 /// The most analysis-job records this emulator retains, across every family.
 ///
 /// AWS publishes neither a retention nor an account limit for analysis jobs, so

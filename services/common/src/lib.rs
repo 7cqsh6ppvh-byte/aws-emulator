@@ -755,6 +755,11 @@ pub mod json_pointer;
 /// read from — for every service whose request-deserialization layer answers such a value
 /// in the protocol's own error class rather than as a constraint violation.
 pub mod json_wire_values;
+/// The ONE reading of whether a JSON request body carries TEXT that has no encoding at all
+/// — a `\uXXXX` escape of a UTF-16 surrogate outside a pair — for every service that
+/// answers such a body with its own modelled refusal rather than letting the string
+/// decoder's diagnostic reach the wire.
+pub mod json_text_encoding;
 /// The ONE evaluation of a caller-supplied JSON path that has to name a SINGLE value,
 /// for every service whose API takes such a path as a string — bounded to a reference
 /// path, so what it costs is its segment count rather than the size of the document.

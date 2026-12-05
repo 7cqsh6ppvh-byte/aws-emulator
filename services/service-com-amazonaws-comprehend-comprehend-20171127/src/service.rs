@@ -52,6 +52,11 @@ use smithy_server_runtime::{
 use std::collections::HashSet;
 use std::sync::Arc;
 
+/// How this service refuses submitted text that has no UTF-8 encoding: the one question
+/// that has to be asked of a request BEFORE the framework's walk begins, because the
+/// shared JSON string decoder cannot read such a body into an input at all.
+mod text_encoding;
+
 /// The error code this service answers an input-constraint violation with — the
 /// same code (and HTTP 400) the framework would otherwise have named, restated
 /// here because `override_refusal` replaces the code and the message together.
@@ -356,8 +361,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // correctly; `None` (the default) lets the generated routing table resolve
         // it. `req` is the whole request, so a decision that depends on the body —
         // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        //
+        // The ONE request this service claims here is one whose body carries text that
+        // has no UTF-8 encoding: a `\uXXXX` escape of a UTF-16 surrogate outside a pair,
+        // which the shared JSON string decoder cannot read into an input at all, so the
+        // walk would answer it as a codec failure in an error class this model does not
+        // declare, quoting a fragment of a `@sensitive` document. That is this service's
+        // own modelled `InvalidRequestException` (see [`text_encoding`]). Every other
+        // request resolves through the generated routing table, untouched.
+        text_encoding::refuses(self.definition(), req)
+            .then_some(&text_encoding::UNENCODABLE_TEXT as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

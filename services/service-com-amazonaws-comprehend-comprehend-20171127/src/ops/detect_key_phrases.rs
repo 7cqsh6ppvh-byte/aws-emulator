@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DetectKeyPhrases
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DetectKeyPhrases`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DetectKeyPhrases::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED. The submitted `Text` is analysed by the SAME in-process key-phrase
+//! extractor the batched operation and the asynchronous key-phrases detection job run
+//! ([`crate::ops::start_key_phrases_detection_job::KeyPhraseAnalyser`]): for a language
+//! the part-of-speech tagger reads, each reported phrase is a NOUN PHRASE of the
+//! document — its determiner and modifiers through its head noun — carrying the
+//! character offsets that phrase really occupies and the confidence of the analysis
+//! that found it; for a language with no lexicon, the runs of content words between
+//! that language's stop words. Nothing is matched out of the request, and one document
+//! cannot be analysed differently for having been submitted alone rather than in a
+//! batch: the per-document byte quota is the one every real-time inference operation
+//! shares, read from `crate::state`, and refused with this operation's own modelled
+//! error.
 //!
 //! ## Shape of an operation
 //!
@@ -80,6 +83,33 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+// One document's key phrases are the same whether it travels alone or in a batch, so
+// the extraction itself lives with the key-phrases detection job that already runs it
+// and this operation names no analysis of its own. Every value the modelled
+// `LanguageCode` enum admits has an analyser there, so no accepted request is left
+// unanalysable.
+use super::start_key_phrases_detection_job::KeyPhraseAnalyser;
+
+/// The largest `Text` this operation accepts, in UTF-8 bytes.
+///
+/// This operation's OWN modelled member states its maximum, and it is not the one every
+/// single-document inference call carries: `DetectKeyPhrasesRequest$Text` reads "A UTF-8
+/// text string. The string must contain less than 100 KB of UTF-8 encoded characters"
+/// where `DetectSentimentRequest$Text` reads 5 KB
+/// ([`crate::state::REALTIME_TEXT_QUOTA_BYTES`]), so the quota lives beside the handler
+/// that enforces it, exactly as `crate::ops::detect_entities`'s does. The prose is read
+/// the way every quota in this crate reads it — a count of BYTES, not a power-of-two
+/// multiple of 1024 — so a 100001-byte document is refused and a 100000-byte one is
+/// accepted. The refusal goes through the ONE shared size-report message
+/// [`crate::state::text_size_refusal`] builds, which is the part that must never drift
+/// between operations: the quota each member documents differs, the sentence reporting it
+/// does not.
+///
+/// The batched sibling keeps the smaller per-document quota its own member documents
+/// ("The maximum size of each document is 5 KB"): the quota each member states is that
+/// member's, not the analyser's.
+const MAX_TEXT_BYTES: usize = 100_000;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -152,18 +182,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DetectKeyPhrases` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DetectKeyPhrasesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DetectKeyPhrases"))
+        // Synchronous inference holds no state: a document's key phrases are a
+        // function of that document and `LanguageCode` alone, so repeating a call
+        // returns the same phrases with the same offsets and nothing a later caller
+        // reads is changed.
+        let _ = (ctx, &self.engine);
+
+        // The model's `@length` floor of 1 on `Text` is enforced at the boundary; the
+        // byte quota is not modelled at all, so it is enforced here, through the one
+        // size check and the one size-report message every real-time inference
+        // operation shares.
+        if let Some(message) = crate::state::text_size_refusal(&input.text, MAX_TEXT_BYTES) {
+            return Err(
+                DetectKeyPhrasesErrorModeled::TextSizeLimitExceededException(
+                    TextSizeLimitExceededException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Membership of the `LanguageCode` enum is enforced at the boundary, and every
+        // value it names has an analyser, so the document is analysed rather than
+        // refused for its language: a document the extractor finds no candidate phrase
+        // in is answered with an EMPTY `KeyPhrases` list rather than an invented one.
+        let analyser = KeyPhraseAnalyser::for_language(&input.language_code);
+        Ok(DetectKeyPhrasesOutput {
+            key_phrases: Some(analyser.key_phrases(&input.text)),
+        })
     }
 }

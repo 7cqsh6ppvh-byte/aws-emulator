@@ -436,10 +436,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // The input configurations no analysis job accepts, read once for every
-        // family in `crate::state`: a submission naming one mints no job, so the
-        // refusal is answered before anything is persisted.
-        if let Some(message) = crate::state::input_data_config_refusal(&input.input_data_config) {
+        // The data configurations no analysis job accepts — the input configuration
+        // on its own, and an output location sitting under the input location, which
+        // the run would read back as input — read once for every family in
+        // `crate::state`: a submission naming one mints no job, so the refusal is
+        // answered before anything is persisted.
+        if let Some(message) = crate::state::data_config_refusal(
+            &input.input_data_config,
+            &input.output_data_config,
+        ) {
             return Err(
                 StartPiiEntitiesDetectionJobErrorModeled::InvalidRequestException(
                     InvalidRequestException {
