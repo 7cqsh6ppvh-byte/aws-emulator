@@ -63,6 +63,16 @@ const SAME_INSTANT: f64 = 0.01;
 /// READ instant would miss the due instant by at least this much.
 const LEAST_READ_LAG: f64 = 0.5;
 
+/// The resolution a caller's own write is stamped at.
+///
+/// The service keeps its clock to whole milliseconds (`crate::state::now`), while a due
+/// instant a schedule names is an exact second, so a write that arrives inside the same
+/// millisecond as such an instant is stamped AT it rather than after it. Rule 4's rows
+/// wait for the clock to clear that millisecond before they write, so what their
+/// comparison against the sentinel's due instant asserts is the RULE and not how quickly
+/// the host got from the sentinel settling to the write.
+const STAMP_RESOLUTION: f64 = 0.001;
+
 /// A fresh emulator holding the channel group, channel and origin endpoint a harvest job
 /// needs, and no harvest job yet.
 async fn emulator_with_endpoint(case: &str) -> Emulator {
@@ -666,6 +676,22 @@ async fn a_due_transition_never_rewinds_a_later_caller_write() {
 
         // The caller's own write, with no read of the job under test in between: it stamps
         // the instant it arrived, which is already past every instant the clock owed.
+        //
+        // The write waits for one CONDITION first — the clock standing more than one
+        // stamp resolution past the sentinel's due instant ([`STAMP_RESOLUTION`]) — so the
+        // instant it stamps is necessarily LATER than that due instant rather than equal
+        // to it. The wait looks again in a loop instead of sleeping for a fixed time, and
+        // on a host that got here with the clock already past that instant it does not
+        // wait at all.
+        let clock_deadline = Instant::now() + SETTLE_DEADLINE;
+        while epoch_seconds_from_now(0.0) <= sentinel_due + STAMP_RESOLUTION {
+            assert!(
+                Instant::now() < clock_deadline,
+                "case {label:?}: the clock must pass the sentinel's due instant \
+                 {sentinel_due} within {SETTLE_DEADLINE:?}"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
         let before_write = epoch_seconds_from_now(0.0);
         let (status, body) = match row.write {
             CallerWrite::Tag(pairs) => emulator.tag(&arn, &map_of(pairs)).await,
