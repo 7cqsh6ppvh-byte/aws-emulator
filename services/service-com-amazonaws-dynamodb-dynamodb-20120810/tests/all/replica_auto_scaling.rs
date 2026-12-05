@@ -405,11 +405,21 @@ async fn an_update_modifies_only_the_members_it_names() {
 
     // Each row is a follow-up update that names SOME of the members, and what the whole
     // settings report must then state: the members it named, and the ones it left out
-    // unchanged.
+    // unchanged. Every row states the policy that steers the capacity or turns the scaling
+    // off, which is what a settings update has to state
+    // (`tests/all/request_facts_before_resource_lookup.rs` pins the refusal of one that
+    // states neither).
     let rows = vec![
         (
-            "a window-only update keeps the policy the earlier one configured",
-            json!({"MinimumUnits": 4, "MaximumUnits": 400}),
+            "a window update restating the policy moves the window alone",
+            json!({
+                "MinimumUnits": 4,
+                "MaximumUnits": 400,
+                "ScalingPolicyUpdate": {
+                    "PolicyName": "writes-of-the-group",
+                    "TargetTrackingScalingPolicyConfiguration": {"TargetValue": 50.0},
+                },
+            }),
             json!([4, 400, 50.0, "writes-of-the-group"]),
         ),
         (

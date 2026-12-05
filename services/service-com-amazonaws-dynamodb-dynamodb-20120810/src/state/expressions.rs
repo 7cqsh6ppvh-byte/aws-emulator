@@ -1605,6 +1605,16 @@ const VALUE_TOKEN_PREFIX: char = ':';
 /// expression writes, so what the limit is about is how long that token may be.
 pub const MAX_SUBSTITUTION_KEY_BYTES: usize = 255;
 
+/// AWS's sentence for the defect of a key past that limit, in either substitution table.
+///
+/// The defect itself, with no member and no figure: the surfaces that state it add what they
+/// state it with — a read or a write names the member whose "invalid key" it is and the size
+/// the request sent ([`check_substitution_keys`]), and the export surface states the sentence
+/// alone under its own opening ([`super::StatedExportFilter`]). Worded once here so the one
+/// defect reads the same whichever surface answers for it.
+pub const SUBSTITUTION_KEY_TOO_LONG_CLAUSE: &str =
+    "The expression attribute map contains a key that is too long";
+
 /// Refuse one substitution table whose keys are not all tokens an expression can write:
 /// each key is inside the length a token may have ([`MAX_SUBSTITUTION_KEY_BYTES`]), and
 /// each is spelled as the token the member substitutes it into.
@@ -1627,17 +1637,17 @@ fn check_substitution_keys<V>(
         .into_iter()
         .flatten()
         .map(|(key, _)| key.as_str())
-        .filter(|key| is_oversized_key(key) || !is_substitution_token(key, prefix))
+        .filter(|key| substitution_key_too_long(key) || !is_substitution_token(key, prefix))
         .collect();
     keys.sort_unstable();
     let Some(key) = keys.first() else {
         return Ok(());
     };
-    let defect = if is_oversized_key(key) {
+    let defect = if substitution_key_too_long(key) {
         // The one figure the sentence carries is the size of the offending key, measured
         // off the request: a caller that over-ran the limit is told by how much.
         format!(
-            "The expression attribute map contains a key that is too long; size of key: {}",
+            "{SUBSTITUTION_KEY_TOO_LONG_CLAUSE}; size of key: {}",
             key.len()
         )
     } else {
@@ -1651,7 +1661,10 @@ fn check_substitution_keys<V>(
 
 /// Whether one key of a substitution table is longer than a substitution token may be
 /// ([`MAX_SUBSTITUTION_KEY_BYTES`]), counted in BYTES as the request sent them.
-fn is_oversized_key(key: &str) -> bool {
+///
+/// The one reading of that length for every surface a substitution table reaches, whichever
+/// of the two tables carried the key and whichever sentence the surface states the defect in.
+pub fn substitution_key_too_long(key: &str) -> bool {
     key.len() > MAX_SUBSTITUTION_KEY_BYTES
 }
 

@@ -259,10 +259,13 @@ pub fn auto_scaling_role_pass_denied(scaled_resource: &str, role_arn: &str) -> S
     )
 }
 
-/// Every `AutoScalingRoleArn` one request names, across the table's own write capacity,
-/// each index's, and each replica's read capacity and its indexes' — the member can be
-/// carried by every settings update in the request, so they are all held to the same rule.
-fn named_auto_scaling_roles(input: &UpdateTableReplicaAutoScalingInput) -> Vec<String> {
+/// Every `AutoScalingSettingsUpdate` one request carries: the group's write capacity, each
+/// global secondary index's write capacity, and each replica's read capacity and its
+/// indexes' — the shape is the same wherever the request carries it, so the rules a settings
+/// update is held to are asked of all of them through this one walk.
+fn stated_auto_scaling_updates(
+    input: &UpdateTableReplicaAutoScalingInput,
+) -> Vec<&AutoScalingSettingsUpdate> {
     let table_write = input
         .provisioned_write_capacity_auto_scaling_update
         .iter()
@@ -291,10 +294,66 @@ fn named_auto_scaling_roles(input: &UpdateTableReplicaAutoScalingInput) -> Vec<S
                     }),
             )
     });
-    table_write
-        .chain(replica_read)
+    table_write.chain(replica_read).collect()
+}
+
+/// Every `AutoScalingRoleArn` one request names, across the table's own write capacity,
+/// each index's, and each replica's read capacity and its indexes' — the member can be
+/// carried by every settings update in the request, so they are all held to the same rule.
+fn named_auto_scaling_roles(input: &UpdateTableReplicaAutoScalingInput) -> Vec<String> {
+    stated_auto_scaling_updates(input)
+        .into_iter()
         .filter_map(|update| update.auto_scaling_role_arn.clone())
         .collect()
+}
+
+/// The clause a settings update that states no scaling policy, while not asking for scaling
+/// to be turned off, earns: AWS's fixed sentence for that defect, naming the member that is
+/// not there.
+const SCALING_POLICY_UPDATE_REQUIRED_CLAUSE: &str =
+    "Parameters 'ScalingPolicyUpdate' are required unless auto scaling is being disabled.";
+
+/// How this surface words a refusal about the SETTINGS a request asks it to update: the
+/// failure to update the settings of the global table the request addressed — named between
+/// the single typographic quotation marks AWS states this sentence with — and then the defect
+/// of the settings themselves.
+fn global_table_settings_refusal(name: &str, clause: &str) -> RequestError {
+    RequestError::Validation(format!(
+        "Failed to update settings for global table with name: \u{2018}{name}\u{2019}: {clause}"
+    ))
+}
+
+/// Hold every settings update one request carries to the members a settings update has to
+/// state: the policy that steers the capacity.
+///
+/// "The scaling policy to apply for scaling target global table or global secondary index
+/// capacity units" (`AutoScalingSettingsUpdate$ScalingPolicyUpdate`) is what actually scales
+/// the capacity between the window's bounds, so an update that configures scaling has to
+/// state one — unless what it asks for is for the capacity to stop being scaled at all
+/// ("disabled auto scaling for this global table or global secondary index",
+/// `$AutoScalingDisabled`), which needs no policy.
+///
+/// A fact of the REQUEST, so it is settled before the global table the request addresses is
+/// resolved: an update that could be applied to no global table is refused as the malformed
+/// request it is, rather than reported as a global table that is not there
+/// ([`global_table_not_found`]).
+pub fn check_auto_scaling_policy_updates(
+    name: &str,
+    input: &UpdateTableReplicaAutoScalingInput,
+) -> Result<(), RequestError> {
+    let states_a_policy = |update: &&AutoScalingSettingsUpdate| {
+        update.scaling_policy_update.is_some() || update.auto_scaling_disabled == Some(true)
+    };
+    if stated_auto_scaling_updates(input)
+        .iter()
+        .all(states_a_policy)
+    {
+        return Ok(());
+    }
+    Err(global_table_settings_refusal(
+        name,
+        SCALING_POLICY_UPDATE_REQUIRED_CLAUSE,
+    ))
 }
 
 impl AutoScalingSettings {

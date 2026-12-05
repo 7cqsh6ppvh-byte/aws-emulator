@@ -163,6 +163,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
         let name = crate::state::resolve_table_name_in(&input.table_name, &region).map_err(lift)?;
+        // Every settings update the request carries has to state the policy that steers the
+        // capacity unless it asks for scaling to be turned off
+        // ([`crate::state::check_auto_scaling_policy_updates`]) — a fact of the REQUEST, so it
+        // is settled before the global table the request addresses is looked up.
+        crate::state::check_auto_scaling_policy_updates(&name, &input).map_err(lift)?;
         // A replica's capacities are scaled through this service's own service-linked role.
         // A request that names a role of its own asks for that role to be PASSED to the
         // scaling service, which the role carrying the call there must be authorized to do,

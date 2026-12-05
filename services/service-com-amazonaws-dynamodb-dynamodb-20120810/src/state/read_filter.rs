@@ -207,7 +207,7 @@ impl<'a> ReadFilter<'a> {
     /// same members, and the filtered EXPORT, whose `FilterSpecification` states them too
     /// ("when you provide this parameter, FilterExpression can only reference non-key
     /// attributes" — `FilterSpecification$KeyConditionExpression`,
-    /// [`crate::state::ExportSelection::resolve`]). One rule, one sentence. The variable parts
+    /// [`crate::state::StatedExportFilter::bound_to`]). One rule, one sentence. The variable parts
     /// are the member the request stated its filter through ([`Self::stated_member`]) and the
     /// key attribute it named.
     pub fn key_attribute_refusal(&self, key: &str) -> RequestError {

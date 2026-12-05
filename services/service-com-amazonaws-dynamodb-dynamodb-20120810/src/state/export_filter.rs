@@ -142,12 +142,87 @@ impl PartialEq for RequestedExportFilter {
 
 impl Eq for RequestedExportFilter {}
 
+/// How this surface refuses an entry of the expression attribute map that is too long.
+///
+/// AWS's own sentence for that defect ([`SUBSTITUTION_KEY_TOO_LONG_CLAUSE`]), stated under the
+/// opening this surface states its own request refusals with ([`INVALID_REQUEST_PREFIX`]) and
+/// carrying no variable part: it names neither the map the entry sat in, nor which half of the
+/// entry was too long, nor how long it was.
+fn filter_entry_too_long() -> RequestError {
+    RequestError::Validation(format!(
+        "{INVALID_REQUEST_PREFIX}{SUBSTITUTION_KEY_TOO_LONG_CLAUSE}"
+    ))
+}
+
+/// Hold every entry of the criteria's expression attribute map to the length an entry of it
+/// may carry.
+///
+/// Each entry maps a token to what it stands for, and this surface bounds the entry rather
+/// than one half of it: the KEY is the token an expression writes — "one or more substitution
+/// tokens for attribute names in an expression"
+/// (`FilterSpecification$ExpressionAttributeNames`), and the same for the values the other
+/// table binds (`$ExpressionAttributeValues`) — and the VALUE of a names entry is the
+/// attribute name that token stands for, so both are held to the length a substitution token
+/// may be ([`substitution_key_too_long`]), counted in BYTES. One bound over both halves is
+/// what AWS's sentence for the defect states: it names neither the half that was too long nor
+/// its size ([`filter_entry_too_long`]).
+///
+/// A names entry whose value is past the bound the MODEL declares on an attribute name is
+/// refused ahead of this, by the walk that validates the request against the model
+/// (`src/service.rs` words that refusal); what is settled here is the tighter bound this
+/// surface keeps inside it.
+///
+/// A values entry's VALUE is an attribute value rather than a name, and is held to the rules
+/// every value a request carries is held to ([`check_bare_substituted_value`]).
+fn check_filter_expression_attribute_map(
+    stated: &FilterSpecification,
+) -> Result<(), RequestError> {
+    let names_entry_too_long = stated
+        .expression_attribute_names
+        .iter()
+        .flatten()
+        .any(|(token, name)| {
+            substitution_key_too_long(token) || substitution_key_too_long(name)
+        });
+    let values_token_too_long = stated
+        .expression_attribute_values
+        .iter()
+        .flatten()
+        .any(|(token, _)| substitution_key_too_long(token));
+    if names_entry_too_long || values_token_too_long {
+        return Err(filter_entry_too_long());
+    }
+    Ok(())
+}
+
+/// What one `FilterSpecification` STATES, read by the languages of the members it states its
+/// criteria in: everything about those criteria that the REQUEST alone decides.
+///
+/// A stage of its own because of WHEN it is asked. None of the rules here depends on the
+/// table the criteria are read against, so they are all settled BEFORE the `TableArn` the
+/// export addresses is resolved: criteria no table could be exported with are refused as the
+/// malformed request they are, rather than reported as a table that is not there. What the
+/// TABLE settles about them — the key schema a key condition binds to, and the attributes a
+/// path may reach inside — is bound to it afterwards ([`Self::bound_to`]).
+#[derive(Debug)]
+pub struct StatedExportFilter {
+    /// The condition over the items, in the form both reads of this service state it
+    /// ([`ReadFilter`]).
+    filter: ReadFilter<'static>,
+    /// The comparisons the condition over the KEY values states, as its own parser read
+    /// them and before any key schema is in hand.
+    comparisons: Option<Vec<crate::ops::query::Comparison>>,
+    /// The attributes each exported item carries, and none at all where the request named
+    /// no projection.
+    projection: Vec<DocumentPath>,
+}
+
 /// WHICH of a table's items one export writes and which of their attributes: the criteria
 /// of [`RequestedExportFilter`] read against the table the export reads.
 ///
 /// An export that states no `FilterSpecification` selects every item and every attribute —
 /// "if you don't include this parameter, all items and attributes are exported" — which is
-/// what [`Self::unfiltered`] is.
+/// what [`StatedExportFilter::unfiltered`] states.
 #[derive(Debug)]
 pub struct ExportSelection {
     /// The condition over the items, in the form both reads of this service state it
@@ -160,43 +235,36 @@ pub struct ExportSelection {
     projection: Vec<DocumentPath>,
 }
 
-impl ExportSelection {
-    /// The selection an export that states no criteria makes: every item, every attribute.
+impl StatedExportFilter {
+    /// The criteria an export that states none makes: every item, every attribute.
     pub fn unfiltered() -> Self {
         Self {
             filter: ReadFilter::Unfiltered,
-            key_condition: None,
+            comparisons: None,
             projection: Vec::new(),
         }
     }
 
-    /// The selection `stated` makes of `table`'s items, with every rule the criteria are
-    /// held to — in the order a read of the same table asks them in:
+    /// The criteria `stated` states, with every rule the REQUEST alone decides asked of them
+    /// — in the order a read of the same table asks them in:
     ///
+    /// * each entry of the expression attribute map is inside the length its halves may
+    ///   carry ([`check_filter_expression_attribute_map`]), which is settled first because an
+    ///   entry no expression could write or resolve names nothing whichever expressions were
+    ///   sent beside it;
     /// * the VALUES the criteria compare against, held to the documented rules for their
     ///   types exactly as a value a read compares against is;
     /// * each expression, read by the parser of the member it arrived in — so a text none of
     ///   those languages can read is refused before any item is selected;
     /// * both substitution tables, held to the expressions beside them: every token an
-    ///   expression dereferences is defined, and every token defined is referenced;
-    /// * the key condition, bound to the table's own key schema, which is where a condition
-    ///   that misses a key schema element or constrains it in a way the member does not take
-    ///   is refused ([`crate::ops::query::KeyCondition`]);
-    /// * "when you provide this parameter, `FilterExpression` can only reference non-key
-    ///   attributes" (`$KeyConditionExpression`), which is the rule the reads of this service
-    ///   state over the same two members, and so the sentence they state it with
-    ///   ([`ReadFilter::key_attribute_refusal`]);
-    /// * and the paths either condition addresses, held to the key schema the way a read's
-    ///   are ([`check_scalar_key_paths`]).
-    pub fn resolve(
-        stated: Option<&FilterSpecification>,
-        table: &Table,
-    ) -> Result<Self, RequestError> {
+    ///   expression dereferences is defined, and every token defined is referenced.
+    pub fn of(stated: Option<&FilterSpecification>) -> Result<Self, RequestError> {
         let Some(stated) = stated else {
             return Ok(Self::unfiltered());
         };
         let names = stated.expression_attribute_names.as_ref();
         let values = stated.expression_attribute_values.as_ref();
+        check_filter_expression_attribute_map(stated)?;
         for (placeholder, value) in values.iter().copied().flatten() {
             check_bare_substituted_value(placeholder, value)?;
         }
@@ -248,6 +316,31 @@ impl ExportSelection {
             ],
             &[KEY_CONDITION_EXPRESSION],
         )?;
+        Ok(Self {
+            filter,
+            comparisons,
+            projection,
+        })
+    }
+
+    /// The selection these criteria make of `table`'s items: what the TABLE settles about
+    /// them, once the table they are read against is in hand.
+    ///
+    /// * the key condition, bound to the table's own key schema, which is where a condition
+    ///   that misses a key schema element or constrains it in a way the member does not take
+    ///   is refused ([`crate::ops::query::KeyCondition`]);
+    /// * "when you provide this parameter, `FilterExpression` can only reference non-key
+    ///   attributes" (`$KeyConditionExpression`), which is the rule the reads of this service
+    ///   state over the same two members, and so the sentence they state it with
+    ///   ([`ReadFilter::key_attribute_refusal`]);
+    /// * and the paths either condition addresses, held to the key schema the way a read's
+    ///   are ([`check_scalar_key_paths`]).
+    pub fn bound_to(self, table: &Table) -> Result<ExportSelection, RequestError> {
+        let Self {
+            filter,
+            comparisons,
+            projection,
+        } = self;
         let key_condition = match comparisons {
             Some(comparisons) => Some(crate::ops::query::KeyCondition::resolve(
                 table,
@@ -277,13 +370,15 @@ impl ExportSelection {
         // writes and of the ones its filter reads, which is where a read asks it.
         check_scalar_key_paths(table, projection.iter())?;
         check_scalar_key_paths(table, filter.document_paths())?;
-        Ok(Self {
+        Ok(ExportSelection {
             filter,
             key_condition,
             projection,
         })
     }
+}
 
+impl ExportSelection {
     /// Whether this export writes `item`: "only items that match the key conditions and
     /// filter expressions are exported" (`ExportTableToPointInTime$FilterSpecification`), so
     /// an item has to satisfy both.
