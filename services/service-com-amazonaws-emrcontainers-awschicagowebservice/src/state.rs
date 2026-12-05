@@ -783,13 +783,28 @@ impl ListPosition for ManagedEndpointRecord {
     }
 }
 
+/// The `message` a `@paginated` list refuses a `maxResults` it cannot serve a page for
+/// with.
+///
+/// `maxResults` carries no `@range` in the model, so the page-size window is the service's
+/// own and it is the service that refuses a value outside it. This service words that whole
+/// class as ONE sentence of FIXED text: the refusal says the supplied page size is not a
+/// valid one, and deliberately interpolates nothing — not the value the request carried, and
+/// not a bound the service never publishes — so a caller cannot read a limit out of it. The
+/// same sentence for every paginated listing and every out-of-range value, beside
+/// [`INVALID_RESOURCE_ARN_MESSAGE`], the other value-class refusal this service words as
+/// fixed text.
+pub const INVALID_MAX_RESULTS_MESSAGE: &str = "Invalid maxResults value";
+
 /// Why a `@paginated` list cannot serve the page a request asked for. All are invalid
 /// requests: each list refuses them with its OWN modelled `ValidationException`, carrying
 /// [`PageRefusal::message`], so the wording cannot differ between two listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageRefusal {
-    /// `maxResults` named a page of fewer than one item, carrying the value requested.
-    MaxResultsBelowOne(i32),
+    /// `maxResults` is not a page size this service serves — it named a page of fewer than
+    /// one item. The value itself is deliberately not carried: this service's refusal names
+    /// neither the value nor a bound.
+    MaxResultsOutOfRange,
     /// `nextToken` is not a base64 value at all, so nothing was resolved from it: the
     /// decoder's own account of what stopped it ([`decode_list_cursor_bytes`]).
     Undecodable(String),
@@ -801,9 +816,10 @@ impl PageRefusal {
     /// The `message` the refusing `ValidationException` carries.
     pub fn message(&self) -> String {
         match self {
-            Self::MaxResultsBelowOne(limit) => {
-                format!("maxResults must be at least 1, but {limit} was requested")
-            }
+            // An unservable page size is reported as a FIXED sentence: this service states
+            // no page-size bound and echoes no request value, so a caller learns only that
+            // the `maxResults` it supplied is not a valid one.
+            Self::MaxResultsOutOfRange => INVALID_MAX_RESULTS_MESSAGE.to_string(),
             // A token that is not base64 is refused by the DECODER, so the decoder's
             // sentence is the refusal's: it names the character that stopped it and
             // nothing else of the token.
@@ -847,7 +863,7 @@ pub fn page_of<'a, R: ListPosition>(
     next_token: Option<&str>,
 ) -> Result<ListPage<'a, R>, PageRefusal> {
     let page_size = match max_results {
-        Some(limit) if limit < 1 => return Err(PageRefusal::MaxResultsBelowOne(limit)),
+        Some(limit) if limit < 1 => return Err(PageRefusal::MaxResultsOutOfRange),
         Some(limit) => Some(usize::try_from(limit).unwrap_or(usize::MAX)),
         None => None,
     };

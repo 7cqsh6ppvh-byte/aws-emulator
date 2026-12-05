@@ -331,23 +331,22 @@ async fn every_paginated_list_refuses_an_unservable_page_the_same_way() {
         // service is handed out in, around a value no cursor encoder wrote.
         let decodable_non_cursor = state::encode_cursor_envelope("a:b");
         let rows: Vec<(String, String, String)> = vec![
+            // The page-size refusal is one fixed sentence for every unservable value; the
+            // suite that walks that class is `crate::list_max_results_refusal`.
             (
                 "maxResults below one".to_string(),
                 "?maxResults=0".to_string(),
-                "maxResults must be at least 1, but 0 was requested".to_string(),
+                state::INVALID_MAX_RESULTS_MESSAGE.to_string(),
             ),
             (
                 "a negative maxResults".to_string(),
                 "?maxResults=-3".to_string(),
-                "maxResults must be at least 1, but -3 was requested".to_string(),
+                state::INVALID_MAX_RESULTS_MESSAGE.to_string(),
             ),
             (
                 "the most negative maxResults a 32-bit integer carries".to_string(),
                 format!("?maxResults={}", i32::MIN),
-                format!(
-                    "maxResults must be at least 1, but {} was requested",
-                    i32::MIN
-                ),
+                state::INVALID_MAX_RESULTS_MESSAGE.to_string(),
             ),
             // A token is a base64 value, so one the decoder cannot read is refused in the
             // decoder's own words, naming the hex code of the character that stopped it
