@@ -356,6 +356,81 @@ fn an_anonymous_grant_needs_an_effect_an_action_a_principal_and_a_reachable_reso
     );
 }
 
+/// Which statements an authenticated caller's push is refused by: one aimed at everyone,
+/// at the principal this emulator's credential speaks for, or at the account that
+/// principal belongs to reaches it, while one aimed at another identity, at another
+/// action, or stated as an `Allow` does not.
+#[test]
+fn an_explicit_deny_reaches_the_principal_a_verified_credential_speaks_for() {
+    let arn = "arn:aws:mediapackagev2:us-west-2:000000000000:channelGroup/g/channel/c";
+    let action = "mediapackagev2:PutObject";
+    let document = |members: &str| format!("{{\"Statement\":[{members}]}}");
+    let account = ::engine::emulator_account_id();
+    let caller = ::service_common::caller_principal::ambient_user_arn();
+
+    // (the statement, whether it refuses this caller's request for `action` on `arn`).
+    let rows: Vec<(String, bool)> = vec![
+        (
+            format!(r#"{{"Effect":"Deny","Principal":"*","Action":"{action}"}}"#),
+            true,
+        ),
+        (
+            format!(r#"{{"Effect":"Deny","Principal":{{"AWS":"{caller}"}},"Action":"{action}"}}"#),
+            true,
+        ),
+        (
+            format!(
+                r#"{{"Effect":"Deny","Principal":{{"AWS":"arn:aws:iam::{account}:root"}},
+                     "Action":"{action}"}}"#
+            ),
+            true,
+        ),
+        (
+            format!(r#"{{"Effect":"Deny","Principal":{{"AWS":"{account}"}},"Action":"{action}"}}"#),
+            true,
+        ),
+        // Another identity of the same account is not this caller.
+        (
+            format!(
+                r#"{{"Effect":"Deny","Principal":{{"AWS":"arn:aws:iam::{account}:role/other"}},
+                     "Action":"{action}"}}"#
+            ),
+            false,
+        ),
+        (
+            format!(
+                r#"{{"Effect":"Deny","Principal":{{"AWS":"arn:aws:iam::123456789012:role/r"}},
+                     "Action":"{action}"}}"#
+            ),
+            false,
+        ),
+        (
+            format!(
+                r#"{{"Effect":"Deny","Principal":{{"Service":"cloudfront.amazonaws.com"}},
+                     "Action":"{action}"}}"#
+            ),
+            false,
+        ),
+        (
+            r#"{"Effect":"Deny","Principal":"*","Action":"mediapackagev2:GetObject"}"#.to_string(),
+            false,
+        ),
+        (
+            format!(r#"{{"Effect":"Allow","Principal":"*","Action":"{action}"}}"#),
+            false,
+        ),
+    ];
+    for (statement, expected) in rows {
+        let policy = document(&statement);
+        let denied = policy_denies_authenticated_caller(&policy, action, arn);
+        assert_eq!(
+            denied, expected,
+            "case {statement:?}: expected the deny to reach this caller = {expected}, got \
+             {denied}"
+        );
+    }
+}
+
 #[test]
 fn an_etag_separates_fields() {
     assert_ne!(

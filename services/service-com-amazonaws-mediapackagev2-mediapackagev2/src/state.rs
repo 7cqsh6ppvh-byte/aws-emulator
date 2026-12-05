@@ -889,6 +889,21 @@ impl ComAmazonawsMediapackagev2Mediapackagev2State {
     /// the group or the channel does not resolve there, or when the channel it names
     /// publishes no ingest endpoint for the path to belong to
     /// ([`Channel::receives_ingest`]).
+    ///
+    /// The read beside [`Store::channel_at_mut`], for the ingest seam's authorization
+    /// decision: the channel's attached resource policy is judged before anything is
+    /// recorded against it, and judging it needs no mutable borrow of the store.
+    pub fn channel_at(&self, region: &str, target: &IngestTarget) -> Option<&Channel> {
+        self.channel_group(region, &target.group)?
+            .channels
+            .get(&target.channel)
+            .filter(|channel| channel.receives_ingest())
+    }
+
+    /// The channel an ingest request to `region`'s data plane addresses, or `None` when
+    /// the group or the channel does not resolve there, or when the channel it names
+    /// publishes no ingest endpoint for the path to belong to
+    /// ([`Channel::receives_ingest`]).
     pub fn channel_at_mut(
         &mut self,
         region: &str,
@@ -1213,6 +1228,11 @@ pub struct Channel {
     /// channel's ETag, and because it is stored inside the channel record it disappears
     /// with the channel. `None` is what makes `GetChannelPolicy` on a never-attached
     /// policy a 404, and `DeleteChannelPolicy` what puts it back.
+    ///
+    /// It is also what gates the channel's INGEST data plane (see `crate::service`): an
+    /// explicit `Deny` of the push action in this document refuses a push to one of the
+    /// channel's published ingest URLs, the way the sibling field
+    /// [`OriginEndpoint::policy`] gates the endpoint's egress half.
     pub policy: Option<String>,
     /// What the channel's ingest data plane has accepted, keyed by the request path the
     /// contributing encoder `PUT` it to. Bounded by
@@ -2384,6 +2404,38 @@ pub fn parse_tag_arn(arn: &str) -> Option<TagTarget> {
         region: parsed.region.to_string(),
         resource,
     })
+}
+
+/// Whether `policy` — the resource policy attached to the resource `resource_arn` names —
+/// explicitly DENIES `action` to the caller a SigV4 credential this emulator verified
+/// speaks for.
+///
+/// Decided through the tree's ONE evaluation of a policy document
+/// ([`::service_common::iam_authorization::resource_decision`]), so this service cannot
+/// answer differently about a document than any other service asked about the same one. The
+/// caller is the principal the emulator's published credential speaks for
+/// ([`::service_common::caller_principal::ambient_user_arn`]) together with the spellings a
+/// statement may name that principal's ACCOUNT by
+/// ([`::service_common::iam_authorization::account_principals`]) — IAM reads a `Deny` aimed
+/// at an account as refusing each of its principals.
+///
+/// Only the DENIED decision is read, and that is the whole of what an attached resource
+/// policy settles for such a caller: in IAM an explicit `Deny` refuses the request whatever
+/// else grants it, while a document that merely stays silent withdraws nothing from a
+/// credentialed caller of the resource's own account, whose grant comes from an identity
+/// policy this emulator never sees. Used by the ingest data plane, where the channel's
+/// resource policy is read for a push the emulator has already authenticated; the egress
+/// half decides for the anonymous audience it serves instead ([`policy_allows_anonymous`],
+/// and see `crate::service`).
+pub fn policy_denies_authenticated_caller(policy: &str, action: &str, resource_arn: &str) -> bool {
+    let mut principals = vec![::service_common::caller_principal::ambient_user_arn()];
+    principals.extend(::service_common::iam_authorization::account_principals(
+        resource_arn,
+    ));
+    ::service_common::iam_authorization::resource_decision(
+        policy,
+        &::service_common::iam_authorization::Request::new(action, resource_arn, &principals),
+    ) == ::service_common::iam_authorization::Decision::Denied
 }
 
 /// Whether `policy` lets an UNAUTHENTICATED caller perform `action`.

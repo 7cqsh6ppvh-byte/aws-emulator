@@ -52,8 +52,12 @@ const METHODS: &[(&str, &str)] = &[
 /// The envelope a data-plane refusal with no grant behind it carries: the `code` and the
 /// one `message` sentence `crate::service` answers with, which carries nothing from the
 /// request.
-const ACCESS_DENIED_CODE: &str = "AccessDenied";
-const ACCESS_DENIED_MESSAGE: &str = "Access denied";
+///
+/// `pub(crate)` because it is the ONE spelling of that envelope this crate's data-plane
+/// suites assert against: `published_data_plane_urls` reads the same pair from here rather
+/// than carrying a second copy, so the service's one sentence is written once.
+pub(crate) const ACCESS_DENIED_CODE: &str = "AccessDenied";
+pub(crate) const ACCESS_DENIED_MESSAGE: &str = "Access denied";
 
 /// What a row's `Deny` statement is written against: the action this request's method
 /// needs, another action of the same service, the ARN of the endpoint the fetched URL

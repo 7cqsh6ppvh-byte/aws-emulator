@@ -104,7 +104,17 @@
 //!   arrived — carries a signature that cannot be held to the request as presented and is
 //!   refused `403` in the signature class ([`declared_payload_hash`]), a DIFFERENT answer
 //!   from the access-denied `403` a push presenting no credential gets. A push that gets
-//!   past both is then recorded against the channel, within the three
+//!   past both is then authorized by the CHANNEL's resource policy, against the action a
+//!   push needs (`mediapackagev2:PutObject`): an explicit `Deny` that reaches the push
+//!   refuses it `403` with the access-denied body, and anything else — a document that
+//!   denies something else, or no document at all — leaves it authorized, because the grant
+//!   a credentialed caller of this account holds comes from an identity policy this
+//!   emulator never sees and only an explicit `Deny` overrides. That decision is made
+//!   through the tree's one evaluation of a policy document, for the principal this
+//!   emulator's published credential speaks for and the account it belongs to, so this
+//!   service answers about a document exactly as every other does; the egress half decides
+//!   for the anonymous audience it serves instead (see [`serve_egress`]). A push that gets
+//!   past all three is then recorded against the channel, within the three
 //!   bounds the store declares: the per-object size, the per-channel object count, and the
 //!   store-wide retained bytes (`state::MAX_INGESTED_BYTES`), since the channel count is
 //!   itself caller-driven. What a channel retains is released by resetting the channel,
@@ -708,6 +718,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// `Principal` against (see the module docs) — a credentialed fetch is verified, then
 /// authorized by the same `*` grant an anonymous one is. A statement naming one principal
 /// is therefore not a grant this emulator can honour, for either seam.
+///
+/// Which is why this half reads the document for a DIFFERENT caller from the one
+/// [`serve_ingest`] reads it for, on the same rule rather than against it. A published
+/// egress URL is the DISTRIBUTION surface: it is dialled by players and CDNs that may
+/// present any credential or none, no grant from anywhere else can reach them, and the
+/// endpoint's resource policy is the mechanism AWS gives an operator for granting exactly
+/// that audience — so the decision belongs to the audience the plane serves rather than to
+/// whichever credential one fetch happened to carry, and a document that grants nothing
+/// grants nothing here. Ingest has no such audience: a push that presents no credential is
+/// refused before any document is read, so the only caller left to decide for is one the
+/// emulator authenticated, whose own grant it never sees — and for that caller the document
+/// can only take the action away.
 fn serve_egress<Eng: Send + Sync + 'static>(
     engine: &Eng,
     req: &RtRequest,
@@ -769,7 +791,14 @@ fn serve_egress<Eng: Send + Sync + 'static>(
 /// SigV4 credential reaches this function only through [`CredentialedDataPlane`], i.e.
 /// only once the emulator's authenticator accepted that credential, and is held to the
 /// payload hash its signature covers ([`declared_payload_hash`]) before anything is
-/// resolved or stored. It is then recorded
+/// resolved or stored. The channel's attached resource policy is then the authorization
+/// decision, against the action a push needs ([`INGEST_PUT_ACTION`]): an explicit `Deny`
+/// that reaches this request refuses it `403` with the same access-denied body an
+/// uncredentialed push gets, and a policy that does not deny it — including a channel with
+/// no policy at all — leaves the push authorized, because what grants a credentialed caller
+/// of this account the action is an identity policy this emulator never sees, which only an
+/// explicit `Deny` overrides ([`crate::state::policy_denies_authenticated_caller`], decided
+/// through the tree's one policy evaluation). It is then recorded
 /// against the channel, bounded by [`crate::state::MAX_INGESTED_OBJECTS_PER_CHANNEL`] and
 /// [`crate::state::MAX_INGESTED_OBJECT_BYTES`]. A path under a channel that publishes no
 /// ingest endpoint is not a path this service published, so it resolves to nothing (`404`)
@@ -826,6 +855,27 @@ fn serve_ingest<Eng: Send + Sync + 'static>(
         return signature_not_verified();
     }
     let mut store = state.lock();
+    // The channel's own resource policy is the authorization decision, read under the same
+    // hold of the lock that records the object, so a policy attached between the decision
+    // and the write cannot be missed. A path that resolves to no channel is left to
+    // `record_ingested_object` below, whose answer for it is this service's `404`: the
+    // channel's own document is the only one that could have denied this push, and an
+    // absent channel carries none.
+    let denied = store.channel_at(region, &target).is_some_and(|channel| {
+        channel.policy.as_deref().is_some_and(|policy| {
+            crate::state::policy_denies_authenticated_caller(
+                policy,
+                INGEST_PUT_ACTION,
+                // The resource the request addresses, which a statement's `Resource` is
+                // matched against, and whose account a statement may name the caller by:
+                // the channel the published URL names.
+                &channel.arn,
+            )
+        })
+    });
+    if denied {
+        return error_response(403, "AccessDenied", ACCESS_DENIED_MESSAGE);
+    }
     // Both store bounds are judged under this one hold of the lock, so two concurrent
     // pushes cannot both see room that only one of them has.
     match store.record_ingested_object(region, &target, body.to_vec()) {
@@ -893,6 +943,11 @@ const EGRESS_GET_ACTION: &str = "mediapackagev2:GetObject";
 /// The action a `HEAD` of the same object needs, which those examples grant separately:
 /// a policy may allow the metadata read without allowing the body.
 const EGRESS_HEAD_ACTION: &str = "mediapackagev2:GetHeadObject";
+
+/// The action a contributing encoder needs on a channel to push one object to its ingest
+/// data plane. It is the action MediaPackage's own channel-policy examples grant, and the
+/// ingest counterpart of [`EGRESS_GET_ACTION`].
+const INGEST_PUT_ACTION: &str = "mediapackagev2:PutObject";
 
 /// The action an egress request of this method is authorized against.
 fn egress_action(method: &str) -> &'static str {

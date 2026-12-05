@@ -2,7 +2,10 @@
 
 //! @op PutChannelPolicy
 //! IMPLEMENTED. Attaches one resource policy to the addressed channel, replacing any
-//! policy already on it, so `GetChannelPolicy` then reports exactly these bytes.
+//! policy already on it, so `GetChannelPolicy` then reports exactly these bytes, and the
+//! channel's ingest data plane is authorized against the attached document (see
+//! `crate::service`): an explicit `Deny` of `mediapackagev2:PutObject` reaching a push
+//! refuses it `403`.
 //!
 //! The policy document is validated before anything is stored (a document that is not an
 //! IAM policy is a 400 `ValidationException` with `ValidationExceptionType`
@@ -224,6 +227,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // REPLACES the first rather than accumulating. The channel's own members are
         // untouched, so its ETag, `ModifiedAt` and every value `GetChannel` reports stay
         // as they were — the policy is a separate sub-resource, not a channel member.
+        //
+        // The document is an access-control document, and what it controls is the
+        // channel's ingest data plane: `crate::service` reads it on every push to one of
+        // the channel's published ingest URLs.
         channel.policy = Some(input.policy);
 
         Ok(PutChannelPolicyOutput {})
