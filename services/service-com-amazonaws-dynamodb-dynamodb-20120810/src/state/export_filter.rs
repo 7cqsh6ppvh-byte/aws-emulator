@@ -15,10 +15,12 @@
 //!   schema by the one resolution that binds it ([`crate::ops::query::KeyCondition`]);
 //! * `FilterExpression` "uses the same syntax as `FilterExpression` in `Query` and `Scan`"
 //!   (`$FilterExpression`), so it is the filter both of those reads state
-//!   ([`ReadFilter`]) — and, exactly as there, "when you provide [a
+//!   ([`ReadFilter`]) — and the same RULE holds over it, "when you provide [a
 //!   `KeyConditionExpression`], `FilterExpression` can only reference non-key attributes"
 //!   ($KeyConditionExpression), while a filtered export that states no key condition "can
-//!   also reference key attributes" ($FilterExpression);
+//!   also reference key attributes" ($FilterExpression) — refused in the sentence THIS
+//!   surface words its own refusals with ([`FILTER_KEY_ATTRIBUTE_CLAUSE`]) rather than in the
+//!   one the reads state;
 //! * `ProjectionExpression` names "the attributes you want to retrieve for items included in
 //!   the export", which is the projection a read reports by
 //!   ([`projection_expression_paths`], [`project_paths`]).
@@ -141,6 +143,31 @@ impl PartialEq for RequestedExportFilter {
 }
 
 impl Eq for RequestedExportFilter {}
+
+/// The clause a filtered export refuses a `FilterExpression` that speaks of a primary-key
+/// attribute of the exported table with, while a `KeyConditionExpression` selects by that key
+/// — "when you provide this parameter, FilterExpression can only reference non-key
+/// attributes" (`FilterSpecification$KeyConditionExpression`).
+///
+/// The rule is the one the READS of this service keep over the same two members, but the
+/// SENTENCE is this surface's own: it names the member the criteria state the condition in,
+/// the rule as this surface words it, and — appended by [`filter_key_attribute_refusal`] — the
+/// key attribute the filter named. Each surface words the refusals it states itself, so an
+/// export is never answered with the sentence a read of the same table states.
+const FILTER_KEY_ATTRIBUTE_CLAUSE: &str =
+    "Invalid FilterExpression: key attributes are not allowed in the filter expression when a \
+     KeyConditionExpression is present: ";
+
+/// How a filtered export refuses `key`, a primary-key attribute of the exported table its
+/// `FilterExpression` names beside a `KeyConditionExpression`: this surface's own clause for
+/// the defect ([`FILTER_KEY_ATTRIBUTE_CLAUSE`]), stated under the opening this surface states
+/// its own request refusals with ([`INVALID_REQUEST_PREFIX`]) and ending in the attribute
+/// name the filter spoke of, as the criteria resolved it.
+fn filter_key_attribute_refusal(key: &str) -> RequestError {
+    RequestError::Validation(format!(
+        "{INVALID_REQUEST_PREFIX}{FILTER_KEY_ATTRIBUTE_CLAUSE}{key}"
+    ))
+}
 
 /// How this surface refuses an entry of the expression attribute map that is too long.
 ///
@@ -331,8 +358,8 @@ impl StatedExportFilter {
     ///   is refused ([`crate::ops::query::KeyCondition`]);
     /// * "when you provide this parameter, `FilterExpression` can only reference non-key
     ///   attributes" (`$KeyConditionExpression`), which is the rule the reads of this service
-    ///   state over the same two members, and so the sentence they state it with
-    ///   ([`ReadFilter::key_attribute_refusal`]);
+    ///   keep over the same two members, stated in the sentence THIS surface words that
+    ///   refusal with ([`filter_key_attribute_refusal`]);
     /// * and the paths either condition addresses, held to the key schema the way a read's
     ///   are ([`check_scalar_key_paths`]).
     pub fn bound_to(self, table: &Table) -> Result<ExportSelection, RequestError> {
@@ -357,12 +384,11 @@ impl StatedExportFilter {
         // key attributes" (`$FilterExpression`).
         if let Some(condition) = &key_condition {
             if let Some(key) = condition.key_named_among(&filter.attributes()) {
-                // ONE rule, ONE sentence: the one DynamoDB states this rule with, named
-                // once for every surface that states the rule
-                // ([`ReadFilter::key_attribute_refusal`]) — the reads that state the same
-                // two members and this export — with the member the request filtered
-                // through and the key attribute it named.
-                return Err(filter.key_attribute_refusal(key));
+                // ONE rule, and the sentence the surface that states it words it with: this
+                // export's own ([`filter_key_attribute_refusal`]), which is not the one the
+                // reads of the same table state over the same two members
+                // ([`ReadFilter::key_attribute_refusal`]).
+                return Err(filter_key_attribute_refusal(key));
             }
         }
         // A key attribute is declared as a scalar, so a path that reaches inside one

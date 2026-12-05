@@ -198,18 +198,20 @@ impl<'a> ReadFilter<'a> {
         }
     }
 
-    /// How a surface that states a filter beside a key condition refuses a filter that speaks
-    /// of one of the key attributes that condition selects by: "A FilterExpression does not
+    /// How a READ that states a filter beside a key condition refuses a filter that speaks of
+    /// one of the key attributes that condition selects by: "A FilterExpression does not
     /// allow key attributes. You cannot define a filter expression based on a partition key or
     /// a sort key".
     ///
-    /// Stated once here, for every surface that states the rule: the two reads that state the
-    /// same members, and the filtered EXPORT, whose `FilterSpecification` states them too
-    /// ("when you provide this parameter, FilterExpression can only reference non-key
-    /// attributes" — `FilterSpecification$KeyConditionExpression`,
-    /// [`crate::state::StatedExportFilter::bound_to`]). One rule, one sentence. The variable parts
-    /// are the member the request stated its filter through ([`Self::stated_member`]) and the
-    /// key attribute it named.
+    /// Stated once here for the reads that state these members — `Query`, and the index reads
+    /// that resolve through the same walk. The variable parts are the member the request
+    /// stated its filter through ([`Self::stated_member`]) and the key attribute it named.
+    ///
+    /// A filtered EXPORT keeps the same RULE over the same two members of its
+    /// `FilterSpecification` ("when you provide this parameter, FilterExpression can only
+    /// reference non-key attributes" — `FilterSpecification$KeyConditionExpression`), but
+    /// words the refusal as that surface words its own
+    /// ([`crate::state::StatedExportFilter::bound_to`]), so it is not this sentence.
     pub fn key_attribute_refusal(&self, key: &str) -> RequestError {
         RequestError::Validation(format!(
             "{} can only contain non-primary key attributes: Primary key attribute: {key}",

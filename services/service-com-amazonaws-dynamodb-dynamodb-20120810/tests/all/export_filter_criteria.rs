@@ -186,16 +186,15 @@ fn cases() -> Vec<Case> {
     ]
 }
 
-/// AWS's sentence for a `FilterExpression` that references a key attribute while a
-/// `KeyConditionExpression` selects by the key — the one DynamoDB states this rule with,
-/// which the reads of this service state over the same two members
-/// (`state::ReadFilter::key_attribute_refusal`): the member the request filtered through, and
-/// the key attribute it named. Spelled out here rather than called, so a change to that
-/// wording fails this suite instead of passing with it.
+/// AWS's sentence for a filtered export whose `FilterExpression` references a key attribute
+/// while a `KeyConditionExpression` selects by the key — the export surface's own wording,
+/// which is not the one the reads of this service state over the same two members, ending in
+/// the key attribute the filter named. Spelled out here rather than called, so a change to
+/// that wording fails this suite instead of passing with it.
 fn not_a_filter_attribute(attribute: &str) -> String {
     format!(
-        "Filter Expression can only contain non-primary key attributes: Primary key \
-         attribute: {attribute}"
+        "Invalid Request: Invalid FilterExpression: key attributes are not allowed in the \
+         filter expression when a KeyConditionExpression is present: {attribute}"
     )
 }
 
