@@ -616,8 +616,8 @@ async fn an_invocation_that_resolves_to_nothing_names_the_qualified_resource() {
     }
 }
 
-/// A payload past the quota of its invocation TYPE is refused with AWS's quota sentence,
-/// naming that type's quota and the action the request addressed.
+/// A payload past the quota of its invocation TYPE is refused with AWS's payload sentence,
+/// naming the size submitted, that invocation type and its cap.
 #[tokio::test]
 async fn a_payload_past_its_invocation_types_quota_is_refused() {
     let engine = Arc::new(engine::InMemoryEngine::new());
@@ -658,7 +658,8 @@ async fn a_payload_past_its_invocation_types_quota_is_refused() {
         answered.error_code()
     );
     let expected = format!(
-        "Request must be smaller than {ASYNCHRONOUS} bytes for the InvokeFunction operation"
+        "{over} byte payload is too large for the Event invocation type (limit {ASYNCHRONOUS} \
+         bytes)"
     );
     assert_eq!(
         answered.message(),

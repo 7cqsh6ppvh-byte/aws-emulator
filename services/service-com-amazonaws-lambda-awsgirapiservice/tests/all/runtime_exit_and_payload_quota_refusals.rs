@@ -6,11 +6,10 @@
 //! The rules under test:
 //!
 //! * a request whose payload is past the quota published for it is refused `413` with AWS's
-//!   quota sentence — `Request must be smaller than <quota> bytes for the <action> operation`,
-//!   naming the quota the request was held to and the action it addressed (`InvokeFunction`
-//!   for `Invoke`, "This operation requires permission for the `lambda:InvokeFunction`
-//!   action" in the model's own `Invoke` documentation) — and never the size submitted or the
-//!   invocation type, which are no part of what a caller acts on;
+//!   payload sentence — `<size> byte payload is too large for the <InvocationType> invocation
+//!   type (limit <limit> bytes)`, naming the size the request actually carried, the invocation
+//!   type whose cap it passed and that cap, which together are what a caller acts on (send
+//!   less, or change invocation type);
 //! * a run whose RUNTIME ended instead of answering the invocation — a handler reaching the
 //!   language's own exit, which on a managed runtime takes the runtime process with it — is
 //!   the PLATFORM's failure and not the handler's: the invocation is answered with the
@@ -276,20 +275,21 @@ fn payload_of(bytes: usize) -> Vec<u8> {
 const ECHO: &str = "def lambda_handler(event, context):\n    return {'ok': True}\n";
 
 /// RULE: a payload past the quota of the invocation it was submitted for is refused 413 with
-/// AWS's quota sentence — the quota, and the action the request addressed — whatever the
-/// invocation type and however far past the quota it is.
+/// AWS's payload sentence — the size submitted, the invocation type whose cap it passed and
+/// that cap — whatever the invocation type and however far past the quota it is.
 ///
 /// The rows span both quotas the model publishes and the size classes around each: under it,
 /// exactly it, one byte over it, and far over it.
 #[tokio::test]
-async fn a_payload_past_its_quota_is_refused_with_the_quota_and_the_action() {
+async fn a_payload_past_its_quota_is_refused_with_the_size_the_type_and_the_cap() {
     let _stream = one_invocation_stream_at_a_time().await;
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     create_function(&router, "quota-sentence", ECHO).await;
 
-    /// What AWS's quota sentence names the `Invoke` action as.
-    const ACTION: &str = "InvokeFunction";
+    /// The invocation type an invocation naming none is: "RequestResponse (default) – Invoke
+    /// the function synchronously" (the model's own `InvocationType` documentation).
+    const DEFAULT_TYPE: &str = "RequestResponse";
     // (case, the invocation type the request names, the payload's size, the quota it is held
     // to when the request is refused)
     let cases: &[(&str, Option<&str>, usize, Option<usize>)] = &[
@@ -371,21 +371,22 @@ async fn a_payload_past_its_quota_is_refused_with_the_quota_and_the_action() {
                     "case {case:?}: expected the error code AWS answers, got {}",
                     answered.error_code()
                 );
-                let expected =
-                    format!("Request must be smaller than {quota} bytes for the {ACTION} operation");
+                let expected = format!(
+                    "{bytes} byte payload is too large for the {} invocation type (limit \
+                     {quota} bytes)",
+                    invocation_type.unwrap_or(DEFAULT_TYPE)
+                );
                 assert_eq!(
                     answered.message(),
                     expected,
                     "case {case:?}: expected {expected:?}, got {:?}",
                     answered.message()
                 );
-                // The sentence states the quota and nothing of the submitted request: a
-                // refusal that led with the size the caller sent would carry this.
+                // The sentence states the size the request actually carried, so a refusal
+                // that named only its cap would not carry it.
                 assert!(
-                    !answered.message().contains(&bytes.to_string())
-                        || *bytes == *quota,
-                    "case {case:?}: the sentence must name the quota rather than the size \
-                     submitted, got {:?}",
+                    answered.message().contains(&bytes.to_string()),
+                    "case {case:?}: the sentence must name the size submitted, got {:?}",
                     answered.message()
                 );
             }

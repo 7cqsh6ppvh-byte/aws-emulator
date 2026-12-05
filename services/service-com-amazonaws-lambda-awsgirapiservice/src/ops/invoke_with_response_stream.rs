@@ -418,12 +418,18 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
         };
         // "For synchronous invocations, the maximum payload size is 6 MB" (`Invoke`): a
         // response-streaming invocation is a synchronous one, and the request half of it
-        // is bounded the same way.
+        // is bounded the same way. The refusal is the one sentence this service states a
+        // payload past its invocation type's cap in — the size submitted, that type, and the
+        // cap — so this entry point words no copy of it
+        // (`crate::service::request_quota::payload_too_large_message`).
         if payload.len() > MAX_SYNCHRONOUS_PAYLOAD_BYTES {
-            return Err(request_too_large(format!(
-                "Request must be smaller than {MAX_SYNCHRONOUS_PAYLOAD_BYTES} bytes for the \
-                 {invocation_type} invocation type"
-            )));
+            return Err(request_too_large(
+                crate::service::request_quota::payload_too_large_message(
+                    payload.len(),
+                    &invocation_type,
+                    MAX_SYNCHRONOUS_PAYLOAD_BYTES,
+                ),
+            ));
         }
         // "The JSON that you want to provide to your Lambda function as input": a body
         // that is not JSON is refused with the modelled 400 carrying the parse diagnostic
@@ -928,8 +934,10 @@ const RESPONSE_CONTENT_TYPE: &str = "application/json";
 const PAYLOAD_CHUNK_CONTENT_TYPE: &str = "application/octet-stream";
 
 /// "For synchronous invocations, the maximum payload size is 6 MB" (the model's own
-/// `Invoke` documentation).
-const MAX_SYNCHRONOUS_PAYLOAD_BYTES: usize = 6 * 1024 * 1024;
+/// `Invoke` documentation), read from the one place this service states that quota
+/// (`crate::service::request_quota`) rather than held as a second copy of the number.
+const MAX_SYNCHRONOUS_PAYLOAD_BYTES: usize =
+    crate::service::request_quota::MAX_SYNCHRONOUS_PAYLOAD_BYTES;
 
 /// How a request the model's own walk REFUSED is answered: the 400 `ValidationException`
 /// every refusal of a bad request on this service carries, worded by the one renderer this

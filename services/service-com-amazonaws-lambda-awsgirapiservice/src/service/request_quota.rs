@@ -25,12 +25,13 @@
 //! operation with no row has no body quota this emulator knows of and is never refused
 //! here.
 //!
-//! ONE sentence serves every size refusal of this service, the INVOCATION payload quotas
-//! included ([`refusing_payload`]): the quota a request was held to and the action it
-//! addressed are the only parts that vary, so neither the size submitted nor the invocation
-//! type is a second wording. The `<operation>` the sentence names is the ACTION the request's
-//! operation requires permission for, which is the operation's own name for every operation
-//! here but `Invoke` ([`INVOKE_ACTION`]).
+//! An INVOCATION's payload is held to a different quota and refused in a different sentence
+//! ([`refusing_payload`]), because the two refusals are about different things: a per-operation
+//! request quota is the OPERATION's, while the payload cap is the INVOCATION TYPE's — the
+//! caller chose that type, and changing it (or splitting the payload) is what gets the request
+//! under the cap. So that refusal states what the caller acts on: the size submitted, the
+//! invocation type that imposed the cap, and the cap
+//! ([`payload_too_large_message`]).
 //!
 //! # What this emulator can and cannot refuse here
 //!
@@ -145,6 +146,24 @@ fn too_large_message(operation: &str, max_bytes: usize) -> String {
     format!("Request must be smaller than {max_bytes} bytes for the {operation} operation")
 }
 
+/// The sentence an INVOCATION whose payload is past the cap of its invocation type is refused
+/// with: the size that payload actually was, the invocation type that imposed the cap, and the
+/// cap itself.
+///
+/// `pub(crate)` because every entry point that carries an invocation payload answers the one
+/// sentence for it, the response-streaming one included
+/// ([`crate::ops::invoke_with_response_stream`]), rather than wording a second copy of it.
+pub(crate) fn payload_too_large_message(
+    payload_bytes: usize,
+    invocation_type: &str,
+    limit: usize,
+) -> String {
+    format!(
+        "{payload_bytes} byte payload is too large for the {invocation_type} invocation type \
+         (limit {limit} bytes)"
+    )
+}
+
 /// How this service refuses a request to `operation` whose body is past the quota
 /// published for it, or `None` when it is within it — which includes every operation this
 /// emulator knows no request quota for.
@@ -214,10 +233,9 @@ const MAX_ASYNCHRONOUS_PAYLOAD_BYTES: usize = 1024 * 1024;
 ///
 /// The quota is the invocation TYPE's — "The maximum payload size is 6 MB for synchronous
 /// invocations and 1 MB for asynchronous invocations" — so which one applies is read off
-/// the request's own `InvocationType` header, and the refusal is the one sentence every
-/// size refusal of this service is stated in ([`too_large_message`]): the quota that type is
-/// held to, and the action the invocation addressed ([`INVOKE_ACTION`]). The sentence names
-/// the quota rather than the size submitted, because what the caller acts on is the quota.
+/// the request's own `InvocationType` header, and the refusal states that cap beside the two
+/// things that say how far over the request was and which choice imposed the cap: the size
+/// the payload actually had, and the invocation type ([`payload_too_large_message`]).
 ///
 /// The type named has to be one the model declares ([`INVOCATION_TYPES`]): a header carrying
 /// anything else names no invocation type, so there is no quota of its to state and nothing
@@ -239,19 +257,12 @@ fn refusing_payload(operation: &str, req: &RtRequest, body_bytes: usize) -> Opti
     if body_bytes <= limit {
         return None;
     }
-    Some(too_large_response(&too_large_message(INVOKE_ACTION, limit)))
+    Some(too_large_response(&payload_too_large_message(
+        body_bytes,
+        invocation_type,
+        limit,
+    )))
 }
-
-/// The ACTION `Invoke` is refused in the name of, which is the action it requires permission
-/// for: "This operation requires permission for the `lambda:InvokeFunction` action" (the
-/// model's own `Invoke` documentation,
-/// `smithy_query(query="doc",shape="Invoke",model_path="services/service-com-amazonaws-lambda-awsgirapiservice/smithy-model/com-amazonaws-lambda-awsgirapiservice.json")`).
-///
-/// It is the one operation of this service whose action is not its own name, which is why the
-/// quota sentence takes the action rather than the operation: every other row of
-/// [`BODY_QUOTAS`] is refused in the name of the operation the model declares, because that
-/// is the action AWS names for it.
-const INVOKE_ACTION: &str = "InvokeFunction";
 
 /// The refusal itself: this service's JSON error envelope, at the status the error shape
 /// declares.
@@ -329,8 +340,10 @@ mod tests {
     }
 
     /// An INVOCATION's payload is held to the quota of its invocation TYPE, and each is
-    /// refused in the one sentence AWS states a size refusal in — the quota and the action
-    /// the request addressed: one row per invocation type, at and around each quota.
+    /// refused in the sentence AWS states a payload refusal in — the size submitted, the
+    /// invocation type and that type's cap: one row per invocation type, at and around each
+    /// quota. Every expected sentence is written out, so a row cannot agree with the
+    /// formatter that built it.
     #[test]
     fn an_invocation_payload_is_held_to_the_quota_of_its_type() {
         let cases: &[(&str, Option<&str>, usize, Option<&str>)] = &[
@@ -346,8 +359,8 @@ mod tests {
                 None,
                 MAX_SYNCHRONOUS_PAYLOAD_BYTES + 1,
                 Some(
-                    "Request must be smaller than 6291456 bytes for the InvokeFunction \
-                     operation",
+                    "6291457 byte payload is too large for the RequestResponse invocation \
+                     type (limit 6291456 bytes)",
                 ),
             ),
             (
@@ -355,8 +368,8 @@ mod tests {
                 Some("RequestResponse"),
                 MAX_SYNCHRONOUS_PAYLOAD_BYTES + 1,
                 Some(
-                    "Request must be smaller than 6291456 bytes for the InvokeFunction \
-                     operation",
+                    "6291457 byte payload is too large for the RequestResponse invocation \
+                     type (limit 6291456 bytes)",
                 ),
             ),
             (
@@ -364,8 +377,8 @@ mod tests {
                 Some("DryRun"),
                 MAX_SYNCHRONOUS_PAYLOAD_BYTES + 2,
                 Some(
-                    "Request must be smaller than 6291456 bytes for the InvokeFunction \
-                     operation",
+                    "6291458 byte payload is too large for the DryRun invocation type \
+                     (limit 6291456 bytes)",
                 ),
             ),
             (
@@ -379,8 +392,8 @@ mod tests {
                 Some("Event"),
                 MAX_ASYNCHRONOUS_PAYLOAD_BYTES + 1,
                 Some(
-                    "Request must be smaller than 1048576 bytes for the InvokeFunction \
-                     operation",
+                    "1048577 byte payload is too large for the Event invocation type \
+                     (limit 1048576 bytes)",
                 ),
             ),
             (
@@ -388,8 +401,8 @@ mod tests {
                 Some("Event"),
                 MAX_ASYNCHRONOUS_PAYLOAD_BYTES + 9,
                 Some(
-                    "Request must be smaller than 1048576 bytes for the InvokeFunction \
-                     operation",
+                    "1048585 byte payload is too large for the Event invocation type \
+                     (limit 1048576 bytes)",
                 ),
             ),
             // A header the model's enum does not admit names no invocation type, so there
