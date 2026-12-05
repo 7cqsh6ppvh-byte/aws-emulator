@@ -136,8 +136,11 @@ use crate::state::{
 // The ONE tally of this service's rule-based scorers: a confidence is the supported
 // reading's share of everything the evidence leaves open, weighed against the reading
 // no evidence closes off. What a key-phrase extraction weighs there is the phrase's
-// own characters as the analysis that found it read them.
-use crate::ops::detect_entities::Reading;
+// own characters as the analysis that found it read them, counted in what those
+// characters NARROW in the document they were read in (`Characters`), so a phrase is
+// read as part of THIS document and two phrases of one length are separated by their
+// own spellings.
+use crate::ops::detect_entities::{Characters, Reading};
 
 /// The weight of the reading in which a phrase the document holds is NOT a key phrase
 /// of it, on the scale the phrase's own characters are tallied in.
@@ -386,18 +389,24 @@ impl KeyPhraseAnalyser {
 /// span bounded by the noun phrase it describes.
 ///
 /// `Score` is the confidence of the detection, tallied over the phrase's own
-/// characters as the analysis read them: each word's characters carry the confidence
+/// characters as the analysis read them, counted in what they NARROW in the document
+/// ([`Characters::information_in`]): each word's characters carry the confidence
 /// that word's class was identified with and leave the rest of their weight to the
 /// readings the analysis did not settle, weighed against the reading no rule closes
 /// off — that a phrase the document holds is not a KEY phrase of it
 /// ([`READING_NOT_A_KEY_PHRASE`]). So the confidence follows the phrase: one the
 /// document spells out at length and whose every word the analysis settles comes back
-/// near 1 but never at it, a shorter one comes back below it, and one resting on a
+/// near 1 but never at it, a shorter one comes back below it, one resting on a
 /// word the context only resolved comes back materially lower, by exactly the share
-/// the reading it did not pick holds. Nothing here is invented: both the phrase and
+/// the reading it did not pick holds, and two phrases of the same length written with
+/// different words are separated by their own spellings rather than reported with one
+/// value. Nothing here is invented: both the phrase and
 /// its confidence come from the analysis of the submitted document.
 fn noun_phrases(text: &str) -> Vec<KeyPhrase> {
     let tokens = crate::ops::detect_syntax::analyse(text);
+    // The document every phrase's own characters are counted against, built once per
+    // document and read once per phrase.
+    let document = Characters::of(text);
     let mut phrases: Vec<KeyPhrase> = Vec::new();
     // The first token of the run being read, and the last one in it that can head a
     // noun phrase.
@@ -414,15 +423,26 @@ fn noun_phrases(text: &str) -> Vec<KeyPhrase> {
             }
             continue;
         }
-        push_noun_phrase(text, &tokens, first.take(), head.take(), &mut phrases);
+        push_noun_phrase(
+            text,
+            &document,
+            &tokens,
+            first.take(),
+            head.take(),
+            &mut phrases,
+        );
     }
-    push_noun_phrase(text, &tokens, first, head, &mut phrases);
+    push_noun_phrase(text, &document, &tokens, first, head, &mut phrases);
     phrases
 }
 
 /// Report the noun phrase a run of tokens holds, when it holds one.
+///
+/// `document` is the character distribution of the text the run was analysed in, which
+/// is what each word's characters are counted against.
 fn push_noun_phrase(
     text: &str,
+    document: &Characters,
     tokens: &[crate::ops::detect_syntax::AnalysedToken<'_>],
     first: Option<usize>,
     head: Option<usize>,
@@ -442,8 +462,11 @@ fn push_noun_phrase(
         never_excluded: READING_NOT_A_KEY_PHRASE,
     };
     for token in span {
-        let characters = token.text.chars().count() as f64;
-        let settled = f64::from(token.score());
+        // The word's characters as the document writes them: how much they narrow a
+        // reading of THIS document rather than how many of them there are, which is how
+        // every scorer of this service counts the material a detection rests on.
+        let characters = document.information_in(token.text);
+        let settled = f64::from(token.score(document));
         reading.support += characters * settled;
         reading.competing += characters * (1.0 - settled);
     }
@@ -469,18 +492,22 @@ fn push_noun_phrase(
 /// not rebuild it per document.
 ///
 /// `Score` is the confidence of the detection, tallied over the phrase's own
-/// characters: each of them carries the phrase's salience — its RAKE score relative to
+/// characters as the document writes them ([`Characters::information_in`]): each of
+/// them carries the phrase's salience — its RAKE score relative to
 /// the document's highest, a computed, document-relative weight in `(0, 1]` — as
 /// evidence and leaves the rest against it, weighed beside the reading no measure
 /// closes off, that the phrase is not a KEY phrase of the document
 /// ([`READING_NOT_A_KEY_PHRASE`]). So the phrase the document is most about comes back
 /// near 1 without reaching it, a phrase the document barely supports comes back far
-/// below, and two phrases of different length or salience are not reported with one
+/// below, and two phrases of different length or salience — or of the same length and
+/// salience, written with different words — are not reported with one
 /// value. Nothing here is invented: a document with no content word produces no key
 /// phrase at all.
 fn content_runs(text: &str, stopwords: &HashSet<String>) -> Vec<KeyPhrase> {
     let words = words(text);
     let candidates = candidates(&words, stopwords);
+    // The document every phrase's own characters are counted against.
+    let document = Characters::of(text);
 
     // RAKE's word weights: how often a word occurs across the candidates, and the
     // total length of the candidates it occurs in (its degree). A word that keeps
@@ -529,7 +556,8 @@ fn content_runs(text: &str, stopwords: &HashSet<String>) -> Vec<KeyPhrase> {
         .map(|(score, mut phrase)| {
             let salience = score / highest.max(f64::MIN_POSITIVE);
             phrase.score = Some(
-                Reading::over(
+                Reading::over_in(
+                    &document,
                     phrase.text.as_deref().unwrap_or_default(),
                     salience,
                     1.0 - salience,

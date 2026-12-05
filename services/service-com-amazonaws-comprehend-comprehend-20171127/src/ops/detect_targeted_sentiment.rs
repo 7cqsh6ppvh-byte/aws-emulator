@@ -144,7 +144,7 @@ use super::types::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
-use crate::ops::detect_entities::{Reading, EVIDENCE_PER_CAPITALIZED_CHAR};
+use crate::ops::detect_entities::{Characters, Reading, EVIDENCE_PER_CAPITALIZED_CHAR};
 use crate::ops::detect_sentiment::score_sentiment;
 
 /// The largest `Text` this operation accepts, in UTF-8 bytes.
@@ -269,11 +269,16 @@ const GROUP_CLAIMS_NOTHING: f32 = 1.0;
 // (`crate::ops::detect_entities::Reading`): a confidence is the supported reading's
 // share of everything the evidence leaves open, weighed against the one reading
 // nothing closes off, so the value FOLLOWS the detection instead of naming the rule
-// that made it. What these rules choose is the WEIGHTS below.
+// that made it. What these rules choose is the WEIGHTS below. Each mention's own
+// characters are counted in what they NARROW in the document they were read in
+// (`Characters::information_in`), so a mention is read as part of THIS document and
+// two mentions one rule placed with the same number of characters are still separated
+// by the characters themselves.
 
 /// The confidence a mention a closed-class lexicon entry placed is reported with.
-fn closed_class_confidence(mention: &str) -> f32 {
-    Reading::over(
+fn closed_class_confidence(document: &Characters, mention: &str) -> f32 {
+    Reading::over_in(
+        document,
         mention,
         EVIDENCE_PER_CLOSED_CLASS_CHAR,
         0.0,
@@ -283,8 +288,9 @@ fn closed_class_confidence(mention: &str) -> f32 {
 }
 
 /// The confidence a mention a typing cue placed is reported with.
-fn typing_cue_confidence(mention: &str) -> f32 {
-    Reading::over(
+fn typing_cue_confidence(document: &Characters, mention: &str) -> f32 {
+    Reading::over_in(
+        document,
         mention,
         EVIDENCE_PER_TYPING_CUE_CHAR,
         0.0,
@@ -294,8 +300,9 @@ fn typing_cue_confidence(mention: &str) -> f32 {
 }
 
 /// The confidence a mention bare capitalisation placed is reported with.
-fn capitalisation_confidence(mention: &str) -> f32 {
-    Reading::over(
+fn capitalisation_confidence(document: &Characters, mention: &str) -> f32 {
+    Reading::over_in(
+        document,
         mention,
         EVIDENCE_PER_CAPITALIZED_CHAR,
         READING_CAPITAL_EXPLAINED_PER_CHAR,
@@ -305,8 +312,9 @@ fn capitalisation_confidence(mention: &str) -> f32 {
 }
 
 /// The confidence a determiner-headed common noun is reported with.
-fn phrase_head_confidence(mention: &str) -> f32 {
-    Reading::over(
+fn phrase_head_confidence(document: &Characters, mention: &str) -> f32 {
+    Reading::over_in(
+        document,
         mention,
         EVIDENCE_PER_PHRASE_HEAD_CHAR,
         READING_NO_ENTITY_NAMED_PER_CHAR,
@@ -997,6 +1005,7 @@ impl Mention {
 /// or an entity group of its own.
 fn place_mentions(
     text: &str,
+    document: &Characters,
     words: &[Word<'_>],
     tags: &HashMap<usize, &'static str>,
     entities: &[Recognition],
@@ -1016,7 +1025,7 @@ fn place_mentions(
                 word.end,
                 Kind::ProperNoun,
                 "PERSONAL_TITLE",
-                mention_score(entities, &word, typing_cue_confidence(word.text)),
+                mention_score(entities, &word, typing_cue_confidence(document, word.text)),
                 word.sentence,
                 None,
             ));
@@ -1032,9 +1041,13 @@ fn place_mentions(
                 // those characters, and otherwise the tally of what the honorific
                 // accounts for.
                 let score = words.get(index).map_or_else(
-                    || typing_cue_confidence(&text[start..end]),
+                    || typing_cue_confidence(document, &text[start..end]),
                     |first| {
-                        mention_score(entities, first, typing_cue_confidence(&text[start..end]))
+                        mention_score(
+                            entities,
+                            first,
+                            typing_cue_confidence(document, &text[start..end]),
+                        )
                     },
                 );
                 found.push(Mention::new(
@@ -1065,7 +1078,7 @@ fn place_mentions(
                 word.end,
                 Kind::Pronoun,
                 entity_type,
-                mention_score(entities, &word, closed_class_confidence(word.text)),
+                mention_score(entities, &word, closed_class_confidence(document, word.text)),
                 word.sentence,
                 Some(class),
             ));
@@ -1078,7 +1091,11 @@ fn place_mentions(
                         head.end,
                         Kind::CommonNoun,
                         "OTHER",
-                        mention_score(entities, &head, phrase_head_confidence(head.text)),
+                        mention_score(
+                            entities,
+                            &head,
+                            phrase_head_confidence(document, head.text),
+                        ),
                         head.sentence,
                         None,
                     ));
@@ -1140,9 +1157,9 @@ fn place_mentions(
                     // A run no recognition reached rests on what this rule read: a
                     // typing cue inside the span, or the capital alone.
                     let score = if entity_type == "OTHER" {
-                        capitalisation_confidence(&text[begin..end])
+                        capitalisation_confidence(document, &text[begin..end])
                     } else {
-                        typing_cue_confidence(&text[begin..end])
+                        typing_cue_confidence(document, &text[begin..end])
                     };
                     (entity_type, score)
                 }
@@ -1204,7 +1221,11 @@ fn place_mentions(
                         head.end,
                         Kind::CommonNoun,
                         "OTHER",
-                        mention_score(entities, &head, phrase_head_confidence(head.text)),
+                        mention_score(
+                            entities,
+                            &head,
+                            phrase_head_confidence(document, head.text),
+                        ),
                         head.sentence,
                         None,
                     ));
@@ -1222,7 +1243,7 @@ fn place_mentions(
                 word.end,
                 Kind::CommonNoun,
                 "QUANTITY",
-                mention_score(entities, &word, typing_cue_confidence(word.text)),
+                mention_score(entities, &word, typing_cue_confidence(document, word.text)),
                 word.sentence,
                 None,
             ));
@@ -1332,15 +1353,18 @@ fn most_recent(groups: &[Group], accept: impl Fn(&Group) -> bool) -> Option<usiz
 /// [`GROUP_CLAIMS_NOTHING`]; one that opened a group others DID join is reported with
 /// the confidence of the group's own claim, which is the weakest of the links holding
 /// it together (below).
-fn group_mentions(mentions: &[Mention]) -> (Vec<Group>, Vec<f32>) {
+///
+/// `document` is the character distribution of the text the mentions were read in,
+/// which is what the characters two forms share are counted against.
+fn group_mentions(document: &Characters, mentions: &[Mention]) -> (Vec<Group>, Vec<f32>) {
     let mut groups: Vec<Group> = Vec::new();
     let mut group_scores = vec![GROUP_CLAIMS_NOTHING; mentions.len()];
 
     for (order, mention) in mentions.iter().enumerate() {
         let canonical = normalise(&mention.text);
         let resolved = match mention.pronoun {
-            Some(class) => resolve_pronoun(&groups, class, mention),
-            None => resolve_name(&groups, mention, &canonical),
+            Some(class) => resolve_pronoun(document, &groups, class, mention),
+            None => resolve_name(document, &groups, mention, &canonical),
         };
 
         match resolved {
@@ -1420,6 +1444,7 @@ fn group_mentions(mentions: &[Mention]) -> (Vec<Group>, Vec<f32>) {
 /// a person, a plural pronoun anything — and the further back that group was last
 /// mentioned, the lower the confidence.
 fn resolve_pronoun(
+    document: &Characters,
     groups: &[Group],
     class: PronounClass,
     mention: &Mention,
@@ -1431,7 +1456,7 @@ fn resolve_pronoun(
             // Every writing of `I` in a document is the same writer: the pronoun's
             // own class is what the group is keyed on, so the link is the same
             // agreement of surface forms a repeated name carries.
-            .map(|index| (index, closed_class_confidence(&mention.text))),
+            .map(|index| (index, closed_class_confidence(document, &mention.text))),
         PronounClass::PersonAnaphor | PronounClass::ThingAnaphor | PronounClass::PluralAnaphor => {
             let index = most_recent(groups, |group| {
                 group.speaker.is_none()
@@ -1466,7 +1491,12 @@ fn resolve_pronoun(
 /// The group a named mention joins, with the confidence of that LINK: the same
 /// surface form is the same entity, and a name sharing every word with a name
 /// already in the group is likely to be it.
-fn resolve_name(groups: &[Group], mention: &Mention, canonical: &str) -> Option<(usize, f32)> {
+fn resolve_name(
+    document: &Characters,
+    groups: &[Group],
+    mention: &Mention,
+    canonical: &str,
+) -> Option<(usize, f32)> {
     // An identical surface form is the same entity whatever type the group has
     // settled on: a pronoun referring into the group may have retyped it ("Maria …
     // She … Maria"), and keying on the mutable type would open a second entity for
@@ -1478,7 +1508,8 @@ fn resolve_name(groups: &[Group], mention: &Mention, canonical: &str) -> Option<
         // they share, the less likely the agreement is a coincidence.
         return Some((
             index,
-            Reading::over(
+            Reading::over_in(
+                document,
                 canonical,
                 EVIDENCE_PER_SHARED_FORM_CHAR,
                 0.0,
@@ -1508,21 +1539,22 @@ fn resolve_name(groups: &[Group], mention: &Mention, canonical: &str) -> Option<
     // A partial name: the words the two names share support the link and the words
     // only one of them writes are what it leaves open, so `Lennox` joining
     // `Alice Lennox` is read with the confidence the shared surname leaves against
-    // the given name nothing accounted for.
-    let shared: usize = words
+    // the given name nothing accounted for. Each word's characters are counted in what
+    // they narrow in the document the two names were read in.
+    let shared: f64 = words
         .iter()
         .filter(|word| groups[index].canonical_words.contains(word))
-        .map(|word| word.chars().count())
+        .map(|word| document.information_in(word))
         .sum();
-    let differing: usize = groups[index]
+    let differing: f64 = groups[index]
         .canonical_words
         .iter()
         .filter(|word| !words.contains(word))
-        .map(|word| word.chars().count())
+        .map(|word| document.information_in(word))
         .sum();
     let score = Reading {
-        support: shared as f64 * EVIDENCE_PER_SHARED_FORM_CHAR,
-        competing: differing as f64 * READING_ANOTHER_ENTITY_PER_CHAR,
+        support: shared * EVIDENCE_PER_SHARED_FORM_CHAR,
+        competing: differing * READING_ANOTHER_ENTITY_PER_CHAR,
         never_excluded: READING_DIFFERENT_ENTITIES,
     }
     .confidence();
@@ -1668,8 +1700,11 @@ pub(crate) fn analyse(text: &str, language_code: &str) -> Vec<TargetedSentimentE
     let (words, sentences) = segment(text);
     let tags = crate::ops::detect_syntax::tags_by_offset(text);
     let entities = recognised_entities(text);
-    let mentions = place_mentions(text, &words, &tags, &entities);
-    let (groups, group_scores) = group_mentions(&mentions);
+    // The document every mention's own characters are counted against, built once per
+    // document and read once per mention.
+    let document = Characters::of(text);
+    let mentions = place_mentions(text, &document, &words, &tags, &entities);
+    let (groups, group_scores) = group_mentions(&document, &mentions);
     let offsets = character_offsets(text);
 
     let mut entities: Vec<(usize, TargetedSentimentEntity)> = Vec::with_capacity(groups.len());

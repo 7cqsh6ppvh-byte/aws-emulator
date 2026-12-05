@@ -459,25 +459,18 @@ pub(crate) struct Reading {
 }
 
 impl Reading {
-    /// The tally in which every character of `text` carries `support` for the reading
-    /// and leaves `competing` against it, weighed against the text ITSELF: where the
-    /// only material the reading was made from is the value, one of its characters
-    /// narrows the reading by exactly what one character of that material does, which
-    /// is [`Reading::over_in`] with the value as its own reference.
-    pub fn over(text: &str, support: f64, competing: f64, never_excluded: f64) -> Self {
-        Self::over_in(
-            &Characters::of(text),
-            text,
-            support,
-            competing,
-            never_excluded,
-        )
-    }
-
     /// The tally in which every character of `value` carries `support` for the reading
     /// and leaves `competing` against it, counted in what those characters NARROW in
     /// the document they were matched in ([`Characters::information_in`]) rather than
     /// in how many of them there are.
+    ///
+    /// The ONE way this service weighs the material a detection rests on: a reading is
+    /// made IN a document, so the same characters written among different material are
+    /// counted as what they narrow in each, and two detections one rule class accounted
+    /// the same number of characters of are still separated by their own spellings.
+    /// Counting how many characters there are instead quantises every confidence onto
+    /// the multiples of one per-character weight, where unrelated detections of equal
+    /// length land on one identical value.
     pub fn over_in(
         document: &Characters,
         value: &str,
@@ -608,8 +601,7 @@ impl Characters {
     ///   identical value.
     ///
     /// Weighing a value against itself returns its character count exactly, which is
-    /// what [`Reading::over`] reports for a reading made from no more material than the
-    /// value.
+    /// what a reading made from no more material than the value rests on.
     pub(crate) fn information_in(&self, value: &str) -> f64 {
         let chars = value.chars().count();
         if chars == 0 || self.total == 0 || self.mean <= f64::EPSILON {
