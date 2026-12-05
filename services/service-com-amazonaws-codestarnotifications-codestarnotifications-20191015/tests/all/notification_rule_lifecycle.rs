@@ -4364,3 +4364,250 @@ async fn updating_a_rule_with_the_values_it_holds_leaves_its_last_modified_insta
         );
     }
 }
+
+/// The catalogued event type ids the changed-parameter rows draw from, so a row differs in
+/// the collection it submits and not in whether its ids resolve.
+const FINGERPRINT_EVENT_TYPES: [&str; 2] = [
+    "codecommit-repository-pull-request-created",
+    "codecommit-repository-comments-on-commits",
+];
+
+/// The address the changed-parameter rows subscribe. Every character of it is legal in a
+/// `TagValue` too (`smithy_query(query="shape",shape="TagValue")`: pattern
+/// `^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$`), which is what lets a row put the SAME text in a
+/// target and in a tag.
+const FINGERPRINT_TARGET: &str = "arn:aws:sns:us-east-1:123456789012:fingerprint-topic";
+
+/// One row of the changed-parameter table: a PAIR of `CreateNotificationRule` requests
+/// sent under ONE `ClientRequestToken`, each naming the members it differs from the shared
+/// skeleton in, and whether the two requests ask for the same rule.
+struct FingerprintPair {
+    label: &'static str,
+    first: Value,
+    second: Value,
+    /// `true` when the pair names equal parameters, however each listed them — the only
+    /// case a token may be replayed in.
+    same_parameters: bool,
+}
+
+/// The table the changed-parameter rule runs over. The rows differ in WHERE the change
+/// sits (a tag key, a tag value, the split between the two, which collection holds a
+/// value, a collection's length, a structure member) and in whether the pair is a genuine
+/// replay — so a tag map whose key holds the character a previous encoding used as its own
+/// separator is one row of several, not the rule.
+fn fingerprint_pairs() -> Vec<FingerprintPair> {
+    vec![
+        FingerprintPair {
+            label: "a tag key and value split either side of an `=`",
+            first: json!({ "Tags": { "a=b": "c" } }),
+            second: json!({ "Tags": { "a": "b=c" } }),
+            same_parameters: false,
+        },
+        FingerprintPair {
+            label: "a character moved from a tag value into its key",
+            first: json!({ "Tags": { "k": "v" } }),
+            second: json!({ "Tags": { "kv": "" } }),
+            same_parameters: false,
+        },
+        FingerprintPair {
+            label: "a target, then the same text as a tag and no target at all",
+            first: json!({
+                "Targets": [{ "TargetType": "SNS", "TargetAddress": FINGERPRINT_TARGET }],
+            }),
+            second: json!({
+                "Targets": [],
+                "Tags": { "SNS": FINGERPRINT_TARGET },
+            }),
+            same_parameters: false,
+        },
+        FingerprintPair {
+            label: "a tag, then the same text as the target it is not",
+            first: json!({
+                "Targets": [],
+                "Tags": { "SNS": FINGERPRINT_TARGET },
+            }),
+            second: json!({
+                "Targets": [{ "TargetType": "SNS", "TargetAddress": FINGERPRINT_TARGET }],
+            }),
+            same_parameters: false,
+        },
+        FingerprintPair {
+            label: "one more tag",
+            first: json!({ "Tags": { "env": "prod" } }),
+            second: json!({ "Tags": { "env": "prod", "team": "dev" } }),
+            same_parameters: false,
+        },
+        FingerprintPair {
+            label: "another TargetType for the same address",
+            first: json!({
+                "Targets": [{ "TargetType": "SNS", "TargetAddress": FINGERPRINT_TARGET }],
+            }),
+            second: json!({
+                "Targets": [{
+                    "TargetType": "AWSChatbotSlack",
+                    "TargetAddress": FINGERPRINT_TARGET,
+                }],
+            }),
+            same_parameters: false,
+        },
+        FingerprintPair {
+            label: "one more event type",
+            first: json!({ "EventTypeIds": [FINGERPRINT_EVENT_TYPES[0]] }),
+            second: json!({ "EventTypeIds": FINGERPRINT_EVENT_TYPES }),
+            same_parameters: false,
+        },
+        FingerprintPair {
+            label: "the same request, byte for byte",
+            first: json!({
+                "EventTypeIds": FINGERPRINT_EVENT_TYPES,
+                "Targets": [{ "TargetType": "SNS", "TargetAddress": FINGERPRINT_TARGET }],
+                "Tags": { "env": "prod", "team": "dev" },
+            }),
+            second: json!({
+                "EventTypeIds": FINGERPRINT_EVENT_TYPES,
+                "Targets": [{ "TargetType": "SNS", "TargetAddress": FINGERPRINT_TARGET }],
+                "Tags": { "env": "prod", "team": "dev" },
+            }),
+            same_parameters: true,
+        },
+        FingerprintPair {
+            label: "the same parameters, every collection listed in the other order",
+            first: json!({
+                "EventTypeIds": [FINGERPRINT_EVENT_TYPES[0], FINGERPRINT_EVENT_TYPES[1]],
+                "Targets": [
+                    { "TargetType": "SNS", "TargetAddress": FINGERPRINT_TARGET },
+                    { "TargetType": "SNS", "TargetAddress": "arn:aws:sns:us-east-1:123456789012:second" },
+                ],
+            }),
+            second: json!({
+                "EventTypeIds": [FINGERPRINT_EVENT_TYPES[1], FINGERPRINT_EVENT_TYPES[0]],
+                "Targets": [
+                    { "TargetType": "SNS", "TargetAddress": "arn:aws:sns:us-east-1:123456789012:second" },
+                    { "TargetType": "SNS", "TargetAddress": FINGERPRINT_TARGET },
+                ],
+            }),
+            same_parameters: true,
+        },
+    ]
+}
+
+/// A `CreateNotificationRule` body: the skeleton every changed-parameter row shares, with
+/// the row's own members merged over it, so a pair differs in exactly what its row names.
+fn fingerprint_body(name: &str, token: &str, members: &Value) -> Value {
+    let mut body = json!({
+        "Name": name,
+        "Resource": "arn:aws:codecommit:us-east-1:123456789012:MyRepo",
+        "DetailType": "BASIC",
+        "EventTypeIds": [FINGERPRINT_EVENT_TYPES[0]],
+        "Targets": [],
+        "ClientRequestToken": token,
+    });
+    for (member, value) in members
+        .as_object()
+        .expect("every row names its members as a JSON object")
+    {
+        body[member.as_str()] = value.clone();
+    }
+    body
+}
+
+/// RULE: a `ClientRequestToken` is replayed only for a request whose PARAMETERS are equal
+/// to the one it first served — any difference in any member, wherever it sits in a nested
+/// value, is the "repeated with a changed parameter" `ClientRequestToken` documents and is
+/// refused — and either way the store keeps exactly the rule the first request wrote.
+///
+/// The rows span where the difference sits, including the places a value's own characters
+/// could be read as the boundary between the parts of a nested value (a tag's key and its
+/// value) or between two collections (a target against a tag).
+#[tokio::test]
+async fn a_token_is_replayed_only_for_a_request_whose_parameters_are_equal() {
+    let emulator = Emulator::new();
+
+    for (index, row) in fingerprint_pairs().into_iter().enumerate() {
+        let label = row.label;
+        let name = format!("fingerprint-{index}");
+        let token = format!("fingerprint-token-{index}");
+
+        let first_body = fingerprint_body(&name, &token, &row.first);
+        let created = emulator
+            .ok(label, "/createNotificationRule", &first_body)
+            .await;
+        let first_arn = string(&created, "Arn");
+        let before = emulator
+            .ok(
+                label,
+                "/describeNotificationRule",
+                &json!({ "Arn": first_arn }),
+            )
+            .await;
+
+        let second_body = fingerprint_body(&name, &token, &row.second);
+        let (status, replayed) = emulator.post("/createNotificationRule", &second_body).await;
+
+        if row.same_parameters {
+            assert_eq!(
+                status, 200,
+                "case {label:?}: a replay of equal parameters succeeds, got {status} with \
+                 {replayed}"
+            );
+            assert_eq!(
+                string(&replayed, "Arn"),
+                first_arn,
+                "case {label:?}: expected the first rule {first_arn:?}, got {replayed}"
+            );
+        } else {
+            assert_eq!(
+                status, 400,
+                "case {label:?}: a token reused with a changed parameter is refused, got \
+                 {status} with {replayed}"
+            );
+            assert_eq!(
+                error_code(&replayed),
+                "ValidationException",
+                "case {label:?}: got {replayed}"
+            );
+            assert_eq!(
+                message(&replayed),
+                format!("ClientRequestToken {token} was already used with different parameters"),
+                "case {label:?}: got {replayed}"
+            );
+        }
+
+        // Either way the store holds exactly what the FIRST request wrote: nothing of the
+        // second request reached the rule, and no second rule was created.
+        let after = emulator
+            .ok(
+                label,
+                "/describeNotificationRule",
+                &json!({ "Arn": first_arn }),
+            )
+            .await;
+        assert_eq!(
+            tags_of(&after),
+            tags_of(&before),
+            "case {label:?}: the rule keeps the first request's Tags, got {after}"
+        );
+        assert_eq!(
+            event_type_ids_of(&after),
+            event_type_ids_of(&before),
+            "case {label:?}: the rule keeps the first request's event types, got {after}"
+        );
+        assert_eq!(
+            target_addresses_of(&after),
+            target_addresses_of(&before),
+            "case {label:?}: the rule keeps the first request's Targets, got {after}"
+        );
+
+        let listed = emulator
+            .ok(label, "/listNotificationRules", &json!({}))
+            .await;
+        let matching = listed_arns(&listed)
+            .iter()
+            .filter(|arn| *arn == &first_arn)
+            .count();
+        assert_eq!(
+            matching, 1,
+            "case {label:?}: the pair writes exactly one rule, got {listed}"
+        );
+    }
+}

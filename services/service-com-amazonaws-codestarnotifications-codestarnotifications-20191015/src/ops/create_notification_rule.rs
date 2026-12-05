@@ -234,26 +234,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The parameters this token is allowed to replay: anything else under the same
         // token is the "repeated with a changed parameter" the member documents. The
-        // scalars enter in a fixed order; every COLLECTION enters canonically ordered,
-        // because none of them carries an order in the rule this request would store, so
-        // the order the request listed one in is not a parameter of the request.
-        let mut fields = vec![
+        // scalars enter in a fixed order; every COLLECTION enters as ONE field, canonically
+        // ordered, because none of them carries an order in the rule this request would
+        // store, so the order the request listed one in is not a parameter of the request.
+        // A structured entry (a target's two members, a tag's key and value) enters
+        // length-prefixed, so no value's own characters can be read as the boundary
+        // between its parts or between the collections.
+        let fields = vec![
             input.name.clone(),
             input.resource.clone(),
             input.detail_type.clone(),
             status.clone(),
+            st::fingerprint_collection(input.event_type_ids.iter().cloned()),
+            st::fingerprint_collection(targets.iter().map(|t| {
+                st::fingerprint_parts([t.target_type.as_str(), t.target_address.as_str()])
+            })),
+            st::fingerprint_collection(
+                tags.iter()
+                    .map(|(k, v)| st::fingerprint_parts([k.as_str(), v.as_str()])),
+            ),
         ];
-        fields.extend(st::canonical_collection(
-            input.event_type_ids.iter().cloned(),
-        ));
-        fields.extend(st::canonical_collection(
-            targets
-                .iter()
-                .map(|t| format!("{}={}", t.target_type, t.target_address)),
-        ));
-        fields.extend(st::canonical_collection(
-            tags.iter().map(|(k, v)| format!("{k}={v}")),
-        ));
         let fingerprint = st::fingerprint(&fields);
 
         let Some(state) = st::service_state(&*self.engine) else {

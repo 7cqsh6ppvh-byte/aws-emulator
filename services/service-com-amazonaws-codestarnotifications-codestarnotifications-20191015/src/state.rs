@@ -803,16 +803,52 @@ pub fn canonical_collection(entries: impl IntoIterator<Item = String>) -> Vec<St
     entries
 }
 
+/// Encode ONE value as a self-describing fingerprint part: the value's length in bytes, a
+/// `:`, then the value itself.
+///
+/// A reader takes the digits, then exactly that many bytes, so nothing a value holds can
+/// be read as the boundary between parts: the encoding of a sequence of values determines
+/// that sequence, whatever characters the values contain. A delimiter character cannot
+/// give that, because it is only unambiguous for as long as no value may contain it — and
+/// which characters a value may contain is the model's choice, not this encoding's.
+fn length_prefixed(value: &str) -> String {
+    format!("{}:{value}", value.len())
+}
+
+/// Encode a sequence of values into ONE fingerprint field, so that the field determines
+/// the values and their order: every part enters [`length_prefixed`].
+///
+/// This is how a value with STRUCTURE enters a fingerprint — a structure's members, a map
+/// entry's key and its value — rather than as its parts pasted together around a
+/// separator character the parts are themselves allowed to contain.
+pub fn fingerprint_parts<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    parts.into_iter().map(length_prefixed).collect()
+}
+
+/// Encode a whole COLLECTION member into ONE fingerprint field: its entries in canonical
+/// order ([`canonical_collection`]), each length-prefixed.
+///
+/// A collection occupies a single field of the fingerprint, so an entry of one collection
+/// can never stand in for an entry of another: two collection members are two parameters,
+/// and a request that leaves one empty and fills the other is not the request that did the
+/// reverse.
+pub fn fingerprint_collection(entries: impl IntoIterator<Item = String>) -> String {
+    let entries = canonical_collection(entries);
+    fingerprint_parts(entries.iter().map(String::as_str))
+}
+
 /// A stable fingerprint of the parameters a request carried, used to tell a genuine
 /// idempotent replay (same token, same parameters) from a token reused with a changed
 /// parameter.
 ///
-/// Every collection member folded in here goes through [`canonical_collection`] first, so
-/// the fingerprint is a function of the parameters and not of their order on the wire.
+/// The fingerprint is INJECTIVE in the parameters: requests that differ in any parameter
+/// fingerprint differently, because every field enters [`fingerprint_parts`]
+/// length-prefixed, and a field holding a collection or a structure is itself built that
+/// way ([`fingerprint_collection`]). Each collection member folded in here goes through
+/// [`canonical_collection`] first, so the fingerprint is a function of the parameters and
+/// not of the order they were listed in on the wire.
 pub fn fingerprint(fields: &[String]) -> String {
-    // `\u{1f}` (unit separator) cannot appear in any of the modelled patterns these
-    // fields come from, so joining on it cannot make two different requests collide.
-    sha256_hex(&fields.join("\u{1f}"))
+    sha256_hex(&fingerprint_parts(fields.iter().map(String::as_str)))
 }
 
 fn sha256_hex(input: &str) -> String {
@@ -921,10 +957,10 @@ pub fn now_timestamp() -> ::aws_smithy_types::DateTime {
 /// shared across regions would answer a replay with a resource the endpoint that served
 /// the replay does not hold, and would refuse a token this region has never seen.
 fn idempotency_key(region: &str, operation: &str, token: &str) -> String {
-    // `\u{1f}` (unit separator) cannot appear in `ClientRequestToken`'s `^[\w:/-]+$`, in
-    // an operation name, or in a credential scope's region, so two different triples
+    // Length-prefixed, the way a fingerprint's fields are: the key determines the triple
+    // it was built from whatever characters the parts hold, so two different triples
     // cannot collide on one key.
-    format!("{region}\u{1f}{operation}\u{1f}{token}")
+    fingerprint_parts([region, operation, token])
 }
 
 /// Refuse a value a modelled enum does not list, returning the reason each handler then
