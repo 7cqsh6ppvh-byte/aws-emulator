@@ -69,6 +69,11 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// The modelled `ValidationException` this operation refuses a bad request with: a
+// hand-authored shape, because every module under `ops/types/` is rewritten by the next
+// model update. See `crate::service::types_local`.
+#[allow(unused_imports)]
+use crate::service::types_local::*;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -83,10 +88,11 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-s3vectors-s3vectors.jso
 // to construct until the model says otherwise.
 #[smithy_macros::operation_error(
     "com.amazonaws.s3vectors#ListVectorBuckets",
-    extra_errors = ["AccessDeniedException"]
+    extra_errors = ["ValidationException", "AccessDeniedException"]
 )]
 #[derive(Debug)]
 pub enum ListVectorBucketsErrorModeled {
+    ValidationException(ValidationException),
     AccessDeniedException(AccessDeniedException),
     ServiceUnavailableException(ServiceUnavailableException),
 }
@@ -167,13 +173,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let store = state.lock();
+
+        // The walk this call reports a page of, and the only walk whose tokens it
+        // resumes from: the account's own vector buckets, narrowed by this prefix. A
+        // `nextToken` another listing minted, or one nothing minted, names no position
+        // here.
+        let cursor = crate::state::page_tokens::Cursor::new(
+            Self::NAME,
+            &[input.prefix.as_deref().unwrap_or("")],
+        );
+        let resume_after = cursor
+            .resume_after(input.next_token.as_deref())
+            .map_err(refusal)?;
+
         let names: Vec<&str> = store.buckets.keys().map(String::as_str).collect();
-        let (page, next_token) = crate::state::page_of(
+        let (page, next_position) = crate::state::page_of(
             names,
             input.prefix.as_deref(),
-            input.next_token.as_deref(),
+            resume_after.as_deref(),
             crate::state::page_size(input.max_results),
         );
+        let next_token = cursor.mint(next_position.as_deref());
         let vector_buckets = page
             .into_iter()
             .filter_map(|name| store.buckets.get(name))
@@ -185,4 +205,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             vector_buckets,
         })
     }
+}
+
+/// Lift a refusal from `crate::state` into this operation's modelled error channel.
+/// This operation addresses no resource by name, so the only refusal it raises is the
+/// 400 one about the request itself.
+fn refusal(error: crate::state::LookupError) -> ListVectorBucketsError {
+    ListVectorBucketsErrorModeled::ValidationException(error.validation_exception()).into()
 }

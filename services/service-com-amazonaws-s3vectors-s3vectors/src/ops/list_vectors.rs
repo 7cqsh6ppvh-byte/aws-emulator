@@ -249,6 +249,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let index = store.index(&bucket_name, &index_name).map_err(refusal)?;
 
+        // The walk this call reports a page of, and the only walk whose tokens it
+        // resumes from: this index, in this segmentation. A `nextToken` another listing
+        // minted — a sibling index's, another segment's — or one nothing minted names no
+        // position here and is refused rather than read as a key cursor, which would
+        // silently restart the walk at the first vector.
+        let cursor = crate::state::page_tokens::Cursor::new(
+            Self::NAME,
+            &[
+                bucket_name.as_str(),
+                index_name.as_str(),
+                &segment_count.to_string(),
+                &segment_index.to_string(),
+            ],
+        );
+        let resume_after = cursor
+            .resume_after(input.next_token.as_deref())
+            .map_err(refusal)?;
+
         // The segments partition the index: every vector belongs to exactly one, by
         // its position in stored order, so listing all `segmentCount` segments lists
         // the index once and listing one segment never repeats another's vectors.
@@ -259,12 +277,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|(position, _)| position % segment_count == segment_index)
             .map(|(_, key)| key.as_str())
             .collect();
-        let (page, next_token) = crate::state::page_of(
+        let (page, next_position) = crate::state::page_of(
             keys,
             None,
-            input.next_token.as_deref(),
+            resume_after.as_deref(),
             crate::state::page_size(Some(input.max_results)),
         );
+        let next_token = cursor.mint(next_position.as_deref());
 
         let vectors = page
             .into_iter()

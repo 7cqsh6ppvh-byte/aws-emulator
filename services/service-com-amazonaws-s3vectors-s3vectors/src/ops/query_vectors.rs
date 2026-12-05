@@ -222,7 +222,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(refusal)?;
 
         // A `nextToken` names a position in the result set this query's own ranking has,
-        // so it is read against that ranking once it is computed below.
+        // so it is read against that ranking once it is computed below
+        // (`crate::state::page_tokens`).
 
         // Who the request speaks for, resolved before this service's own store is
         // locked, so only one store is ever held at a time.
@@ -465,20 +466,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
 
         // Where this page starts: at the result after the one the token names, which is
-        // the last result the previous page reported. A token naming no result of this
-        // query's ranking is not a position this operation offered.
-        let start = match input.next_token.as_deref() {
+        // the last result the previous page reported. The token is this query's own
+        // handle on that position (`crate::state::page_tokens`): one another query of
+        // another index minted, or one nothing minted, names no position in this
+        // ranking.
+        let cursor = crate::state::page_tokens::Cursor::new(
+            Self::NAME,
+            &[bucket_name.as_str(), index_name.as_str()],
+        );
+        let start = match cursor
+            .resume_after(input.next_token.as_deref())
+            .map_err(refusal)?
+        {
             None => 0,
-            Some(token) => match ranked.iter().position(|(_, key)| key == token) {
+            Some(position) => match ranked.iter().position(|(_, key)| *key == position) {
                 Some(position) => position + 1,
-                None => {
-                    return Err(refusal(crate::state::LookupError::invalid(
-                        "nextToken",
-                        format!(
-                            "`nextToken` is not a pagination token this service issued: {token}"
-                        ),
-                    )))
-                }
+                None => return Err(refusal(crate::state::page_tokens::invalid_page_token())),
             },
         };
         let end = ranked
@@ -488,7 +491,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A token is minted only while results are left, and names the last result this
         // page reported — the position the next page resumes after.
         let next_token = (end < ranked.len())
-            .then(|| page.last().map(|(_, key)| key.clone()))
+            .then(|| {
+                page.last()
+                    .and_then(|(_, key)| cursor.mint(Some(key.as_str())))
+            })
             .flatten();
 
         // The metadata this page reports, read in ONE second pass over the store: only the

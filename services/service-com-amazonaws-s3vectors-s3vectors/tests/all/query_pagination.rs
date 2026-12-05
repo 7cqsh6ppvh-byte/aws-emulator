@@ -296,8 +296,7 @@ async fn a_token_this_query_never_minted_is_refused() {
 }
 
 /// The token names a position in the result set, not a page number: the SAME token read
-/// twice answers the same page, and a token from a narrower query resumes that query's own
-/// ranking.
+/// twice answers the same page, and nothing of the page that minted it is readable in it.
 #[tokio::test]
 async fn a_token_resumes_the_same_result_set_it_was_minted_from() {
     let router = fixture().await;
@@ -324,12 +323,23 @@ async fn a_token_resumes_the_same_result_set_it_was_minted_from() {
         Value::Null,
         "the last page must carry no token, got {second}"
     );
-    // The token is this query's own position: the first page's last key.
-    assert_eq!(
-        first["vectors"][QUERY_RESULTS_PER_PAGE - 1]["key"].as_str(),
-        Some(token.as_str()),
-        "the token must name the last result of the page that minted it, got {first}"
-    );
+    // The token is this query's own HANDLE on that position, not the record sitting at
+    // it: no result of the page that minted it is readable in the token.
+    let keys: Vec<&str> = first["vectors"]
+        .as_array()
+        .map(|vectors| {
+            vectors
+                .iter()
+                .map(|vector| vector["key"].as_str().unwrap_or_default())
+                .collect()
+        })
+        .unwrap_or_default();
+    for key in keys {
+        assert!(
+            !token.contains(key),
+            "case the first page's token: {key:?} must not be readable in {token:?}"
+        );
+    }
     // Every page of every query reports the index's own distance metric.
     for (case, body) in [("the first page", &first), ("the second", &second)] {
         assert_eq!(

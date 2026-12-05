@@ -191,13 +191,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let bucket = store.bucket(&bucket_name).map_err(refusal)?;
+
+        // The walk this call reports a page of, and the only walk whose tokens it
+        // resumes from: this bucket's indexes, narrowed by this prefix. A `nextToken`
+        // another listing minted, or one nothing minted, names no position here.
+        let cursor = crate::state::page_tokens::Cursor::new(
+            Self::NAME,
+            &[bucket_name.as_str(), input.prefix.as_deref().unwrap_or("")],
+        );
+        let resume_after = cursor
+            .resume_after(input.next_token.as_deref())
+            .map_err(refusal)?;
+
         let names: Vec<&str> = bucket.indexes.keys().map(String::as_str).collect();
-        let (page, next_token) = crate::state::page_of(
+        let (page, next_position) = crate::state::page_of(
             names,
             input.prefix.as_deref(),
-            input.next_token.as_deref(),
+            resume_after.as_deref(),
             crate::state::page_size(input.max_results),
         );
+        let next_token = cursor.mint(next_position.as_deref());
         let indexes = page
             .into_iter()
             .filter_map(|name| bucket.indexes.get(name))

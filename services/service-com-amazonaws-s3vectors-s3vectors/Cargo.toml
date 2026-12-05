@@ -32,6 +32,10 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 # A vector bucket or index encrypted with a customer managed KMS key is created through
 # that key, so the KMS store answers whether the key may be used at all.
 service-com-amazonaws-kms-trentservice = { workspace = true }
+# The opaque pagination tokens the paged reads hand out: a token is one base64 word
+# carrying the walk it was minted for, and the digest that walk is fingerprinted by.
+base64 = "0.22"
+sha2 = { workspace = true }
 # BM25 relevance scoring with the analyzer (tokenizing, stop words, stemming) a
 # full-text search configuration's language selects: what QueryVectors ranks a
 # `queryTexts` search by, rather than a scorer hand-written here.
@@ -44,7 +48,6 @@ emulator-core-build-support = { workspace = true }
 # The one integration-test target's module declarations: `tests/all/main.rs` holds
 # `automod::dir!("tests/all")`, so a suite is picked up by adding its file.
 automod = { workspace = true }
-sha2 = { workspace = true }
 hex = { workspace = true }
 # The IAM store the identity-based authorization suite seeds: the user, its access key
 # and its inline policies are the records `iam:CreateUser`, `iam:CreateAccessKey`,

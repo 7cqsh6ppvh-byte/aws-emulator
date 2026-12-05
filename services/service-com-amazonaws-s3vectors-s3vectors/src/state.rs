@@ -12,6 +12,7 @@ pub mod authorization;
 pub mod index_mode;
 pub mod key_access;
 pub mod metadata_budget;
+pub mod page_tokens;
 pub mod text_search;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -1842,10 +1843,12 @@ fn number_as_f64(number: &Number) -> f64 {
 
 /// One page of a cursor-paged list over keys in their stored (sorted) order.
 ///
-/// `after` is the `nextToken` the previous page returned, which is the last key
-/// that page reported, so the next page starts at the first key after it.
-/// Returns the page's keys and the `nextToken` to report, which is `None` when
-/// the page reached the end of the list.
+/// `after` is the position the request's `nextToken` resumed at — the last key
+/// the page that minted that token reported, decoded from it by
+/// [`page_tokens::Cursor`] — so the next page starts at the first key after it.
+/// Returns the page's keys and the position the `nextToken` for the page after
+/// this one is minted from, which is `None` when the page reached the end of the
+/// list and so no further token is handed out.
 pub fn page_of<'a>(
     keys: impl IntoIterator<Item = &'a str>,
     prefix: Option<&str>,
