@@ -52,8 +52,9 @@ const PROVISION: &str = "ProvisionIpamPoolCidr";
 
 /// How many hexadecimal digits an `IpamPoolCidr$IpamPoolCidrId` carries after its prefix:
 /// written out here rather than read off the service's own constant, so a change to the width
-/// the service mints fails this suite instead of being re-asserted by it.
-const POOL_CIDR_ID_DIGITS: usize = 32;
+/// the service mints fails this suite instead of being re-asserted by it. It is the width of
+/// an EC2 resource id.
+const POOL_CIDR_ID_DIGITS: usize = 17;
 
 /// The sentence the service reports beside [`IPAM_POOL_CIDR_FAILURE_CODE_NOT_AVAILABLE`]:
 /// written out here, like the width above, rather than read off the service's own constant, so a
@@ -1244,58 +1245,78 @@ async fn a_size_the_source_pool_has_no_free_block_for_is_accepted_and_settles_as
 /// it.
 #[tokio::test]
 async fn a_size_a_top_level_pool_has_no_space_for_is_refused() {
-    // (case, the pool's family, the netmask length asked for, the code, the message)
-    let rows: [(&str, &str, &str, &str, String); 5] = [
+    // (case, the pool's family, the netmask length asked for, the code, the message — built
+    //  from the pool id the service minted, which AWS's sentence for a top-level pool names)
+    type SizeRefusal = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        fn(&str) -> String,
+    );
+    let rows: [SizeRefusal; 5] = [
         (
             "an IPv4 top-level pool, which has no Amazon-provided space",
             ADDRESS_FAMILY_IPV4,
             "24",
-            INVALID_PARAMETER_COMBINATION,
-            "netmaskLength cannot be used to provision BYOIP CIDRs to top-level pools; name \
-             the cidr instead"
-                .to_string(),
+            INVALID_PARAMETER_VALUE,
+            |pool_id| {
+                format!(
+                    "The request cannot contain Netmask Length for {pool_id}. A top-level pool \
+                     without amazon PublicIpSource must use an explicit CIDR."
+                )
+            },
         ),
         (
             "an IPv4 top-level pool asked for its whole address space",
             ADDRESS_FAMILY_IPV4,
             "32",
-            INVALID_PARAMETER_COMBINATION,
-            "netmaskLength cannot be used to provision BYOIP CIDRs to top-level pools; name \
-             the cidr instead"
-                .to_string(),
+            INVALID_PARAMETER_VALUE,
+            |pool_id| {
+                format!(
+                    "The request cannot contain Netmask Length for {pool_id}. A top-level pool \
+                     without amazon PublicIpSource must use an explicit CIDR."
+                )
+            },
         ),
         (
             "an IPv6 range larger than an Amazon-provided block",
             ADDRESS_FAMILY_IPV6,
             "55",
             INVALID_PARAMETER_VALUE,
-            format!(
-                "Invalid value '55' for netmaskLength. An Amazon-provided IPv6 CIDR is a \
-                 /{AMAZON_IPV6_PREFIX_LENGTH} block, so no range of that size can be taken \
-                 from it"
-            ),
+            |_| {
+                format!(
+                    "Invalid value '55' for netmaskLength. An Amazon-provided IPv6 CIDR is a \
+                     /{AMAZON_IPV6_PREFIX_LENGTH} block, so no range of that size can be taken \
+                     from it"
+                )
+            },
         ),
         (
             "an IPv6 range far larger than an Amazon-provided block",
             ADDRESS_FAMILY_IPV6,
             "32",
             INVALID_PARAMETER_VALUE,
-            format!(
-                "Invalid value '32' for netmaskLength. An Amazon-provided IPv6 CIDR is a \
-                 /{AMAZON_IPV6_PREFIX_LENGTH} block, so no range of that size can be taken \
-                 from it"
-            ),
+            |_| {
+                format!(
+                    "Invalid value '32' for netmaskLength. An Amazon-provided IPv6 CIDR is a \
+                     /{AMAZON_IPV6_PREFIX_LENGTH} block, so no range of that size can be taken \
+                     from it"
+                )
+            },
         ),
         (
             "an IPv6 netmask length no address has",
             ADDRESS_FAMILY_IPV6,
             "129",
             INVALID_PARAMETER_VALUE,
-            format!(
-                "Invalid value '129' for netmaskLength. An Amazon-provided IPv6 CIDR is a \
-                 /{AMAZON_IPV6_PREFIX_LENGTH} block, so no range of that size can be taken \
-                 from it"
-            ),
+            |_| {
+                format!(
+                    "Invalid value '129' for netmaskLength. An Amazon-provided IPv6 CIDR is a \
+                     /{AMAZON_IPV6_PREFIX_LENGTH} block, so no range of that size can be taken \
+                     from it"
+                )
+            },
         ),
     ];
 
@@ -1303,6 +1324,7 @@ async fn a_size_a_top_level_pool_has_no_space_for_is_refused() {
         let (router, _engine) = emulator();
         let scope = create_scope(case, &router).await;
         let pool_id = create_pool(case, &router, &scope, family, None).await;
+        let message = message(&pool_id);
 
         refused(
             case,

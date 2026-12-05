@@ -28,16 +28,15 @@ pub const IPAM_POOL_CIDR_ID_PREFIX: &str = "ipam-pool-cidr";
 /// How many lowercase hexadecimal digits an `IpamPoolCidr$IpamPoolCidrId` carries after
 /// [`IPAM_POOL_CIDR_ID_PREFIX`].
 ///
-/// A provisioned CIDR's id is NOT an EC2 resource id: the 8- and 17-digit forms
-/// [`prefixed_id_is_well_formed`] reads are what a resource a request NAMES BY ID carries,
-/// and nothing names a pool CIDR by id — `DeprovisionIpamPoolCidr` names the RANGE
-/// (`DeprovisionIpamPoolCidrRequest$Cidr`), and no operation of this service takes an
-/// `IpamPoolCidrId` as a parameter at all. AWS mints this one as an opaque per-CIDR
-/// identifier of its own, wider than a resource id, which is the form the wire corpus
-/// records for it — so it is minted by the crate's one mint of that form
-/// ([`ComAmazonawsEc2Amazonec2State::mint_opaque_hex_id`]) rather than by the resource-id
-/// mint every id a caller may name goes through.
-pub const IPAM_POOL_CIDR_ID_DIGITS: usize = OPAQUE_HEX_ID_DIGITS;
+/// A provisioned CIDR is reported by an id of the EC2 RESOURCE id form — the prefix, a hyphen
+/// and ONE fixed-width run of lowercase hexadecimal digits, the width
+/// [`ComAmazonawsEc2Amazonec2State::next_id`] mints ([`LONG_RESOURCE_ID_DIGITS`], so this and
+/// that mint cannot drift) — because that is the form the recorded response for this member
+/// carries, and the form anything that stores, validates or round-trips an EC2 identifier
+/// reads. So the id goes through the crate's resource-id mint rather than through the wider
+/// opaque one, and every reader of it sees an id of the same family as every other id this
+/// service hands out.
+pub const IPAM_POOL_CIDR_ID_DIGITS: usize = LONG_RESOURCE_ID_DIGITS;
 
 /// A CIDR whose provisioning has been asked for and has not settled yet: the
 /// `IpamPoolCidrState` enum's `pending-provision` member
@@ -133,6 +132,26 @@ pub fn ipam_pool_cidr_not_available() -> IpamPoolCidrFailureReason {
     }
 }
 
+/// Refuse a provision that asks a TOP-LEVEL pool with no Amazon-provided space for a SIZE
+/// instead of a range: HTTP 400 `InvalidParameterValue`.
+///
+/// "Can be used for provisioning Amazon-provided IPv6 CIDRs to top-level pools and for
+/// provisioning CIDRs to pools with source pools. Cannot be used to provision BYOIP CIDRs to
+/// top-level pools" (`ProvisionIpamPoolCidrRequest$NetmaskLength`): a size asks the service to
+/// CHOOSE the range, which it can only do out of space it already holds — the source pool's,
+/// or the Amazon-provided space a public IP source of `amazon` draws on — so a top-level pool
+/// with neither has to be given the range itself. One member's value is at fault, which is the
+/// class EC2 answers, and the sentence names the POOL the request asked, so a caller
+/// provisioning to several pools in one loop can tell which one refused; everything around the
+/// id is fixed text.
+pub fn netmask_length_without_amazon_space<E>(pool_id: &str) -> crate::scaffolded::Scaffolded<E> {
+    invalid_parameter_value(format!(
+        "The request cannot contain Netmask Length for {}. A top-level pool without amazon \
+         PublicIpSource must use an explicit CIDR.",
+        echoed_resource_id(pool_id)
+    ))
+}
+
 /// Whether a CIDR in `state` still holds space in its pool — whether it is one of the
 /// "CIDRs provisioned to it" a `DeleteIpamPool` is refused for.
 ///
@@ -178,16 +197,15 @@ pub(super) fn spread_counter(value: u64) -> u64 {
 
 impl ComAmazonawsEc2Amazonec2State {
     /// Mint the id one provisioned CIDR is reported by: [`IPAM_POOL_CIDR_ID_PREFIX`] and
-    /// [`IPAM_POOL_CIDR_ID_DIGITS`] lowercase hexadecimal digits, the opaque per-CIDR form
-    /// AWS hands out for an `IpamPoolCidr$IpamPoolCidrId`.
+    /// [`IPAM_POOL_CIDR_ID_DIGITS`] lowercase hexadecimal digits, the form AWS hands out for
+    /// an `IpamPoolCidr$IpamPoolCidrId`.
     ///
     /// The ONE mint of this id, so every stored pool CIDR — a provision that settles as a
     /// success and one that settles as a failure alike — is reported by an id of one form. It
-    /// goes through the crate's one mint of that FORM
-    /// ([`Self::mint_opaque_hex_id`]), which is where the two ways it differs from a resource
-    /// id are explained.
+    /// goes through the crate's resource-id mint ([`Self::next_id`]), so a pool CIDR's id has
+    /// the prefix-and-one-hex-run shape every other id of this service has.
     fn mint_ipam_pool_cidr_id(&mut self) -> String {
-        self.mint_opaque_hex_id(IPAM_POOL_CIDR_ID_PREFIX, IPAM_POOL_CIDR_ID_DIGITS)
+        self.next_id(IPAM_POOL_CIDR_ID_PREFIX)
     }
 
     /// Whether another IPAM pool CIDR fits inside the store's ceiling

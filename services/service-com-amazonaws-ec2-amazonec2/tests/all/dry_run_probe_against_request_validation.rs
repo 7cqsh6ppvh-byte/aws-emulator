@@ -272,8 +272,8 @@ async fn a_launch_probe_is_answered_after_the_request_and_before_the_launch_is_a
         Row {
             case: "network interfaces naming no primary interface",
             params: launch(launch_interface(1, &[("DeviceIndex", "1")])),
-            probe_code: "InvalidParameterCombination",
-            without_the_flag: WithoutTheFlag::Refused("InvalidParameterCombination"),
+            probe_code: "UnsupportedOperation",
+            without_the_flag: WithoutTheFlag::Refused("UnsupportedOperation"),
         },
         // READING TWO OF THE NAMED RESOURCES AGAINST EACH OTHER is what the probe comes
         // BEFORE: which groups may be applied in the subnet the launch lands in is resolved

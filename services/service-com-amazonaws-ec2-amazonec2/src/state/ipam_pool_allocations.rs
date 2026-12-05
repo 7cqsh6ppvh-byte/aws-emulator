@@ -705,6 +705,33 @@ pub fn require_ipam_pool_allocates_in<E>(
     )))
 }
 
+/// What an IPv6 block taken out of `pool` reports about where its space came from: the
+/// `(IpSource, Ipv6AddressAttribute)` pair the association carrying that block answers with.
+///
+/// "`byoip` or `amazon` indicates public IP address space allocated by Amazon or space that you
+/// have allocated with Bring your own IP (BYOIP). `none` indicates private space"
+/// (`VpcIpv6CidrBlockAssociation$IpSource`), and "public IPv6 addresses are those advertised on
+/// the internet from Amazon Web Services. Private IP addresses are not and cannot be
+/// advertised" (`$Ipv6AddressAttribute`) — so both members follow from the POOL the block came
+/// out of: a pool in the PRIVATE scope holds space that is never advertised, and one in the
+/// public scope holds space whose origin is the pool's own `PublicIpSource` ("the IP address
+/// source for pools in the public scope", default `byoip`).
+///
+/// The ONE reading of that pair, so every resource given IPv6 space out of an IPAM pool reports
+/// where it came from identically.
+pub fn ipam_pool_ipv6_block_source(pool: &IpamPool) -> (&'static str, &'static str) {
+    if pool.ipam_scope_type.as_deref() != Some(IPAM_SCOPE_TYPE_PUBLIC) {
+        return (IP_SOURCE_NONE, IPV6_ADDRESS_PRIVATE);
+    }
+    let amazon = pool.public_ip_source.as_deref() == Some(IP_SOURCE_AMAZON);
+    let ip_source = if amazon {
+        IP_SOURCE_AMAZON
+    } else {
+        IP_SOURCE_BYOIP
+    };
+    (ip_source, IPV6_ADDRESS_PUBLIC)
+}
+
 /// The tags `pool` requires of the resources it allocates to, held against the `tags` the
 /// resource is being created with.
 ///

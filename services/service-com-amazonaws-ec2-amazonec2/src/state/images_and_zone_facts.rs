@@ -604,11 +604,22 @@ impl VpcAttributes {
 /// `Ipv6AddressAttribute` of a block advertised on the internet from AWS.
 pub const IPV6_ADDRESS_PUBLIC: &str = "public";
 
+/// `Ipv6AddressAttribute` of a block that is never advertised from AWS: "private IP addresses
+/// are not and cannot be advertised on the internet from Amazon Web Services"
+/// (`VpcIpv6CidrBlockAssociation$Ipv6AddressAttribute`), which is what space held in an IPAM
+/// pool of the PRIVATE scope is.
+pub const IPV6_ADDRESS_PRIVATE: &str = "private";
+
 /// `IpSource` of an IPv6 block Amazon allocated.
 pub const IP_SOURCE_AMAZON: &str = "amazon";
 
 /// `IpSource` of an IPv6 block the customer brought to AWS.
 pub const IP_SOURCE_BYOIP: &str = "byoip";
+
+/// `IpSource` of an IPv6 block that is private space: "`none` indicates private space"
+/// (`VpcIpv6CidrBlockAssociation$IpSource`) — the third member of the modelled `IpSource` enum
+/// (`amazon | byoip | none`).
+pub const IP_SOURCE_NONE: &str = "none";
 
 /// The largest number of VPCs this in-memory store holds.
 ///

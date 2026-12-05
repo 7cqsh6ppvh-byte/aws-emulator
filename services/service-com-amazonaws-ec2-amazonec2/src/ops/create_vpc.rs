@@ -194,14 +194,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "CreateVpc with a VPC encryption control configuration",
             ));
         }
-        // An IPv6 block out of an IPAM pool is the other: an IPv6 association records WHERE
-        // its space came from (`VpcIpv6CidrBlockAssociation$IpSource` and
-        // `$Ipv6AddressAttribute`), which for a pool-allocated block follows from the pool's
-        // own public-IP source — a fact this slice's pools do not carry — so an association
-        // this path stored would misreport it.
-        if input.ipv6_ipam_pool_id.is_some() || input.ipv6_netmask_length.is_some() {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "CreateVpc with an IPv6 CIDR block allocated from an IPAM pool",
+        // "The netmask length of the IPv6 CIDR you want to allocate to this VPC FROM an
+        // Amazon VPC IP Address Manager (IPAM) pool" (`Ipv6NetmaskLength`): the length is the
+        // size of a block taken out of a pool, so it asks for nothing without one — the same
+        // rule the IPv4 pair below carries.
+        if input.ipv6_netmask_length.is_some() && input.ipv6_ipam_pool_id.is_none() {
+            return Err(state::invalid_parameter_combination(
+                "Ipv6NetmaskLength may be specified only with Ipv6IpamPoolId",
             ));
         }
 
@@ -282,6 +281,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "You cannot specify Ipv6Pool with AmazonProvidedIpv6CidrBlock",
             ));
         }
+        // And the same rule for the IPAM pool a block can come out of: a block Amazon picks
+        // out of its own space is not one taken out of a pool the account manages.
+        if amazon_provided && input.ipv6_ipam_pool_id.is_some() {
+            return Err(state::invalid_parameter_combination(
+                "You cannot specify Ipv6IpamPoolId with AmazonProvidedIpv6CidrBlock",
+            ));
+        }
+        // An `Ipv6Pool` is an EC2 address pool and an `Ipv6IpamPoolId` an IPAM pool: two
+        // different places the block could come out of, so a request naming both has not said
+        // which.
+        if input.ipv6_pool.is_some() && input.ipv6_ipam_pool_id.is_some() {
+            return Err(state::invalid_parameter_combination(
+                "You cannot specify both Ipv6Pool and Ipv6IpamPoolId",
+            ));
+        }
+        // The block the request NAMES and the size it asks a pool to choose are two ways of
+        // saying which block the VPC covers, so a request carrying both says it twice — the
+        // same rule the IPv4 pair above carries.
+        if input.ipv6_cidr_block.is_some() && input.ipv6_netmask_length.is_some() {
+            return Err(state::invalid_parameter_combination(
+                "The request cannot contain both CIDR and Netmask Length. Exactly one of \
+                 them should be provided.",
+            ));
+        }
         if input.ipv6_cidr_block_network_border_group.is_some() && !amazon_provided {
             // "You must set AmazonProvidedIpv6CidrBlock to true to use this parameter"
             // (Ipv6CidrBlockNetworkBorderGroup).
@@ -290,8 +313,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                  Ipv6CidrBlockNetworkBorderGroup",
             ));
         }
-        if input.ipv6_cidr_block.is_some() && input.ipv6_pool.is_none() {
-            // "You must also specify Ipv6Pool in the request" (Ipv6CidrBlock).
+        if input.ipv6_cidr_block.is_some()
+            && input.ipv6_pool.is_none()
+            && input.ipv6_ipam_pool_id.is_none()
+        {
+            // "You must also specify Ipv6Pool in the request" (Ipv6CidrBlock) — or the IPAM
+            // pool the range is to be taken out of, which is the other place a named block can
+            // come from.
             return Err(state::invalid_parameter_combination(
                 "You must specify Ipv6Pool when you specify Ipv6CidrBlock",
             ));
@@ -357,102 +385,66 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Checked above: a request naming no pool has to carry the block itself.
             None => named_cidr_block.clone().unwrap_or_default(),
             Some(pool_id) => {
-                // "The ID of an IPv4 IPAM pool you want to use for allocating this VPC's
-                // CIDR" (`Ipv4IpamPoolId`): an id this account holds no pool for is
-                // `.NotFound` — a pool whose deletion has finished being one of them — and a
-                // pool whose deletion is still under way is not one a range can come out of —
-                // the same two questions `AllocateIpamPoolCidr` asks of the pool it names.
-                let pool = store.existing_ipam_pool(pool_id).cloned().ok_or_else(|| {
-                    state::id_not_found(
-                        state::INVALID_IPAM_POOL_ID_NOT_FOUND,
-                        state::IPAM_POOL_ID_KIND,
+                vpc_block_from_pool(
+                    &store,
+                    &VpcPoolSpace {
                         pool_id,
-                    )
-                })?;
-                if state::ipam_pool_is_deleting(&pool) {
-                    return Err(state::incorrect_state_of(
-                        "IPAM pool",
-                        pool_id,
-                        pool.state.as_deref().unwrap_or_default(),
-                    ));
-                }
-                // "You must choose either IPv4 or IPv6 protocol for a pool"
-                // (`CreateIpamPoolRequest$AddressFamily`): a pool of the other family hands
-                // out no IPv4 block at all, so it is not a pool this member can name.
-                if pool.address_family.as_deref() != Some(state::ADDRESS_FAMILY_IPV4) {
-                    return Err(state::invalid_parameter_value(format!(
-                        "Invalid value '{pool_id}' for ipv4IpamPoolId. It must name an \
-                         {family} IPAM pool",
-                        family = state::ADDRESS_FAMILY_IPV4,
-                    )));
-                }
-                // A VPC is a resource OF A REGION, so it can only be given space out of a pool
-                // that allocates in that Region — the one reader of that question, which words
-                // the refusal the way EC2 words it for a resource type a pool's locale does not
-                // serve.
-                state::require_ipam_pool_allocates_in(
-                    &pool,
-                    pool_id,
-                    state::IPAM_POOL_ALLOCATION_RESOURCE_TYPE_VPC,
+                        family: state::ADDRESS_FAMILY_IPV4,
+                        pool_member: "ipv4IpamPoolId",
+                        cidr_member: "cidrBlock",
+                        netmask_member: "ipv4NetmaskLength",
+                        named_cidr: named_cidr_block.clone(),
+                        netmask_length: input.ipv4_netmask_length,
+                    },
+                    &tags,
                     &region,
-                )?;
-                // "Resources that do not have these tags will not be allowed to allocate space
-                // from the pool" (`IpamPool$AllocationResourceTags`): the tags the VPC is being
-                // created with are the tags it will have, so they are what the pool's own
-                // requirement is asked of, before any space is taken.
-                state::require_pool_allocation_resource_tags(&pool, &tags)?;
-                match named_cidr_block.clone() {
-                    // A range the REQUEST named has to be one the pool actually has to hand
-                    // out, on exactly the terms `AllocateIpamPoolCidr` holds one to: its size
-                    // inside the pool's allocation rules, and the range itself inside the
-                    // pool's free space.
-                    Some(canonical) => {
-                        state::require_resource_allocation_cidr(&pool, pool_id, &canonical)?;
-                        store.require_ipam_pool_space(pool_id, "cidrBlock", &canonical)?;
-                        canonical
-                    }
-                    // Otherwise the pool chooses the range, and the request has to say what
-                    // SIZE — unless the pool itself says what size "new allocations will
-                    // default to" (`IpamPool$AllocationDefaultNetmaskLength`).
-                    None => {
-                        let Some(netmask_length) = input
-                            .ipv4_netmask_length
-                            .or(pool.allocation_default_netmask_length)
-                        else {
-                            return Err(state::invalid_parameter_combination(
-                                "The request cannot contain empty CIDR and Netmask Length \
-                                 for a pool with no default allocation netmask length set. \
-                                 Exactly one of them should be provided.",
-                            ));
-                        };
-                        // A VPC's block is held to the published VPC block size whoever chose
-                        // it, so a size outside it is refused before any space is searched —
-                        // naming the length the request asked for rather than a block nothing
-                        // could have handed out.
-                        if !(i32::from(state::MIN_VPC_IPV4_PREFIX)
-                            ..=i32::from(state::MAX_VPC_IPV4_PREFIX))
-                            .contains(&netmask_length)
-                        {
-                            return Err(state::invalid_vpc_range(&format!(
-                                "/{netmask_length}"
-                            )));
-                        }
-                        state::require_resource_allocation_netmask_length(
-                            &pool,
-                            pool_id,
-                            netmask_length,
-                        )?;
-                        store.choose_free_ipam_pool_cidr(
-                            pool_id,
-                            "ipv4NetmaskLength",
-                            u32::try_from(netmask_length).unwrap_or(u32::MAX),
-                            &[],
-                            &[],
-                        )?
-                    }
-                }
+                )?
+                .0
             }
         };
+        // The IPv6 block the VPC covers when it comes OUT OF AN IPAM POOL: "the ID of an IPv6
+        // IPAM pool which will be used to allocate this VPC an IPv6 CIDR"
+        // (`Ipv6IpamPoolId`), settled by the SAME resolver the IPv4 block above goes through —
+        // so a VPC's IPv6 space and its IPv4 space cannot be taken out of one pool store by
+        // two different readings.
+        //
+        // Resolved HERE, before any ceiling is asked about and before the first write, so a
+        // request naming a pool the account does not hold is told THAT rather than being
+        // served or refused for anything else.
+        //
+        // Beside the block, what the association will report about where the space came from
+        // ([`crate::state::ipam_pool_ipv6_block_source`]): a fact of the POOL, read in the one
+        // place this crate reads it.
+        let ipam_ipv6 = match input.ipv6_ipam_pool_id.as_deref() {
+            None => None,
+            Some(pool_id) => {
+                let (block, pool) = vpc_block_from_pool(
+                    &store,
+                    &VpcPoolSpace {
+                        pool_id,
+                        family: state::ADDRESS_FAMILY_IPV6,
+                        pool_member: "ipv6IpamPoolId",
+                        cidr_member: "ipv6CidrBlock",
+                        netmask_member: "ipv6NetmaskLength",
+                        named_cidr: requested_ipv6.clone(),
+                        netmask_length: input.ipv6_netmask_length,
+                    },
+                    &tags,
+                    &region,
+                )?;
+                Some((block, state::ipam_pool_ipv6_block_source(&pool)))
+            }
+        };
+        // The block the pool chose and the pool id are caller-driven text the association and
+        // the allocation retain, so they are charged against the same budget the IPv6 members
+        // the request spelled out are.
+        let ipam_ipv6_bytes = ipam_ipv6.as_ref().map_or(0, |(block, _)| {
+            block
+                .len()
+                .saturating_add(input.ipv6_ipam_pool_id.as_deref().map_or(0, str::len))
+        });
+        let ipv6_payload_bytes = ipv6_payload_bytes.saturating_add(ipam_ipv6_bytes);
+        let payload_bytes = payload_bytes.saturating_add(ipam_ipv6_bytes);
         // A count ceiling first, then the byte budget: a record count on its own admits
         // gigabytes, because each record holds strings the caller chose the length of.
         if !store.has_vpc_capacity() {
@@ -525,53 +517,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // goes back when the VPC is deleted
         // ([`crate::state::ComAmazonawsEc2Amazonec2State::release_ipam_pool_allocations_of_resource`]).
         if let Some(pool_id) = input.ipv4_ipam_pool_id.as_deref() {
-            let resource_region = store
-                .ipam_pools
-                .get(pool_id)
-                .and_then(|pool| pool.locale.clone().or_else(|| pool.ipam_region.clone()));
-            let resource_owner = store
-                .ipam_pools
-                .get(pool_id)
-                .and_then(|pool| pool.owner_id.clone());
-            if store
-                .allocate_ipam_pool_cidr(
-                    pool_id,
-                    None,
-                    IpamPoolAllocation {
-                        cidr: Some(cidr_block.clone()),
-                        // Minted by the store's one writer of an allocation.
-                        ipam_pool_allocation_id: None,
-                        description: None,
-                        resource_id: Some(vpc_id.clone()),
-                        resource_type: Some(
-                            state::IPAM_POOL_ALLOCATION_RESOURCE_TYPE_VPC.to_string(),
-                        ),
-                        resource_region,
-                        resource_owner,
-                        tags: Some(Vec::new()),
-                    },
-                )
-                .is_none()
-            {
-                // The store is at a ceiling, so the range could not be recorded as assigned.
-                // The VPC goes back with it rather than being left holding space the pool
-                // would hand out again — a success nothing carried out.
-                store.remove_vpc(&vpc_id);
-                return Err(state::resource_limit_exceeded(format!(
-                    "This emulator holds {max} IPAM pool allocations, which is as many as it \
-                     stores",
-                    max = state::MAX_STORED_RECORDS_PER_STORE,
-                )));
-            }
+            hold_vpc_range_in_pool(&mut store, pool_id, &vpc_id, &cidr_block)?;
+        }
+        // The IPv6 range a pool handed this VPC is held in that pool on exactly the same
+        // terms, through the same writer: the space stops being free of the pool from this
+        // moment on, and goes back when the VPC is deleted.
+        if let (Some(pool_id), Some((block, _))) =
+            (input.ipv6_ipam_pool_id.as_deref(), ipam_ipv6.as_ref())
+        {
+            hold_vpc_range_in_pool(&mut store, pool_id, &vpc_id, block)?;
         }
 
         // The IPv6 association, when the request asked for one. Its state starts at
         // `associating`: like the VPC's own, the clock owes it `associated`.
-        if amazon_provided || requested_ipv6.is_some() {
+        if amazon_provided || requested_ipv6.is_some() || ipam_ipv6.is_some() {
             let association_id = store.next_id("vpc-cidr-assoc");
-            let (ipv6_cidr_block, ipv6_pool, ip_source) = match requested_ipv6 {
-                Some(block) => (block, input.ipv6_pool.clone(), state::IP_SOURCE_BYOIP),
-                None => (store.mint_amazon_ipv6_cidr(), None, state::IP_SOURCE_AMAZON),
+            // Where the block came from decides what the association REPORTS about it: a
+            // range taken out of an IPAM pool reports the pool's own source and address
+            // attribute, a range the caller brought reports `byoip`, and one Amazon chose
+            // reports `amazon`. An IPAM pool is not an `Ipv6Pool` — that member names an EC2
+            // address pool — so a pool-allocated association names none.
+            let (ipv6_cidr_block, ipv6_pool, ip_source, address_attribute) = match ipam_ipv6 {
+                Some((block, (ip_source, address_attribute))) => {
+                    (block, None, ip_source, address_attribute)
+                }
+                None => match requested_ipv6 {
+                    Some(block) => (
+                        block,
+                        input.ipv6_pool.clone(),
+                        state::IP_SOURCE_BYOIP,
+                        state::IPV6_ADDRESS_PUBLIC,
+                    ),
+                    None => (
+                        store.mint_amazon_ipv6_cidr(),
+                        None,
+                        state::IP_SOURCE_AMAZON,
+                        state::IPV6_ADDRESS_PUBLIC,
+                    ),
+                },
             };
             let association = VpcIpv6CidrBlockAssociation {
                 association_id: Some(association_id),
@@ -589,7 +572,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .unwrap_or(region),
                 ),
                 ipv6_pool,
-                ipv6_address_attribute: Some(state::IPV6_ADDRESS_PUBLIC.to_string()),
+                ipv6_address_attribute: Some(address_attribute.to_string()),
                 ip_source: Some(ip_source.to_string()),
             };
             if let Some(vpc) = store.vpcs.get_mut(&vpc_id) {
@@ -616,4 +599,228 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         Ok(CreateVpcOutput { vpc: Some(vpc) })
     }
+}
+
+/// Which family's space of a VPC one resolution settles, and under which request members.
+///
+/// The two families differ only in the pool they name, the members their refusals name and the
+/// block sizes a VPC of that family may cover — so they are the PARAMETERS of one resolution
+/// ([`vpc_block_from_pool`]) rather than two readings of one pool store.
+struct VpcPoolSpace<'a> {
+    /// The `IpamPoolId` the request named.
+    pool_id: &'a str,
+    /// The `AddressFamily` that pool has to hold.
+    family: &'a str,
+    /// The request member the pool was named by, which a refusal about the pool names.
+    pool_member: &'a str,
+    /// The request member a named RANGE came from, which a refusal about that range names.
+    cidr_member: &'a str,
+    /// The request member a SIZE came from, which a refusal about that size names.
+    netmask_member: &'a str,
+    /// The range the request named, canonical, if it named one.
+    named_cidr: Option<String>,
+    /// The size the request asked the pool to choose, if it asked for one.
+    netmask_length: Option<i32>,
+}
+
+/// The block of `space.family` this VPC covers, taken OUT of the IPAM pool the request named,
+/// and the pool it came out of.
+///
+/// ONE resolution for both families, so a VPC's IPv4 space and its IPv6 space cannot be taken
+/// out of one pool store by two different readings:
+///
+/// * "The ID of an IPv4 IPAM pool you want to use for allocating this VPC's CIDR"
+///   (`Ipv4IpamPoolId`, and `$Ipv6IpamPoolId` for the other family): an id this account holds
+///   no pool for is `.NotFound` — a pool whose deletion has finished being one of them — and a
+///   pool whose deletion is still under way is not one a range can come out of, the same two
+///   questions `AllocateIpamPoolCidr` asks of the pool it names;
+/// * "You must choose either IPv4 or IPv6 protocol for a pool"
+///   (`CreateIpamPoolRequest$AddressFamily`): a pool of the other family hands out no block of
+///   this one at all, so it is not a pool this member can name;
+/// * a VPC is a resource OF A REGION, so it can only be given space out of a pool that
+///   allocates in that Region, and "resources that do not have these tags will not be allowed
+///   to allocate space from the pool" (`IpamPool$AllocationResourceTags`) — both read through
+///   the one reader of each question;
+/// * the range is the one the REQUEST named, held to the pool's allocation rules and its free
+///   space exactly as `AllocateIpamPoolCidr` holds one, or the first free block of the SIZE the
+///   request asked for — unless the pool itself says what size "new allocations will default
+///   to" (`IpamPool$AllocationDefaultNetmaskLength`).
+///
+/// Nothing is written: the caller records the allocation that holds the range
+/// ([`hold_vpc_range_in_pool`]).
+fn vpc_block_from_pool(
+    store: &crate::state::ComAmazonawsEc2Amazonec2State,
+    space: &VpcPoolSpace<'_>,
+    tags: &[Tag],
+    region: &str,
+) -> Result<(String, IpamPool), CreateVpcError> {
+    use crate::state;
+
+    let VpcPoolSpace {
+        pool_id,
+        family,
+        pool_member,
+        cidr_member,
+        netmask_member,
+        named_cidr,
+        netmask_length,
+    } = space;
+    let pool = store.existing_ipam_pool(pool_id).cloned().ok_or_else(|| {
+        state::id_not_found(
+            state::INVALID_IPAM_POOL_ID_NOT_FOUND,
+            state::IPAM_POOL_ID_KIND,
+            pool_id,
+        )
+    })?;
+    if state::ipam_pool_is_deleting(&pool) {
+        return Err(state::incorrect_state_of(
+            "IPAM pool",
+            pool_id,
+            pool.state.as_deref().unwrap_or_default(),
+        ));
+    }
+    if pool.address_family.as_deref() != Some(family) {
+        return Err(state::invalid_parameter_value(format!(
+            "Invalid value '{pool_id}' for {pool_member}. It must name an {family} IPAM pool"
+        )));
+    }
+    state::require_ipam_pool_allocates_in(
+        &pool,
+        pool_id,
+        state::IPAM_POOL_ALLOCATION_RESOURCE_TYPE_VPC,
+        region,
+    )?;
+    state::require_pool_allocation_resource_tags(&pool, tags)?;
+    let block = match named_cidr.clone() {
+        Some(canonical) => {
+            state::require_resource_allocation_cidr(&pool, pool_id, &canonical)?;
+            store.require_ipam_pool_space(pool_id, cidr_member, &canonical)?;
+            canonical
+        }
+        None => {
+            let Some(length) = netmask_length.or(pool.allocation_default_netmask_length) else {
+                return Err(state::invalid_parameter_combination(
+                    "The request cannot contain empty CIDR and Netmask Length for a pool \
+                     with no default allocation netmask length set. Exactly one of them \
+                     should be provided.",
+                ));
+            };
+            // A VPC's block is held to the published block sizes of its family whoever chose
+            // it, so a size outside them is refused before any space is searched — naming the
+            // length the request asked for rather than a block nothing could have handed out.
+            refuse_vpc_netmask_length(family, netmask_member, length)?;
+            state::require_resource_allocation_netmask_length(&pool, pool_id, length)?;
+            store.choose_free_ipam_pool_cidr(
+                pool_id,
+                netmask_member,
+                u32::try_from(length).unwrap_or(u32::MAX),
+                &[],
+                &[],
+            )?
+        }
+    };
+    Ok((block, pool))
+}
+
+/// The smallest IPv6 block a VPC may be allocated out of an IPAM pool, and the largest: "you
+/// can choose a netmask length from /44 to /60 in increments of /4" (the Amazon VPC IPAM User
+/// Guide's "Create a VPC with an IPv6 CIDR from an IPAM pool"), which is the range this service
+/// holds such a request to — as [`crate::state::MIN_VPC_IPV4_PREFIX`] and
+/// `MAX_VPC_IPV4_PREFIX` are the IPv4 family's.
+const MIN_VPC_IPV6_PREFIX: i32 = 44;
+
+/// The longest netmask of that range.
+const MAX_VPC_IPV6_PREFIX: i32 = 60;
+
+/// The step the range above admits: "in increments of /4".
+const VPC_IPV6_PREFIX_STEP: i32 = 4;
+
+/// Refuse a SIZE no VPC block of `family` has, naming the request member it came from.
+///
+/// The published block sizes are a fact of the family: "the allowed block size is between a /16
+/// netmask and /28 netmask" for IPv4 ([`crate::state::invalid_vpc_range`], the one place that
+/// refusal is worded), and the /44-to-/60-in-fours above for an IPv6 block taken out of an IPAM
+/// pool.
+fn refuse_vpc_netmask_length(
+    family: &str,
+    member: &str,
+    netmask_length: i32,
+) -> Result<(), CreateVpcError> {
+    use crate::state;
+
+    if family == state::ADDRESS_FAMILY_IPV6 {
+        if !(MIN_VPC_IPV6_PREFIX..=MAX_VPC_IPV6_PREFIX).contains(&netmask_length)
+            || (netmask_length - MIN_VPC_IPV6_PREFIX) % VPC_IPV6_PREFIX_STEP != 0
+        {
+            return Err(state::invalid_parameter_value(format!(
+                "Invalid value '{netmask_length}' for {member}. A VPC's IPv6 CIDR is between \
+                 a /{MIN_VPC_IPV6_PREFIX} and a /{MAX_VPC_IPV6_PREFIX} netmask, in increments \
+                 of {VPC_IPV6_PREFIX_STEP}"
+            )));
+        }
+        return Ok(());
+    }
+    if !(i32::from(state::MIN_VPC_IPV4_PREFIX)..=i32::from(state::MAX_VPC_IPV4_PREFIX))
+        .contains(&netmask_length)
+    {
+        return Err(state::invalid_vpc_range(&format!("/{netmask_length}")));
+    }
+    Ok(())
+}
+
+/// Hold the range `cidr` the VPC `vpc_id` covers inside the IPAM pool `pool_id` it came out
+/// of, or refuse the request because the store cannot record the assignment.
+///
+/// "In IPAM, an allocation is a CIDR assignment from an IPAM pool to another IPAM pool or to a
+/// RESOURCE" ([`IpamPoolAllocation`]), so a VPC given space out of a pool holds that space from
+/// this moment on — which is what stops a later allocation, or a later VPC, being handed the
+/// same addresses, and what `GetIpamPoolAllocations` reports. The space goes back when the VPC
+/// is deleted
+/// ([`crate::state::ComAmazonawsEc2Amazonec2State::release_ipam_pool_allocations_of_resource`]).
+///
+/// ONE writer for both families, so the IPv4 range a VPC covers and the IPv6 range beside it
+/// are held in their pools identically. When the store is at a ceiling NOTHING is left behind:
+/// the VPC goes back with the assignment that could not be recorded, rather than being left
+/// holding space the pool would hand out again — a success nothing carried out.
+fn hold_vpc_range_in_pool(
+    store: &mut crate::state::ComAmazonawsEc2Amazonec2State,
+    pool_id: &str,
+    vpc_id: &str,
+    cidr: &str,
+) -> Result<(), CreateVpcError> {
+    use crate::state;
+
+    let resource_region = store
+        .ipam_pools
+        .get(pool_id)
+        .and_then(|pool| pool.locale.clone().or_else(|| pool.ipam_region.clone()));
+    let resource_owner = store
+        .ipam_pools
+        .get(pool_id)
+        .and_then(|pool| pool.owner_id.clone());
+    if store
+        .allocate_ipam_pool_cidr(
+            pool_id,
+            None,
+            IpamPoolAllocation {
+                cidr: Some(cidr.to_string()),
+                // Minted by the store's one writer of an allocation.
+                ipam_pool_allocation_id: None,
+                description: None,
+                resource_id: Some(vpc_id.to_string()),
+                resource_type: Some(state::IPAM_POOL_ALLOCATION_RESOURCE_TYPE_VPC.to_string()),
+                resource_region,
+                resource_owner,
+                tags: Some(Vec::new()),
+            },
+        )
+        .is_none()
+    {
+        store.remove_vpc(vpc_id);
+        return Err(state::resource_limit_exceeded(format!(
+            "This emulator holds {max} IPAM pool allocations, which is as many as it stores",
+            max = state::MAX_STORED_RECORDS_PER_STORE,
+        )));
+    }
+    Ok(())
 }

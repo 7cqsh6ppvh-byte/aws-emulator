@@ -14,9 +14,9 @@
 //! 2. A request's own parameter COMBINATION is answered before any id it names is read, so a
 //!    `ProvisionIpamPoolCidr` carrying neither a `Cidr` nor a `NetmaskLength` is told what it
 //!    has to carry whatever the pool id beside it looks like.
-//! 3. A provisioned CIDR is reported by the opaque per-CIDR id AWS mints for it — the
-//!    `ipam-pool-cidr` prefix and [`POOL_CIDR_ID_DIGITS`] hexadecimal digits, wider than an
-//!    EC2 resource id — unique per record and stable across reads.
+//! 3. A provisioned CIDR is reported by an id of the EC2 RESOURCE id form AWS mints for it —
+//!    the `ipam-pool-cidr` prefix and [`POOL_CIDR_ID_DIGITS`] hexadecimal digits — unique per
+//!    record and stable across reads.
 //!
 //! Once every dependency has been taken away in order, each delete SUCCEEDS and the IPAM stops
 //! resolving: the last test walks a whole teardown, which is the path a client's own teardown
@@ -55,8 +55,9 @@ const MISSING_CIDR_AND_NETMASK: &str = "The request must contain either a CIDR o
 
 /// How many hexadecimal digits an `IpamPoolCidr$IpamPoolCidrId` carries after its prefix:
 /// written out here rather than read off the service's own constant, so a change to the width
-/// the service mints fails this suite instead of being re-asserted by it.
-const POOL_CIDR_ID_DIGITS: usize = 32;
+/// the service mints fails this suite instead of being re-asserted by it. It is the width of
+/// an EC2 resource id, which is the form the recorded response for this member carries.
+const POOL_CIDR_ID_DIGITS: usize = 17;
 
 /// The deadline the polls below give up at: a large multiple of the service's own transition
 /// span, so an assertion is about the state the clock owes and never about how fast the host
@@ -590,9 +591,9 @@ async fn deprovisioning_a_range_the_pool_never_held_is_refused_for_its_state() {
 // The id a provisioned CIDR is reported by
 // ---------------------------------------------------------------------------
 
-/// The rule: every provisioned CIDR is reported by the opaque per-CIDR id AWS mints for it —
-/// the `ipam-pool-cidr` prefix and [`POOL_CIDR_ID_DIGITS`] hexadecimal digits, which is WIDER
-/// than the EC2 resource id form — unique across records and the same on a read back.
+/// The rule: every provisioned CIDR is reported by an id of the EC2 RESOURCE id form AWS mints
+/// for it — the `ipam-pool-cidr` prefix and [`POOL_CIDR_ID_DIGITS`] hexadecimal digits — unique
+/// across records and the same on a read back.
 ///
 /// The rows differ along the family, the size and the spelling of the range provisioned, which
 /// is what the minted id has to be independent of.
@@ -630,8 +631,8 @@ async fn every_provisioned_cidr_carries_an_opaque_pool_cidr_id() {
                  digits, got {id:?}"
             );
             assert!(
-                !is_long_id(IPAM_POOL_CIDR_ID_PREFIX, &id),
-                "case {case:?}: expected an id wider than an EC2 resource id for {range}, got \
+                is_long_id(IPAM_POOL_CIDR_ID_PREFIX, &id),
+                "case {case:?}: expected an id of the EC2 resource id form for {range}, got \
                  {id:?}"
             );
             assert!(

@@ -50,8 +50,9 @@ const PROVISION: &str = "ProvisionIpamPoolCidr";
 
 /// How many hexadecimal digits an `IpamPoolCidr$IpamPoolCidrId` carries after its prefix:
 /// written out here rather than read off the service's own constant, so a change to the width
-/// the service mints fails this suite instead of being re-asserted by it.
-const POOL_CIDR_ID_DIGITS: usize = 32;
+/// the service mints fails this suite instead of being re-asserted by it. It is the width of
+/// an EC2 resource id.
+const POOL_CIDR_ID_DIGITS: usize = 17;
 
 /// The sentence the service reports beside [`IPAM_POOL_CIDR_FAILURE_CODE_NOT_AVAILABLE`]:
 /// written out here rather than read off the service's own constant, so a change to the wording

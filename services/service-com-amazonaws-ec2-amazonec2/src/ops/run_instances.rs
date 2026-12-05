@@ -434,6 +434,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // version NUMBER, which every instance the launch mints carries as the two system tags
         // Amazon EC2 adds for a template launch ([`crate::state::LAUNCH_TEMPLATE_ID_TAG`]).
         let mut launched_template: Option<(String, i64)> = None;
+        // Whether the launch's network interfaces are ones the REQUEST ITSELF named, read
+        // before the overlay below can put a template's in their place. "If you specify a
+        // network interface when launching an instance, you must specify the device index"
+        // (`InstanceNetworkInterfaceSpecification$DeviceIndex`) is a requirement of the
+        // REQUEST's own member, so which side each entry came from decides whether an entry
+        // that names no position is refused or given one.
+        let request_named_interfaces = input
+            .network_interfaces
+            .as_ref()
+            .is_some_and(|interfaces| !interfaces.is_empty());
         let mut input = match input.launch_template.clone() {
             None => input,
             Some(specification) => {
@@ -565,6 +575,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .instance_type
                 .as_deref()
                 .unwrap_or(DEFAULT_INSTANCE_TYPE),
+            request_named_interfaces,
         )?;
         // A secondary interface is a resource of its own
         // (`Instance$SecondaryInterfaces`, which `DescribeSecondaryInterfaces` reports),
@@ -817,12 +828,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The zone an instance launches into must be one the Region has, and the
         // naming rule for those zones lives in one place: `availability_zones_in_region`.
         let zones = availability_zones_in_region(&region);
-        let availability_zone = match input
+        // "On input, you can specify `AvailabilityZone` or `AvailabilityZoneId`, but not both"
+        // (`Placement$AvailabilityZone`, `$AvailabilityZoneId`): the two members are two
+        // spellings of ONE zone, so a launch naming both has said where to place the instance
+        // twice. Asked HERE, with the rest of the request's own parameter validation and
+        // before the DryRun arm, so a probe of a launch whose members cannot hold together is
+        // answered that rather than told it would have succeeded.
+        let requested_zone_id = input
             .placement
             .as_ref()
-            .and_then(|placement| placement.availability_zone.clone())
-        {
-            Some(requested) => {
+            .and_then(|placement| placement.availability_zone_id.as_deref())
+            .filter(|zone_id| !zone_id.is_empty())
+            .map(str::to_string);
+        let requested_zone_name = input
+            .placement
+            .as_ref()
+            .and_then(|placement| placement.availability_zone.as_deref())
+            .filter(|zone| !zone.is_empty())
+            .map(str::to_string);
+        if requested_zone_id.is_some() && requested_zone_name.is_some() {
+            return Err(crate::state::parameters_cannot_be_combined(
+                "availabilityZone",
+                "availabilityZoneId",
+            ));
+        }
+        let availability_zone = match (requested_zone_name, requested_zone_id.as_deref()) {
+            (Some(requested), _) => {
                 crate::state::availability_zone_of_region(
                     &zones,
                     &region,
@@ -832,9 +863,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )?;
                 requested
             }
+            // "The ID of the Availability Zone of the instance"
+            // (`Placement$AvailabilityZoneId`): the OTHER spelling of the same zone, resolved
+            // through the one lookup both spellings go through — so a launch that named the
+            // zone by id is placed in THAT zone rather than in the Region's first, and an id
+            // the Region has no zone for refuses the launch instead of being dropped.
+            (None, Some(zone_id)) => crate::state::availability_zone_of_region(
+                &zones,
+                &region,
+                "availabilityZoneId",
+                zone_id,
+                |zone| zone.zone_id.as_str(),
+            )?
+            .zone_name
+            .clone(),
             // AWS picks a zone when the launch names none; the first of the
             // Region's is as good a choice as any and is stable per Region.
-            None => zones
+            (None, None) => zones
                 .first()
                 .map(|zone| zone.zone_name.clone())
                 .ok_or_else(|| {
@@ -843,6 +888,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ))
                 })?,
         };
+        // "On input, if you specify this parameter, either omit the Tenancy parameter or set
+        // it to `host`" (`Placement$HostResourceGroupArn`): the group is a pool of DEDICATED
+        // HOSTS, so a launch that names one and asks for any other tenancy has named two
+        // placements. Asked with the rest of the request's own parameter validation.
+        if input
+            .placement
+            .as_ref()
+            .and_then(|placement| placement.host_resource_group_arn.as_deref())
+            .is_some_and(|arn| !arn.is_empty())
+            && input
+                .placement
+                .as_ref()
+                .and_then(|placement| placement.tenancy.as_deref())
+                .filter(|tenancy| !tenancy.is_empty())
+                .is_some_and(|tenancy| tenancy != crate::state::TENANCY_HOST)
+        {
+            return Err(crate::state::parameters_cannot_be_combined(
+                "hostResourceGroupArn",
+                "tenancy",
+            ));
+        }
+        // "On input, you can specify `GroupId` or `GroupName`, but not both"
+        // (`Placement$GroupId`, `$GroupName`): the two members are two spellings of ONE
+        // placement group, so a launch naming both has said twice which group the instance
+        // joins.
+        if input
+            .placement
+            .as_ref()
+            .and_then(|placement| placement.group_id.as_deref())
+            .is_some_and(|group_id| !group_id.is_empty())
+            && input
+                .placement
+                .as_ref()
+                .and_then(|placement| placement.group_name.as_deref())
+                .is_some_and(|group_name| !group_name.is_empty())
+        {
+            return Err(crate::state::parameters_cannot_be_combined(
+                "groupId", "groupName",
+            ));
+        }
 
         // The AMI this launch runs from and the ROOT BLOCK DEVICE every instance of it would
         // be created with, read under a guard of this store that is taken, read and GIVEN
@@ -1032,10 +1117,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 store.capacity_reservations.get(capacity_reservation_id)
             })
             .and_then(|record| record.view.availability_zone.clone());
+        // A launch that named its zone — by NAME or by ID, the two spellings of the one
+        // member — keeps it; one that named neither takes the zone of the subnet it is placed
+        // in, or of the reservation it targets.
         let availability_zone = if input
             .placement
             .as_ref()
             .is_some_and(|placement| placement.availability_zone.is_some())
+            || requested_zone_id.is_some()
         {
             availability_zone
         } else {
@@ -1269,6 +1358,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // group the account does not hold is refused with EC2's own
         // `InvalidPlacementGroup.Unknown` rather than accepted and dropped, which would
         // leave the instance reporting a group nothing holds.
+        //
+        // "The ID of the placement group that the instance is in" (`$GroupId`) is the OTHER
+        // spelling of that member (the two cannot be given together, which is refused above),
+        // resolved against the same store and refused with the same code for a group the
+        // account does not hold — so a launch that joined a group by id reports the group it
+        // joined, exactly as one that named it does.
         let placement_group_name = match input
             .placement
             .as_ref()
@@ -1281,7 +1376,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 Some(group_name.to_string())
             }
-            None => None,
+            None => match input
+                .placement
+                .as_ref()
+                .and_then(|placement| placement.group_id.as_deref())
+                .filter(|group_id| !group_id.is_empty())
+            {
+                None => None,
+                Some(group_id) => Some(
+                    store
+                        .placement_groups
+                        .get(group_id)
+                        .and_then(|group| group.group_name.clone())
+                        .ok_or_else(|| {
+                            crate::state::invalid_placement_group_unknown(group_id)
+                        })?,
+                ),
+            },
         };
         // "A spread placement group can have a maximum of seven running instances per
         // Availability Zone" (Amazon EC2 User Guide, "Placement groups"): the ceiling is the
@@ -1661,7 +1772,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if probe {
             return Err(Scaffolded::dry_run_operation());
         }
-
         // The groups this launch applies, read against the subnet it is placed in: a group the
         // account holds none of is a reference to nothing, and a group of ANOTHER VPC could
         // never be applied to an interface in this subnet. Asked here, after the DryRun arm,
@@ -2409,6 +2519,34 @@ const LAUNCH_INTERFACE_TYPES: &[&str] = &[
 /// this crate names.
 const LAUNCH_INTERFACE_TYPE_EFA: &str = "efa";
 
+/// What EC2 answers a launch whose own `NetworkInterfaces` carry an entry with no position.
+///
+/// "If you specify a network interface when launching an instance, you must specify the device
+/// index" (`InstanceNetworkInterfaceSpecification$DeviceIndex`): a request that names its
+/// interfaces names where each one attaches, so one that leaves a position out has not said
+/// what to do with that interface. Entirely FIXED text — it names neither the entry nor any
+/// value of the request, the omission being the whole fault — and refused as a bad value of
+/// that one member, which is the class EC2 answers for it.
+const INTERFACE_WITHOUT_A_DEVICE_INDEX: &str = "Each network interface requires a device index.";
+
+/// What EC2 answers a launch that asks for a public IPv4 address while naming more than one
+/// network interface.
+///
+/// "The public IP address can only be assigned to a network interface for eth0 … You cannot
+/// specify more than one network interface in the request"
+/// (`InstanceNetworkInterfaceSpecification$AssociatePublicIpAddress`). Entirely FIXED text,
+/// spelling the member the way EC2's own sentence for this class spells it.
+const PUBLIC_IP_WITH_SEVERAL_INTERFACES: &str = "The associatePublicIPAddress parameter cannot \
+     be specified when launching with multiple network interfaces.";
+
+/// What EC2 answers a launch whose network interfaces include none at the PRIMARY position.
+///
+/// "All instances have a network interface with a primary private IPv4 address"
+/// (`RunInstances`), which is the interface at device index 0, so a set that names none is a
+/// set no instance could be launched with. Entirely FIXED text.
+const NO_INTERFACE_AT_THE_PRIMARY_DEVICE_INDEX: &str =
+    "When specifying network interfaces, you must include a device at index 0.";
+
 /// The most interfaces a launch may name when this service derives no interface limit for its
 /// instance type: the largest number any type holds — "15 of 50 from the `16xlarge` up", the
 /// top row of the published "IP addresses per network interface per instance type" table
@@ -2464,6 +2602,33 @@ fn interface_asks_for_ipv6(interface: &InstanceNetworkInterfaceSpecification) ->
         .as_ref()
         .is_some_and(|addresses| !addresses.is_empty())
         || interface.ipv6_address_count.is_some_and(|count| count > 0)
+}
+
+/// The sentence EC2 refuses a launch whose own `NetworkInterfaces` entries ask for ONE
+/// position on ONE network card with, naming the position two of them asked for.
+///
+/// "The position of the network interface in the attachment order"
+/// (`InstanceNetworkInterfaceSpecification$DeviceIndex`) is a position on the card the
+/// interface attaches to ("some instance types support multiple network cards",
+/// `$NetworkCardIndex`), so two interfaces the request named cannot be attached at the same
+/// position of the same card — while the same position on two DIFFERENT cards is no conflict
+/// at all. A set merged in from a launch template is attached in the order the template lists
+/// it instead ([`read_interface_specifications`]), so this refusal is only ever about the
+/// request's own entries.
+fn interfaces_sharing_a_position(device_index: i32) -> RunInstancesError {
+    crate::state::invalid_parameter_value(format!(
+        "Value ({device_index}) for parameter deviceIndex is invalid. Each network interface \
+         must be attached at a device index of its own"
+    ))
+}
+
+/// The network card one `NetworkInterfaces` entry attaches to: "the default is network card
+/// index 0" (`InstanceNetworkInterfaceSpecification$NetworkCardIndex`).
+///
+/// Read in ONE place, because it is what a device index is a position IN: the uniqueness of a
+/// position and the filling in of one a template left open both ask this question.
+fn network_card_of(interface: &InstanceNetworkInterfaceSpecification) -> i32 {
+    interface.network_card_index.unwrap_or(0)
 }
 
 /// Refuse a launch whose `NetworkInterfaces` name state this slice holds nothing of.
@@ -2524,10 +2689,21 @@ fn refuse_unwritten_interface_members(
 /// `max_count` is the launch's own, because two members of an entry can serve exactly ONE
 /// instance: a private address it names, and an existing interface it attaches. `instance_type`
 /// is the launch's, because how many interfaces an instance may hold is a fact of its type.
+///
+/// `named_by_the_request` says whether these entries are the REQUEST's own rather than ones
+/// merged in from a launch template, which is what decides how each entry's POSITION is read:
+/// "if you specify a network interface when launching an instance, you must specify the device
+/// index" (`InstanceNetworkInterfaceSpecification$DeviceIndex`) is a requirement of the
+/// request's member, so an entry the request sent without one is REFUSED and two of its entries
+/// at one position of one card are refused for that — while a template-supplied set is attached
+/// in the order the template lists it, each entry at the position it names when that position
+/// is free and at the next free one on its card otherwise, rather than refused for a position
+/// the caller never chose.
 fn read_interface_specifications(
     interfaces: &[InstanceNetworkInterfaceSpecification],
     max_count: i32,
     instance_type: &str,
+    named_by_the_request: bool,
 ) -> Result<Vec<InterfaceRequest>, RunInstancesError> {
     use crate::scaffolded::Scaffolded;
 
@@ -2550,36 +2726,114 @@ fn read_interface_specifications(
             interfaces.len()
         )));
     }
+    // "The public IP address can only be assigned to a network interface for eth0 … You
+    // cannot specify more than one network interface in the request"
+    // (`InstanceNetworkInterfaceSpecification$AssociatePublicIpAddress`): the rule is about
+    // the REQUEST rather than about one entry of it — a public address is the INSTANCE's, and
+    // an instance holding several interfaces has no single one to put it on — so it is asked
+    // of the whole list before any entry is read, which is the order EC2 answers it in: a
+    // launch that asks for a public address beside several interfaces is told THAT, whatever
+    // else those entries get wrong.
+    if interfaces.len() > 1
+        && interfaces
+            .iter()
+            .any(|interface| interface.associate_public_ip_address == Some(true))
+    {
+        return Err(Scaffolded::invalid_parameter_combination(
+            PUBLIC_IP_WITH_SEVERAL_INTERFACES,
+        ));
+    }
+    // The positions the entries THEMSELVES name, per network card, read before any is filled
+    // in: a position a template left open is given one no entry of the launch claims on that
+    // card, so filling one in can never collide with an entry further down the list.
+    let claimed: Vec<(i32, i32)> = interfaces
+        .iter()
+        .filter_map(|interface| {
+            interface
+                .device_index
+                .map(|device_index| (network_card_of(interface), device_index))
+        })
+        .collect();
     let mut requests: Vec<InterfaceRequest> = Vec::with_capacity(interfaces.len());
     for interface in interfaces {
-        // "The position of the network interface in the attachment order. A primary network
-        // interface has a device index of 0" (`DeviceIndex`), which is the position an entry
-        // that names none takes. A position cannot be below zero, and two interfaces cannot
-        // share one: an index is how a client finds one interface of an instance among the
-        // rest.
-        let device_index = interface
-            .device_index
-            .unwrap_or(crate::state::PRIMARY_NETWORK_INTERFACE_DEVICE_INDEX);
-        if device_index < 0 {
-            return Err(crate::state::invalid_network_device_index(device_index));
-        }
-        if requests
-            .iter()
-            .any(|earlier| earlier.device_index == device_index)
-        {
-            return Err(crate::state::invalid_parameter_value(format!(
-                "Value ({device_index}) for parameter deviceIndex is invalid. Each network \
-                 interface must be attached at a device index of its own"
-            )));
-        }
-        // "The default is network card index 0" (`NetworkCardIndex`).
-        let network_card_index = interface.network_card_index.unwrap_or(0);
+        // "The default is network card index 0" (`NetworkCardIndex`) — and a device index is a
+        // position ON a network card, so the card is read FIRST: it is what the position below
+        // is a position in.
+        let network_card_index = network_card_of(interface);
         if network_card_index < 0 {
             return Err(crate::state::invalid_parameter_value(format!(
                 "Value ({network_card_index}) for parameter networkCardIndex is invalid. A \
                  network card index is zero or above"
             )));
         }
+        // "The position of the network interface in the attachment order. A primary network
+        // interface has a device index of 0" (`DeviceIndex`). A position cannot be below zero,
+        // and two interfaces cannot share one position ON ONE NETWORK CARD: "some instance
+        // types support multiple network cards" (`NetworkCardIndex`), and a device index is a
+        // position on the card it is attached to, so an index is how a client finds one
+        // interface of a card among the rest — two interfaces on DIFFERENT cards share no
+        // position at all and are not in conflict.
+        //
+        // WHICH SIDE named the entry decides how the position is read, and both readings are
+        // settled HERE, before the `DryRun` verdict:
+        //
+        // * an entry the REQUEST sent names its own position — "if you specify a network
+        //   interface when launching an instance, you must specify the device index"
+        //   (`$DeviceIndex`) — so one that names none is refused, and two that name one
+        //   position of one card are refused for that;
+        // * an entry merged in from a LAUNCH TEMPLATE is a launch PARAMETER the caller did not
+        //   spell out, so the service attaches the template's interfaces in the order the
+        //   template lists them: at the position the entry names when that position is free on
+        //   its card, and at the next free position on that card otherwise. A template that
+        //   named none, or named one twice, therefore LAUNCHES — which is what the recorded
+        //   answer to such a launch is — rather than being refused for a position the caller
+        //   never chose, and every interface still ends up at a position of its own.
+        if let Some(named) = interface.device_index {
+            if named < 0 {
+                return Err(crate::state::invalid_network_device_index(named));
+            }
+        }
+        let taken = |card: i32, candidate: i32, requests: &[InterfaceRequest]| -> bool {
+            requests
+                .iter()
+                .any(|earlier| (earlier.network_card_index, earlier.device_index) == (card, candidate))
+        };
+        let device_index = match (interface.device_index, named_by_the_request) {
+            (None, true) => {
+                return Err(crate::state::invalid_parameter_value(
+                    INTERFACE_WITHOUT_A_DEVICE_INDEX,
+                ));
+            }
+            (Some(named), true) => {
+                if taken(network_card_index, named, &requests) {
+                    return Err(interfaces_sharing_a_position(named));
+                }
+                named
+            }
+            (named, false) => {
+                let from = named.unwrap_or(crate::state::PRIMARY_NETWORK_INTERFACE_DEVICE_INDEX);
+                // At most one position per ENTRY of this launch can be taken on one card, so
+                // a free position is always within that many of the one the entry named: the
+                // search is bounded by the list's own length, and the bound is reached with
+                // saturating arithmetic so a position at the very top of the member's range
+                // cannot step past it.
+                let ceiling =
+                    from.saturating_add(i32::try_from(interfaces.len()).unwrap_or(i32::MAX));
+                let Some(position) = (from..=ceiling).find(|candidate| {
+                    // A position another entry of the same card NAMES belongs to that entry,
+                    // so an entry that named none takes neither it nor one already filled in.
+                    !taken(network_card_index, *candidate, &requests)
+                        && (named.is_some()
+                            || !claimed.contains(&(network_card_index, *candidate)))
+                }) else {
+                    // Only a position at the top of the member's range leaves no free one
+                    // above it, and no attachment order holds that: the entry names no
+                    // position an interface could occupy.
+                    return Err(crate::state::invalid_network_device_index(from));
+                };
+                position
+            }
+        };
         // "The type of network interface" (`InterfaceType`), which defaults to the plain
         // interface every other path of this crate creates.
         let interface_type = interface
@@ -2676,12 +2930,6 @@ fn read_interface_specifications(
                      eth0",
                 ));
             }
-            if interfaces.len() > 1 {
-                return Err(Scaffolded::invalid_parameter_combination(
-                    "A public IPv4 address cannot be assigned when the request specifies \
-                     more than one network interface",
-                ));
-            }
         }
         requests.push(InterfaceRequest {
             device_index,
@@ -2715,14 +2963,15 @@ fn read_interface_specifications(
     // "All instances have a network interface with a primary private IPv4 address"
     // (`RunInstances`), attached at device index 0 — so a launch that names its interfaces
     // names that one: without it there is no interface to take the instance's own subnet,
-    // groups and primary address from.
+    // groups and primary address from. EC2 answers this as an operation it will not perform
+    // for the set it was given rather than as a bad parameter value, in its own fixed
+    // sentence.
     if !requests
         .iter()
         .any(|request| request.device_index == crate::state::PRIMARY_NETWORK_INTERFACE_DEVICE_INDEX)
     {
-        return Err(Scaffolded::invalid_parameter_combination(
-            "A launch that specifies network interfaces must specify the primary network \
-             interface at device index 0",
+        return Err(crate::state::unsupported_operation(
+            NO_INTERFACE_AT_THE_PRIMARY_DEVICE_INDEX,
         ));
     }
     // In attachment order, which is what a device index is: the instance's interfaces are

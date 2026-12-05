@@ -1317,11 +1317,14 @@ async fn a_launch_that_asks_for_what_an_interface_cannot_be_given_is_refused() {
             code: "InvalidParameterValue",
         },
         RefusalRow {
+            // "When specifying network interfaces, you must include a device at index 0." is
+            // a set no instance could be launched with rather than a bad parameter value,
+            // which EC2 answers `UnsupportedOperation` for.
             case: "no interface at device index 0",
             count: 1,
             fields: primary(&[("DeviceIndex", "1"), ("SubnetId", &network.subnet_a)]),
             status: 400,
-            code: "InvalidParameterCombination",
+            code: "UnsupportedOperation",
         },
         RefusalRow {
             // `trunk` is a `NetworkInterfaceCreationType` a create may ask for, and NOT one of

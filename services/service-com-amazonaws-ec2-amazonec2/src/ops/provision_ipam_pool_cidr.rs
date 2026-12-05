@@ -363,11 +363,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             ))
                         })?
                     }
+                    // A top-level pool of any other kind has NO space of its own to choose a
+                    // block out of: the only space a top-level pool is given without naming a
+                    // range is the Amazon-provided one above, so a request that asks such a
+                    // pool for a SIZE has to name the range instead. What is wrong is the one
+                    // member's value — "cannot be used to provision BYOIP CIDRs to top-level
+                    // pools" (`$NetmaskLength`) — so it is refused as a bad value of that
+                    // parameter rather than as a combination of members, through the one place
+                    // this crate words that refusal
+                    // ([`crate::state::netmask_length_without_amazon_space`]), which names the
+                    // pool the request asked.
                     None => {
-                        return Err(state::invalid_parameter_combination(
-                            "netmaskLength cannot be used to provision BYOIP CIDRs to \
-                             top-level pools; name the cidr instead",
-                        ));
+                        return Err(state::netmask_length_without_amazon_space(pool_id));
                     }
                 }
             }
