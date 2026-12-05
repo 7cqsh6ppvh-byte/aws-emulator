@@ -7,15 +7,18 @@
 //! request:
 //!
 //! * `ApplyPendingMaintenanceAction` acts on the resource its `ResourceIdentifier` names, and
-//!   judges that member as a PARAMETER VALUE rather than resolving it as a resource: EVERY
-//!   value that names no resource of the account — a DB instance (`db`) or DB cluster
-//!   (`cluster`) ARN naming none of the request's region included, an ARN of another resource
-//!   type or vendor, and a value that is no ARN at all — earns the Query API's
-//!   `InvalidParameterValue` (HTTP 400) and the fixed text `Unknown resource: ` followed by the
-//!   value the member carried, WHOLE. The identifier RESOLVES when it is the ARN a DB cluster
-//!   or a DB instance of the request's region reports for itself, which is what the rows below
-//!   vary: the resource kind, the ARN's account, region and resource type, and a value that is
-//!   no ARN at all.
+//!   reports a value that names none by WHAT IT ADDRESSES: a value addressing a DB cluster (an
+//!   ARN of this service whose resource type is `cluster`) is resolved as a resource, so it
+//!   earns the modelled `ResourceNotFoundFault` (HTTP 404) and the fixed text
+//!   `Resource not found: ` followed by the cluster identifier the ARN carries, while EVERY
+//!   other value — a DB instance (`db`) ARN naming none of the request's region, an ARN of
+//!   another resource type or vendor, and a value that is no ARN at all — stays judged as a
+//!   PARAMETER VALUE and earns the Query API's `InvalidParameterValue` (HTTP 400) with the fixed
+//!   text `Unknown resource: ` followed by the value the member carried, WHOLE. The identifier
+//!   RESOLVES when it is the ARN a DB cluster or a DB instance of the request's region reports
+//!   for itself, which is what the rows below vary: the resource kind, the ARN's account, region
+//!   and resource type, and a value that is no ARN at all. (The class split itself is the
+//!   sibling suite `all/maintenance_action_cluster_absence.rs`.)
 //! * `CreateDBSnapshot` refuses a source DB instance that is not in the `available` state
 //!   with `InvalidDBInstanceState` (HTTP 400) and the sentence the service words for that
 //!   class, whatever stage of its lifecycle the instance is in.
@@ -42,8 +45,14 @@ use crate::db_instances::{
 /// ARN this service mints belongs to.
 const ACCOUNT: &str = "000000000000";
 
-/// The code an identifier that resolves to no resource is refused with.
+/// The code an identifier that resolves to no resource, and addresses no DB cluster, is refused
+/// with.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
+
+/// The code and fixed text a value that ADDRESSES a DB cluster this account holds nothing under
+/// is reported absent with.
+const RESOURCE_NOT_FOUND_FAULT: &str = "ResourceNotFoundFault";
+const RESOURCE_NOT_FOUND: &str = "Resource not found: ";
 
 /// The fixed text that refusal carries, written out here rather than read from the code
 /// under test: the wording is part of what this suite pins, so a drift away from it must
@@ -61,13 +70,23 @@ struct Refusal {
     message: String,
 }
 
-/// The refusal an identifier that names no resource of the account earns, echoing the value
-/// the request carried.
+/// The refusal an identifier that names no resource of the account, and addresses no DB
+/// cluster, earns: the parameter refusal, echoing the value the request carried.
 fn unknown_resource(value: &str) -> Refusal {
     Refusal {
         status: 400,
         code: INVALID_PARAMETER_VALUE,
         message: format!("{UNKNOWN_RESOURCE}{value}"),
+    }
+}
+
+/// What a value that ADDRESSES a DB cluster this account holds nothing under earns: the modelled
+/// not-found fault, naming the cluster identifier the ARN carries rather than the whole value.
+fn resource_not_found(cluster_identifier: &str) -> Refusal {
+    Refusal {
+        status: 404,
+        code: RESOURCE_NOT_FOUND_FAULT,
+        message: format!("{RESOURCE_NOT_FOUND}{cluster_identifier}"),
     }
 }
 
@@ -139,8 +158,8 @@ async fn an_unknown_maintenance_action_resource_is_refused_as_the_value_it_carri
     // last row carries an action AWS does not publish, which pins that the identifier is
     // decided FIRST. The rows differ along the resource TYPE the identifier names, along the
     // ARN's account and region, and along whether the value is an ARN of this service at
-    // all: whatever the shape, the answer is the one refusal, echoing the value the request
-    // carried.
+    // all: a value addressing a DB cluster is reported absent by its identifier, and every
+    // other shape is the one parameter refusal, echoing the value the request carried.
     //
     // (case, the identifier, ApplyAction, OptInType, the answer)
     let rows: &[(&str, String, &str, &str, Refusal)] = &[
@@ -156,7 +175,7 @@ async fn an_unknown_maintenance_action_resource_is_refused_as_the_value_it_carri
             cluster_arn("emu-maint-guard-absent-cluster"),
             "db-upgrade",
             "next-maintenance",
-            unknown_resource(&cluster_arn("emu-maint-guard-absent-cluster")),
+            resource_not_found("emu-maint-guard-absent-cluster"),
         ),
         (
             "a value that is no ARN at all",
@@ -170,9 +189,7 @@ async fn an_unknown_maintenance_action_resource_is_refused_as_the_value_it_carri
             format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster:emu-maint-guard-instance"),
             "hardware-maintenance",
             "immediate",
-            unknown_resource(&format!(
-                "arn:aws:rds:{REGION}:{ACCOUNT}:cluster:emu-maint-guard-instance"
-            )),
+            resource_not_found("emu-maint-guard-instance"),
         ),
         (
             "a DB snapshot ARN, which carries no maintenance action",
@@ -204,9 +221,7 @@ async fn an_unknown_maintenance_action_resource_is_refused_as_the_value_it_carri
             "arn:aws:rds:eu-west-1:000000000000:cluster:emu-maint-guard-cluster".to_string(),
             "db-upgrade",
             "immediate",
-            unknown_resource(
-                "arn:aws:rds:eu-west-1:000000000000:cluster:emu-maint-guard-cluster",
-            ),
+            resource_not_found("emu-maint-guard-cluster"),
         ),
         (
             "another service's ARN",
@@ -227,8 +242,9 @@ async fn an_unknown_maintenance_action_resource_is_refused_as_the_value_it_carri
     ];
 
     for (case, resource, action, opt_in, refusal) in rows {
-        // Every row names a resource this account does not hold, and the answer is the one
-        // refusal a value the caller has to correct earns.
+        // Every row names a resource this account does not hold, and the answer is the one its
+        // own class earns: the not-found fault for a value addressing a DB cluster, and the
+        // parameter refusal for every other value the caller has to correct.
         let body = expect_error(
             case,
             apply(&router, resource, action, opt_in).await,

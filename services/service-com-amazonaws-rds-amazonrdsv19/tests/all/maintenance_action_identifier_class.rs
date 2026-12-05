@@ -3,15 +3,15 @@
 //! Which error CLASS `ApplyPendingMaintenanceAction` answers an unresolvable
 //! `ResourceIdentifier` with, driven end to end over the awsQuery wire.
 //!
-//! RULE: Amazon RDS judges `ResourceIdentifier` as a PARAMETER VALUE rather than resolving it as
-//! a resource, so a value that names no resource of the account earns ONE answer — HTTP 400 with
-//! the Query API's `InvalidParameterValue` and the fixed text `Unknown resource: ` followed by
-//! the value the member carried, WHOLE — whatever kind of resource that value names. The kind is
-//! what this suite varies, because the kind is what must NOT change the answer: the operation's
-//! own modelled `ResourceNotFoundFault` (`smithy_query(query="operation",
-//! operation="ApplyPendingMaintenanceAction")` lists it at HTTP 404) answers no such value, not
-//! even for the `db` and `cluster` ARNs of the two resources that carry pending maintenance
-//! actions.
+//! RULE: the class follows WHAT THE VALUE ADDRESSES. A value that addresses a DB CLUSTER — an
+//! ARN of this service whose resource type is `cluster` — is resolved as a resource, so one
+//! naming a cluster the account holds nothing under earns the operation's own modelled
+//! `ResourceNotFoundFault` (`smithy_query(query="operation",
+//! operation="ApplyPendingMaintenanceAction")` lists it at HTTP 404) and the fixed text
+//! `Resource not found: ` followed by the cluster identifier that ARN carries. Every OTHER value
+//! that names no resource of the account is judged as a PARAMETER VALUE and earns ONE answer —
+//! HTTP 400 with the Query API's `InvalidParameterValue` and the fixed text `Unknown resource: `
+//! followed by the value the member carried, WHOLE — whatever kind of resource that value names.
 //!
 //! The rows differ along what the rule generalises over: the ARN resource type (`db`, `cluster`
 //! and the types that carry no maintenance action), the partition, region and account the ARN
@@ -28,10 +28,14 @@ use crate::db_instances::{call, emulator, expect_error, expect_ok, text, wait_fo
 /// The canonical account id every generated emulator presents.
 const ACCOUNT: &str = "000000000000";
 
-/// The code and the fixed half of the sentence an unresolvable identifier earns, written out
-/// here rather than read off the crate under test.
+/// The code and the fixed half of the sentence an unresolvable identifier that addresses no DB
+/// cluster earns, written out here rather than read off the crate under test.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 const UNKNOWN_RESOURCE: &str = "Unknown resource: ";
+
+/// The code and the fixed half of the sentence a value addressing an absent DB cluster earns.
+const RESOURCE_NOT_FOUND_FAULT: &str = "ResourceNotFoundFault";
+const RESOURCE_NOT_FOUND: &str = "Resource not found: ";
 
 /// The DB instance and the DB cluster this suite stands up, so every row below is answered for
 /// the value it carries rather than because the account holds nothing of that kind.
@@ -58,10 +62,12 @@ async fn apply(router: &MultiServiceRouter, resource: &str) -> (u16, String) {
     .await
 }
 
-/// RULE: every value that names no resource of the account is refused as the value it carried,
-/// at HTTP 400 with `InvalidParameterValue`, whatever kind of resource it names.
+/// RULE: every value that names no resource of the account and addresses no DB cluster is
+/// refused as the value it carried, at HTTP 400 with `InvalidParameterValue`, whatever kind of
+/// resource it names — and a value that DOES address a DB cluster is reported absent by that
+/// cluster's identifier instead.
 #[tokio::test]
-async fn an_unresolvable_identifier_is_one_parameter_refusal_whatever_kind_it_names() {
+async fn an_unresolvable_identifier_is_answered_by_the_resource_it_addresses() {
     let router = emulator();
     create_available_cluster(&router, STORED_CLUSTER, "aurora-postgresql", &[]).await;
     expect_ok(
@@ -80,30 +86,18 @@ async fn an_unresolvable_identifier_is_one_parameter_refusal_whatever_kind_it_na
     wait_for_settle();
 
     // (case, the value the request carries)
-    let rows: Vec<(&str, String)> = vec![
+    let parameter_rows: Vec<(&str, String)> = vec![
         (
             "a DB instance ARN for an instance that was never created",
             instance_arn("emu-maint-class-absent"),
-        ),
-        (
-            "a DB cluster ARN for a cluster that was never created",
-            cluster_arn("emu-maint-class-absent-cluster"),
         ),
         (
             "the stored instance's ARN in another region",
             format!("arn:aws:rds:eu-west-1:{ACCOUNT}:db:{STORED_INSTANCE}"),
         ),
         (
-            "the stored cluster's ARN in another account",
-            format!("arn:aws:rds:{REGION}:210987654321:cluster:{STORED_CLUSTER}"),
-        ),
-        (
             "a DB instance ARN in the China partition",
             format!("arn:aws-cn:rds:cn-north-1:{ACCOUNT}:db:emu-maint-class-cn"),
-        ),
-        (
-            "the stored instance's identifier under the cluster resource type",
-            format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster:{STORED_INSTANCE}"),
         ),
         (
             "a DB snapshot ARN, a resource type that carries no maintenance action",
@@ -120,7 +114,7 @@ async fn an_unresolvable_identifier_is_one_parameter_refusal_whatever_kind_it_na
         ("a value of no identifier shape at all", "?".to_string()),
     ];
 
-    for (case, resource) in &rows {
+    for (case, resource) in &parameter_rows {
         let body = expect_error(
             case,
             apply(&router, resource).await,
@@ -140,8 +134,48 @@ async fn an_unresolvable_identifier_is_one_parameter_refusal_whatever_kind_it_na
         );
     }
 
+    // (case, the value the request carries, the cluster identifier the message must name)
+    let cluster_rows: Vec<(&str, String, String)> = vec![
+        (
+            "a DB cluster ARN for a cluster that was never created",
+            cluster_arn("emu-maint-class-absent-cluster"),
+            "emu-maint-class-absent-cluster".to_string(),
+        ),
+        (
+            "the stored cluster's ARN in another account",
+            format!("arn:aws:rds:{REGION}:210987654321:cluster:{STORED_CLUSTER}"),
+            STORED_CLUSTER.to_string(),
+        ),
+        (
+            "the stored instance's identifier under the cluster resource type",
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster:{STORED_INSTANCE}"),
+            STORED_INSTANCE.to_string(),
+        ),
+    ];
+
+    for (case, resource, identifier) in &cluster_rows {
+        let body = expect_error(
+            case,
+            apply(&router, resource).await,
+            404,
+            RESOURCE_NOT_FOUND_FAULT,
+        );
+        let message = text(&body, "Message");
+        assert_eq!(
+            message,
+            format!("{RESOURCE_NOT_FOUND}{identifier}"),
+            "case {case:?}: expected the fixed text and the cluster identifier {identifier:?}, \
+             got {message:?}"
+        );
+        assert_eq!(
+            text(&body, "Type"),
+            "Sender",
+            "case {case:?}: expected a Sender fault, got {body}"
+        );
+    }
+
     // The contrast: each stored resource's own ARN is served with its own pending-action
-    // report, so the refusals above follow from the value and not from the call.
+    // report, so the answers above follow from the value and not from the call.
     for (case, resource) in [
         ("the stored instance's ARN", instance_arn(STORED_INSTANCE)),
         ("the stored cluster's ARN", cluster_arn(STORED_CLUSTER)),

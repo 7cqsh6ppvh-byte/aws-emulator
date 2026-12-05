@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! How `ApplyPendingMaintenanceAction` reports a `ResourceIdentifier` that resolves to nothing,
+//! driven end to end over the awsQuery wire.
+//!
+//! RULE: which resource TYPE the value addresses decides the report.
+//!
+//! * A value that ADDRESSES A DB CLUSTER — an ARN of this service whose resource type is
+//!   `cluster` (`arn:aws:rds:<region>:<account>:cluster:<identifier>`) — is resolved as a
+//!   RESOURCE, so one naming a cluster this service holds nothing under is reported ABSENT: the
+//!   modelled `ResourceNotFoundFault` (`smithy_query(query="operation",
+//!   operation="ApplyPendingMaintenanceAction")` lists it at HTTP 404 with awsQuery code
+//!   `ResourceNotFoundFault`, "The specified resource ID was not found."), whose message is the
+//!   fixed text `Resource not found: ` followed by the cluster IDENTIFIER the ARN carries — what
+//!   the lookup was for, never the whole ARN.
+//! * EVERY OTHER value that names no resource of the account — a DB instance ARN, an ARN of a
+//!   resource type that carries no maintenance action, another vendor's ARN, a value that is no
+//!   ARN at all — stays judged as a parameter VALUE: the Query API's `InvalidParameterValue`
+//!   (HTTP 400) and the fixed text `Unknown resource: ` followed by the value the member carried,
+//!   WHOLE.
+//!
+//! The rows span what the rule generalises over: the resource type the value addresses, and — for
+//! the cluster half — the ARN's region, account and partition, the identifier's length at the
+//! bound `DBClusterIdentifier` publishes and one character past it, its case, a near-miss of a
+//! stored cluster, and a stored DB INSTANCE's identifier spelled under the cluster resource type.
+//! The contrast is each stored resource's own ARN, which is SERVED, and the store itself, which a
+//! refusal leaves exactly as it was — so the rows are about the value and not about the call.
+//!
+//! Every call goes over the wire through the harness `db_instances.rs` keeps, and the cluster and
+//! instance the controls resolve against are stood up through the same implemented operations a
+//! client would use.
+
+use smithy_server_runtime::MultiServiceRouter;
+
+use crate::db_cluster_subject_operations::{cluster_arn, create_available_cluster};
+use crate::db_instances::{
+    call, emulator, expect_error, expect_ok, text, texts, wait_for_settle, REGION,
+};
+use crate::maintenance_action_absent_resource::{
+    apply, ACCOUNT, INVALID_PARAMETER_VALUE, UNKNOWN_RESOURCE,
+};
+
+/// The code and the fixed half of the sentence a value that addresses an absent DB cluster is
+/// reported with, written out here rather than read off the crate under test: the wording is part
+/// of what this suite pins, so a drift away from it must fail.
+const RESOURCE_NOT_FOUND_FAULT: &str = "ResourceNotFoundFault";
+const RESOURCE_NOT_FOUND: &str = "Resource not found: ";
+
+/// The cluster and the instance this suite stands up, so every row is answered about the value it
+/// carries rather than because the account holds nothing of that kind.
+const STORED_CLUSTER: &str = "emu-maint-cluster-stored";
+const STORED_INSTANCE: &str = "emu-maint-cluster-instance";
+
+/// The longest identifier `CreateDBCluster` documents for a DB cluster: 1–63 letters, digits or
+/// hyphens (`smithy_query(query="doc",shape="CreateDBClusterMessage",
+/// member="DBClusterIdentifier")`).
+const MAX_IDENTIFIER_LEN: usize = 63;
+
+/// An identifier of `length` characters that no row ever creates a cluster for.
+fn identifier_of_length(length: usize) -> String {
+    let mut identifier = String::from("c");
+    while identifier.len() < length {
+        identifier.push('x');
+    }
+    identifier
+}
+
+/// A `cluster` ARN of this service in another region, account or partition.
+fn foreign_cluster_arn(partition: &str, region: &str, account: &str, identifier: &str) -> String {
+    format!("arn:{partition}:rds:{region}:{account}:cluster:{identifier}")
+}
+
+/// Stand up one available cluster and one available instance.
+async fn seed(router: &MultiServiceRouter) {
+    create_available_cluster(router, STORED_CLUSTER, "aurora-postgresql", &[]).await;
+    expect_ok(
+        "the instance the controls resolve against",
+        call(
+            router,
+            "CreateDBInstance",
+            &[
+                ("DBInstanceIdentifier", STORED_INSTANCE),
+                ("Engine", "postgres"),
+                ("DBInstanceClass", "db.t3.micro"),
+            ],
+        )
+        .await,
+    );
+    wait_for_settle();
+}
+
+/// RULE, the cluster half: a value addressing a DB cluster this service holds nothing under is
+/// the modelled 404, naming the cluster identifier the ARN carries.
+#[tokio::test]
+async fn a_cluster_arn_that_names_no_cluster_is_the_modelled_not_found() {
+    let router = emulator();
+    seed(&router).await;
+
+    let longest = identifier_of_length(MAX_IDENTIFIER_LEN);
+    let past_the_bound = identifier_of_length(MAX_IDENTIFIER_LEN + 1);
+    // (case, the value the request carries, the cluster identifier the message must name)
+    let rows: Vec<(&str, String, String)> = vec![
+        (
+            "a cluster ARN for a cluster that was never created",
+            cluster_arn("emu-maint-cluster-absent"),
+            "emu-maint-cluster-absent".to_string(),
+        ),
+        (
+            "a near-miss of the stored cluster",
+            cluster_arn(&format!("{STORED_CLUSTER}-2")),
+            format!("{STORED_CLUSTER}-2"),
+        ),
+        (
+            "the stored cluster's identifier differing only in case",
+            cluster_arn(&STORED_CLUSTER.to_ascii_uppercase()),
+            STORED_CLUSTER.to_ascii_uppercase(),
+        ),
+        (
+            "a one-character identifier",
+            cluster_arn("c"),
+            "c".to_string(),
+        ),
+        (
+            "an identifier as long as the member admits",
+            cluster_arn(&longest),
+            longest.clone(),
+        ),
+        (
+            "an identifier one character past that bound",
+            cluster_arn(&past_the_bound),
+            past_the_bound.clone(),
+        ),
+        (
+            "the stored cluster's ARN in another region",
+            foreign_cluster_arn("aws", "eu-west-1", ACCOUNT, STORED_CLUSTER),
+            STORED_CLUSTER.to_string(),
+        ),
+        (
+            "the stored cluster's ARN in another account",
+            foreign_cluster_arn("aws", REGION, "210987654321", STORED_CLUSTER),
+            STORED_CLUSTER.to_string(),
+        ),
+        (
+            "a cluster ARN in the China partition",
+            foreign_cluster_arn("aws-cn", "cn-north-1", ACCOUNT, "emu-maint-cluster-cn"),
+            "emu-maint-cluster-cn".to_string(),
+        ),
+        (
+            "a cluster ARN in a GovCloud partition",
+            foreign_cluster_arn(
+                "aws-us-gov",
+                "us-gov-west-1",
+                ACCOUNT,
+                "emu-maint-cluster-gov",
+            ),
+            "emu-maint-cluster-gov".to_string(),
+        ),
+        (
+            "the stored DB instance's identifier under the cluster resource type",
+            cluster_arn(STORED_INSTANCE),
+            STORED_INSTANCE.to_string(),
+        ),
+    ];
+
+    for (case, resource, identifier) in &rows {
+        let body = expect_error(
+            case,
+            apply(&router, resource).await,
+            404,
+            RESOURCE_NOT_FOUND_FAULT,
+        );
+        let message = text(&body, "Message");
+        assert_eq!(
+            message,
+            format!("{RESOURCE_NOT_FOUND}{identifier}"),
+            "case {case:?}: expected the fixed text and the cluster identifier {identifier:?}, \
+             got {message:?}"
+        );
+        // The second half of the rule: the identifier the ARN carries is what was looked up, so
+        // the sentence must not grow back into the whole ARN the request sent.
+        assert!(
+            !message.contains(resource.as_str()),
+            "case {case:?}: expected the identifier and not the whole value {resource:?}, got \
+             {message:?}"
+        );
+        // The awsQuery envelope types a client error `Sender`, and names the one request it
+        // answers.
+        assert_eq!(
+            text(&body, "Type"),
+            "Sender",
+            "case {case:?}: expected a Sender fault, got {body}"
+        );
+        assert!(
+            !text(&body, "RequestId").is_empty(),
+            "case {case:?}: expected the error envelope to carry a RequestId, got {body}"
+        );
+    }
+
+    // Every report above was a refusal: the store still holds exactly the cluster and the
+    // instance this suite created.
+    let clusters = expect_ok(
+        "the clusters the account holds after the reports",
+        call(&router, "DescribeDBClusters", &[("", ""); 0]).await,
+    );
+    assert_eq!(
+        texts(&clusters, "DBClusterIdentifier"),
+        vec![STORED_CLUSTER.to_string()],
+        "an absent-resource report must store nothing, got {clusters}"
+    );
+
+    // The control: each stored resource's own ARN resolves and is answered with its own
+    // pending-action report.
+    for (case, resource) in [
+        ("the stored cluster's ARN", cluster_arn(STORED_CLUSTER)),
+        (
+            "the stored instance's ARN",
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:{STORED_INSTANCE}"),
+        ),
+    ] {
+        let served = expect_ok(case, apply(&router, &resource).await);
+        assert_eq!(
+            text(&served, "ResourceIdentifier"),
+            resource,
+            "case {case:?}: expected the report to name the resolved resource, got {served}"
+        );
+    }
+}
+
+/// RULE, the other half: a value that addresses no DB cluster stays a parameter refusal, echoing
+/// the value whole — so the 404 above follows from the resource type the value addresses and not
+/// from the call.
+#[tokio::test]
+async fn a_value_that_addresses_no_cluster_stays_a_parameter_refusal() {
+    let router = emulator();
+    seed(&router).await;
+
+    // (case, the value the request carries)
+    let rows: Vec<(&str, String)> = vec![
+        (
+            "a DB instance ARN for an instance that was never created",
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:emu-maint-cluster-absent-db"),
+        ),
+        (
+            "the stored cluster's identifier under the DB instance resource type",
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:{STORED_CLUSTER}"),
+        ),
+        (
+            "a DB cluster snapshot ARN, a type whose prefix the cluster type is",
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster-snapshot:emu-maint-cluster-cs"),
+        ),
+        (
+            "a cluster ARN with no identifier after its resource type",
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster:"),
+        ),
+        (
+            "a cluster resource field carrying no identifier at all",
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster"),
+        ),
+        (
+            "a cluster ARN whose account field is not an account id",
+            format!("arn:aws:rds:{REGION}:not-an-account:cluster:emu-maint-cluster-acct"),
+        ),
+        (
+            "another vendor's cluster ARN",
+            format!("arn:aws:redshift:{REGION}:{ACCOUNT}:cluster:emu-maint-cluster-other"),
+        ),
+        (
+            "the stored cluster's bare identifier, which is no ARN",
+            STORED_CLUSTER.to_string(),
+        ),
+        ("a value of no identifier shape at all", "?".to_string()),
+    ];
+
+    for (case, resource) in &rows {
+        let body = expect_error(
+            case,
+            apply(&router, resource).await,
+            400,
+            INVALID_PARAMETER_VALUE,
+        );
+        let message = text(&body, "Message");
+        assert_eq!(
+            message,
+            format!("{UNKNOWN_RESOURCE}{resource}"),
+            "case {case:?}: expected the refusal to echo {resource:?} whole, got {message:?}"
+        );
+        assert_eq!(
+            text(&body, "Type"),
+            "Sender",
+            "case {case:?}: expected a Sender fault, got {body}"
+        );
+    }
+}

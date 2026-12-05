@@ -75,15 +75,27 @@
 //! * `InvalidDBInstanceStateFault` (HTTP 400) — The DB instance isn't in a valid state.
 //! * `ResourceNotFoundFault` (HTTP 404) — The specified resource ID was not found.
 //!
-//! `ResourceIdentifier` carries the ARN of the resource this call ACTS ON, and Amazon RDS judges
-//! that member as a parameter VALUE rather than resolving it as a resource: a value that names no
-//! resource of the account — whatever kind of resource it names, and whether or not it is an ARN
-//! at all — is refused with the Query API's `InvalidParameterValue` (HTTP 400) and the
-//! `Unknown resource: <resource-identifier>` sentence ([`unknown_resource_message`]), which echoes
-//! the value the member carried WHOLE: the ARN itself, not the resource identifier inside it. The
-//! modelled `ResourceNotFoundFault` the operation binds is therefore not what an unresolvable
-//! value earns, and the two state faults need a maintenance action to be pending, which nothing in
-//! this service schedules.
+//! `ResourceIdentifier` carries the ARN of the resource this call ACTS ON, and WHICH resource type
+//! that ARN names decides how a value that resolves to nothing is reported — the same reading
+//! `crate::state::parse_rds_resource_arn` is kept for, where "which resource TYPE the ARN names
+//! decides which store the lookup goes to, and so which not-found fault a request that resolves to
+//! nothing is answered with":
+//!
+//! * a value that ADDRESSES a DB CLUSTER (an ARN of this service whose resource type is
+//!   `cluster`) is resolved as a resource, so one naming a cluster this service holds nothing
+//!   under is reported ABSENT: the modelled `ResourceNotFoundFault` (HTTP 404, awsQuery code
+//!   `ResourceNotFoundFault`, "The specified resource ID was not found.") carrying the
+//!   `Resource not found: <cluster identifier>` sentence ([`resource_not_found_message`]), which
+//!   names the CLUSTER IDENTIFIER the ARN carries — the resource that was looked up — and never
+//!   the whole ARN;
+//! * every OTHER value that names no resource of the account — a DB instance ARN, an ARN of a
+//!   resource type that carries no maintenance action, another vendor's ARN, a value that is no
+//!   ARN at all — is judged as a parameter VALUE and refused with the Query API's
+//!   `InvalidParameterValue` (HTTP 400) and the `Unknown resource: <resource-identifier>`
+//!   sentence ([`unknown_resource_message`]), which echoes the value the member carried WHOLE.
+//!
+//! The two state faults need a maintenance action to be pending, which nothing in this service
+//! schedules.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -162,20 +174,53 @@ fn unknown_resource_message(resource_identifier: &str) -> String {
     format!("Unknown resource: {resource_identifier}")
 }
 
-/// What a `ResourceIdentifier` that resolved to no resource of the account earns: the Query API's
-/// `InvalidParameterValue` (HTTP 400) and [`unknown_resource_message`] over the value the member
-/// carried.
+/// What a `ResourceIdentifier` that resolved to no resource of the account earns, EXCEPT when it
+/// addresses a DB cluster ([`addressed_cluster`]): the Query API's `InvalidParameterValue`
+/// (HTTP 400) and [`unknown_resource_message`] over the value the member carried.
 ///
 /// ONE answer for every such value, because Amazon RDS judges this member as a parameter value
-/// rather than resolving it as a resource: an ARN of a DB instance or a DB cluster that names none
-/// this region holds, an ARN of a resource type that carries no maintenance action, another
-/// vendor's ARN and a value that is no ARN at all are all a value the caller has to correct, so
-/// none of them reaches the modelled not-found fault. Nothing about the account's contents, the
-/// resource kind the value names or the rest of the request moves it.
+/// rather than resolving it as a resource: an ARN of a DB instance that names none this region
+/// holds, an ARN of a resource type that carries no maintenance action, another vendor's ARN and a
+/// value that is no ARN at all are all a value the caller has to correct, so none of them reaches
+/// the modelled not-found fault. Nothing about the account's contents or the rest of the request
+/// moves it.
 fn unresolved_resource(resource_identifier: &str) -> ApplyPendingMaintenanceActionError {
     ApplyPendingMaintenanceActionError::invalid_parameter_value(unknown_resource_message(
         resource_identifier,
     ))
+}
+
+/// The sentence a `ResourceIdentifier` that ADDRESSES a DB cluster this service holds nothing
+/// under is reported with: the fixed text `Resource not found: `, then the cluster IDENTIFIER the
+/// ARN carries.
+///
+/// The variable part is the identifier rather than the whole ARN because the cluster is RESOLVED
+/// rather than judged as a value: the identifier inside the ARN is what the lookup was for, and it
+/// is what the caller has to create or correct.
+fn resource_not_found_message(cluster_identifier: &str) -> String {
+    format!("Resource not found: {cluster_identifier}")
+}
+
+/// The modelled `ResourceNotFoundFault` — HTTP 404, awsQuery code `ResourceNotFoundFault`, "The
+/// specified resource ID was not found." — for a value that addresses a DB cluster this service
+/// holds nothing under.
+fn cluster_not_found(cluster_identifier: &str) -> ApplyPendingMaintenanceActionError {
+    ApplyPendingMaintenanceActionErrorModeled::ResourceNotFoundFault(ResourceNotFoundFault {
+        message: Some(resource_not_found_message(cluster_identifier)),
+    })
+    .into()
+}
+
+/// The DB CLUSTER a `ResourceIdentifier` addresses: the cluster identifier carried by an ARN of
+/// this service whose resource type is `cluster`
+/// (`arn:aws:rds:<region>:<account>:cluster:<identifier>`), and `None` for every other value.
+///
+/// The ARN is read through the crate's one reader of its own resource ARNs
+/// ([`crate::state::parse_rds_resource_arn`]), which is kept for exactly this decision, so which
+/// resource a value names is decided here as every other operation of this service decides it.
+fn addressed_cluster(value: &str) -> Option<&str> {
+    let arn = crate::state::parse_rds_resource_arn(value)?;
+    (arn.resource_type == crate::state::DB_CLUSTER_ARN_RESOURCE_TYPE).then_some(arn.identifier)
 }
 
 /// The `ApplyPendingMaintenanceAction` operation.
@@ -245,12 +290,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map(|record| record.arn()),
             )
             .find(|arn| *arn == resource);
-        // An identifier that resolves to no resource of this account is refused as a bad
-        // PARAMETER VALUE ([`unresolved_resource`]): the Query API's `InvalidParameterValue`
-        // (HTTP 400), echoing the value the member carried as the caller sent it. The resource
-        // is what this member selects, so nothing else about the request is judged first.
+        // A value that resolves to no resource is reported by WHAT IT ADDRESSES: a DB cluster
+        // ARN is resolved as a resource, so one naming a cluster this service holds nothing
+        // under is the modelled `ResourceNotFoundFault` naming the cluster identifier the ARN
+        // carries ([`cluster_not_found`]); every other value is judged as a PARAMETER VALUE
+        // ([`unresolved_resource`]): the Query API's `InvalidParameterValue` (HTTP 400),
+        // echoing the value the member carried as the caller sent it. The resource is what
+        // this member selects, so nothing else about the request is judged first.
         let Some(resource_arn) = resolved else {
-            return Err(unresolved_resource(&input.resource_identifier));
+            return Err(match addressed_cluster(&resource) {
+                Some(cluster_identifier) => cluster_not_found(cluster_identifier),
+                None => unresolved_resource(&input.resource_identifier),
+            });
         };
 
         // Only once the resource is resolved: `ApplyAction` and `OptInType` say what to do
