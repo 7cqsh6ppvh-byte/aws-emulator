@@ -279,7 +279,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(ListChannelMembershipsForAppInstanceUserOutput {
             channel_memberships: Some(
                 page.iter()
-                    .map(|(channel, held)| summary(channel, held))
+                    .map(|(channel, held)| held.to_app_instance_user_summary(channel))
                     .collect(),
             ),
             next_token,
@@ -289,29 +289,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// `MaxResults`'s modelled upper bound for this operation (`range 1..50`).
 const MAX_RESULTS_MAX: i32 = 50;
-
-/// One row of the answer: the channel as `ListChannels` summarises it, beside the
-/// membership this identity holds on it.
-///
-/// `ReadMarkerTimestamp` is the instant the identity last marked the channel as read, which
-/// only `UpdateChannelReadMarker` sets; nothing in the store holds one, so the optional
-/// member carries none rather than an invented instant. `SubChannelId` is the sub-channel
-/// the membership was placed in, which only an ELASTIC channel's memberships have
-/// ([`crate::state::ChannelRecord::assign_sub_channel`]), so it is the one the membership
-/// record holds — the same value `DescribeChannelMembership` reports for it.
-fn summary(
-    channel: &crate::state::ChannelRecord,
-    held: &crate::state::ChannelMembershipRecord,
-) -> ChannelMembershipForAppInstanceUserSummary {
-    ChannelMembershipForAppInstanceUserSummary {
-        channel_summary: Some(channel.to_summary()),
-        app_instance_user_membership_summary: Some(AppInstanceUserMembershipSummary {
-            r#type: Some(held.r#type.clone()),
-            read_marker_timestamp: None,
-            sub_channel_id: held.sub_channel_id.clone(),
-        }),
-    }
-}
 
 /// Refuse a `NextToken` this service cannot read a cursor out of, with the pagination-token
 /// refusal naming this operation and the reason the token failed

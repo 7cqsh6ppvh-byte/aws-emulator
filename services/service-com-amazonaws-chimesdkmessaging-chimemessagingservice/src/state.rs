@@ -42,8 +42,9 @@ use std::collections::{HashMap, VecDeque};
 use ::aws_smithy_types::DateTime;
 
 use crate::ops::types::{
-    Channel, ChannelAssociatedWithFlowSummary, ChannelBan, ChannelBanSummary, ChannelFlow,
-    ChannelFlowSummary, ChannelMembership, ChannelMembershipPreferences,
+    AppInstanceUserMembershipSummary, Channel, ChannelAssociatedWithFlowSummary, ChannelBan,
+    ChannelBanSummary, ChannelFlow, ChannelFlowSummary, ChannelMembership,
+    ChannelMembershipForAppInstanceUserSummary, ChannelMembershipPreferences,
     ChannelMembershipSummary, ChannelMessage,
     ChannelMessageStatusStructure, ChannelMessageSummary, ChannelModerator,
     ChannelModeratorSummary, ChannelSummary, ElasticChannelConfiguration, ExpirationSettings,
@@ -1568,6 +1569,34 @@ impl ChannelMembershipRecord {
     pub fn to_summary(&self, names: &IdentityNameDirectory) -> ChannelMembershipSummary {
         ChannelMembershipSummary {
             member: Some(identity_of(&self.member_arn, names)),
+        }
+    }
+
+    /// The modelled `ChannelMembershipForAppInstanceUserSummary`: `channel` as
+    /// `ListChannels` summarises it, beside the membership this record holds on it.
+    ///
+    /// ONE projection, because every operation that reports a channel BY the membership an
+    /// app instance identity holds on it answers with this shape — the listing of such
+    /// channels and the read of one of them — so the two cannot disagree about what a row
+    /// carries.
+    ///
+    /// `ReadMarkerTimestamp` is the instant the identity last marked the channel as read,
+    /// which only `UpdateChannelReadMarker` sets; nothing in the store holds one, so the
+    /// optional member carries none rather than an invented instant. `SubChannelId` is the
+    /// sub-channel the membership was placed in, which only an ELASTIC channel's
+    /// memberships have ([`ChannelRecord::assign_sub_channel`]) — the same value
+    /// `DescribeChannelMembership` reports for it.
+    pub fn to_app_instance_user_summary(
+        &self,
+        channel: &ChannelRecord,
+    ) -> ChannelMembershipForAppInstanceUserSummary {
+        ChannelMembershipForAppInstanceUserSummary {
+            channel_summary: Some(channel.to_summary()),
+            app_instance_user_membership_summary: Some(AppInstanceUserMembershipSummary {
+                r#type: Some(self.r#type.clone()),
+                read_marker_timestamp: None,
+                sub_channel_id: self.sub_channel_id.clone(),
+            }),
         }
     }
 }
