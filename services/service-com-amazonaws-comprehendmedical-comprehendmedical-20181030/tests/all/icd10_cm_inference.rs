@@ -3,8 +3,9 @@
 //! End-to-end tests for ICD-10-CM inference: the synchronous `InferICD10CM` ontology
 //! linking that places medical-condition mentions in clinical text and links each one to
 //! the ICD-10-CM codes it could refer to, and the asynchronous job family
-//! (`StartICD10CMInferenceJob` / `DescribeICD10CMInferenceJob`) that applies the SAME pass
-//! to every document of a submitted input folder.
+//! (`StartICD10CMInferenceJob` / `DescribeICD10CMInferenceJob` /
+//! `ListICD10CMInferenceJobs`) that applies the SAME pass to every document of a submitted
+//! input folder.
 //!
 //! The rule under test for the synchronous operation is that the answer is computed from
 //! the SUBMITTED TEXT: every
@@ -17,7 +18,10 @@
 //! The rule under test for the job family is that a started job's terminal status reports
 //! what its RUN did: the documents under the submitted `InputDataConfig` are read, analysed
 //! by that same pass and written back under the submitted `OutputDataConfig`, and the
-//! stored record a describe reports is exactly what the start call was given.
+//! stored record a describe reports is exactly what the start call was given. A LIST of the
+//! family reports those same stored records: narrowed by every member the caller set on the
+//! filter, in the order the filter documents, cut at `MaxResults` and resumed by the opaque
+//! `NextToken` the previous page returned.
 //!
 //! Every request goes over the wire the service actually speaks (awsJson1_1, `POST /`
 //! with `X-Amz-Target: ComprehendMedical_20181030.<Operation>`) through the same
@@ -1495,6 +1499,542 @@ async fn an_icd10cm_job_id_resolves_only_in_its_own_family() {
                     .unwrap_or_default()
                     .contains(&job_id),
                 "case {case:?}: the refusal must not echo the submitted id, got {answer}"
+            );
+        }
+    }
+}
+
+/// Wall clock in epoch seconds, which is what a submit-time filter bound is expressed in.
+fn now_epoch_secs() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is after the epoch")
+        .as_secs_f64()
+}
+
+/// List this family's jobs with `body`, asserting the call succeeded.
+async fn list_icd10cm_jobs(router: &MultiServiceRouter, case: &str, body: &Value) -> Value {
+    let (status, answer) = call(router, "ListICD10CMInferenceJobs", body).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200, got {status} {answer}"
+    );
+    answer
+}
+
+/// The jobs of a list answer, in the order the answer reported them.
+fn listed_jobs(answer: &Value) -> Vec<Value> {
+    answer["ComprehendMedicalAsyncJobPropertiesList"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The `JobId` of every job of a list answer, in the order the answer reported them.
+fn listed_job_ids(answer: &Value) -> Vec<String> {
+    listed_jobs(answer)
+        .iter()
+        .map(|job| job["JobId"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// A submission of the shared input folder under `name`, carrying every member a listed
+/// record reports back.
+fn list_suite_body(input_bucket: &str, output_bucket: &str, name: &str) -> Value {
+    job_body(
+        json!({"S3Bucket": input_bucket, "S3Key": "docs/"}),
+        json!({"S3Bucket": output_bucket, "S3Key": "out/"}),
+        vec![
+            ("JobName", json!(name)),
+            ("KMSKey", json!("alias/comprehendmedical")),
+        ],
+    )
+}
+
+/// Stage one input folder holding one document, plus the output bucket, for a list suite.
+async fn stage_list_suite(emulator: &JobEmulator, input_bucket: &str, output_bucket: &str) {
+    emulator.create_bucket("the input bucket", input_bucket).await;
+    emulator
+        .create_bucket("the output bucket", output_bucket)
+        .await;
+    emulator
+        .put_object(
+            "the staged document",
+            input_bucket,
+            "docs/note.txt",
+            b"Known type 2 diabetes mellitus and asthma.",
+        )
+        .await;
+}
+
+/// RULE: a list of a job family reports the records that family actually holds — the jobs
+/// its own start operation created — oldest first, carrying at most `MaxResults` of them per
+/// page, with a `NextToken` that resumes exactly where the page stopped and none on the page
+/// that ends the list; a `NextToken` the service did not issue names no page and is refused.
+///
+/// The rows span what the rule generalises over: a family holding no job at all, every page
+/// size from one job to more than exist, and each shape of token a client could send back.
+#[tokio::test]
+async fn every_started_icd10cm_job_is_listed_and_paged_in_submit_order() {
+    let emulator = JobEmulator::new();
+    stage_list_suite(&emulator, "icd10-list-in", "icd10-list-out").await;
+
+    // A family that has started nothing lists nothing — and says so with an empty page
+    // rather than a cursor into one.
+    let empty = list_icd10cm_jobs(&emulator.router, "a family holding no job", &json!({})).await;
+    assert!(
+        listed_job_ids(&empty).is_empty(),
+        "case a family holding no job: expected no job, got {empty}"
+    );
+    assert!(
+        empty["NextToken"].is_null(),
+        "case a family holding no job: a page that ends the list carries no NextToken, got \
+         {empty}"
+    );
+
+    let names = [
+        "icd10 list one",
+        "icd10 list two",
+        "icd10 list three",
+        "icd10 list four",
+    ];
+    let mut created: Vec<String> = Vec::new();
+    for name in names {
+        created.push(
+            emulator
+                .start_job(
+                    name,
+                    &list_suite_body("icd10-list-in", "icd10-list-out", name),
+                )
+                .await,
+        );
+    }
+
+    for page_size in [1_usize, 2, 3, 4, 100] {
+        let case = format!("page size {page_size}");
+        let mut seen: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        let mut pages = 0;
+        loop {
+            let mut body = json!({"MaxResults": page_size});
+            if let Some(ref next) = token {
+                body["NextToken"] = json!(next);
+            }
+            let answer = list_icd10cm_jobs(&emulator.router, &case, &body).await;
+            let page = listed_job_ids(&answer);
+            assert!(
+                page.len() <= page_size,
+                "case {case:?}: a page must not exceed MaxResults, got {} jobs",
+                page.len()
+            );
+            seen.extend(page);
+            token = answer["NextToken"].as_str().map(str::to_string);
+            pages += 1;
+            assert!(
+                pages <= created.len() + 1,
+                "case {case:?}: paging did not terminate after {pages} pages"
+            );
+            if token.is_none() {
+                break;
+            }
+        }
+        assert_eq!(
+            seen, created,
+            "case {case:?}: expected every job in submit order, got {seen:?}"
+        );
+    }
+
+    // What a page carries is the STORED record: every job is terminal first, so the list and
+    // the describe of one job are two readings of the same settled record.
+    for (index, name) in names.iter().enumerate() {
+        emulator.poll_until_terminal(name, &created[index]).await;
+    }
+    let answer = list_icd10cm_jobs(&emulator.router, "every job of the family", &json!({})).await;
+    let page = listed_jobs(&answer);
+    assert_eq!(
+        page.len(),
+        created.len(),
+        "case every job of the family: expected {} jobs, got {answer}",
+        created.len()
+    );
+    for (index, name) in names.iter().enumerate() {
+        let properties = &page[index];
+        for (member, expected) in [
+            ("JobId", json!(created[index])),
+            ("JobName", json!(name)),
+            ("LanguageCode", json!("en")),
+            ("DataAccessRoleArn", json!(JOB_ROLE_ARN)),
+            ("KMSKey", json!("alias/comprehendmedical")),
+            (
+                "InputDataConfig",
+                json!({"S3Bucket": "icd10-list-in", "S3Key": "docs/"}),
+            ),
+        ] {
+            assert_eq!(
+                properties[member], expected,
+                "case {name:?}: the list must report what start was given, expected {member} \
+                 {expected}, got {properties}"
+            );
+        }
+        assert!(
+            properties["SubmitTime"].as_f64().is_some_and(|at| at > 0.0),
+            "case {name:?}: a listed job carries the time it was submitted, got {properties}"
+        );
+        assert!(
+            properties["ExpirationTime"].as_f64() > properties["SubmitTime"].as_f64(),
+            "case {name:?}: job metadata must expire after it was submitted, got {properties}"
+        );
+        assert_eq!(
+            properties["ModelVersion"].as_str().map(str::is_empty),
+            Some(false),
+            "case {name:?}: a listed job names the model that analysed it, got {properties}"
+        );
+        let described = emulator.properties(name, &created[index]).await;
+        assert_eq!(
+            *properties, described,
+            "case {name:?}: the list and the describe must report one record, got {properties} \
+             and {described}"
+        );
+    }
+    assert!(
+        answer["NextToken"].is_null(),
+        "case every job of the family: a page that ends the list carries no NextToken, got \
+         {answer}"
+    );
+
+    // A cursor is opaque, so only one the service issued names a position: anything else is
+    // refused rather than silently restarting at the first page.
+    for token in ["not-a-token", "61", "zz", &"ab".repeat(40)] {
+        let (status, answer) = call(
+            &emulator.router,
+            "ListICD10CMInferenceJobs",
+            &json!({"NextToken": token}),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case token {token:?}: expected 400, got {status} {answer}"
+        );
+        assert_eq!(
+            answer["__type"].as_str(),
+            Some("InvalidRequestException"),
+            "case token {token:?}: expected InvalidRequestException, got {answer}"
+        );
+    }
+}
+
+/// RULE: every member the caller set on a job filter narrows the list to the jobs that
+/// match it, and the order is the one the filter's own documentation states — a list bounded
+/// only by `SubmitTimeAfter` is returned newest first, every other list oldest first — with
+/// paging following whichever order it reports.
+///
+/// The rows span what the rule generalises over: each filter member on its own, a value that
+/// matches no job, each time bound on either side of a point between the two submissions,
+/// both bounds together, every member at once and members that cannot both hold.
+#[tokio::test]
+async fn listing_icd10cm_jobs_honours_every_filter_member_and_its_documented_order() {
+    let emulator = JobEmulator::new();
+    stage_list_suite(&emulator, "icd10-filter-in", "icd10-filter-out").await;
+
+    let before_any = now_epoch_secs();
+    let alpha = emulator
+        .start_job(
+            "icd10 filter alpha",
+            &list_suite_body("icd10-filter-in", "icd10-filter-out", "icd10 filter alpha"),
+        )
+        .await;
+    // Waiting for alpha to finish is a CONDITION, not a span, and it leaves a midpoint that
+    // is after alpha was submitted and before beta is — which is what makes a time bound
+    // between the two submissions meaningful.
+    let alpha_properties = emulator
+        .poll_until_terminal("icd10 filter alpha", &alpha)
+        .await;
+    let midpoint = now_epoch_secs();
+    let beta = emulator
+        .start_job(
+            "icd10 filter beta",
+            &list_suite_body("icd10-filter-in", "icd10-filter-out", "icd10 filter beta"),
+        )
+        .await;
+    let beta_properties = emulator
+        .poll_until_terminal("icd10 filter beta", &beta)
+        .await;
+    let later = now_epoch_secs();
+    for (name, properties) in [
+        ("icd10 filter alpha", &alpha_properties),
+        ("icd10 filter beta", &beta_properties),
+    ] {
+        assert_eq!(
+            properties["JobStatus"].as_str(),
+            Some("COMPLETED"),
+            "setup for case {name:?}: a run that analysed its document reports COMPLETED, got \
+             {properties}"
+        );
+    }
+
+    let cases: Vec<(&str, Value, Vec<String>)> = vec![
+        (
+            "no filter at all",
+            json!({}),
+            vec![alpha.clone(), beta.clone()],
+        ),
+        (
+            "JobName names one job",
+            json!({"Filter": {"JobName": "icd10 filter beta"}}),
+            vec![beta.clone()],
+        ),
+        (
+            "JobName matches no job",
+            json!({"Filter": {"JobName": "icd10 filter absent"}}),
+            vec![],
+        ),
+        (
+            "JobStatus the jobs reached",
+            json!({"Filter": {"JobStatus": "COMPLETED"}}),
+            vec![alpha.clone(), beta.clone()],
+        ),
+        (
+            "JobStatus no job reached",
+            json!({"Filter": {"JobStatus": "FAILED"}}),
+            vec![],
+        ),
+        (
+            "SubmitTimeBefore the midpoint",
+            json!({"Filter": {"SubmitTimeBefore": midpoint}}),
+            vec![alpha.clone()],
+        ),
+        (
+            "SubmitTimeAfter the midpoint",
+            json!({"Filter": {"SubmitTimeAfter": midpoint}}),
+            vec![beta.clone()],
+        ),
+        (
+            "SubmitTimeBefore both jobs: oldest first",
+            json!({"Filter": {"SubmitTimeBefore": later}}),
+            vec![alpha.clone(), beta.clone()],
+        ),
+        (
+            "SubmitTimeAfter both jobs: newest first",
+            json!({"Filter": {"SubmitTimeAfter": before_any}}),
+            vec![beta.clone(), alpha.clone()],
+        ),
+        (
+            "both time bounds: oldest first",
+            json!({"Filter": {"SubmitTimeAfter": before_any, "SubmitTimeBefore": later}}),
+            vec![alpha.clone(), beta.clone()],
+        ),
+        (
+            "every member at once",
+            json!({"Filter": {
+                "JobName": "icd10 filter beta",
+                "JobStatus": "COMPLETED",
+                "SubmitTimeAfter": midpoint,
+                "SubmitTimeBefore": later,
+            }}),
+            vec![beta.clone()],
+        ),
+        (
+            "members that cannot both hold",
+            json!({"Filter": {"JobName": "icd10 filter alpha", "SubmitTimeAfter": midpoint}}),
+            vec![],
+        ),
+    ];
+
+    for (case, body, expected) in cases {
+        let answer = list_icd10cm_jobs(&emulator.router, case, &body).await;
+        let listed = listed_job_ids(&answer);
+        assert_eq!(
+            listed, expected,
+            "case {case:?}: expected {expected:?}, got {listed:?}"
+        );
+    }
+
+    // Paging follows the order it reports: a newest-first page resumed by its own NextToken
+    // continues at the next OLDER job, and never repeats one.
+    let newest_first = list_icd10cm_jobs(
+        &emulator.router,
+        "the first newest-first page",
+        &json!({"MaxResults": 1, "Filter": {"SubmitTimeAfter": before_any}}),
+    )
+    .await;
+    assert_eq!(
+        listed_job_ids(&newest_first),
+        vec![beta.clone()],
+        "case the first newest-first page: expected the newest job, got {newest_first}"
+    );
+    let token = newest_first["NextToken"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!(
+                "case the first newest-first page: a page with a job after it carries a \
+                 NextToken, got {newest_first}"
+            )
+        })
+        .to_string();
+    let resumed = list_icd10cm_jobs(
+        &emulator.router,
+        "the resumed newest-first page",
+        &json!({
+            "MaxResults": 1,
+            "NextToken": token,
+            "Filter": {"SubmitTimeAfter": before_any},
+        }),
+    )
+    .await;
+    assert_eq!(
+        listed_job_ids(&resumed),
+        vec![alpha.clone()],
+        "case the resumed newest-first page: expected the older job, got {resumed}"
+    );
+    assert!(
+        resumed["NextToken"].is_null(),
+        "case the resumed newest-first page: the last page carries no NextToken, got {resumed}"
+    );
+}
+
+/// RULE: a list reports only the family whose own start operation created the jobs, so a job
+/// of another family is never among them even when both submissions were identical.
+#[tokio::test]
+async fn an_icd10cm_list_reports_only_its_own_family() {
+    let emulator = JobEmulator::new();
+    stage_list_suite(&emulator, "icd10-own-in", "icd10-own-out").await;
+    let body = list_suite_body("icd10-own-in", "icd10-own-out", "the shared submission");
+    let icd10_job = emulator.start_job("the icd10 job", &body).await;
+    let (status, answer) = call(&emulator.router, "StartPHIDetectionJob", &body).await;
+    assert_eq!(
+        status, 200,
+        "setup: starting the PHI job must answer 200, got {status} {answer}"
+    );
+    let phi_job = answer["JobId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup: expected a JobId, got {answer}"))
+        .to_string();
+    assert_ne!(
+        icd10_job, phi_job,
+        "setup: two families mint two jobs, got {icd10_job} twice"
+    );
+
+    // (case, the list operation, the jobs it must report)
+    let rows: Vec<(&str, &str, Vec<String>)> = vec![
+        (
+            "the ICD-10-CM family",
+            "ListICD10CMInferenceJobs",
+            vec![icd10_job.clone()],
+        ),
+        (
+            "the PHI family",
+            "ListPHIDetectionJobs",
+            vec![phi_job.clone()],
+        ),
+    ];
+    for (case, operation, expected) in rows {
+        let (status, answer) = call(&emulator.router, operation, &json!({})).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200, got {status} {answer}"
+        );
+        let listed = listed_job_ids(&answer);
+        assert_eq!(
+            listed, expected,
+            "case {case:?}: a list reports only its own family, expected {expected:?}, got \
+             {listed:?}"
+        );
+    }
+}
+
+/// RULE: a list request outside a modelled bound is refused with this service's own client
+/// error before any job is read, and both ends of every bound are served.
+///
+/// The bounds are the model's own: `MaxResults` has `range 1..500`, `NextToken` `length 1..`
+/// and the filter's `JobName` `length 1..256` with `pattern
+/// ^([\p{L}\p{Z}\p{N}_.:/=+\-%@]*)$` (`smithy_query(query="operation",
+/// operation="ListICD10CMInferenceJobs")` and `smithy_query(query="shape",
+/// shape="ComprehendMedicalAsyncJobFilter")`).
+#[tokio::test]
+async fn an_icd10cm_list_request_outside_a_modelled_bound_is_refused() {
+    let router = router();
+    let longest_name = "a".repeat(256);
+    let too_long_name = "a".repeat(257);
+    // (case, request, the status expected)
+    let rows: Vec<(&str, Value, u16)> = vec![
+        (
+            "MaxResults at the range minimum",
+            json!({"MaxResults": 1}),
+            200,
+        ),
+        (
+            "MaxResults at the range maximum",
+            json!({"MaxResults": 500}),
+            200,
+        ),
+        (
+            "MaxResults one below the minimum",
+            json!({"MaxResults": 0}),
+            400,
+        ),
+        (
+            "MaxResults one above the maximum",
+            json!({"MaxResults": 501}),
+            400,
+        ),
+        (
+            "a filter JobName at the length minimum",
+            json!({"Filter": {"JobName": "a"}}),
+            200,
+        ),
+        (
+            "a filter JobName at the length maximum",
+            json!({"Filter": {"JobName": longest_name}}),
+            200,
+        ),
+        (
+            "a filter JobName one past the length maximum",
+            json!({"Filter": {"JobName": too_long_name}}),
+            400,
+        ),
+        (
+            "an empty filter JobName, below the length minimum",
+            json!({"Filter": {"JobName": ""}}),
+            400,
+        ),
+        (
+            "a filter JobName the pattern allows",
+            json!({"Filter": {"JobName": "job.name-1_2:3/4=5+6%7@8"}}),
+            200,
+        ),
+        (
+            "a filter JobName outside the modelled pattern",
+            json!({"Filter": {"JobName": "not#a#valid#name!"}}),
+            400,
+        ),
+        (
+            "a filter JobStatus the enum does not carry",
+            json!({"Filter": {"JobStatus": "ALMOST_DONE"}}),
+            400,
+        ),
+        (
+            "an empty NextToken, below the length minimum",
+            json!({"NextToken": ""}),
+            400,
+        ),
+    ];
+
+    for (case, body, expected_status) in rows {
+        let (status, answer) = call(&router, "ListICD10CMInferenceJobs", &body).await;
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected {expected_status}, got {status} {answer}"
+        );
+        if expected_status == 400 {
+            assert_eq!(
+                answer["__type"].as_str(),
+                Some("InvalidRequestException"),
+                "case {case:?}: expected InvalidRequestException, got {answer}"
+            );
+        } else {
+            assert!(
+                answer["ComprehendMedicalAsyncJobPropertiesList"].is_array(),
+                "case {case:?}: an accepted request lists the family's jobs, got {answer}"
             );
         }
     }
