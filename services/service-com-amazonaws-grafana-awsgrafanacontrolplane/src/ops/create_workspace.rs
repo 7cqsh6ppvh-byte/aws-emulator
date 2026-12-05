@@ -277,6 +277,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateWorkspaceErrorModeled::ValidationException(refusal).into());
         }
 
+        // Each member of `vpcConfiguration` states, in its own documentation, that
+        // duplicates are not allowed, and neither list shape is `@uniqueItems`, so a
+        // repeated id is refused here rather than stored for a read to report — the same
+        // judgement `UpdateWorkspace`, the other writer of this member, makes, through
+        // the same construction. Nothing is minted for a refused request.
+        if let Some(configuration) = input.vpc_configuration.as_ref() {
+            if let Some(refusal) = crate::state::duplicate_vpc_configuration_id(configuration) {
+                return Err(CreateWorkspaceErrorModeled::ValidationException(refusal).into());
+            }
+        }
+
         // `OverridableConfigurationJson` is `@mediaType("application/json")`: the
         // member carries a JSON document, so one that does not parse is refused
         // rather than stored for `DescribeWorkspaceConfiguration` to report.

@@ -1692,6 +1692,46 @@ pub fn organization_role_name_not_permitted(
     })
 }
 
+/// The modelled `ValidationException` for a `vpcConfiguration` one of whose id lists
+/// carries the same id twice, or `None` when every entry of both lists is distinct.
+///
+/// Each member of the structure states the rule in its own documentation — the list of
+/// security group ids, and the list of subnet ids, each "Duplicates not allowed."
+/// (`smithy_query(query="shape",shape="VpcConfiguration")`) — while neither list shape
+/// carries `@uniqueItems`, so the request-boundary validator has no modelled constraint
+/// to refuse a repeat with and the rule is the handler's to enforce. It is enforced
+/// here, once, so EVERY writer of the member judges it the same way: a configuration
+/// one writer refuses cannot reach the store through another for `DescribeWorkspace` or
+/// `ListWorkspaces` to report. `reason` is `FIELD_VALIDATION_FAILED` and the field list
+/// names the member at fault, exactly as this service's other member refusals do.
+pub fn duplicate_vpc_configuration_id(
+    vpc_configuration: &VpcConfiguration,
+) -> Option<ValidationException> {
+    repeated_list_entry(
+        "vpcConfiguration.securityGroupIds",
+        &vpc_configuration.security_group_ids,
+    )
+    .or_else(|| repeated_list_entry("vpcConfiguration.subnetIds", &vpc_configuration.subnet_ids))
+}
+
+/// The modelled `ValidationException` naming the FIRST value `entries` carries more than
+/// once, or `None` when they are all distinct.
+///
+/// The first repeat in the order the request sent is what the refusal names, so a list
+/// carrying several repeats draws one deterministic answer.
+fn repeated_list_entry(member: &str, entries: &[String]) -> Option<ValidationException> {
+    let mut seen = ::std::collections::BTreeSet::new();
+    let duplicate = entries.iter().find(|entry| !seen.insert(entry.as_str()))?;
+    Some(ValidationException {
+        message: format!("{member} contains {duplicate} more than once; duplicates not allowed"),
+        reason: "FIELD_VALIDATION_FAILED".to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: member.to_string(),
+            message: format!("{duplicate} appears more than once; duplicates not allowed"),
+        }]),
+    })
+}
+
 /// The modelled `ValidationException` for a tag whose key or value is outside the
 /// bounds `TagKey` / `TagValue` are modelled with, or `None` when the pair is
 /// within them.

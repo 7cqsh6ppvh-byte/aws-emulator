@@ -86,6 +86,16 @@ mod quota_refusal_resources;
 #[path = "workspace_refusal_messages/organization_role_name_condition.rs"]
 mod organization_role_name_condition;
 
+/// The same question asked of the rule `VpcConfiguration`'s own two members state — each
+/// documents that duplicates are not allowed, with no `@uniqueItems` for the request
+/// boundary to refuse a repeat with — on EVERY writer of a workspace record: whether a
+/// repeated id can reach the store.
+///
+/// A child module of this suite for the same reason as the four above, and sharing the same
+/// `emulator`, `call` and `Answer`.
+#[path = "workspace_refusal_messages/vpc_configuration_duplicates.rs"]
+mod vpc_configuration_duplicates;
+
 /// A SigV4 credential scope naming this service: it is what routes a request here.
 const SIGNED_FOR_EU_WEST_1: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIDEXAMPLE/20260101/eu-west-1/grafana/aws4_request, \
