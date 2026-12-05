@@ -185,6 +185,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
+        // "Maximum is 20000" — the ceiling this operation's own `maxResults`
+        // documentation states, which the member's shape carries no `@range` maximum
+        // for, so nothing refused it at the boundary and the limit is the handler's to
+        // apply. A value past it is refused WHOLE — no statement is run — in the one
+        // report this service states a ceiling it DOCUMENTS for a parameter in
+        // (`crate::service::validation::above_documented_maximum`): the parameter and
+        // the limit it may not exceed, and nothing of the value that broke it. The
+        // parameter is read before the statement, so a refused request does no work.
+        if input
+            .max_results
+            .is_some_and(|asked| asked > DOCUMENTED_MAX_RESULTS)
+        {
+            return Err(invalid_request(
+                crate::service::validation::above_documented_maximum(
+                    crate::state::MAX_RESULTS_PARAMETER,
+                    DOCUMENTED_MAX_RESULTS,
+                ),
+            ));
+        }
+
         // The statement is parsed, planned and RUN by [`run_statement`], this
         // service's one query engine. `StartQuery` runs the statements of a
         // workspace's asynchronous queries through that same entry point, so neither
@@ -547,6 +567,18 @@ pub(crate) const DEFAULT_MAX_RESULTS: i32 = 250;
 /// operation that pages a query's rows carries the model's `maxResults` range, which
 /// the runtime enforces for it before its handler runs.
 const MAX_ROWS_PER_PAGE: i32 = 1_000;
+
+/// The ceiling this operation DOCUMENTS for `maxResults` — "Maximum is 20000"
+/// (`smithy_query(query="doc", shape="ExecuteQueryRequest", member="maxResults")`)
+/// — which the member's shape declares no `@range` maximum for.
+///
+/// A parameter past a ceiling the service documents is REFUSED rather than clamped,
+/// the way every other paginated read of this service whose ceiling the model leaves
+/// out refuses one, and the refusal is worded by the one statement this service makes
+/// about such a parameter ([`crate::service::validation::above_documented_maximum`]).
+/// It is a bound on the REQUEST, so it is unrelated to [`MAX_ROWS_PER_PAGE`], which
+/// bounds the page a response may serialise.
+const DOCUMENTED_MAX_RESULTS: i32 = 20_000;
 
 /// How many source rows' worth of WORK one query may do — the step budget this
 /// query engine runs under, so no statement can walk the store without bound. Every

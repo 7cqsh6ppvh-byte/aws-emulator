@@ -1767,6 +1767,186 @@ async fn a_max_results_over_a_documented_ceiling_states_the_services_report() {
     }
 }
 
+/// The report AWS's request validation states for a `maxResults` under the bound
+/// the MODEL declares for it, written out by hand as the oracle: the framework's
+/// envelope counts the clause, the clause names the member and the bound it broke,
+/// and the DATA endpoint — the endpoint the batch reads are hosted on — quotes the
+/// value it rejected. Source: each batch read's `maxResults` shape
+/// (`smithy_query(query="shape", shape="BatchGetAssetPropertyValueHistoryMaxResults")`
+/// and the aggregate read's) — `@range` minimum 1, no maximum.
+///
+/// The CONTRAST is what this oracle is for: a bound the model carries is reported
+/// in this framework report, while a ceiling only the service DOCUMENTS is reported
+/// in the service's own parameter sentence ([`parameter_at_most`]). The two
+/// templates share a status and an error code, so nothing but the words tells them
+/// apart.
+fn modelled_minimum_report(asked: i32) -> String {
+    format!(
+        "1 validation error detected: Value '{asked}' at 'maxResults' failed to satisfy \
+         constraint: Member must have value greater than or equal to 1"
+    )
+}
+
+/// One read whose `maxResults` ceiling is DOCUMENTED rather than modelled: the
+/// operation, where the model binds it, the body of a well-formed request to it
+/// (`maxResults` left for the row to set) and the ceiling its documentation states.
+///
+/// Source: each operation's own `maxResults` member
+/// (`smithy_query(query="doc", shape="<operation>Request", member="maxResults")`) —
+/// "The maximum value of maxResults is 20000" for the batch history read, "is 4000"
+/// for the batch aggregate read, "Maximum is 20000" for the query reader. Each
+/// shape carries only the minimum, so no two rows can pass by matching one
+/// hard-coded limit.
+fn documented_ceilings() -> Vec<(&'static str, &'static str, Value, i32)> {
+    vec![
+        (
+            "BatchGetAssetPropertyValueHistory",
+            "/properties/batch/history",
+            json!({ "entries": [{ "entryId": "e0", "propertyAlias": absent_alias(0) }] }),
+            20_000,
+        ),
+        (
+            "BatchGetAssetPropertyAggregates",
+            "/properties/batch/aggregates",
+            json!({
+                "entries": [{
+                    "entryId": "e0",
+                    "propertyAlias": absent_alias(0),
+                    "aggregateTypes": ["COUNT"],
+                    "resolution": "1m",
+                    "startDate": 1_767_225_600_i64,
+                    "endDate": 1_767_312_000_i64,
+                }],
+            }),
+            4_000,
+        ),
+        (
+            "ExecuteQuery",
+            "/queries/execution",
+            json!({ "queryStatement": "SELECT asset_name FROM asset" }),
+            20_000,
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_documented_ceiling_is_never_stated_in_the_frameworks_validation_report() {
+    let router = router();
+
+    for (operation, uri, body, ceiling) in documented_ceilings() {
+        let expected = parameter_at_most("maxResults", ceiling);
+        // The values a request can break the ceiling by, spread over the class the
+        // rule generalises over: just past it, a little past it, several times past
+        // it, and the largest value the member's integer carries. The sentence is the
+        // same for every one of them, because it states the requirement rather than
+        // reporting the request back.
+        for asked in [
+            ceiling + 1,
+            ceiling + 9,
+            ceiling.saturating_mul(3),
+            i32::MAX,
+        ] {
+            let case = format!("{operation} with maxResults {asked}");
+            let mut asking = body.clone();
+            asking["maxResults"] = json!(asked);
+            let (status, refusal) = call(&router, "POST", uri, Some(asking)).await;
+            assert_eq!(
+                (status, error_code(&refusal)),
+                (400, INVALID_REQUEST),
+                "case {case:?}: a parameter past a documented ceiling is a 400 \
+                 {INVALID_REQUEST}, got {status} {refusal}"
+            );
+            let message = error_message(&refusal).to_string();
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+            // The two things that told the service's sentence apart from the
+            // framework's report: the report counts its clauses and quotes the value
+            // the request sent, and the sentence does neither.
+            assert!(
+                !message.contains("validation error"),
+                "case {case:?}: a ceiling the model does not declare is stated by the \
+                 service, not in the framework's validation report, got {message:?}"
+            );
+            assert!(
+                !message.contains(&asked.to_string()),
+                "case {case:?}: the sentence states the ceiling and nothing of the value \
+                 the request sent, got {message:?}"
+            );
+            // Refused WHOLE: no part of an answer — no entry of a batch, no row or
+            // page of a query — reaches the caller.
+            for member in [
+                "successEntries",
+                "errorEntries",
+                "skippedEntries",
+                "rows",
+                "columns",
+                "nextToken",
+            ] {
+                assert!(
+                    refusal.get(member).is_none(),
+                    "case {case:?}: a whole-request refusal reports no {member}, got {refusal}"
+                );
+            }
+        }
+
+        // AT the ceiling the parameter is accepted, so whatever the read answers is
+        // not that refusal.
+        let mut asking = body.clone();
+        asking["maxResults"] = json!(ceiling);
+        let (status, answer) = call(&router, "POST", uri, Some(asking)).await;
+        assert_eq!(
+            status, 200,
+            "case {operation}, at the ceiling: the ceiling itself is accepted, got \
+             {status} {answer}"
+        );
+        assert_ne!(
+            error_message(&answer),
+            expected,
+            "case {operation}, at the ceiling: got {status} {answer}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_bound_the_model_declares_keeps_the_frameworks_validation_report() {
+    let router = router();
+
+    // The same two batch reads, now breaking the bound their `maxResults` shape
+    // DOES declare — the minimum of 1 — so the refusal is the framework's report
+    // over that bound rather than the service's ceiling sentence. Driven over every
+    // value below the minimum an integer member can carry.
+    for (operation, uri, body, ceiling) in documented_ceilings()
+        .into_iter()
+        .filter(|(operation, ..)| operation.starts_with("BatchGet"))
+    {
+        for asked in [0, -1, i32::MIN] {
+            let case = format!("{operation} with maxResults {asked}");
+            let expected = modelled_minimum_report(asked);
+            let mut asking = body.clone();
+            asking["maxResults"] = json!(asked);
+            let (status, refusal) = call(&router, "POST", uri, Some(asking)).await;
+            assert_eq!(
+                (status, error_code(&refusal)),
+                (400, INVALID_REQUEST),
+                "case {case:?}: a value under the modelled minimum is a 400 \
+                 {INVALID_REQUEST}, got {status} {refusal}"
+            );
+            let message = error_message(&refusal).to_string();
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+            assert!(
+                !message.contains(&parameter_at_most("maxResults", ceiling)),
+                "case {case:?}: a bound the model declares is not stated as a documented \
+                 ceiling, got {message:?}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn listing_all_assets_without_an_asset_model_states_the_services_sentence() {
     let router = router();
