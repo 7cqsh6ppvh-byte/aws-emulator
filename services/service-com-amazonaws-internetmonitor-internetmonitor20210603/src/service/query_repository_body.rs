@@ -72,13 +72,14 @@ pub fn without_empty_repository(resp: RtResponse) -> RtResponse {
 }
 
 /// Serves `GetQueryResults` through the service's envelope — so the framework still owns
-/// the whole deserialize → validate → handle → serialize sequence, and a refused call
-/// still names its exception in `code` — and then leaves out the `Data` member of a
-/// repository that holds no rows.
+/// the whole deserialize → validate → handle → serialize sequence, a request addressing an
+/// unnameable monitor is still refused on its address, and a refused call still names its
+/// exception in `code` — and then leaves out the `Data` member of a repository that holds
+/// no rows.
 pub struct QueryRepositoryOperation {
-    /// The envelope this wrapper delegates to, held in a field because
+    /// The wrapper this one delegates to, held in a field because
     /// [`ErasedOperation::run`] borrows the operation it runs for the whole call.
-    envelope: super::error_code::ErrorCodeOperation,
+    envelope: super::addressed_monitor::AddressedMonitorOperation,
 }
 
 impl QueryRepositoryOperation {
@@ -86,7 +87,7 @@ impl QueryRepositoryOperation {
     /// `Service::override_operation`.
     pub fn new() -> Self {
         Self {
-            envelope: super::error_code::ErrorCodeOperation,
+            envelope: super::addressed_monitor::AddressedMonitorOperation::new(),
         }
     }
 }

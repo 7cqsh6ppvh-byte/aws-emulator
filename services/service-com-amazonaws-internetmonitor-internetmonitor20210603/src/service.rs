@@ -51,10 +51,16 @@
 //! declares `@timestampFormat("date-time")`, so each one is an RFC 3339 STRING on the wire
 //! rather than the epoch-seconds number `restJson1` defaults to. See the method below.
 //!
-//! `GetQueryResults` is served through one more wrapper around that envelope
+//! Around that envelope sits one more wrapper every routable request goes through
+//! ([`addressed_monitor`]): a request whose URI addresses a monitor by a name the model's
+//! monitor-name pattern cannot admit is refused on its address, with the
+//! `ValidationException` those operations model, before the operation it names runs.
+//!
+//! `GetQueryResults` is served through one more wrapper around those
 //! ([`query_repository_body`]), for the one member of its answer no schema-driven
 //! serializer can leave out: the `Data` member of a query repository that holds no rows.
 
+pub mod addressed_monitor;
 pub mod error_code;
 pub mod query_repository_body;
 
@@ -70,9 +76,10 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
-    /// The envelope wrapper every routable request is served through. Held in a field,
-    /// built once, because `override_operation` hands back a reference to it.
-    envelope: error_code::ErrorCodeOperation,
+    /// The wrapper every routable request is served through: the envelope, behind the
+    /// refusal of a request addressing a monitor no name can name. Held in a field, built
+    /// once, because `override_operation` hands back a reference to it.
+    addressed: addressed_monitor::AddressedMonitorOperation,
     /// The codec every modelled body of this service is read with and written with, built
     /// ONCE here because [`Service::override_protocol`] hands back a borrow of it and must
     /// never build a protocol per request.
@@ -89,7 +96,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
-            envelope: error_code::ErrorCodeOperation,
+            addressed: addressed_monitor::AddressedMonitorOperation::new(),
             protocol: ::service_common::date_time_json::DateTimeRestJson::new(),
             repository: query_repository_body::QueryRepositoryOperation::new(),
         }
@@ -129,12 +136,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         }
         // `GetQueryResults` goes through one more wrapper around that envelope, which
         // leaves out the `Data` member of a repository that holds no rows (see
-        // [`query_repository_body`]). Every other operation is served by the envelope
-        // itself.
+        // [`query_repository_body`]). Every other operation is served by the
+        // monitor-address wrapper, which the repository one delegates through.
         if query_repository_body::serves(&self.entry, req) {
             return Some(&self.repository as _);
         }
-        Some(&self.envelope as _)
+        Some(&self.addressed as _)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -153,6 +160,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // Both the code and the message are replaced together, because a client
         // branches on the code. An authentication refusal keeps the framework's
         // own wording: it is not an input-validation failure.
+        //
+        // One failure of this class is NOT worded here, because this seam cannot see which
+        // part of the request failed: a name the request URI ADDRESSES a monitor by, which
+        // [`addressed_monitor`] answers with the modelled `ValidationException` ahead of
+        // this seam. A name carried in the request BODY (`CreateMonitor`'s) is a value of
+        // the body, so it is this refusal.
         match refusal {
             Refusal::Invalid(_) => Some(Refused {
                 code: "BadRequestException".to_string(),

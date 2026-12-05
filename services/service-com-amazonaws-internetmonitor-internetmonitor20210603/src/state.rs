@@ -978,6 +978,16 @@ pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid next-token provided";
 /// request.
 pub const INVALID_TIME_WINDOW_MESSAGE: &str = "Invalid time window specified";
 
+/// The message this service words a monitor name whose characters fall outside the set the
+/// model's monitor-name pattern declares with, carried by the modelled `ValidationException`
+/// (HTTP 400).
+///
+/// Fixed text, like [`INVALID_TIME_WINDOW_MESSAGE`]: it states the class of the failure —
+/// the name carries a character a monitor's name cannot — and interpolates neither the
+/// rejected name, nor the pattern, nor a member name. Where it applies is
+/// [`crate::service::addressed_monitor`].
+pub const INVALID_MONITOR_NAME_MESSAGE: &str = "Monitor name contains invalid characters";
+
 /// Refuse a time window whose start instant lies after its end instant, which selects no
 /// instant at all.
 ///
