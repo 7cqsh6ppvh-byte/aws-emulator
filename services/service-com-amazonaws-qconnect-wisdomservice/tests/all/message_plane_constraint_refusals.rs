@@ -12,7 +12,9 @@
 //!   this model declares;
 //!   `smithy_query(query="operation",operation="Retrieve,SendMessage,ListMessages")` lists
 //!   none — and one fixed sentence that names neither the member nor the value (see
-//!   `src/service/body_door.rs`);
+//!   `src/service/body_door.rs`). WHICH operations those are is recorded per operation:
+//!   `Retrieve` and `SendMessage` are not among them, and their bodies are refused by the
+//!   service itself;
 //! * every other refusal is the service's own, HTTP 400 with the error code its operations
 //!   declare for input they will not accept (`ValidationException`), carrying AWS's
 //!   constraint-violation sentence: the violation count, the member path the request carried
@@ -209,6 +211,23 @@ async fn a_constraint_violation_is_refused_with_the_aws_constraint_sentence() {
             ),
         ),
         (
+            // The other end of the same bound: `Retrieve` is served in FRONT of the body
+            // layer, so a body value under a modelled minimum is the service's own refusal
+            // too, with the `@sensitive` member's bytes withheld.
+            "Retrieve with a retrievalQuery under its minimum",
+            "POST",
+            format!("/assistants/{ID}/retrieve"),
+            Some(json!({
+                "retrievalQuery": "",
+                "retrievalConfiguration": retrieval_configuration(),
+            })),
+            format!(
+                "1 validation error detected: Value at 'retrievalQuery' failed to satisfy \
+                 constraint: Member must have length greater than or equal to \
+                 {RETRIEVAL_QUERY_MIN}"
+            ),
+        ),
+        (
             "ListMessages with a maxResults one past its range",
             "GET",
             format!(
@@ -289,34 +308,10 @@ type BodyRefusalRow = (
 async fn a_body_value_of_these_operations_is_refused_by_the_service_itself() {
     let router = router();
 
-    let long_query = "q".repeat(RETRIEVAL_QUERY_MAX + 1);
     let long_text = "t".repeat(TEXT_MESSAGE_MAX + 1);
 
     // (case, method, uri, body, the request's own strings the refusal states)
     let rows: Vec<BodyRefusalRow> = vec![
-        (
-            "Retrieve with a retrievalQuery one character past its maximum",
-            "POST",
-            format!("/assistants/{ID}/retrieve"),
-            Some(json!({
-                "retrievalQuery": long_query.clone(),
-                "retrievalConfiguration": retrieval_configuration(),
-            })),
-            vec![
-                "retrievalQuery".to_string(),
-                RETRIEVAL_QUERY_MAX.to_string(),
-            ],
-        ),
-        (
-            "Retrieve with a retrievalQuery under its minimum",
-            "POST",
-            format!("/assistants/{ID}/retrieve"),
-            Some(json!({
-                "retrievalQuery": "",
-                "retrievalConfiguration": retrieval_configuration(),
-            })),
-            vec!["retrievalQuery".to_string()],
-        ),
         (
             "SendMessage with a type outside MessageType",
             "POST",

@@ -10,14 +10,16 @@
 //! assistant associations to retrieve out of, and each one is resolved under THAT assistant,
 //! so an association of another assistant names nothing here either.
 //!
-//! Two bounds on the request are checked before any of that, because a value outside a bound
-//! is outside it whatever resource the request names: the `@length` bound the knowledge
-//! source's list of association ids declares — which the boundary walk does not reach,
-//! because the constraint sits on a member of a UNION — and the minimum of one this endpoint
-//! holds `numberOfResults` to, which the model snapshot declares no range for. Each is
-//! refused with the modelled `ValidationException` (HTTP 400) carrying AWS's
-//! constraint-violation sentence: the violation count, the value the request submitted, the
-//! member path it sat at and the requirement it broke.
+//! Three bounds on the request are checked before any of that, because a value outside a
+//! bound is outside it whatever resource the request names: the `@length` bound the knowledge
+//! source's list of association ids declares and the `min 2` the model states on the
+//! `RetrievalFilterList` of a filter's `andAll`/`orAll` — neither of which the boundary walk
+//! reaches, because both constraints sit on a member of a UNION — and the minimum of one this
+//! endpoint holds `numberOfResults` to, which the model snapshot declares no range for. Each
+//! is refused with the modelled `ValidationException` (HTTP 400) carrying AWS's
+//! constraint-violation sentence: the violation count, the value the request submitted where
+//! there is a rendering of it to quote, the member path it sat at and the requirement it
+//! broke.
 //!
 //! One named association that can be retrieved from contributes one result per content of
 //! its knowledge base that carries a term of `retrievalQuery` — the matched window of the
@@ -212,10 +214,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Every modelled constraint — `assistantId`'s `UuidOrArn` pattern, `retrievalQuery`'s
-        // `len 1..4096`, the `len 1..5` on the association ids the knowledge source names —
-        // is already refused BEFORE this handler runs, so what is left here is which
-        // resources the request names and what they hold.
+        // A constraint the framework's own walk reaches — `assistantId`'s `UuidOrArn`
+        // pattern, `retrievalQuery`'s `len 1..4096` — is already refused BEFORE this handler
+        // runs. A bound stated on a member of a UNION is NOT: a union's generated member
+        // schemas carry no trait map, so neither the `len 1..5` on the association ids the
+        // knowledge source names nor the `min 2` on a filter's `andAll`/`orAll` is checked
+        // anywhere ahead of this handler. Those, and `numberOfResults`'s published minimum,
+        // are checked HERE — before any resource is resolved, so a malformed request is
+        // refused as one rather than answered about the resources it names.
         let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             // Unreachable in this emulator: the router builds one `InMemoryEngine` and
@@ -238,6 +244,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     asked,
                     MIN_NUMBER_OF_RESULTS,
                 )));
+            }
+        }
+
+        // The `@length` the model states on `RetrievalFilterList` is judged here for the same
+        // reason the association list's is ([`outside_association_bounds`]): the constraint
+        // sits on a member of a UNION, which the boundary walk's generated schemas do not
+        // carry it on, so an `andAll`/`orAll` holding fewer filters than the model admits
+        // would otherwise be evaluated as if the model stated no bound at all.
+        if let Some(filter) = configuration.filter.as_ref() {
+            if let Some(outside) = outside_filter_list_bounds(filter) {
+                return Err(validation(outside));
             }
         }
 
@@ -424,6 +441,91 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// AWS's constraint-violation sentence for the first `andAll`/`orAll` of `filter` holding
+/// fewer filters than `RetrievalFilterList` admits, or `None` for a tree whose every list is
+/// within that bound.
+///
+/// The clause names the member path the request carried the list at — the filter member, then
+/// each enclosing list's 1-based position and the collection step, as the framework's own walk
+/// spells a nested member ([`::service_common::validation::element_member_path`] spells the
+/// same shape) — and states the requirement in the framework's own words for that constraint.
+/// It states NO value: a list of filters has no scalar rendering, which is exactly the half
+/// the shared renderer drops for a collection it holds no rendering of
+/// ([`::service_common::validation_message::valueless_clause`]).
+///
+/// The walk stops at [`MAX_FILTER_DEPTH`] — the depth [`within_bounds`] refuses a filter past
+/// — so the recursion is bounded by a constant rather than by the request, and it answers the
+/// FIRST list outside the bound, so the message is one clause whatever the tree holds.
+fn outside_filter_list_bounds(filter: &RetrievalFilterConfiguration) -> Option<String> {
+    fn walk(filter: &RetrievalFilterConfiguration, at: &str, depth: usize) -> Option<String> {
+        if depth > MAX_FILTER_DEPTH {
+            return None;
+        }
+        let (member, filters) = match filter {
+            RetrievalFilterConfiguration::andAll(filters) => (MEMBER_AND_ALL, filters),
+            RetrievalFilterConfiguration::orAll(filters) => (MEMBER_OR_ALL, filters),
+            // Every other member of the union carries a `FilterAttribute`, whose own members
+            // are a STRUCTURE's and therefore do reach the framework's walk.
+            _ => return None,
+        };
+        let list = ::aws_smithy_schema_server::constraints::path::join(&[
+            at.to_string(),
+            ::aws_smithy_schema_server::constraints::path::member(member),
+        ]);
+        if filters.len() < MIN_FILTER_LIST {
+            return Some(valueless_sentence(::smithy_server_runtime::Violation {
+                path: list,
+                kind: ::smithy_server_runtime::ViolationKind::MinLength(MIN_FILTER_LIST as i64),
+                value: None,
+                sensitive: false,
+            }));
+        }
+        filters.iter().enumerate().find_map(|(position, inner)| {
+            walk(
+                inner,
+                &::aws_smithy_schema_server::constraints::path::join(&[
+                    list.clone(),
+                    ::aws_smithy_schema_server::constraints::path::element(position + 1),
+                ]),
+                depth + 1,
+            )
+        })
+    }
+
+    walk(
+        filter,
+        &::aws_smithy_schema_server::constraints::path::join(&[
+            ::aws_smithy_schema_server::constraints::path::member(MEMBER_RETRIEVAL_CONFIGURATION),
+            ::aws_smithy_schema_server::constraints::path::member(MEMBER_FILTER),
+        ]),
+        0,
+    )
+}
+
+/// [`one_violation_sentence`] with the clause's VALUE half dropped, for a member whose value
+/// there is no rendering of to quote — the one difference between a clause about a collection
+/// of structures and one about a scalar, taken from the shared renderer rather than spelled
+/// here, since the member was PRESENT and the `null` the framework writes for an absent member
+/// would say something else.
+fn valueless_sentence(violation: ::smithy_server_runtime::Violation) -> String {
+    let clause = ::service_common::validation_message::valueless_clause(&violation)
+        .unwrap_or_else(|| violation.message());
+    ::service_common::validation_message::envelope_over(::std::slice::from_ref(&clause))
+        .unwrap_or(clause)
+}
+
+/// The members a clause about the filter tree is stated at, spelled as the model names them
+/// (`smithy_query(query="shape",shape="RetrievalConfiguration,RetrievalFilterConfiguration")`).
+const MEMBER_RETRIEVAL_CONFIGURATION: &str = "retrievalConfiguration";
+const MEMBER_FILTER: &str = "filter";
+const MEMBER_AND_ALL: &str = "andAll";
+const MEMBER_OR_ALL: &str = "orAll";
+
+/// How many filters one `andAll`/`orAll` has to hold: the `@length` the model states on
+/// `RetrievalFilterList` (`smithy_query(query="shape",shape="RetrievalFilterList")` reads
+/// `min 2`, and no maximum — which is why [`within_bounds`] states this endpoint's own).
+const MIN_FILTER_LIST: usize = 2;
 
 /// The most distinct terms one retrieval query searches for.
 ///
