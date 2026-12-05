@@ -57,3 +57,66 @@ Related but NOT covering: open issue 20261127T024328Z-events-an-sqs-target-whose
    Expected: that event's copy arrives on the DLQ with ERROR_CODE='NO_PERMISSIONS', the 403 AccessDenied sqs:sendmessage sentence naming the bare queue ARN, and RULE_ARN = the rule's ARN.
    Emulator: the replay never reaches a verdict — it ends at the harness's 60s budget with no dead letter observed.
 7. Drain the DLQ for a further 20s and confirm the step-5 event id never appears (it must never be evaluated late).
+
+## Resolution
+
+Cause 1 is DECLINED: the scenario does not diverge, and no emulator behaviour can make this
+check reach a verdict.
+
+Both arms the cause names are served, driven step for step the way the check drives them —
+a custom bus, a rule whose single target is a queue carrying NO policy, that target's
+`RetryPolicy` at both published maxima (185 attempts, 86400 seconds) and its
+`DeadLetterConfig` naming a queue whose grant is scoped by `ArnEquals` on `aws:SourceArn`
+to the rule's own ARN:
+
+* `PutTargets` answers `FailedEntryCount` 0 and `DescribeRule` reports `DISABLED` then
+  `ENABLED`;
+* every event published inside the disabled window reaches neither queue, is counted on
+  none of the rule's series (`MatchedEvents`, `TriggeredRules`, `Invocations`,
+  `FailedInvocations`, `InvocationsSentToDlq`) and decides no handover at all — then or
+  after `EnableRule`, which evaluates nothing the window swallowed;
+* the first event published after `EnableRule` is handed to the target, refused by that
+  queue's own document, counted once on `FailedInvocations` and once on
+  `InvocationsSentToDlq`, and parked on the dead-letter queue carrying `RULE_ARN` = the
+  rule's ARN and `TARGET_ARN` = the refused target — handed over by the FIRST poll that
+  looks.
+
+WHY THE CHECK STILL REPORTS NO VERDICT: it measures an ABSENCE over a window as wide as the
+replay cap. This issue says so itself ("the check's DISABLED-silence drain window is itself
+60s wide") and the cap is 60.0 s, so the drain the check is killed inside (`_receive`,
+polling with `WaitTimeSeconds` 5) runs to its end exactly when the emulator is RIGHT — a
+drain over a correctly silent queue ends only when the window does. The recorded history of
+this same check shows it from the other side: while the emulator wrongly dead-lettered
+inside the disabled window the drain yielded at once and the check got as far as its
+attribute assertions (the `AssertionError` keys in
+`issues/things-that-now-work/20261107T205257Z-events-4-net-new-causes-an-oauth-connection.md`
+and `issues/things-that-now-work/20261029T182228Z-events-eventbridge-does-not-authorize-sqs-targets-against-the.md`),
+and every run in which it withholds correctly reports this timeout instead — as it did for
+`issues/things-that-now-work/20261121T191023Z-events-2-net-new-causes-the-disabled-rule.md`
+and `issues/things-that-now-work/20261126T052918Z-events-2-net-new-causes-a-custom-bus.md`,
+which carry this very replay key. The only thing that would make the check grade is the
+emulator producing what it asserts must not exist: a dead letter for an event published
+while the rule was disabled. That is not a fix.
+
+The dead letter's `ERROR_CODE`/`ERROR_MESSAGE` class is NOT this issue's to settle and is
+left exactly as it stands. It is the subject of an open, explicitly stated corpus conflict:
+`issues/things-that-do-not-work/20261204T231231Z-elbv2-events-sqs-the-dead-letter-for-an.md`
+records `NO_PERMISSIONS` with the 403 `AccessDenied` sentence for its check while
+`issues/things-that-do-not-work/20261127T024328Z-events-an-sqs-target-whose-queue-policy-does.md`
+records `NO_RESOURCE` with the `AWS.SimpleQueueService.NonExistentQueue` sentence for its
+own, over the same configuration, and that issue's own instruction is not to flip the single
+classifier. It also cannot be why THIS unit fails: the cut falls before any attribute is
+read, and the same key was reported while the emulator answered the permission class.
+
+Pinned live by the two suites this change adds, beside the suites that already held the
+queue arm (`tests/all/rule_state_gates_evaluation_and_dead_lettering.rs`,
+`tests/all/rule_state_governs_the_dead_letter_path.rs` and
+`core/router/tests/all/events_custom_bus_delivery_for_a_long_polling_consumer.rs`):
+
+* `services/service-com-amazonaws-eventbridge-awsevents/tests/all/rule_state_gates_the_delivery_accounting.rs`
+  — the COUNTERS under the rule-state gate, over rows spanning how the rule reached
+  `DISABLED`, how many events the window swallows, and the spelling of the dead-letter
+  queue's grant (unconditioned, scoped to this rule, scoped to another rule);
+* `services/service-com-amazonaws-eventbridge-awsevents/tests/all/resumed_rule_dead_letter_arm.rs`
+  — the HANDOVER LOG under the same gate, over rows spanning repeated switching and what
+  the target's own policy does with the handover it is finally given.
