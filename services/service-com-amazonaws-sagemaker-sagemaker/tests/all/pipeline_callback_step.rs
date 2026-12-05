@@ -1321,6 +1321,192 @@ async fn a_callback_step_hands_over_resolved_pipeline_variables() {
     }
 }
 
+/// What ONE callback step of [`every_waiting_callback_step_carries_its_own_resolved_arguments`]
+/// is owed: the queue its message has to arrive on, and the arguments its worker then reads.
+struct HandedOver {
+    step_name: &'static str,
+    queue_url: String,
+    expected: Value,
+}
+
+/// Whether `value` still carries a pipeline-variable reference anywhere inside it: an object
+/// written with the schema's reference key, which NAMES a value rather than being one.
+fn carries_a_reference(value: &Value) -> bool {
+    match value {
+        Value::Object(members) => {
+            members.contains_key("Get") || members.values().any(carries_a_reference)
+        }
+        Value::Array(entries) => entries.iter().any(carries_a_reference),
+        _ => false,
+    }
+}
+
+/// RULE (the same substitution, made per OCCURRENCE over the whole document a run performs):
+/// every `{"Get": "Parameters.<name>"}` reference the definition wrote is replaced by the
+/// value this run resolved that parameter to, so a run performing SEVERAL callback steps
+/// hands each one ITS own resolved arguments, through the queue that step's own url resolves
+/// to, and reports that resolved queue back — no reference wrapper survives anywhere into a
+/// message, on the dispatch or on the stop path.
+#[tokio::test]
+async fn every_waiting_callback_step_carries_its_own_resolved_arguments() {
+    let emulator = Emulator::new();
+    let role = given_role(&emulator, "pipemultiresolve").await;
+    let review = emulator.given_queue("resolvedreview").await;
+    let archive = emulator.given_queue("resolvedarchive").await;
+
+    let execution = emulator
+        .given_parameterised_run(
+            "multiresolvepipe",
+            &role,
+            json!([
+                { "Name": "Batch", "Type": "String", "DefaultValue": "none" },
+                { "Name": "Retries", "Type": "Integer", "DefaultValue": 2 },
+                { "Name": "ArchiveQueue", "Type": "String" },
+            ]),
+            json!([
+                callback_step(
+                    "AwaitReview",
+                    &review,
+                    // A reference beside a literal sibling, which the substitution leaves
+                    // exactly as the definition wrote it.
+                    json!({ "batch": { "Get": "Parameters.Batch" }, "stage": "review" }),
+                ),
+                json!({
+                    "Name": "AwaitArchive",
+                    "Type": "Callback",
+                    // The queue ITSELF written as a reference, so this step is handed over
+                    // through the queue the run resolved rather than an expression.
+                    "SqsQueueUrl": { "Get": "Parameters.ArchiveQueue" },
+                    "Arguments": {
+                        "work": {
+                            "batch": { "Get": "Parameters.Batch" },
+                            "retries": { "Get": "Parameters.Retries" },
+                        },
+                        "also": ["fixed", { "Get": "Parameters.Batch" }],
+                    },
+                    "OutputParameters": [
+                        { "OutputName": "result", "OutputParameterType": "String" },
+                    ],
+                }),
+            ]),
+            json!([
+                { "Name": "Batch", "Value": "B-1" },
+                { "Name": "ArchiveQueue", "Value": archive },
+            ]),
+        )
+        .await;
+
+    // The two steps differ along the value each reference stands for (text the start
+    // assigned, a number the definition defaulted, the same value at several occurrences),
+    // where the references sit (a member, a nested object, a list entry, the step's own
+    // queue) and where the value comes from.
+    let handed_over = [
+        HandedOver {
+            step_name: "AwaitReview",
+            queue_url: review.clone(),
+            expected: json!({ "batch": "B-1", "stage": "review" }),
+        },
+        HandedOver {
+            step_name: "AwaitArchive",
+            queue_url: archive.clone(),
+            expected: json!({
+                "work": { "batch": "B-1", "retries": 2 },
+                "also": ["fixed", "B-1"],
+            }),
+        },
+    ];
+
+    let reported = emulator.steps(&execution).await;
+    let mut held_tokens: Vec<String> = Vec::new();
+    for owed in &handed_over {
+        let case = owed.step_name;
+        let delivered = emulator.messages(&owed.queue_url).await;
+        assert_eq!(
+            delivered.len(),
+            1,
+            "case {case:?}: the step hands its work over with one message on its own \
+             queue, got {delivered:?}"
+        );
+        let body: Value =
+            serde_json::from_str(&delivered[0]).expect("the callback message is JSON");
+        assert_eq!(
+            body.get("arguments"),
+            Some(&owed.expected),
+            "case {case:?}: expected the resolved arguments {}, got {body}",
+            owed.expected
+        );
+        assert!(
+            !carries_a_reference(&body),
+            "case {case:?}: no pipeline-variable reference survives into the message, got \
+             {body}"
+        );
+        assert_eq!(
+            body.get("status").and_then(Value::as_str),
+            Some("Executing"),
+            "case {case:?}: the message that opens the callback names the status the step \
+             waits in, got {body}"
+        );
+
+        // What the step REPORTS carries the resolved queue too, read back through the
+        // listing: a worker is told, and a caller is shown, a value rather than the
+        // expression that named it.
+        let step = reported
+            .iter()
+            .find(|step| str_field(step, "StepName") == owed.step_name)
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the dispatched step is listed, got {reported:?}")
+            });
+        let metadata = callback_metadata(case, step);
+        assert_eq!(
+            (
+                str_field(&metadata, "SqsQueueUrl"),
+                str_field(&metadata, "CallbackToken"),
+            ),
+            (owed.queue_url.clone(), str_field(&body, "token")),
+            "case {case:?}: the step reports the resolved queue it handed its work to and \
+             the token the message carried, got {metadata}"
+        );
+        held_tokens.push(str_field(&body, "token"));
+    }
+
+    // The stop tells each waiting step once, repeating ITS own resolved arguments for ITS
+    // own token.
+    emulator
+        .sagemaker_ok(
+            "StopPipelineExecution",
+            &json!({
+                "PipelineExecutionArn": execution,
+                "ClientRequestToken": token("stopmultiresolve"),
+            }),
+        )
+        .await;
+    for (owed, held) in handed_over.iter().zip(held_tokens) {
+        let case = owed.step_name;
+        let told = emulator.messages(&owed.queue_url).await;
+        assert_eq!(
+            told.len(),
+            1,
+            "case {case:?}: the stop tells the waiting step once, got {told:?}"
+        );
+        let stopping: Value = serde_json::from_str(&told[0]).expect("the stop message is JSON");
+        assert_eq!(
+            (
+                stopping.get("token").and_then(Value::as_str),
+                stopping.get("arguments"),
+                stopping.get("status").and_then(Value::as_str),
+            ),
+            (Some(held.as_str()), Some(&owed.expected), Some("Stopping")),
+            "case {case:?}: the stop message repeats the resolved arguments for the same \
+             token and names the status, got {stopping}"
+        );
+        assert!(
+            !carries_a_reference(&stopping),
+            "case {case:?}: no pipeline-variable reference survives into the stop message, \
+             got {stopping}"
+        );
+    }
+}
+
 /// RULE (the same substitution, at another member a definition may write a reference in): a
 /// fail step whose `ErrorMessage` is a pipeline-variable reference ends the run with the
 /// VALUE the run resolved for it, not with the expression.
