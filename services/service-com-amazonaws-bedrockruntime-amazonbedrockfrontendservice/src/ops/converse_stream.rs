@@ -178,7 +178,10 @@ impl<Eng: Send + Sync + 'static> ConverseStream<Eng> {
                 }
             }
         };
-        if !model.supports_converse {
+        // The Converse API does not serve every base model, and no model published on the
+        // bidirectional stream alone is served by a unary action at all: either way this
+        // action does not support the model it was named with.
+        if !model.supports_converse || !model.serves_unary_inference() {
             return Err(validation(
                 crate::state::CONVERSE_UNSUPPORTED_MODEL_MESSAGE.to_string(),
             ));

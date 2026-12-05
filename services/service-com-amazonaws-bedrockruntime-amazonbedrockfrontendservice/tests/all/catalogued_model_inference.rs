@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Three rules about what the inference surface serves, end to end over HTTP.
+//! Four rules about what the inference surface serves, end to end over HTTP.
 //!
 //! 1. A `modelId` naming a base model the Amazon Bedrock catalogue publishes for on-demand
 //!    inference is SERVED — whichever provider publishes it — and only an identifier naming
@@ -13,6 +13,9 @@
 //! 3. A `Converse` request that OFFERS a tool starts the tool-use round trip: the first
 //!    turn stops on `tool_use` with a `toolUse` block, and the turn handed the
 //!    `toolResult` back answers in text that states the result the tool returned.
+//! 4. An inference action refuses a model it does not support rather than answering a turn
+//!    for it: a model published on the bidirectional stream alone is refused by every
+//!    unary action with the service's one sentence for that class.
 //!
 //! Each rule is asserted over a SET of inputs: the tables differ along what the rule
 //! generalises over (the provider and the id form, the operation and the outcome, the shape
@@ -20,7 +23,10 @@
 
 use serde_json::{json, Value};
 
-use crate::bedrock_runtime_inference::{emulator, post_json, send, Call};
+use service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state;
+use service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::ComAmazonawsBedrockruntimeAmazonbedrockfrontendserviceState as ServiceState;
+
+use crate::bedrock_runtime_inference::{emulator, encode_path, post_json, send, Call};
 
 /// The header AWS reports a response's own request id in. HTTP header names are
 /// case-insensitive and the wire carries this one lower-cased.
@@ -500,4 +506,134 @@ async fn the_answer_states_tool_results_under_the_emulators_own_bound() {
         "expected the answer to stay bounded, got {} characters",
         answer.chars().count()
     );
+}
+
+/// One UNARY inference action: the request a client makes of it, for a model named in the
+/// path.
+struct UnaryAction {
+    case: &'static str,
+    /// The tail of `/model/{modelId}/…` the action is bound to.
+    route: &'static str,
+    /// The body of the call, which is the action's own request: the Converse API's shapes
+    /// are the service's own, and the two invoke surfaces take the invoked provider's.
+    body: Value,
+}
+
+/// The four actions that take a WHOLE request and answer either a whole response or a
+/// one-way response stream, with a request each would serve for a text model.
+///
+/// Routes from the model (`smithy_query(query="digest")`): `Converse` POST
+/// `/model/{modelId}/converse`, `ConverseStream` `…/converse-stream`, `InvokeModel`
+/// `…/invoke` and `InvokeModelWithResponseStream` `…/invoke-with-response-stream`. The
+/// invoke bodies are the Amazon Nova request format from "Inference request parameters and
+/// response fields for foundation models", which is what the control row below is served
+/// in.
+fn unary_actions() -> Vec<UnaryAction> {
+    let conversation = json!({"messages": [{"role": "user", "content": [{"text": "hi"}]}]});
+    let native = json!({"messages": [{"role": "user", "content": [{"text": "hi"}]}]});
+    vec![
+        UnaryAction {
+            case: "Converse",
+            route: "converse",
+            body: conversation.clone(),
+        },
+        UnaryAction {
+            case: "ConverseStream",
+            route: "converse-stream",
+            body: conversation,
+        },
+        UnaryAction {
+            case: "InvokeModel",
+            route: "invoke",
+            body: native.clone(),
+        },
+        UnaryAction {
+            case: "InvokeModelWithResponseStream",
+            route: "invoke-with-response-stream",
+            body: native,
+        },
+    ]
+}
+
+/// RULE: an inference action refuses a model it does not support — 400 `ValidationException`
+/// with the service's one sentence for that class — rather than answering a turn for it. A
+/// model published on the bidirectional stream alone (a speech-to-speech model) is such a
+/// model on EVERY unary action, so the refusal is stated before anything is generated, and
+/// on the streaming surfaces it is plain JSON rather than an event stream.
+///
+/// The rows are the product of the four unary actions and every model the inventory itself
+/// carries that no unary action serves, so the table cannot drift from the catalogue, plus
+/// the control row below: the same four actions serve a text model with the same bodies, so
+/// each refusal is the MODEL's doing and not the action's.
+#[tokio::test]
+async fn an_action_refuses_a_model_it_does_not_support_on_every_unary_surface() {
+    let router = emulator();
+    let unserved: Vec<String> = ServiceState::default()
+        .models
+        .values()
+        .filter(|entry| !entry.serves_unary_inference())
+        .map(|entry| entry.model_id.clone())
+        .collect();
+    assert!(
+        unserved.len() >= 2,
+        "expected the inventory to carry the speech-to-speech models the bidirectional \
+         stream alone serves, got {unserved:?}"
+    );
+
+    for model_id in &unserved {
+        let encoded = encode_path(model_id);
+        for action in unary_actions() {
+            let case = format!("{} / {model_id}", action.case);
+            let call = post_json(
+                &router,
+                &format!("/model/{encoded}/{}", action.route),
+                &action.body,
+            )
+            .await;
+            assert_eq!(
+                call.status,
+                400,
+                "case {case:?}: expected the action to refuse the model it does not \
+                 support, got {} / {}",
+                call.status,
+                String::from_utf8_lossy(&call.body)
+            );
+            assert_eq!(
+                call.error_code(),
+                "ValidationException",
+                "case {case:?}: expected ValidationException, got {:?}",
+                call.error_code()
+            );
+            assert_eq!(
+                call.json()["message"].as_str(),
+                Some(state::CONVERSE_UNSUPPORTED_MODEL_MESSAGE),
+                "case {case:?}: expected the unsupported-model sentence, got {}",
+                call.json()
+            );
+            assert!(
+                call.header("content-type").starts_with("application/json"),
+                "case {case:?}: a refusal decided before the response begins is JSON, got {:?}",
+                call.header("content-type")
+            );
+        }
+    }
+
+    // The control: a text model the catalogue publishes for on-demand inference is served
+    // by all four actions with the very same bodies.
+    for action in unary_actions() {
+        let case = action.case;
+        let call = post_json(
+            &router,
+            &format!("/model/amazon.nova-lite-v1%3A0/{}", action.route),
+            &action.body,
+        )
+        .await;
+        assert_eq!(
+            call.status,
+            200,
+            "case {case:?}: expected a text model to be served by this action, got {} / {}",
+            call.status,
+            String::from_utf8_lossy(&call.body)
+        );
+    }
 }

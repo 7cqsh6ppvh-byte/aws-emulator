@@ -116,6 +116,10 @@ pub mod stream_framing;
 /// struct seeds itself with is this module's.
 pub mod model_catalog;
 
+/// Which inference ACTION serves a catalogued model, and the refusal an action owes a
+/// model it does not support.
+pub mod model_surface;
+
 /// The model's context window, and the refusal an input past it earns.
 pub mod context_window;
 
@@ -825,6 +829,10 @@ pub enum ModelModality {
     Image,
     /// A video out.
     Video,
+    /// A spoken turn in, a spoken turn out: a speech-to-speech model, which carries a
+    /// conversation as a stream in BOTH directions at once (see
+    /// [`ModelEntry::serves_unary_inference`]).
+    Speech,
 }
 
 impl ModelModality {
@@ -835,6 +843,7 @@ impl ModelModality {
             Self::Embedding => "embedding",
             Self::Image => "image",
             Self::Video => "video",
+            Self::Speech => "speech",
         }
     }
 }
@@ -952,13 +961,18 @@ pub fn absent_resource_message(model_id: &str) -> String {
 /// model it offers.
 pub const INVALID_MODEL_IDENTIFIER_MESSAGE: &str = "The provided model identifier is invalid.";
 
-/// The service's fixed message for a call to the Converse API naming a model that API
-/// does not serve ([`ModelEntry::supports_converse`]): a model that is not a text or chat
-/// model is outside what the action accepts, whatever the conversation asks of it.
+/// The service's fixed message for a call to an inference action naming a model that
+/// action does not serve: a model that is not a text or chat model is outside what the
+/// action accepts, whatever the request asks of it.
 ///
-/// ONE spelling for both surfaces of that API — `Converse` and `ConverseStream` — and for
-/// every caller that reaches it on a client's behalf, so a client matching the rule matches
-/// one sentence.
+/// Two rules of that class, one sentence: the Converse API does not serve every base model
+/// ([`ModelEntry::supports_converse`]), and no unary inference action serves a model
+/// published on the bidirectional stream alone
+/// ([`ModelEntry::serves_unary_inference`]).
+///
+/// ONE spelling for every surface that states it — `Converse`, `ConverseStream`,
+/// `InvokeModel` and `InvokeModelWithResponseStream`, and every caller that reaches one of
+/// them on a client's behalf — so a client matching the rule matches one sentence.
 pub const CONVERSE_UNSUPPORTED_MODEL_MESSAGE: &str =
     "This action doesn't support the model that you provided. Try again with a supported \
      text or chat model.";

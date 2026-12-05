@@ -172,6 +172,17 @@ impl<Eng: Send + Sync + 'static> InvokeModelWithResponseStream<Eng> {
             }
         };
 
+        // A model NO unary inference action serves — the same refusal `InvokeModel`
+        // makes, for the same reason: a speech-to-speech model's conversation is
+        // carried on the bidirectional stream alone, so this action refuses it as a
+        // model it does not support. Delivered as the operation's error rather than
+        // in the stream: the refusal is decided before the response begins.
+        if !model.serves_unary_inference() {
+            return Err(validation(
+                crate::state::CONVERSE_UNSUPPORTED_MODEL_MESSAGE.to_string(),
+            ));
+        }
+
         // A model whose modality this emulator computes nothing for — the same
         // refusal `InvokeModel` makes, for the same reason: nothing ran, so the
         // answer is the modelled model-processing error rather than a fabricated

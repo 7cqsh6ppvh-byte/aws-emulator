@@ -322,7 +322,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
         };
-        if !model.supports_converse {
+        // The Converse API does not serve every base model ("Supported models and model
+        // features" lists base models only `InvokeModel` serves), and no model published
+        // on the bidirectional stream alone is served by a unary action at all: either way
+        // this action does not support the model it was named with.
+        if !model.supports_converse || !model.serves_unary_inference() {
             return Err(validation(
                 crate::state::CONVERSE_UNSUPPORTED_MODEL_MESSAGE.to_string(),
             ));

@@ -269,6 +269,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // A model NO unary inference action serves: a speech-to-speech model's
+        // conversation is carried on the bidirectional stream alone, so this
+        // action refuses it as a model it does not support rather than
+        // generating a turn for it. Stated before the modality check below,
+        // because what is wrong is the action the model was named on and not
+        // what this emulator can compute for it.
+        if !model.serves_unary_inference() {
+            return Err(validation(
+                crate::state::CONVERSE_UNSUPPORTED_MODEL_MESSAGE.to_string(),
+            ));
+        }
+
         // A model whose modality this emulator computes nothing for. Nothing
         // ran, so the answer is the modelled model-processing error rather than
         // a fabricated embedding, image or video payload.

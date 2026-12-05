@@ -28,6 +28,10 @@
 //!   payload;
 //! * a video generation model is served by `StartAsyncInvoke` alone, which is the surface
 //!   AWS publishes asynchronous invocation on;
+//! * a speech-to-speech model is served by `InvokeModelWithBidirectionalStream` alone,
+//!   which is the surface a conversation streamed in both directions at once runs on, so
+//!   every unary inference action refuses it as a model it does not support
+//!   ([`super::model_surface`]);
 //! * a model past its end of life keeps a recognised identifier and serves no inference
 //!   ("Model lifecycle" in the Amazon Bedrock User Guide), which is a 404 on a model that
 //!   existed rather than a 400 on an unreadable identifier. Such a model is no longer
@@ -42,7 +46,7 @@
 use super::{ModelEntry, ModelFamily, ModelLifecycle, ModelModality};
 
 use ModelFamily::{AnthropicMessages, CohereCommand, Llama, Mistral, Nova, OpenAiChat, TitanText};
-use ModelModality::{Embedding, Image, Text};
+use ModelModality::{Embedding, Image, Speech, Text};
 
 /// How one catalogued model is served.
 #[derive(Debug, Clone, Copy)]
@@ -59,6 +63,13 @@ pub(super) enum Served {
     },
     /// A recognised model whose modality this emulator computes no inference for.
     Unserved(ModelModality),
+    /// A speech-to-speech model: it takes a spoken turn and answers with one, carrying the
+    /// conversation as a stream in both directions at once, so the only action it is
+    /// published on is `InvokeModelWithBidirectionalStream`. It is neither a text nor a
+    /// chat model, so every UNARY inference action refuses it as a model it does not
+    /// support ([`ModelEntry::serves_unary_inference`]) rather than answering a text turn
+    /// for it.
+    BidirectionalSpeech,
     /// A video generation model: served by `StartAsyncInvoke` alone, since the result of an
     /// asynchronous invocation is an artifact written to Amazon S3 rather than a response
     /// body. Every id carried this way needs a `modelInput` schema in
@@ -210,9 +221,12 @@ pub(super) const CATALOGUE: &[(&str, Served)] = &[
     // AI21 Labs.
     ("ai21.jamba-1-5-mini-v1:0", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
     // Amazon Nova understanding models, including the Nova 2 generation.
-    ("amazon.nova-2-5-sonic", text(Nova, NOVA_MAX_TOKENS)),
+    // The Sonic line is the SPEECH-to-speech one: this plane's sibling control plane
+    // publishes each of these ids with speech among its input and its output modalities,
+    // and a spoken conversation is carried on the bidirectional stream alone.
+    ("amazon.nova-2-5-sonic", Served::BidirectionalSpeech),
     ("amazon.nova-2-lite-v1:0", text(Nova, NOVA_MAX_TOKENS)),
-    ("amazon.nova-2-sonic-v1:0", text(Nova, NOVA_MAX_TOKENS)),
+    ("amazon.nova-2-sonic-v1:0", Served::BidirectionalSpeech),
     ("amazon.nova-micro-v1:0", text(Nova, NOVA_MAX_TOKENS)),
     ("amazon.nova-lite-v1:0", text(Nova, NOVA_MAX_TOKENS)),
     ("amazon.nova-pro-v1:0", text(Nova, NOVA_MAX_TOKENS)),
@@ -440,6 +454,23 @@ fn entry(model_id: &str, served: Served) -> ModelEntry {
             model_id,
             family: None,
             modality,
+            lifecycle: ModelLifecycle::Active,
+            supports_converse: false,
+            supports_count_tokens: false,
+            supports_async_invoke: false,
+            max_output_tokens: 0,
+            max_token_budget: 0,
+            context_window: 0,
+            offers_on_demand,
+        },
+        // A speech-to-speech model: no response family, since no unary action renders a
+        // body for it, and no surface of this plane other than the bidirectional stream
+        // serves it — so the Converse API, `CountTokens` and `StartAsyncInvoke` all refuse
+        // it, each in its own words for the model it was named on.
+        Served::BidirectionalSpeech => ModelEntry {
+            model_id,
+            family: None,
+            modality: Speech,
             lifecycle: ModelLifecycle::Active,
             supports_converse: false,
             supports_count_tokens: false,
