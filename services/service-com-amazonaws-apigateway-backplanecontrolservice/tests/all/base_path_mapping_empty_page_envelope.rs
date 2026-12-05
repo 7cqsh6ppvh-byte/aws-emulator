@@ -7,14 +7,14 @@
 //! not what a handler returns.
 //!
 //! The RULE under test: `GetBasePathMappings` carries "the current page of elements from this
-//! collection" wherever the page holds an element, and WITHHOLDS that member where the page
-//! holds none — so a custom domain name carrying no mapping is answered the bare object, with
-//! no page member, no `position` to carry on at and no page-size echo, and a client asking "is
-//! anything mapped to this domain name?" reads the answer off the member's absence. Every
-//! OTHER `position`/`limit` listing of this service answers an empty page with that member
-//! present and empty, so the rule is this listing's envelope rather than the service's
-//! (`crate::emptied_collection_page_member::empty_page_body_of`, this crate's one reading of
-//! the body an empty page answers).
+//! collection" wherever the page holds an element, and carries that member as the EMPTY list
+//! where the page holds none — so a custom domain name carrying no mapping is answered
+//! `{"item": []}`, with no `position` to carry on at and no page-size echo, and a client asking
+//! "is anything mapped to this domain name?" reads the answer off a list it can count rather
+//! than off a missing member. Every OTHER `position`/`limit` listing of this service answers an
+//! empty page the same way, so the envelope is the service's
+//! (`crate::emptied_collection_page_member::empty_page_body`, this crate's one reading of the
+//! body an empty page answers).
 //!
 //! The rows differ along what the rule generalises over rather than repeating one call: HOW
 //! the page came to hold nothing (a record nothing was ever mapped to, one emptied of its only
@@ -28,8 +28,8 @@
 //! `smithy_query(query="doc", shape="GetBasePathMappingsRequest", member="limit")`).
 //!
 //! Each row carries its own contrast: one mapping created on the very same record, read back
-//! through the very same listing, is answered the member carrying it — so the withheld member
-//! is what the store held rather than an answer this listing always makes.
+//! through the very same listing, is answered the member carrying it — so the empty list is
+//! what the store held rather than an answer this listing always makes.
 //!
 //! [`Gateway`], `page_items` and `string_member` are this crate's one wire-test harness;
 //! `created_domain` is the domain-name suite's spelling of that create, and
@@ -43,7 +43,7 @@ use serde_json::{json, Value};
 use crate::base_path_mapping_private_domain::{
     create_mapping, created_private_domain, created_regional_domain, deployed_api, DomainRef,
 };
-use crate::emptied_collection_page_member::{deleted, empty_page_body_of};
+use crate::emptied_collection_page_member::{deleted, empty_page_body};
 use crate::rest_api_lifecycle::{create_api, page_items, string_member, Gateway};
 
 /// The page sizes each read asks the collection for: none at all, the smallest a page may be,
@@ -224,8 +224,8 @@ async fn stand_up(gateway: &Gateway, index: usize, row: &Row) -> (DomainRef, Str
 }
 
 #[tokio::test]
-async fn an_empty_page_of_a_domain_name_s_mappings_withholds_the_page_member() {
-    let expected = empty_page_body_of("GetBasePathMappings");
+async fn an_empty_page_of_a_domain_name_s_mappings_carries_the_page_member_empty() {
+    let expected = empty_page_body();
     for (index, row) in ROWS.iter().enumerate() {
         // One emulator per row, so what the listing answers is this row's own doing.
         let gateway = Gateway::new();
@@ -234,9 +234,10 @@ async fn an_empty_page_of_a_domain_name_s_mappings_withholds_the_page_member() {
         for size in PAGE_SIZES {
             let case = format!("{} read with {size:?}", row.case);
             let body = listed(&gateway, &domain, size, &case).await;
-            assert!(
-                body.get("item").is_none(),
-                "case {case}: expected no page member on an empty page, got {body:?}"
+            assert_eq!(
+                body.get("item"),
+                Some(&json!([])),
+                "case {case}: expected the page member present and empty, got {body:?}"
             );
             assert!(
                 body.get("position").is_none(),
@@ -253,8 +254,7 @@ async fn an_empty_page_of_a_domain_name_s_mappings_withholds_the_page_member() {
         }
 
         // The CONTRAST: one mapping on the same record, read through the same listing, is
-        // answered the member carrying it — so the withheld member above is what the store
-        // held.
+        // answered the member carrying it — so the empty list above is what the store held.
         posted(
             &gateway,
             &domain,
@@ -282,7 +282,7 @@ async fn an_empty_page_of_a_domain_name_s_mappings_withholds_the_page_member() {
         }
 
         // A read changes nothing a later caller sees: the mapping is deleted again and the
-        // listing is back to withholding the member.
+        // listing is back to the empty list.
         deleted(&gateway, &mapping_uri(&domain, "held"), row.case).await;
         let case = format!("{}, emptied again", row.case);
         let body = listed(&gateway, &domain, "", &case).await;
@@ -295,19 +295,19 @@ async fn an_empty_page_of_a_domain_name_s_mappings_withholds_the_page_member() {
 
 #[tokio::test]
 async fn the_sibling_listings_of_the_same_emulator_still_report_their_empty_page_member() {
-    // The rule is THIS listing's envelope, not this service's: on one emulator holding a
-    // custom domain name with no mapping, the listings beside it that also hold nothing are
-    // read through the same wire — and each answers the page member present and empty, so the
-    // withheld member belongs to the base path mapping listing alone.
+    // The envelope is the SERVICE's, not one listing's: on one emulator holding a custom
+    // domain name with no mapping, the listings beside it that also hold nothing are read
+    // through the same wire — and each answers the page member present and empty, exactly as
+    // the base path mapping listing does.
     let gateway = Gateway::new();
     let (api, _root) = create_api(&gateway, "sibling-listings-api").await;
     let domain = created_regional_domain(&gateway, "sibling-listings.example.com").await;
 
     let mappings = listed(&gateway, &domain, "", "GetBasePathMappings").await;
-    let withheld = empty_page_body_of("GetBasePathMappings");
+    let empty = empty_page_body();
     assert_eq!(
-        mappings, withheld,
-        "case GetBasePathMappings: expected {withheld:?}, got {mappings:?}"
+        mappings, empty,
+        "case GetBasePathMappings: expected {empty:?}, got {mappings:?}"
     );
 
     // Rows: a collection of the ACCOUNT, one of an API's children, and a listing the same
@@ -325,10 +325,9 @@ async fn the_sibling_listings_of_the_same_emulator_still_report_their_empty_page
             "case {case}: expected 200, got {} with {:?}",
             answer.status, answer.body
         );
-        let expected = empty_page_body_of(case);
         assert_eq!(
-            answer.body, expected,
-            "case {case}: expected {expected:?}, got {:?}",
+            answer.body, empty,
+            "case {case}: expected {empty:?}, got {:?}",
             answer.body
         );
     }

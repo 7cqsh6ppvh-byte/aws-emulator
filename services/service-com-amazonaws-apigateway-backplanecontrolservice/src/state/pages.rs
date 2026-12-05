@@ -118,33 +118,19 @@ impl Page {
     /// rather than an answer that withholds the member — so a client reads "nothing is
     /// listed" off a list it can count, and a listing of the same collection reports it the
     /// same way whatever it holds. That holds however the page came to be empty: a collection
-    /// that holds no element at all, one a caller emptied, a filter that selects none, and the
-    /// window a caller that walked to the end asks for.
+    /// that holds no element at all, one a caller emptied, one a refused write left untouched,
+    /// a filter that selects none, and the window a caller that walked to the end asks for.
     ///
-    /// One copy for every `position`/`limit` collection of this service that reports an empty
-    /// page THIS way, so none of them reports one a second way. Which of the two readings a
-    /// listing takes is decided per listing by the answer that listing's own service makes —
-    /// [`Page::items_held`] is the other one.
+    /// The ONE reading every `position`/`limit` collection of this service reports its page
+    /// through, so no two of them report an empty page differently: a collection member is the
+    /// collection itself rather than an optional decoration of the answer, so a client reading
+    /// it unconditionally — `resp["items"]`, a teardown loop over it, a paginator walking it —
+    /// reads the empty collection rather than a missing member.
+    ///
+    /// Takes the page by reference, so a call site reads as a property of the page being
+    /// answered rather than as a free function over a list.
     pub fn reported_items<Element>(&self, items: Vec<Element>) -> Option<Vec<Element>> {
         Some(items)
-    }
-
-    /// The page of elements as the answer of a listing that reports an empty page by
-    /// WITHHOLDING its collection member reports it: present wherever the page carries an
-    /// element, and ABSENT where it carries none — so that listing's empty page is the bare
-    /// object, with no collection member and (nothing following a page that ended the
-    /// collection) no cursor and no page-size echo beside it either.
-    ///
-    /// That holds however the page came to be empty: a collection that holds no element at
-    /// all, one a caller emptied, one a refused write left untouched, and the window a caller
-    /// that walked to the end asks for. A page that DOES carry an element is reported exactly
-    /// as [`Page::reported_items`] reports one, so the two readings differ in the empty page
-    /// alone.
-    ///
-    /// Takes the page by reference, as its sibling does, so a call site reads as a property of
-    /// the page being answered rather than as a free function over a list.
-    pub fn items_held<Element>(&self, items: Vec<Element>) -> Option<Vec<Element>> {
-        Some(items).filter(|held| !held.is_empty())
     }
 }
 

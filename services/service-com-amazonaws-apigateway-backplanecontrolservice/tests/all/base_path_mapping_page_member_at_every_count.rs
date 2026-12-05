@@ -4,11 +4,11 @@
 //! passes through as a caller fills it and empties it again.
 //!
 //! The rule under test: a base path mapping listing carries "the current page of elements from
-//! this collection" wherever the page holds an element, and WITHHOLDS the member where it
-//! holds none — so a domain name carrying one mapping or several is answered a list a client
-//! counts, while a domain name that never carried a mapping and one whose last mapping was
-//! deleted are answered the bare object, which is the answer a client asking "is anything
-//! mapped to this domain name?" reads off the member's absence.
+//! this collection" at every count the collection holds — the member PRESENT, as a list a
+//! client counts, whether the domain name carries several mappings, one, or none at all — so a
+//! domain name that never carried a mapping and one whose last mapping was deleted are answered
+//! the EMPTY list, which is the answer a client asking "is anything mapped to this domain
+//! name?" counts.
 //!
 //! The rows differ along what the rule generalises over: how many mappings the domain name
 //! carries (none, one, and several), the SPELLING of each base path (a plain one, one with a
@@ -25,13 +25,13 @@
 //! [`Gateway`], `page_items` and `string_member` are this crate's one wire-test harness;
 //! `created_domain` is the domain-name suite's spelling of that create, `create_mapping` /
 //! `deployed_api` the base-path-mapping suite's, `deleted` the emptied-collection suite's and
-//! `empty_page_body_of` this crate's one reading of the body an empty page answers.
+//! `empty_page_body` this crate's one reading of the body an empty page answers.
 
 use serde_json::json;
 
 use crate::base_path_mapping::{create_mapping, deployed_api};
 use crate::domain_name_collection::created_domain;
-use crate::emptied_collection_page_member::{deleted, empty_page_body_of};
+use crate::emptied_collection_page_member::{deleted, empty_page_body};
 use crate::rest_api_lifecycle::{page_items, string_member, Gateway};
 
 /// The page sizes each read asks the collection for: none at all, the smallest a page may be,
@@ -43,8 +43,8 @@ const PAGE_SIZES: [&str; 3] = ["", "?limit=1", "?limit=500"];
 const BASE_PATHS: [&str; 3] = ["orders", "v2", "(none)"];
 
 /// Every base path the listing of `domain_name` reports, at each page size, asserting the page
-/// member is there carrying the page wherever the page holds an element and withheld where it
-/// holds none.
+/// member is there carrying the page at every count — the empty list where the page holds
+/// nothing.
 async fn listed_base_paths(gateway: &Gateway, domain_name: &str, case: &str) -> Vec<String> {
     let mut reported: Option<Vec<String>> = None;
     for size in PAGE_SIZES {
@@ -65,7 +65,7 @@ async fn listed_base_paths(gateway: &Gateway, domain_name: &str, case: &str) -> 
             .iter()
             .map(|item| string_member(item, "basePath", &case))
             .collect();
-        let expected_empty = empty_page_body_of("GetBasePathMappings");
+        let expected_empty = empty_page_body();
         if paths.is_empty() {
             // The whole body of a page that holds nothing, so an empty collection cannot be
             // answered a second way.
@@ -101,9 +101,9 @@ async fn listed_base_paths(gateway: &Gateway, domain_name: &str, case: &str) -> 
     reported.unwrap_or_default()
 }
 
-/// RULE: the listing carries its page member wherever the page holds an element, at every count
-/// the collection holds — and withholds it before the first mapping is created and after the
-/// last one is deleted.
+/// RULE: the listing carries its page member at every count the collection holds — before the
+/// first mapping is created and after the last one is deleted included, where it is the empty
+/// list.
 #[tokio::test]
 async fn a_base_path_mapping_listing_reports_its_page_member_at_every_count() {
     for mappings in 0..=BASE_PATHS.len() {
@@ -113,7 +113,7 @@ async fn a_base_path_mapping_listing_reports_its_page_member_at_every_count() {
         created_domain(&gateway, &domain_name, json!({})).await;
         let case = format!("a domain name carrying {mappings} mapping(s)");
 
-        // Before anything is mapped: the collection is empty and withholds its member.
+        // Before anything is mapped: the collection is empty and reports the empty list.
         assert!(
             listed_base_paths(&gateway, &domain_name, &format!("{case}, before any create"))
                 .await

@@ -13,12 +13,11 @@
 //!
 //! The rule, asserted over a TABLE of collections rather than one listing: a refused write
 //! stores nothing, so the listing of the collection it would have joined is a 200 reporting
-//! that collection exactly as that listing reports a page holding no element
-//! ([`crate::emptied_collection_page_member::empty_page_body_of`], this crate's one reading of
-//! an empty page) — the page member (`item` on the wire) PRESENT and empty for every listing
-//! of this service but the base path mappings of a custom domain name, whose empty page is the
-//! bare object. A client therefore reads "the refusal created nothing" off the very answer
-//! that listing makes for a collection holding nothing.
+//! that collection exactly as every listing of this service reports a page holding no element
+//! ([`crate::emptied_collection_page_member::empty_page_body`], this crate's one reading of
+//! an empty page) — the page member (`item` on the wire) PRESENT and empty. A client therefore
+//! reads "the refusal created nothing" off the very answer that listing makes for a collection
+//! holding nothing.
 //!
 //! This is the way a page comes to hold nothing that the sibling suites do not drive: the
 //! collection a REFUSAL left untouched, beside the collection emptied of its last element
@@ -41,7 +40,7 @@ use serde_json::{json, Value};
 use crate::authorizer_lifecycle::lambda_uri;
 use crate::base_path_mapping::deployed_api;
 use crate::domain_name_collection::created_domain;
-use crate::emptied_collection_page_member::empty_page_body_of;
+use crate::emptied_collection_page_member::empty_page_body;
 use crate::rest_api_lifecycle::{
     assert_failure, create_api, page_items, string_member, Gateway,
 };
@@ -357,7 +356,7 @@ async fn a_refused_write_leaves_the_listing_reporting_its_empty_page() {
         // The refusal stored nothing, so the listing answers the whole body it answers for
         // a page holding no element — and nothing beside the page member, because a page of
         // nothing carries on at no cursor and echoes no page size.
-        let expected = empty_page_body_of(collection);
+        let expected = empty_page_body();
         for listing in &row.listings {
             let case = format!("{collection}({listing}) after {}", row.refused);
             let body = listed(&gateway, listing, &case).await;
