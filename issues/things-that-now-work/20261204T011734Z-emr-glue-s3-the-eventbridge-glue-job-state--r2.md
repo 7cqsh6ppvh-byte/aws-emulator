@@ -48,3 +48,45 @@ Boot the emulator and replay emr__glue__s3.eventbridge-rule-missing-target-permi
 6. glue:StartJobRun(JobName=J), then poll glue:GetJobRun(JobName=J, RunId=<id>) until JobRunState is in {SUCCEEDED, FAILED, ERROR, TIMEOUT, STOPPED}. AWS: SUCCEEDED, no ErrorMessage. Emulator: no accepted terminal JobRunState is ever observed and the 60 s budget expires here.
 7. sqs:ReceiveMessage(MaxNumberOfMessages=5, WaitTimeSeconds=2) on the 'ok' queue. AWS: a matching event (body detail.jobName == J, detail.state == 'SUCCEEDED'). Not reached today.
 8. sqs:ReceiveMessage on the 'broken' queue for the full bounded absence window. AWS: zero messages. Not reached today.
+
+## Resolution
+
+Cause 1 is DECLINED: the run DOES settle, and every observation the check is for is served.
+
+The cause as stated — "a pythonshell job run never becomes observable in a terminal
+JobRunState ... the whole budget is consumed inside that cycle" — does not hold at this
+commit. The replay itself now places the cut-off past that cycle: the unit's divergence is
+reported on the check's queue-draining helper (`_receive_all#38`, `resp =
+sqs.receive_message(QueueUrl=queue_url, MaxNumberOfMessages=5, WaitTimeSeconds=2)`), which
+the check reaches only after the start-and-poll cycle has handed it a terminal state. The
+check's own terminal-state assertion is a separate recorded cause of the same check
+(`...|run#31|AssertionError|assert final_state == "SUCCEEDED"`, carried by open issue
+`20261029T175551Z-glue-job-runs-reached-through-the-emr-glue.md`), and the replay reports no
+failure on it — the unit diverges on a timeout and on nothing else. The same check's earlier
+filings bind the same tail (`_receive_all#38` on the receive, and `run#38` on
+`broken_received.extend(_receive_all(sqs, broken_queue_url))`), so all three recorded keys
+sit inside the fixed-duration window the client holds on the two queues, and which statement
+the 60 s harness budget lands on varies between runs.
+
+What this emulator actually serves for the scenario, measured end to end over the whole
+assembled router with request authentication on: `StartJobRun` is accepted, the run is
+reported in flight on the read that follows it, and it comes to rest in `SUCCEEDED` with
+`StartedOn`, `CompletedOn` and `ExecutionTime` populated and no `ErrorMessage`; the
+`Glue Job State Change` publication reaches EventBridge, the ENABLED rule matches it, and the
+delivery lands exactly once on each target queue whose own policy admits
+`events.amazonaws.com` the send for the invoking rule and never on the sibling queue that
+carries no resource policy. Collapsing every clock span of the service to a fraction of its
+value does not move the check's cut-off (recorded in
+`issues/things-that-now-work/20261125T182525Z-emr-glue-s3-2-net-new-causes-a--r2.md`, same
+check), so the remaining gap is the check's own client-side tail and not this emulator's
+clock: the two spans a run's lifecycle is owed are 3 s each, and an empty long poll answers
+after the `WaitTimeSeconds` the consumer asked for, both of which are the behaviour AWS has.
+
+Pinned, through the consumer's OWN access pattern — a long-poll `ReceiveMessage`
+(`MaxNumberOfMessages` 5, `WaitTimeSeconds` 2) draining each target queue and further rounds
+of polls over an absence window counted in rounds — by
+`core/router/tests/all/glue_job_state_change_long_poll_drain.rs`, beside the suites that
+already cover the policy table and the publication itself
+(`core/router/tests/all/glue_job_state_change_delivery_per_queue_policy.rs`,
+`core/router/tests/all/emr_cluster_and_glue_run_converge_on_one_emulator.rs`,
+`services/service-com-amazonaws-glue-awsglue/tests/all/job_run_state_change_events.rs`).
