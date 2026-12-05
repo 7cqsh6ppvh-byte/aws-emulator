@@ -2173,11 +2173,15 @@ impl Execution<'_> {
     /// hands what went wrong to the step's own `$ctx.error` and evaluates the RESPONSE half
     /// over it, so a definition that states what to do about a failure decides the field —
     /// which is what `$util.error($ctx.error.message, $ctx.error.type)` is written for. A half
-    /// that RAISES is the field's error, and a half that returns a value instead has HANDLED
-    /// the failure: the value it returned is the field's and the result reports no error of
-    /// that call, which is how a conditional or transactional failure is turned into
-    /// application data. A step with no response half to run reports the failure itself, and so
-    /// does one whose data source was never called at all ([`DataSourceOutcome`]).
+    /// that RAISES is the field's error, and a half that READ the failure and returned a value
+    /// instead has HANDLED it: the value it returned is the field's and the result reports no
+    /// error of that call, which is how a conditional or transactional failure is turned into
+    /// application data. A half that never NAMES `$ctx.error` has decided nothing about it,
+    /// whatever it rendered from the result: the call's own refusal is what the field reports,
+    /// so a template written for the answer alone (`$util.toJson($ctx.result)`) leaves a
+    /// refused write reported as the refusal it is rather than as a field that resolved to
+    /// nothing. A step with no response half to run reports the failure itself, and so does one
+    /// whose data source was never called at all ([`DataSourceOutcome`]).
     async fn run_templates(
         &mut self,
         step: &PipelineStep,
@@ -2213,10 +2217,10 @@ impl Execution<'_> {
         self.record_request(recorded, &requested);
         // What the data source answered, and — for a call that FAILED over a step with a
         // response half — the failure that half runs over, which it decides the field about.
-        let (result, error) = match self.data_source_outcome(step, base, &requested).await {
-            DataSourceOutcome::Result(result) => (result, Json::Null),
+        let (result, error, failed) = match self.data_source_outcome(step, base, &requested).await {
+            DataSourceOutcome::Result(result) => (result, Json::Null, None),
             DataSourceOutcome::Answered(failure) if templates.response.is_some() => {
-                (failure.reported_value(), failure.reported())
+                (failure.reported_value(), failure.reported(), Some(failure))
             }
             DataSourceOutcome::Answered(failure) | DataSourceOutcome::NotCalled(failure) => {
                 return Err(failure)
@@ -2226,6 +2230,11 @@ impl Execution<'_> {
             Some(template) => {
                 let context = step_context(base, stash, &result, previous, &error);
                 let rendered = self.rendered(template, &context, stash).await?;
+                // The half ran over the failure and never NAMED it, so nothing of it was
+                // decided here: the refusal the call came to is the field's error.
+                if let Some(failure) = failed.filter(|_| !rendered.read_the_error) {
+                    return Err(failure);
+                }
                 rendered.value()?
             }
             None => result,
@@ -2382,6 +2391,7 @@ impl Execution<'_> {
             text: evaluation.text,
             early: evaluation.returned_early,
             returned: evaluation.returned,
+            read_the_error: evaluation.read_the_error,
         })
     }
 

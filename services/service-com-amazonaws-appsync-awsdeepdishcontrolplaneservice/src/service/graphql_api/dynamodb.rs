@@ -209,14 +209,22 @@ pub async fn answered(
     // not, so both paths are answered through [`write_made`].
     if let Some(write) = versioned::Write::of(call) {
         let made = write_made(context, source, sync, call, write, region, table, requested).await;
-        let Err(refusal) = made else {
+        let Err(mut refusal) = made else {
             return made;
         };
         if !conditional::condition_failed(&refusal) {
             return Err(refusal);
         }
         return match conditional::handed(context, sync, region, table, requested).await? {
-            conditional::Verdict::Reject => Err(refusal),
+            // The handler was shown the row the table holds, so the refusal it left the write
+            // reports that row beside its sentence: the error of the field carries the item as
+            // it stands, which is what a caller rebases its refused write onto.
+            conditional::Verdict::Reject(held) => {
+                if let Some(held) = held {
+                    refusal.data = Some(Box::new(held));
+                }
+                Err(refusal)
+            }
             conditional::Verdict::Discard(held) => Ok(held),
             // The write is made AGAIN from the mapping the handler stated, and what THAT write
             // comes to is what the field reports: a retry whose own condition does not hold is

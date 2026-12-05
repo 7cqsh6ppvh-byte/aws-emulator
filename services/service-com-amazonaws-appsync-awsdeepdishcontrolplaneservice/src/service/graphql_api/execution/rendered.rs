@@ -25,6 +25,11 @@ pub(super) struct Rendered {
     /// ended and for one whose `#return` named no value, which ends with the text rendered up
     /// to that point.
     pub(super) returned: Option<Json>,
+    /// Whether the run READ `$ctx.error`, the failure a data-source call that did not answer
+    /// was handed to this half as: a half that never names it has decided nothing about such a
+    /// failure, so the call's own refusal is still what the field reports
+    /// ([`Execution::run_templates`]).
+    pub(super) read_the_error: bool,
 }
 
 impl Rendered {

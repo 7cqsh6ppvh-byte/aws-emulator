@@ -43,7 +43,8 @@
 //! in its [`CONDITIONAL_CHECK_FAILED_HANDLER_MEMBER`], and only the strategy that decides it
 //! with a function the caller supplies ([`CUSTOM_STRATEGY`]) names one to invoke. A write whose
 //! condition names no such function is reported as the refusal it has — as is one whose handler
-//! rejects it.
+//! rejects it, with the row that handler was SHOWN carried beside the refusal's sentence, since
+//! that row is what a caller rebases the write it was refused onto.
 //!
 //! Nothing is written here: the row is read, the handler that names one is consulted, and the
 //! refusal is either reported, replaced by the row that is already there, or answered by the
@@ -167,8 +168,12 @@ pub(super) async fn absorbed(
 
 /// What the conflict handler a write names made of a condition that did not hold.
 pub(super) enum Verdict {
-    /// Nothing is decided: the refusal the write already has is what the field reports.
-    Reject,
+    /// Nothing is decided: the refusal the write already has is what the field reports, with
+    /// the row the table holds — the one the handler was shown — carried beside its sentence,
+    /// and `None` where the key holds none. The handler read that row to decide the failure, so
+    /// the error reporting the failure it REJECTED reports it too, which is what lets the
+    /// caller build the write it makes against the row as it now stands.
+    Reject(Option<Json>),
     /// The mutation is DISCARDED, and the field answers this row — the one the table holds, or
     /// `null` where the key holds none.
     Discard(Json),
@@ -194,17 +199,17 @@ pub(super) async fn handed(
 ) -> Result<Verdict, Refused> {
     let stated = requested.get(CONDITION_MEMBER);
     let Some(configured) = handler_arn(stated) else {
-        return Ok(Verdict::Reject);
+        return Ok(Verdict::Reject(None));
     };
     let Ok(addressed) = object(requested, KEY_MEMBER) else {
-        return Ok(Verdict::Reject);
+        return Ok(Verdict::Reject(None));
     };
     let key = wire_values(&addressed);
     let held = match stored(context, region, table, &key, consistently(stated)).await {
         Ok(held) => held,
         // The row the handler would be shown could not be read, so there is no failure to hand
         // it and the refusal the write already has is what the field reports.
-        Err(_) => return Ok(Verdict::Reject),
+        Err(_) => return Ok(Verdict::Reject(None)),
     };
     let mut event = JsonMap::new();
     event.insert(REQUEST_MAPPING_MEMBER.to_string(), wire_values(requested));
@@ -229,20 +234,24 @@ pub(super) async fn handed(
         .get(versioned::ACTION_MEMBER)
         .and_then(Json::as_str)
         .unwrap_or_default();
+    // The row the table holds NOW, as the plain value a field answers, or `None` for a key
+    // holding none — the tombstone a versioned delete left being such a key. It is what the
+    // mutation answers where the handler DISCARDED it, and what the refusal carries where the
+    // handler left it the refusal it has.
+    let current = held
+        .as_ref()
+        .filter(|row| !versioned::tombstoned(row))
+        .map(plain_value);
     // The mutation is dropped and the field resolves to the item the table holds; or the write is
     // made again from the mapping the handler stated ([`retried`]). Every other answer leaves the
     // write the refusal it has.
     if action.eq_ignore_ascii_case(DISCARD_ACTION) {
-        let answered = held
-            .as_ref()
-            .filter(|row| !versioned::tombstoned(row))
-            .map_or(Json::Null, plain_value);
-        return Ok(Verdict::Discard(answered));
+        return Ok(Verdict::Discard(current.unwrap_or(Json::Null)));
     }
     if action.eq_ignore_ascii_case(RETRY_ACTION) {
         return Ok(Verdict::Retry(retried(requested, &decision)));
     }
-    Ok(Verdict::Reject)
+    Ok(Verdict::Reject(current))
 }
 
 /// The request object the retried write is made from: the one the resolver returned, with every

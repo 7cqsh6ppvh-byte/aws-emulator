@@ -176,6 +176,11 @@ pub struct Evaluation {
     /// `None` for a run no `#return` ended, and for a `#return` that named no value: such a
     /// run ends with the text rendered up to that point, which is the text above.
     pub returned: Option<Json>,
+    /// Whether the run READ the context's `error` member ([`ERROR_MEMBER`]) — what a call that
+    /// FAILED was handed to the template as. A template that never names it decided nothing
+    /// about such a failure, whatever text it rendered, which is what the caller resolving a
+    /// field reads this to tell ([`super::execution`]).
+    pub read_the_error: bool,
 }
 
 /// Why an evaluation produced no text.
@@ -228,6 +233,7 @@ pub fn evaluate(template: &str, context: &Json, budget: ::std::time::Duration) -
         response_headers: Vec::new(),
         logs: Vec::new(),
         returned: None,
+        read_error: false,
     };
     // A RAISE is an answer about the template, so the run it ended is reported with
     // everything it left behind; anything else that stopped the run is text this cannot
@@ -258,7 +264,32 @@ pub fn evaluate(template: &str, context: &Json, budget: ::std::time::Duration) -
         raised,
         returned_early,
         returned,
+        read_the_error: run.read_error,
     })
+}
+
+/// The member of a resolver context carrying what a data-source call that FAILED came to:
+/// "`$ctx.error` … contains the error" a template reads to decide such a failure itself.
+const ERROR_MEMBER: &str = "error";
+
+/// Whether a reference's walk NAMES the context's [`ERROR_MEMBER`]: read as a member
+/// (`$ctx.error`), as an index of the context (`$ctx["error"]`) or through the map method that
+/// answers one, which are the ways a template reaches a value of its context.
+///
+/// `args` is what each access was evaluated with, so an index or a call naming the member by a
+/// value rather than by a written name is read the same way.
+fn names_the_error(accesses: &[Access], args: &[Vec<Json>]) -> bool {
+    let named = |row: Option<&Vec<Json>>| {
+        row.and_then(|given| given.first())
+            .and_then(Json::as_str)
+            .is_some_and(|name| name == ERROR_MEMBER)
+    };
+    match accesses.first() {
+        Some(Access::Prop(name)) => name == ERROR_MEMBER,
+        Some(Access::Index(_)) => named(args.first()),
+        Some(Access::Call(_, _)) => named(args.first()),
+        None => false,
+    }
 }
 
 /// The one key the context is held under, which both of its names resolve to: a template
@@ -353,6 +384,8 @@ struct Run {
     /// one — held as the VALUE rather than as the text it renders to, because a caller
     /// resolving a field takes that value as the field's own ([`Evaluation::returned`]).
     returned: Option<Json>,
+    /// Whether this run has READ the context's `error` member ([`Evaluation::read_the_error`]).
+    read_error: bool,
 }
 
 impl Run {
@@ -727,6 +760,11 @@ impl Run {
             .any(|access| matches!(access, Access::Call(..)));
         let key = root_key(&reference.root).to_string();
         let context = key == CONTEXT_KEY;
+        // A reference that NAMES the failure the step was handed is the run reading it, whatever
+        // it then does with it ([`Evaluation::read_the_error`]).
+        if context && names_the_error(&reference.accesses, &args) {
+            self.read_error = true;
+        }
         let Some(root) = self.env.get_mut(&key) else {
             return Ok(Resolved::Missing);
         };
