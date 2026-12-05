@@ -5,10 +5,12 @@
 //!
 //! The rules under test, one table each:
 //!
-//! 1. every intrinsic has a FIXED arity, so a call made with any other number of
-//!    arguments fails the execution with `States.Runtime`, naming the invocation and the
-//!    function — and the two argument rules the service states a REASON for state it
-//!    after that sentence;
+//! 1. every intrinsic whose arguments are what it computes FROM has a FIXED arity, so a
+//!    call made with any other number of arguments fails the execution with
+//!    `States.Runtime`, naming the invocation and the function — and the two argument
+//!    rules the service states a REASON for state it after that sentence (`States.UUID`,
+//!    which computes nothing from an argument and so takes any number of them, is
+//!    `tests/all/intrinsic_uuid_arguments.rs`);
 //! 2. `States.MathAdd` reads each argument as the integer nearest it and holds both the
 //!    arguments and the sum to the 32-bit signed range;
 //! 3. `States.ArrayRange` truncates its three arguments to integers;
@@ -131,14 +133,16 @@ fn arity_input() -> String {
 // Rule 1: the arity of each intrinsic, and the reasons stated for two of them
 // ---------------------------------------------------------------------------
 
-/// Every intrinsic the language defines takes a fixed number of arguments, so a call
-/// made with another number is refused when the state evaluates it rather than applied
-/// to the arguments that happen to be there.
+/// An intrinsic whose arguments are what it computes FROM takes a fixed number of them,
+/// so a call made with another number is refused when the state evaluates it rather than
+/// applied to the arguments that happen to be there.
 ///
 /// The rows span every intrinsic that has a fixed arity, each probed with too FEW
-/// arguments and with too MANY, plus the two functions written with no fixed count:
-/// `States.Array`, which takes any number, and `States.Format`, which takes one per
-/// `{}` occurrence in its template. The arity of each is the one its documented
+/// arguments and with too MANY, plus `States.Format`, which takes one argument per `{}`
+/// occurrence in its template. The functions that take ANY number of arguments have no
+/// count to break: `States.Array`'s counts are served by the test below, and
+/// `States.UUID`'s are `tests/all/intrinsic_uuid_arguments.rs`. The arity of each is the
+/// one its documented
 /// signature is written with (`States.ArrayGetItem(array, index)`,
 /// `States.MathRandom(start, end[, seed])`). The sentence naming the function is the
 /// whole of what a wrong count is reported with, except for the two rules the service
@@ -248,11 +252,6 @@ async fn an_intrinsic_called_with_the_wrong_number_of_arguments_fails_the_execut
             "Invalid arguments in States.MathRandom".to_string(),
         ),
         (
-            "UUID with an argument",
-            "States.UUID(1)",
-            "Invalid arguments in States.UUID".to_string(),
-        ),
-        (
             "ArrayLength with two arguments",
             "States.ArrayLength($.items, 1)",
             "Invalid arguments in States.ArrayLength".to_string(),
@@ -320,8 +319,8 @@ async fn an_intrinsic_called_with_the_wrong_number_of_arguments_fails_the_execut
     }
 }
 
-/// The counts the two variadic functions DO take are served, so the rule above is about
-/// the argument count and not about the functions being called at all.
+/// The counts each function DOES take are served, so the rule above is about the argument
+/// count and not about the functions being called at all.
 #[tokio::test]
 async fn the_argument_counts_each_intrinsic_takes_are_served() {
     // (case, the invocation, the value it must build)

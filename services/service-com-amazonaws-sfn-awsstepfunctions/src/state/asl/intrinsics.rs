@@ -319,10 +319,13 @@ pub(super) enum Invalid {
 /// arguments is not a call of that function — so it is refused before the function is
 /// applied rather than evaluated on whatever arguments happen to be there.
 ///
-/// Two functions are written with no fixed count and so are not listed: `States.Array`
-/// builds an array OF its arguments, however many it is given, and `States.Format`
+/// Three functions take any number of arguments and so are not listed: `States.Array`
+/// builds an array OF its arguments, however many it is given, `States.Format`
 /// takes a template plus exactly one argument per `{}` occurrence IN that template,
-/// which only rendering it counts ([`format_rendered`]).
+/// which only rendering it counts ([`format_rendered`]), and `States.UUID` computes
+/// nothing FROM an argument, so an argument written in a call of it is evaluated like
+/// any other and then discarded rather than making the call one of another function
+/// ([`apply_intrinsic`]).
 fn argument_counts(name: &str) -> Option<&'static [usize]> {
     Some(match name {
         // `States.ArrayGetItem(array, index)`, `States.ArrayContains(array, value)`,
@@ -348,8 +351,6 @@ fn argument_counts(name: &str) -> Option<&'static [usize]> {
         "States.ArrayRange" | "States.JsonMerge" => &[3],
         // `States.MathRandom(start, end)`, with the seed as an optional third.
         "States.MathRandom" => &[2, 3],
-        // `States.UUID()` takes none.
-        "States.UUID" => &[0],
         _ => return None,
     })
 }
@@ -491,9 +492,11 @@ pub(super) fn apply_intrinsic(
         Ok(items)
     };
 
-    // Every intrinsic the language defines has a fixed arity ([`argument_counts`]), so
-    // a call made with another number of arguments is refused here — before the
-    // function is applied — rather than evaluated on the arguments that are there.
+    // An intrinsic whose arguments are what it computes FROM has a fixed arity
+    // ([`argument_counts`]), so a call of one made with another number of arguments is
+    // refused here — before the function is applied — rather than evaluated on the
+    // arguments that are there. A function that takes any number is not listed there
+    // and is applied to whatever the call passed it.
     if let Some(counts) = argument_counts(name) {
         if !counts.contains(&arguments.len()) {
             return Err(match stated_count_rule(name) {
@@ -727,11 +730,21 @@ pub(super) fn apply_intrinsic(
                 .map(Value::String)
                 .ok_or(Invalid::Arguments)
         }
+        // "States.UUID() ... returns a version 4 universally unique identifier (v4
+        // UUID)": a value this function DRAWS, computed from nothing the call carries.
+        // Its arguments therefore decide nothing about the result — they are evaluated
+        // with every other intrinsic's ([`invoke_intrinsic`]) and then discarded — and
+        // a call of it carrying one is as much a call of this function as the bare form
+        // ([`argument_counts`]).
+        //
+        // Drawn per invocation from the maintained UUID implementation, so two
+        // evaluations of the same state's template never answer the same identifier,
+        // whatever resolution the host's clock has. The draw is recorded as a SAMPLE,
+        // because a walk that sampled is one whose second turn may answer differently
+        // ([`super::super::samples_drawn`]).
         "States.UUID" => {
-            let mut seed = super::super::now_nanos();
-            let high = super::super::splitmix64(&mut seed);
-            let low = super::super::splitmix64(&mut seed);
-            Ok(Value::String(super::super::uuid_v4(high, low)))
+            super::super::drew_a_sample();
+            Ok(Value::String(::uuid::Uuid::new_v4().to_string()))
         }
         other => Err(Invalid::Function(format!(
             "'{other}' is an intrinsic function this emulator does not evaluate, so nothing was \
