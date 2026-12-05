@@ -102,12 +102,17 @@ const GROUPS_CLAIM: &str = "cognito:groups";
 /// (RFC 6749 §3.3), so it maps to a SET of strings rather than to one string.
 const SCOPE_CLAIM: &str = "scope";
 
-/// The claims this service READS to decide whether a token is valid and whose principal
-/// it names, and which are therefore not mapped to principal attributes: the registered
-/// JWT claims the validation uses, the two claims naming the app client and the token's
-/// purpose, and the per-token identifiers an issuer stamps on a token so it can be told
-/// apart from the next one. Everything else a token claims is an attribute of the
-/// principal it names.
+/// The claims this service READS to decide whether a token is VALID, and which are
+/// therefore not mapped to principal attributes: the registered JWT claims the validation
+/// uses, the two claims naming the app client and the token's purpose, and the per-token
+/// identifiers an issuer stamps on a token so it can be told apart from the next one.
+///
+/// This list is FIXED because every token is checked by those same rules, whichever source
+/// issued it. The other claims a reading consumes are named by the identity SOURCE and so
+/// cannot be listed here — the claim whose value becomes the principal's own entity id
+/// ([`principal_claim`]) and the claim that becomes the principal's parents
+/// ([`group_mapping`]) — and [`principal_attributes`] excludes those two by the same rule.
+/// Everything else a token claims is an attribute of the principal it names.
 const CONSUMED_CLAIMS: [&str; 11] = [
     AUDIENCE_CLAIM,
     CLIENT_ID_CLAIM,
@@ -198,7 +203,8 @@ pub struct TokenIdentity {
     /// configuration maps them to. Empty when the source maps none — then the claim is a
     /// principal ATTRIBUTE instead, because nothing says which entity type it would name.
     pub groups: Vec<ScopeEntity>,
-    /// The principal's attributes: one per claim the validation did not consume.
+    /// The principal's attributes: one per claim this reading did not consume
+    /// ([`principal_attributes`]).
     pub attributes: Map<String, Value>,
     /// The entity types the identity SOURCE generates: its `principalEntityType` and, when
     /// it maps groups, the entity type it maps them to.
@@ -489,10 +495,10 @@ pub fn verify<Eng: Send + Sync + 'static>(
     }
     check_window(&read, now).map_err(refuse)?;
 
-    let principal = principal_entity(source, &read, kind).map_err(refuse)?;
+    let principal = principal_entity(source, &read).map_err(refuse)?;
     let mapping = group_mapping(source);
     let groups = group_entities(mapping.as_ref(), &read);
-    let attributes = principal_attributes(mapping.as_ref(), &read);
+    let attributes = principal_attributes(principal_claim(source), mapping.as_ref(), &read);
     // From the SOURCE's configuration, so an `entities` payload of the source's own group
     // type is refused whether or not THIS token names a group.
     let mut owned_entity_types = vec![source.principal_entity_type.clone()];
@@ -661,24 +667,8 @@ fn check_window(read: &::service_common::jwt::CompactJws, now: SystemTime) -> Re
 fn principal_entity(
     source: &IdentitySource,
     read: &::service_common::jwt::CompactJws,
-    kind: TokenKind,
 ) -> Result<ScopeEntity, String> {
-    let (claim, prefix) = match &source.configuration {
-        IdentitySourceConfiguration::CognitoUserPool(cognito) => {
-            (SUBJECT_CLAIM, Some(cognito.user_pool_id.clone()))
-        }
-        IdentitySourceConfiguration::OpenIdConnect(oidc) => {
-            let claim = match (&oidc.token_selection, kind) {
-                (OpenIdConnectTokens::AccessToken {
-                    principal_id_claim, ..
-                }, _)
-                | (OpenIdConnectTokens::IdentityToken {
-                    principal_id_claim, ..
-                }, _) => principal_id_claim.as_str(),
-            };
-            (claim, oidc.entity_id_prefix.clone())
-        }
-    };
+    let claim = principal_claim(source);
     let value = read
         .claim_str(claim)
         .map(str::trim)
@@ -688,8 +678,44 @@ fn principal_entity(
         })?;
     Ok(ScopeEntity {
         entity_type: source.principal_entity_type.clone(),
-        entity_id: prefixed_id(prefix.as_deref(), value),
+        entity_id: prefixed_id(principal_id_prefix(source), value),
     })
+}
+
+/// The claim an identity source reads a token's PRINCIPAL out of: the one whose value
+/// becomes that principal's entity id, and which this reading therefore CONSUMES — like the
+/// claim it maps to the principal's parents, and unlike every claim it only carries over,
+/// so [`principal_attributes`] does not map it to an attribute of the entity it named.
+///
+/// A user pool issues a token for a user whose immutable id is the token's subject
+/// ([`SUBJECT_CLAIM`]). An OpenID Connect source names the claim itself — its
+/// `principalIdClaim`, "the claim that determines the principal" — which is that source's
+/// claim whichever of the two kinds of token it processes, because a source processes
+/// exactly one of them.
+fn principal_claim(source: &IdentitySource) -> &str {
+    match &source.configuration {
+        IdentitySourceConfiguration::CognitoUserPool(_) => SUBJECT_CLAIM,
+        IdentitySourceConfiguration::OpenIdConnect(oidc) => match &oidc.token_selection {
+            OpenIdConnectTokens::AccessToken {
+                principal_id_claim, ..
+            }
+            | OpenIdConnectTokens::IdentityToken {
+                principal_id_claim, ..
+            } => principal_id_claim.as_str(),
+        },
+    }
+}
+
+/// What identifies the PROVIDER in front of the id it knows a principal by, in the entity
+/// id an identity source generates: a user pool's own id, and for an OpenID Connect source
+/// the `entityIdPrefix` it configured, absent for one that configured none.
+fn principal_id_prefix(source: &IdentitySource) -> Option<&str> {
+    match &source.configuration {
+        IdentitySourceConfiguration::CognitoUserPool(cognito) => {
+            Some(cognito.user_pool_id.as_str())
+        }
+        IdentitySourceConfiguration::OpenIdConnect(oidc) => oidc.entity_id_prefix.as_deref(),
+    }
 }
 
 /// How an identity source maps a token's groups to entities: the CLAIM that carries them,
@@ -773,21 +799,34 @@ fn group_entities(
 
 /// The attributes a verified token's claims map to.
 ///
-/// Every claim the validation did not consume ([`CONSUMED_CLAIMS`]) is an attribute of the
-/// principal the token names, under the claim's own name. Two claims are not mapped
+/// Every claim this reading did not consume is an attribute of the principal the token
+/// names, under the claim's own name. A claim it CONSUMED is not: it was read to build the
+/// principal entity or to judge the token, so it is already in the decision as something
+/// other than an attribute. Three sets are therefore left out, and one more is not mapped
 /// verbatim:
 ///
+/// * the claims the validation reads ([`CONSUMED_CLAIMS`]);
+/// * the claim `principal_claim` names, whose value BECAME the principal's entity id
+///   ([`principal_claim`]) — it is the entity's identity then, not an attribute of it;
 /// * the claim `mapping` maps to the principal's PARENTS — it is the hierarchy then, not
 ///   an attribute; and
 /// * `scope`, which travels as one space-delimited string (RFC 6749 §3.3) and is therefore
 ///   the set of scopes it lists rather than the string that lists them.
+///
+/// The two per-source exclusions are the same rule applied to the two claims the identity
+/// source itself names, so which claim each is comes from that SOURCE's configuration: a
+/// claim one source consumed is an ordinary attribute under another that did not.
 fn principal_attributes(
+    principal_claim: &str,
     mapping: Option<&GroupMapping<'_>>,
     read: &::service_common::jwt::CompactJws,
 ) -> Map<String, Value> {
     let mut attributes = Map::new();
     for (claim, value) in &read.claims {
         if CONSUMED_CLAIMS.contains(&claim.as_str()) {
+            continue;
+        }
+        if claim == principal_claim {
             continue;
         }
         if mapping.is_some_and(|mapping| mapping.claim == claim) {

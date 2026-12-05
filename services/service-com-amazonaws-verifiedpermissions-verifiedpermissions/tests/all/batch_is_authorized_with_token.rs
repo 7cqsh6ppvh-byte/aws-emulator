@@ -27,6 +27,13 @@ use crate::is_authorized_with_token::{
     app_client, identity_source, no_identity_source_message, policy, pool_issuer, sign_in,
     with_tampered_signature, SignedIn, DOCUMENT, GROUP_TYPE, PERMITTED_GROUP, PRINCIPAL_TYPE,
 };
+// The OpenID Connect suite owns this test crate's helpers for a source whose provider lives
+// outside the emulator: the writer that creates one and reads it back, and the compact JWS
+// such a provider mints. A source there names the claim it reads its principal out of, which
+// is what lets the table below vary that claim.
+use crate::oidc_identity_source_authorization::{
+    live, oidc_source, token, PRINCIPAL_TYPE as OIDC_PRINCIPAL_TYPE,
+};
 
 /// The entity type every resource in this suite is named with.
 const DOCUMENT_TYPE: &str = "App::Doc";
@@ -753,4 +760,356 @@ async fn a_batch_the_input_contract_refuses_is_refused_whole() {
         Some("ALLOW"),
         "case \"a verified batch after every refusal\": expected ALLOW, got {answered}"
     );
+}
+
+/// The claims an identity source reads a token's VALIDITY from, which are therefore
+/// attributes of nobody — the registered JWT claims the checks use, the claim stating a
+/// token's purpose and the per-token identifiers an issuer stamps on one.
+///
+/// Source: the claim set the Amazon Cognito user-pool service mints for a sign-in
+/// (`AdminInitiateAuth`), minus the two that name the app client, which the arms below add
+/// per token kind because each kind carries its own (`aud` for an ID token, `client_id` for
+/// an access token — "the `aud` claim ... or client ID, claim values that you want to
+/// accept", `OpenIdConnectIdentityTokenConfiguration$clientIds`).
+const VALIDATION_CLAIMS: [&str; 8] = [
+    "auth_time",
+    "event_id",
+    "exp",
+    "iat",
+    "iss",
+    "jti",
+    "origin_jti",
+    "token_use",
+];
+
+/// One row of an attribute table: what a probe policy reads off the principal the presented
+/// token built, and whether that principal satisfies it.
+struct Attribute {
+    /// What the row is about, named in every assertion it makes.
+    case: String,
+    /// The probe policy's `when` clause.
+    condition: String,
+    /// Whether that clause must hold of the principal.
+    permits: bool,
+}
+
+/// A row asserting the principal CARRIES `claim` as an attribute.
+fn mapped(claim: &str) -> Attribute {
+    Attribute {
+        case: format!("the {claim} claim is an attribute of the principal"),
+        condition: format!("principal has \"{claim}\""),
+        permits: true,
+    }
+}
+
+/// A row asserting it does not, because the reading consumed it for `instead`.
+fn not_mapped(claim: &str, instead: &str) -> Attribute {
+    Attribute {
+        case: format!("the {claim} claim is not an attribute: {instead}"),
+        condition: format!("principal has \"{claim}\""),
+        permits: false,
+    }
+}
+
+/// A row reading a VALUE off the principal rather than asking whether a claim reached it.
+fn reads(case: &str, condition: String) -> Attribute {
+    Attribute {
+        case: case.to_string(),
+        condition,
+        permits: true,
+    }
+}
+
+/// Decide `rows` in `store` with `tokens` presented: each row gets a probe policy of its
+/// own, over a resource of its own, and the batch carries one request per row — so a
+/// result's decision says whether the principal the token built satisfied that row's
+/// condition, and its determining policy says which probe it came from.
+///
+/// The batch's own `principal` is asserted too: a claim the source CONSUMED has to have
+/// been consumed — it named the principal — rather than merely dropped. Every row is also
+/// sent through the single-request operation, because both handlers build the principal
+/// through the one helper and neither may see an attribute set the other does not.
+async fn assert_attribute_table(
+    router: &MultiServiceRouter,
+    arm: &str,
+    store: &str,
+    tokens: &Value,
+    principal: (&str, String),
+    rows: &[Attribute],
+) {
+    let mut probes: Vec<String> = Vec::new();
+    let mut requests: Vec<Value> = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let document = format!("probe-{index}");
+        probes.push(
+            policy(
+                router,
+                store,
+                format!(
+                    "permit(principal, action == {}::\"{}\", \
+                     resource == {DOCUMENT_TYPE}::\"{document}\") when {{ {} }};",
+                    READ.0, READ.1, row.condition
+                ),
+            )
+            .await,
+        );
+        requests.push(request(READ, &document, None));
+    }
+
+    let answered = harness::ok(
+        router,
+        "BatchIsAuthorizedWithToken",
+        &batch(store, tokens, &requests),
+    )
+    .await;
+    assert_eq!(
+        answered["principal"],
+        json!({ "entityType": principal.0, "entityId": principal.1 }),
+        "case {arm:?}: the batch decides for the principal the source's own claim names, \
+         got {answered}"
+    );
+    let results = answered["results"].as_array().cloned().unwrap_or_default();
+    assert_eq!(
+        results.len(),
+        rows.len(),
+        "case {arm:?}: expected one result per probe, got {answered}"
+    );
+
+    for (index, row) in rows.iter().enumerate() {
+        let case = format!("{arm}, {}", row.case);
+        let result = &results[index];
+        let expected = if row.permits { "ALLOW" } else { "DENY" };
+        assert_eq!(
+            result["decision"].as_str(),
+            Some(expected),
+            "case {case:?}: expected {expected} from {:?}, got {result}",
+            row.condition
+        );
+        let determining = if row.permits {
+            vec![probes[index].clone()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            determining_ids(result),
+            determining,
+            "case {case:?}: expected the determining policies {determining:?}, got {result}"
+        );
+        assert_eq!(
+            result["errors"],
+            json!([]),
+            "case {case:?}: reading the principal's attribute set errors nothing, got {result}"
+        );
+        let alone = harness::ok(
+            router,
+            "IsAuthorizedWithToken",
+            &single(store, tokens, &requests[index]),
+        )
+        .await;
+        assert_eq!(
+            alone["decision"], result["decision"],
+            "case {case:?}: the single-request operation must answer as the batch does, got \
+             {alone} and {result}"
+        );
+    }
+}
+
+/// A claim an identity source READ to build the principal entity is not also an attribute
+/// of that principal: neither the claim whose value became its entity id, nor the claim
+/// that became its parents, nor the claims the token's validation read. Every other claim
+/// the token carries is an attribute under its own name.
+///
+/// Which claim each of those is comes from the SOURCE, so the rows vary along that: a user
+/// pool source (whose principal claim is the token's subject) on each kind of token it
+/// issues, and three OpenID Connect sources naming three different `principalIdClaim`s —
+/// including one that names a claim another source here maps to an attribute, and one
+/// outside the registered claim names. The same token claim is therefore asserted as an
+/// attribute under a source that did not read it and as absent under one that did.
+#[tokio::test]
+async fn a_claim_a_source_read_the_principal_out_of_is_not_also_an_attribute_of_it() {
+    let (router, _engine) = harness::router_with_engine();
+    let pool = harness::user_pool(&router, "avp-claim-mapping-pool").await;
+    let client = app_client(&router, &pool, "avp-claim-mapping-client").await;
+    let email = "member@example.test";
+    let signed_in = sign_in(
+        &router,
+        &pool,
+        &client,
+        "member",
+        &[PERMITTED_GROUP],
+        &json!([{ "Name": "email", "Value": email }]),
+    )
+    .await;
+
+    // The ID token of a user-pool source: its principal claim is the token's subject, and
+    // its group claim becomes the principal's parents.
+    let id_store = harness::store_with_validation_off(&router).await;
+    identity_source(&router, &id_store, &pool, &[&client], Some(GROUP_TYPE)).await;
+    let mut id_rows = vec![
+        not_mapped("sub", "it named the principal"),
+        not_mapped("cognito:groups", "it became the principal's parents"),
+        mapped("cognito:username"),
+        mapped("email"),
+        reads(
+            "an attribute carries the claim's own value",
+            format!("principal.email == \"{email}\""),
+        ),
+        not_mapped("aud", "the validation read it"),
+    ];
+    id_rows.extend(
+        VALIDATION_CLAIMS
+            .iter()
+            .map(|claim| not_mapped(claim, "the validation read it")),
+    );
+    assert_attribute_table(
+        &router,
+        "an ID token of a user-pool source",
+        &id_store,
+        &json!({ "identityToken": signed_in.id_token }),
+        (PRINCIPAL_TYPE, signed_in.entity_id()),
+        &id_rows,
+    )
+    .await;
+
+    // The access token of the same pool, in a store of its own so each arm's probes are the
+    // only policies in play: the same principal claim, a different claim set around it.
+    let access_store = harness::store_with_validation_off(&router).await;
+    identity_source(&router, &access_store, &pool, &[&client], Some(GROUP_TYPE)).await;
+    let mut access_rows = vec![
+        not_mapped("sub", "it named the principal"),
+        not_mapped("cognito:groups", "it became the principal's parents"),
+        mapped("username"),
+        mapped("scope"),
+        reads(
+            "the scope claim is the SET of scopes it lists",
+            "principal.scope.contains(\"aws.cognito.signin.user.admin\")".to_string(),
+        ),
+        not_mapped("client_id", "the validation read it"),
+    ];
+    access_rows.extend(
+        VALIDATION_CLAIMS
+            .iter()
+            .map(|claim| not_mapped(claim, "the validation read it")),
+    );
+    assert_attribute_table(
+        &router,
+        "an access token of a user-pool source",
+        &access_store,
+        &json!({ "accessToken": signed_in.access_token }),
+        (PRINCIPAL_TYPE, signed_in.entity_id()),
+        &access_rows,
+    )
+    .await;
+
+    // An OpenID Connect source keyed on `sub`, mapping no group at all: its principal claim
+    // is consumed, and the claim another source below maps to parents is an ordinary
+    // attribute here.
+    let subject_store = harness::store_with_validation_off(&router).await;
+    let subject_issuer = "https://oidc.example.test/subject";
+    oidc_source(
+        &router,
+        &subject_store,
+        &json!({
+            "issuer": subject_issuer,
+            "tokenSelection": { "accessTokenOnly": { "principalIdClaim": "sub" } },
+        }),
+    )
+    .await;
+    let oidc_claims = |issuer: &str| {
+        json!({
+            "iss": issuer,
+            "sub": "carlos",
+            "email": email,
+            "custom:user_id": "u-42",
+            "teams": ["engineering"],
+            "department": "platform",
+            "exp": live(),
+        })
+    };
+    assert_attribute_table(
+        &router,
+        "an access token of an OIDC source keyed on the subject claim",
+        &subject_store,
+        &json!({ "accessToken": token(&oidc_claims(subject_issuer)) }),
+        (OIDC_PRINCIPAL_TYPE, "carlos".to_string()),
+        &[
+            not_mapped("sub", "it named the principal"),
+            mapped("email"),
+            mapped("custom:user_id"),
+            reads(
+                "a claim no configuration of this source names is an attribute",
+                "principal.teams.contains(\"engineering\")".to_string(),
+            ),
+            mapped("department"),
+            not_mapped("iss", "the validation read it"),
+            not_mapped("exp", "the validation read it"),
+        ],
+    )
+    .await;
+
+    // An OpenID Connect source keyed on a claim the source above maps to an attribute, which
+    // also maps a group claim and prefixes its entity ids.
+    let email_store = harness::store_with_validation_off(&router).await;
+    let email_issuer = "https://oidc.example.test/email";
+    let prefix = "MyOIDCProvider";
+    oidc_source(
+        &router,
+        &email_store,
+        &json!({
+            "issuer": email_issuer,
+            "entityIdPrefix": prefix,
+            "groupConfiguration": {
+                "groupClaim": "teams",
+                "groupEntityType": "MyCorp::UserGroup",
+            },
+            "tokenSelection": { "identityTokenOnly": { "principalIdClaim": "email" } },
+        }),
+    )
+    .await;
+    assert_attribute_table(
+        &router,
+        "an ID token of an OIDC source keyed on the email claim",
+        &email_store,
+        &json!({ "identityToken": token(&oidc_claims(email_issuer)) }),
+        (OIDC_PRINCIPAL_TYPE, format!("{prefix}|{email}")),
+        &[
+            not_mapped("email", "it named the principal"),
+            not_mapped("teams", "it became the principal's parents"),
+            mapped("sub"),
+            mapped("custom:user_id"),
+            mapped("department"),
+        ],
+    )
+    .await;
+
+    // An OpenID Connect source keyed on a claim outside the registered claim names: no list
+    // of claim names can hold it, because the source chose it.
+    let custom_store = harness::store_with_validation_off(&router).await;
+    let custom_issuer = "https://oidc.example.test/custom";
+    oidc_source(
+        &router,
+        &custom_store,
+        &json!({
+            "issuer": custom_issuer,
+            "tokenSelection": {
+                "identityTokenOnly": { "principalIdClaim": "custom:user_id" }
+            },
+        }),
+    )
+    .await;
+    assert_attribute_table(
+        &router,
+        "an ID token of an OIDC source keyed on a namespaced claim",
+        &custom_store,
+        &json!({ "identityToken": token(&oidc_claims(custom_issuer)) }),
+        (OIDC_PRINCIPAL_TYPE, "u-42".to_string()),
+        &[
+            not_mapped("custom:user_id", "it named the principal"),
+            mapped("sub"),
+            mapped("email"),
+            mapped("teams"),
+            mapped("department"),
+        ],
+    )
+    .await;
 }
