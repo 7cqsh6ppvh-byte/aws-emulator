@@ -34,11 +34,11 @@ use crate::sagemaker_endpoint_serves_a_trained_model::{
 };
 
 /// The bucket the model artifact lives in, which every row's role may read.
-const ARTIFACT_BUCKET: &str = "sagemaker-capture-artifact-bucket";
+pub(crate) const ARTIFACT_BUCKET: &str = "sagemaker-capture-artifact-bucket";
 
 /// The bucket the capture objects are delivered to, which is NOT the artifact's: a capture
 /// destination is a location of its own, so the grant that decides the delivery is its own too.
-const CAPTURE_BUCKET: &str = "sagemaker-capture-destination-bucket";
+pub(crate) const CAPTURE_BUCKET: &str = "sagemaker-capture-destination-bucket";
 
 /// A second capture bucket, which carries a POLICY of its own: within one account an explicit
 /// `Deny` in the destination bucket's policy wins over the execution role's own grant, so a
@@ -49,20 +49,20 @@ const GOVERNED_BUCKET: &str = "sagemaker-capture-governed-bucket";
 const DENIED_LABEL: &str = "policy-denied";
 
 /// The prefix every row's destination is laid out under, inside [`CAPTURE_BUCKET`].
-const CAPTURE_PREFIX: &str = "monitoring/data-capture";
+pub(crate) const CAPTURE_PREFIX: &str = "monitoring/data-capture";
 
 /// Where the artifact is stored, as a container's own `model.tar.gz`.
-const ARTIFACT_KEY: &str = "model/xgboost-model.tar.gz";
+pub(crate) const ARTIFACT_KEY: &str = "model/xgboost-model.tar.gz";
 
 /// The variant every endpoint below hosts its one model on.
-const VARIANT: &str = "AllTraffic";
+pub(crate) const VARIANT: &str = "AllTraffic";
 
 /// The exchanges every row drives: one record of three features each, so each invocation is its
 /// own capture record.
 const PAYLOADS: [&str; 3] = ["0.5,0.5,0.5\n", "7.5,1.25,0.5\n", "-3,4,5\n"];
 
 /// `PUT /<bucket>` — `CreateBucket` for a named bucket.
-async fn given_bucket(router: &MultiServiceRouter, bucket: &str) {
+pub(crate) async fn given_bucket(router: &MultiServiceRouter, bucket: &str) {
     let answer = send(router, "s3", "PUT", &format!("/{bucket}"), &[], Vec::new()).await;
     assert_eq!(
         answer.status,
@@ -74,7 +74,12 @@ async fn given_bucket(router: &MultiServiceRouter, bucket: &str) {
 }
 
 /// `PUT /<bucket>/<key>` with raw bytes — `PutObject` for an artifact that is not text.
-async fn given_bytes(router: &MultiServiceRouter, bucket: &str, key: &str, body: &[u8]) {
+pub(crate) async fn given_bytes(
+    router: &MultiServiceRouter,
+    bucket: &str,
+    key: &str,
+    body: &[u8],
+) {
     let answer = send(
         router,
         "s3",
@@ -126,7 +131,11 @@ async fn given_denying_policy(router: &MultiServiceRouter) {
 }
 
 /// The keys `bucket` holds under `prefix` — `ListObjectsV2`, read off the listing it answers.
-async fn keys_under(router: &MultiServiceRouter, bucket: &str, prefix: &str) -> Vec<String> {
+pub(crate) async fn keys_under(
+    router: &MultiServiceRouter,
+    bucket: &str,
+    prefix: &str,
+) -> Vec<String> {
     let answer = send(
         router,
         "s3",
@@ -152,7 +161,7 @@ async fn keys_under(router: &MultiServiceRouter, bucket: &str, prefix: &str) -> 
 }
 
 /// The text of one object — `GetObject`.
-async fn object_text(router: &MultiServiceRouter, bucket: &str, key: &str) -> String {
+pub(crate) async fn object_text(router: &MultiServiceRouter, bucket: &str, key: &str) -> String {
     let answer = send(
         router,
         "s3",
@@ -172,9 +181,49 @@ async fn object_text(router: &MultiServiceRouter, bucket: &str, key: &str) -> St
     answer.text()
 }
 
+/// The statement granting the read of the ONE artifact object every deployment of this flow
+/// reads, which every execution role below carries.
+pub(crate) fn artifact_read_grant() -> Value {
+    allow(
+        "s3:GetObject",
+        format!("arn:aws:s3:::{ARTIFACT_BUCKET}/{ARTIFACT_KEY}"),
+    )
+}
+
+/// The model every deployment of this flow serves: one tree splitting feature 0, archived the
+/// way a boosting container uploads its model file, so every payload is scored by parameters the
+/// artifact itself carries.
+pub(crate) fn artifact() -> Vec<u8> {
+    service_com_amazonaws_sagemaker_sagemaker::state::model_archive(&[(
+        "xgboost-model".to_string(),
+        booster("reg:squarederror", 1.0, 1.25, 7.5).into_bytes(),
+    )])
+    .expect("the model archive the artifact is")
+}
+
 /// Hold a role in this account's IAM that trusts the SageMaker service principal, may read the
 /// artifact object, and carries whatever `grant` the row adds beside that.
 async fn given_role(router: &MultiServiceRouter, name: &str, grant: Option<Value>) -> String {
+    let mut statements = vec![
+        artifact_read_grant(),
+        allow("s3:ListBucket", format!("arn:aws:s3:::{ARTIFACT_BUCKET}")),
+        allow("logs:*", "*".to_string()),
+    ];
+    statements.extend(grant);
+    given_role_carrying(router, name, statements).await
+}
+
+/// Hold a role in this account's IAM that trusts the SageMaker service principal and carries
+/// EXACTLY `statements` as its one inline permissions policy.
+///
+/// The statement list is the parameter, because what a case varies is which grants the execution
+/// role holds; the trust policy is the same for every one of them — a SageMaker resource's work
+/// runs under a role the service principal may assume.
+pub(crate) async fn given_role_carrying(
+    router: &MultiServiceRouter,
+    name: &str,
+    statements: Vec<Value>,
+) -> String {
     let trust = json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -186,24 +235,6 @@ async fn given_role(router: &MultiServiceRouter, name: &str, grant: Option<Value
         }],
     })
     .to_string();
-    let mut statements = vec![
-        json!({
-            "Effect": "Allow",
-            "Action": "s3:GetObject",
-            "Resource": format!("arn:aws:s3:::{ARTIFACT_BUCKET}/{ARTIFACT_KEY}"),
-        }),
-        json!({
-            "Effect": "Allow",
-            "Action": "s3:ListBucket",
-            "Resource": format!("arn:aws:s3:::{ARTIFACT_BUCKET}"),
-        }),
-        json!({
-            "Effect": "Allow",
-            "Action": "logs:*",
-            "Resource": "*",
-        }),
-    ];
-    statements.extend(grant);
     let permissions = json!({ "Version": "2012-10-17", "Statement": statements }).to_string();
     iam(
         router,
@@ -229,6 +260,29 @@ async fn given_role(router: &MultiServiceRouter, name: &str, grant: Option<Value
 async fn deploy(
     router: &MultiServiceRouter,
     case: &str,
+    name: &str,
+    endpoint: &str,
+    role_arn: &str,
+    destination: &str,
+) {
+    create_deployment(router, name, endpoint, role_arn, destination).await;
+    settled(
+        router,
+        case,
+        "DescribeEndpoint",
+        &json!({ "EndpointName": endpoint }),
+        "EndpointStatus",
+        "InService",
+    )
+    .await;
+}
+
+/// Create the model, the endpoint configuration carrying `destination` as its
+/// `DataCaptureConfig` destination, and the endpoint — and answer WITHOUT waiting for the
+/// endpoint to settle, so a caller standing up SEVERAL deployments creates them all before it
+/// polls any of them.
+pub(crate) async fn create_deployment(
+    router: &MultiServiceRouter,
     name: &str,
     endpoint: &str,
     role_arn: &str,
@@ -274,15 +328,6 @@ async fn deploy(
         &json!({ "EndpointName": endpoint, "EndpointConfigName": config }),
     )
     .await;
-    settled(
-        router,
-        case,
-        "DescribeEndpoint",
-        &json!({ "EndpointName": endpoint }),
-        "EndpointStatus",
-        "InService",
-    )
-    .await;
 }
 
 /// One row: the grant the endpoint's execution role carries on the capture bucket, the label its
@@ -304,7 +349,7 @@ struct Row {
 }
 
 /// One statement allowing `action` on `resource`.
-fn allow(action: &str, resource: String) -> Value {
+pub(crate) fn allow(action: &str, resource: String) -> Value {
     json!({ "Effect": "Allow", "Action": action, "Resource": resource })
 }
 
@@ -411,12 +456,7 @@ async fn capture_delivery_follows_the_execution_roles_write_grant() {
     given_bucket(&router, CAPTURE_BUCKET).await;
     given_bucket(&router, GOVERNED_BUCKET).await;
     given_denying_policy(&router).await;
-    let archive = service_com_amazonaws_sagemaker_sagemaker::state::model_archive(&[(
-        "xgboost-model".to_string(),
-        booster("reg:squarederror", 1.0, 1.25, 7.5).into_bytes(),
-    )])
-    .expect("the model archive the artifact is");
-    given_bytes(&router, ARTIFACT_BUCKET, ARTIFACT_KEY, &archive).await;
+    given_bytes(&router, ARTIFACT_BUCKET, ARTIFACT_KEY, &artifact()).await;
 
     // What the first row's endpoint answered for each payload, which every other row's has to
     // answer too.
