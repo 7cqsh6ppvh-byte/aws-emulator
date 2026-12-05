@@ -17,8 +17,8 @@
 //! document the launch carried did to write it.
 //!
 //! So: a RUNNING instance of the account whose user data configures the agent with a cluster
-//! of the account is a registered container instance of that cluster, from one
-//! [`AGENT_REGISTRATION_SPAN`] after its launch — and it stops being capacity when the
+//! of the account is a registered container instance of that cluster, from the instant that
+//! machine came UP ([`machine_up_at`]) — and it stops being capacity when the
 //! instance is no longer there to run anything: a stopped instance runs no agent (so its
 //! registration reports no connected agent, and nothing is placed on it), and a terminated
 //! instance's registration is deregistered, which is the `INACTIVE` status a deregistration
@@ -50,21 +50,6 @@ use ::service_com_amazonaws_ec2_amazonec2::state as ec2;
 /// variable the agent's configuration file carries ("echo ECS_CLUSTER=<cluster> >>
 /// /etc/ecs/ecs.config", the documented way to launch an instance into a cluster).
 pub const AGENT_CLUSTER_VARIABLE: &str = "ECS_CLUSTER";
-
-/// How long after a launch the agent on the instance has registered it.
-///
-/// The agent runs ON the machine and registers it once the machine is up, so the delay a
-/// caller observes between the launch and the capacity is the machine's own START: this is
-/// the span Amazon EC2 takes an instance's `pending` -> `running` move in
-/// ([`ec2::TRANSITION_DELAY`], that service's own chosen span), which is also the move this
-/// pass waits for before it reports any capacity ([`reached_state`]). So the registration
-/// falls due at the instant the machine is up, and nothing of this emulator's bring-up is
-/// slower than the bring-up itself.
-///
-/// EMULATOR-CHOSEN — AWS publishes no duration for it — and deliberately non-zero, so a
-/// caller that reads the cluster straight after the launch still sees a cluster with no
-/// capacity yet, which is what the real one reports while the instance is still coming up.
-pub const AGENT_REGISTRATION_SPAN: Duration = ec2::TRANSITION_DELAY;
 
 /// How long after the machine under a container instance stops running the agent's
 /// CONNECTION to Amazon ECS times out, which is when the registration stops reporting the
@@ -145,8 +130,8 @@ type DepartedInstances = HashMap<String, bool>;
 /// capacity.
 ///
 /// Safe to call from a REPORTING operation: it applies only what the clock had already made
-/// due at `now` — the agent on an instance that has been running for one
-/// [`AGENT_REGISTRATION_SPAN`] registered it then, whether or not anybody called — and
+/// due at `now` — the agent on an instance whose machine has come up registered it then
+/// ([`machine_up_at`]), whether or not anybody called — and
 /// nothing it does depends on the request that happens to be in flight.
 ///
 /// Called with NO guard of this service's store held (see the module's LOCK ORDER note). An
@@ -195,7 +180,7 @@ fn read_launched_capacity(
                 let Some(cluster_name) = joined_cluster(store, instance, &region) else {
                     continue;
                 };
-                let registered_at = instance.launch_time + AGENT_REGISTRATION_SPAN;
+                let registered_at = machine_up_at(instance);
                 if registered_at > now {
                     continue;
                 }
@@ -262,6 +247,40 @@ fn reached_state(
         }
         _ => ReachedState::Stopped,
     }
+}
+
+/// The instant the MACHINE under `instance` came up, which is the instant the agent on it
+/// registered it.
+///
+/// The agent runs ON the machine and registers it once the machine is up, so what a caller
+/// waits out between a launch and the capacity is the machine's own START — never a span
+/// Amazon ECS measures from the launch on top of it. That start is Amazon EC2's own fact, so
+/// it is read off the instance's own record: the guest's FIRST boot, the operating system the
+/// agent runs under coming up — the instant it was stamped with once it has happened, and the
+/// instant it is owed at while it is still owed, which are the same instant, so two reads
+/// answer identically.
+///
+/// A machine Amazon EC2 is still bringing up is therefore no capacity yet: the span that
+/// service holds a launch of its own `pending` for is the span this registration waits out
+/// with it, which is what a cluster read straight after such a launch reports no capacity for.
+/// A machine another service of this emulator brought up INSIDE the call that asked for it —
+/// an Auto Scaling group's member, which that group holds in service by the time its capacity
+/// change answers ([`auto_scaling::LAUNCH_TRANSITION`]) — is capacity from that instant,
+/// because its start is already over. So a client chaining the steps of a capacity-provider
+/// flow waits once for each machine's start, and never once more for a span of Amazon ECS's
+/// own after it.
+///
+/// A running machine whose record holds neither — a guest rebooted past the boots Amazon EC2
+/// retains — is up either way, and its launch is the earliest instant it can have come up at.
+fn machine_up_at(
+    instance: &::service_com_amazonaws_ec2_amazonec2::state::InstanceRecord,
+) -> SystemTime {
+    instance
+        .boots
+        .first()
+        .map(|boot| boot.booted_at)
+        .or(instance.boot_due)
+        .unwrap_or(instance.launch_time)
 }
 
 /// The file the container agent reads its configuration out of ON the instance it runs on:

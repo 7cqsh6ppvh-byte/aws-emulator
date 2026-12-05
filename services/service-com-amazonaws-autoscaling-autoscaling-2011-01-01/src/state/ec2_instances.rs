@@ -414,9 +414,7 @@ pub fn launch<Eng: Send + Sync + 'static>(
             last_reboot_queued_at: None,
             diagnostic_interrupts: 0,
             last_diagnostic_interrupt_at: None,
-            // The guest's FIRST boot: its operating system comes up as the instance
-            // finishes starting, the same instant the `pending` -> `running` move above
-            // falls due.
+            // The guest has not booted yet: its FIRST boot is what `boot_due` below owes.
             boots: Vec::new(),
             // The guest's own storage starts empty: what is on it is what the instance's
             // user-data program puts there, boot by boot.
@@ -427,7 +425,17 @@ pub fn launch<Eng: Send + Sync + 'static>(
             // And no key has been pushed at it: a pushed key lands on the machine through
             // EC2 Instance Connect's own push, which nothing of a launch performs.
             managed_ssh_keys: Vec::new(),
-            boot_due: Some(launch_time + ec2::TRANSITION_DELAY),
+            // The guest's FIRST boot: its operating system comes up as the instance
+            // finishes starting, the same instant the `pending` -> `running` move above
+            // falls due — so it is owed on the span THIS service settles its launch on
+            // ([`crate::state::LAUNCH_TRANSITION`]) and not on the span Amazon EC2 takes a
+            // launch of its own in. A group does the launching INSIDE the call that asked
+            // for it, so the machine a member the group reports in service runs on is a
+            // machine whose guest has come up: a span of Amazon EC2's own interposed after
+            // that would leave the account holding a running instance with no operating
+            // system on it, which is work the next reader — the container agent's own
+            // registration among them — would have to wait out for nothing.
+            boot_due: Some(launch_time + crate::state::LAUNCH_TRANSITION),
             launch_time,
             // One instance per reservation, so it is that reservation's first.
             ami_launch_index: 0,
