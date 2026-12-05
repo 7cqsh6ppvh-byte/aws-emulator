@@ -274,22 +274,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // An `uploadId` is a receipt THIS service issued (`StartContentUpload`) naming an
-        // upload of the knowledge base this content lives in. An id no upload of it holds —
-        // one never issued, one of another knowledge base, or one whose URL expired and was
-        // reclaimed — points at no asset, so the update is refused with the modelled input
-        // failure instead of leaving the content pointing at nothing.
+        // upload of the knowledge base this content lives in. An id no live upload of it
+        // holds — one never issued, one whose URL expired, or one of another knowledge
+        // base — points at no asset, so the update is refused with the modelled input
+        // failure instead of leaving the content pointing at nothing, and which of those
+        // conditions held decides the sentence (`crate::state::live_content_upload`).
         let replacement = match input.upload_id.as_deref() {
             None => None,
             Some(upload_id) => {
-                let upload = store
-                    .content_upload(upload_id)
-                    .filter(|upload| upload.knowledge_base_id == knowledge_base_id)
-                    .filter(|upload| !upload.has_expired(now))
-                    .cloned();
-                let Some(upload) = upload else {
-                    return Err(validation(
-                        crate::state::MESSAGE_INVALID_UPLOAD_ID.to_string(),
-                    ));
+                let upload = match store.live_content_upload(upload_id, &knowledge_base_id, now) {
+                    Ok(upload) => upload.clone(),
+                    Err(message) => return Err(validation(message.to_string())),
                 };
                 // The store holds as many asset bytes as this emulator keeps, and a
                 // replacement is measured against that same figure: the bytes this content

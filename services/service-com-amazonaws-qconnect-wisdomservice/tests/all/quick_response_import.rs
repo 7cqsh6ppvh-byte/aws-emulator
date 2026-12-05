@@ -1031,7 +1031,7 @@ async fn a_start_this_endpoint_cannot_serve_is_refused() {
             ABSENT_UUID.to_string(),
             400,
             "ValidationException",
-            "Invalid Upload Id".to_string(),
+            "Invalid uploadId".to_string(),
         ),
         (
             "an upload of another knowledge base",
@@ -1047,7 +1047,7 @@ async fn a_start_this_endpoint_cannot_serve_is_refused() {
             expired_upload_id,
             400,
             "ValidationException",
-            "Invalid Upload Id".to_string(),
+            "Invalid uploadId".to_string(),
         ),
     ];
     for (label, knowledge_base, upload, status, code, message) in cases {

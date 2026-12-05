@@ -742,16 +742,28 @@ async fn create_content_refuses_an_upload_id_this_service_does_not_hold() {
         .await;
     emulator.expire_upload(&expired_upload);
 
+    // Each row: the case, the `uploadId` it names, and the fixed sentence this endpoint
+    // words that condition with — a pointer it holds no live upload for at all is worded
+    // differently from one it holds under ANOTHER knowledge base.
     let table = [
         (
             "an uploadId this service never issued",
             format!("bogus-upload-{ABSENT_UUID}"),
+            "Invalid uploadId",
         ),
-        ("an uploadId of another knowledge base", foreign_upload),
-        ("an uploadId whose URL has expired", expired_upload),
+        (
+            "an uploadId of another knowledge base",
+            foreign_upload,
+            "Invalid Upload Id",
+        ),
+        (
+            "an uploadId whose URL has expired",
+            expired_upload,
+            "Invalid uploadId",
+        ),
     ];
 
-    for (case, upload_id) in table {
+    for (case, upload_id, message) in table {
         let refused = emulator
             .send(
                 "POST",
@@ -773,7 +785,7 @@ async fn create_content_refuses_an_upload_id_this_service_does_not_hold() {
         );
         assert_eq!(
             refused.message(),
-            "Invalid Upload Id",
+            message,
             "case {case:?}: unexpected message in {}",
             refused.body
         );

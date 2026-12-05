@@ -96,9 +96,12 @@ const SIGNATURE_MISMATCH_MESSAGE: &str = "The request signature we calculated do
 const ACCESS_DENIED_CODE: &str = "AccessDenied";
 const ACCESS_DENIED_MESSAGE: &str = "Access Denied";
 
-/// The one sentence the modelled refusal of an `uploadId` that is no upload of the addressed
-/// knowledge base carries: fixed text that names neither the member nor the id.
-const MESSAGE_INVALID_UPLOAD_ID: &str = "Invalid Upload Id";
+/// The two sentences the modelled refusal of an `uploadId` that is no live upload of the
+/// addressed knowledge base carries: fixed texts that name neither the id nor the knowledge
+/// base. A pointer this endpoint holds no live upload for at all is worded differently from
+/// one it holds under ANOTHER knowledge base.
+const MESSAGE_INVALID_UPLOAD_ID: &str = "Invalid uploadId";
+const MESSAGE_UPLOAD_ID_OF_ANOTHER_KNOWLEDGE_BASE: &str = "Invalid Upload Id";
 
 /// The sentence the object store answers a request presented after its own window has passed
 /// with — the class the plane words the same way for a write past the upload's `urlExpiry`.
@@ -516,10 +519,18 @@ async fn one_uploaded_asset_backs_every_content_created_from_it() {
     // whose own knowledge base no longer exists, over both operations that read a receipt.
     let foreign_upload = emulator.written_upload(&other_knowledge_base_id).await;
     let rows = [
-        ("an uploadId this endpoint never issued", ABSENT_UUID.to_string()),
-        ("an uploadId of another knowledge base", foreign_upload),
+        (
+            "an uploadId this endpoint never issued",
+            ABSENT_UUID.to_string(),
+            MESSAGE_INVALID_UPLOAD_ID,
+        ),
+        (
+            "an uploadId of another knowledge base",
+            foreign_upload,
+            MESSAGE_UPLOAD_ID_OF_ANOTHER_KNOWLEDGE_BASE,
+        ),
     ];
-    for (case, named) in rows {
+    for (case, named, message) in rows {
         let refused = emulator
             .create_content(&knowledge_base_id, &format!("content-for-{case}"), &named)
             .await;
@@ -530,7 +541,7 @@ async fn one_uploaded_asset_backs_every_content_created_from_it() {
         );
         assert_eq!(
             refused.string("/message"),
-            MESSAGE_INVALID_UPLOAD_ID,
+            message,
             "case {case:?} (CreateContent): expected the endpoint's fixed sentence, got {refused:?}"
         );
         let refused = emulator
@@ -547,7 +558,7 @@ async fn one_uploaded_asset_backs_every_content_created_from_it() {
         );
         assert_eq!(
             refused.string("/message"),
-            MESSAGE_INVALID_UPLOAD_ID,
+            message,
             "case {case:?} (UpdateContent): expected the endpoint's fixed sentence, got {refused:?}"
         );
     }

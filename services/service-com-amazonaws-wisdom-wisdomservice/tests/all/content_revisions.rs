@@ -65,9 +65,12 @@ const TYPE_PDF: &str = "application/pdf";
 const MESSAGE_KNOWLEDGE_BASE_NOT_FOUND: &str = "Knowledge Base does not exist.";
 const MESSAGE_CONTENT_NOT_FOUND: &str = "Content does not exist.";
 
-/// The sentence an `uploadId` naming no upload of this knowledge base is refused with: the
-/// endpoint's own fixed text for the class, which names neither the member nor the id.
-const MESSAGE_INVALID_UPLOAD_ID: &str = "Invalid Upload Id";
+/// The sentences an `uploadId` naming no live upload of the addressed knowledge base is
+/// refused with: the endpoint's own fixed texts for the class, which name neither the id
+/// nor the knowledge base. A pointer this endpoint holds no live upload for at all is
+/// worded differently from one it holds under ANOTHER knowledge base.
+const MESSAGE_INVALID_UPLOAD_ID: &str = "Invalid uploadId";
+const MESSAGE_UPLOAD_ID_OF_ANOTHER_KNOWLEDGE_BASE: &str = "Invalid Upload Id";
 
 /// The optional member of the modelled `PreconditionFailedException`, which this endpoint
 /// leaves UNSET: the whole of that refusal is its 412 and its error code, so the assertions
@@ -924,7 +927,7 @@ async fn an_update_this_service_cannot_apply_is_refused_and_leaves_the_record_as
             json!({ "uploadId": foreign_upload.clone() }),
             400,
             "ValidationException",
-            Some(MESSAGE_INVALID_UPLOAD_ID),
+            Some(MESSAGE_UPLOAD_ID_OF_ANOTHER_KNOWLEDGE_BASE),
         ),
     ];
 

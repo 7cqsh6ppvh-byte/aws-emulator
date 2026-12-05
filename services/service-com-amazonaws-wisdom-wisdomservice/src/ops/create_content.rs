@@ -310,22 +310,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The `uploadId` is a receipt THIS service issued (`StartContentUpload`), and it
         // names an upload of the knowledge base this content is being created in. An id no
-        // upload of it holds — one never issued, one of another knowledge base, or one
-        // whose URL expired and was reclaimed — points at no asset, so the create is
-        // refused with the modelled input failure instead of storing a content with nothing
-        // behind it.
-        let upload = state
-            .content_upload(&input.upload_id)
-            .filter(|upload| upload.knowledge_base_id == knowledge_base_id)
-            .filter(|upload| !upload.has_expired(now))
-            .cloned();
-        let Some(upload) = upload else {
-            return Err(CreateContentErrorModeled::ValidationException(
-                ValidationException {
-                    message: Some(crate::state::MESSAGE_INVALID_UPLOAD_ID.to_string()),
-                },
-            )
-            .into());
+        // live upload of it holds — one never issued, one whose URL expired, or one of
+        // another knowledge base — points at no asset the create may finalize, so the
+        // create is refused with the modelled input failure instead of storing a content
+        // with nothing behind it. Which of those conditions held decides the sentence
+        // (`crate::state::live_content_upload`), so a caller can tell a pointer this
+        // endpoint cannot read at all from one it reads under another knowledge base.
+        let upload = match state.live_content_upload(&input.upload_id, &knowledge_base_id, now) {
+            Ok(upload) => upload.clone(),
+            Err(message) => {
+                return Err(CreateContentErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into())
+            }
         };
 
         let Some(content_id) = state.mint_content_id() else {
