@@ -162,12 +162,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle_clock();
 
-        // Every key must be a `TagKey` and every value a `TagValue`; the request
-        // walk checks neither side of a MAP, so the modelled bounds and character
-        // classes are enforced before anything is written (see
-        // `crate::state::tag_key_violation`).
+        // Every key must be a `TagKey` and every value a `TagValue`. The request walk
+        // reads a map's KEY as a path segment rather than as a constrained value, so
+        // neither the key's modelled bounds nor its character class is checked ahead of
+        // this handler and both are enforced here, before anything is written (see
+        // `crate::state::tag_map_key_violation`); the value side is checked too, so the
+        // stored map holds only pairs the model declares.
         if let Some(violation) = input.tags.iter().find_map(|(key, value)| {
-            crate::state::tag_key_violation("tags", key)
+            crate::state::tag_map_key_violation("tags", key)
                 .or_else(|| crate::state::tag_value_violation("tags", value))
         }) {
             return Err(

@@ -23,7 +23,9 @@
 //! The suites at the end of this file state how the two tagging surfaces this service
 //! models relate: a resource carries ONE tag map, the trio keyed on the open
 //! `ResourceARN` addresses whichever resource kind that ARN's resource segment names,
-//! and the trio keyed on `StreamName`/`StreamARN` resolves streams only.
+//! and the trio keyed on `StreamName`/`StreamARN` resolves streams only — and then that
+//! a tag key or value this service stores is one the shape the model targets admits, its
+//! `@pattern` included, wherever the string reaches a handler.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -1264,5 +1266,428 @@ async fn the_stream_keyed_surface_refuses_an_arn_of_another_resource_kind() {
         observed, expected,
         "case \"the channel's own surface\": the ResourceARN-keyed trio must serve the kind \
          the ARN names, expected {expected:?}, got {observed:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// `TagKey`/`TagValue`'s modelled CHARACTER CLASS
+// ---------------------------------------------------------------------------
+//
+// The rule: a tag key or value this service stores is one the shape the model targets
+// admits — `TagKey`'s and `TagValue`'s `@length` AND their `@pattern` — wherever that
+// string reaches a handler, the key side of a tag MAP included, so the keys the tagging
+// half accepts are exactly the keys the untagging half takes back.
+//
+// The character classes below are read off those two expressions, from
+// `smithy_query(query="shape", shape="TagKey,TagValue")`:
+// `^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$` and `^[\p{L}\p{Z}\p{N}_.:/=+\-@]*$` — Unicode
+// letters, separators and numbers, plus `_ . : / = + - @`. Each row is a different kind
+// of character the class does or does not admit, rather than a different spelling of one.
+
+/// Strings the modelled `@pattern` does NOT admit, each `(case, value)`: ASCII
+/// punctuation the class omits, a currency symbol, a control character (which is not a
+/// `\p{Z}` separator) and a pictographic symbol (which is in no admitted category).
+const OUTSIDE_THE_CLASS: &[(&str, &str)] = &[
+    ("an exclamation mark", "bad!key"),
+    ("a number sign", "one#two"),
+    ("a comma", "one,two"),
+    ("a parenthesis pair", "one(two)"),
+    ("an asterisk", "one*two"),
+    ("a percent sign", "one%two"),
+    ("a currency symbol", "one$two"),
+    ("a tab, a control character rather than a separator", "one\ttwo"),
+    ("a pictographic symbol", "one 🎥 two"),
+    ("a double quote", "one\"two\""),
+    ("a backslash", "one\\two"),
+    ("a semicolon", "one;two"),
+];
+
+/// Strings the modelled `@pattern` DOES admit, each `(case, value)`, spanning the
+/// categories the expression names rather than the ASCII letters the recorded case used.
+const INSIDE_THE_CLASS: &[(&str, &str)] = &[
+    ("Cyrillic letters", "ключ"),
+    ("Han characters", "日本語"),
+    ("a no-break space, a separator that is not a plain space", "owner\u{00a0}team"),
+    ("Arabic-Indic digits", "١٢٣"),
+    ("every punctuation character the class lists", "a_b.c:d/e=f+g-h@i"),
+    ("a Roman numeral, a number that is not a digit", "Ⅻ"),
+    ("a vulgar fraction, another member of the number category", "½"),
+    ("a combining-mark letter sequence", "Ünicode"),
+];
+
+/// Assert `reply` is a refused request that states the `@pattern` requirement for
+/// `pattern` and quotes none of `rejected`.
+fn assert_pattern_refusal(case: &str, reply: &Reply, code: &str, pattern: &str, rejected: &str) {
+    assert_modeled_failure(case, reply, 400, code);
+    let stated = message(&reply.body);
+    assert!(
+        stated.starts_with("1 validation error detected: "),
+        "case {case:?}: expected the counted validation envelope, got {stated:?}"
+    );
+    assert!(
+        stated.contains("Member must satisfy regular expression pattern:"),
+        "case {case:?}: expected a clause stating the pattern requirement, got {stated:?}"
+    );
+    assert!(
+        stated.contains(pattern),
+        "case {case:?}: expected the clause to quote {pattern:?}, got {stated:?}"
+    );
+    assert!(
+        !stated.contains(rejected),
+        "case {case:?}: the clause must quote no rejected value, but {rejected:?} appears in \
+         {stated:?}"
+    );
+}
+
+/// A tag key outside `TagKey`'s modelled character class is refused by every operation
+/// that accepts one — the MAP-keyed `TagStream` and `CreateStream` as much as the
+/// list-keyed `UntagStream` — and nothing is written.
+///
+/// This is the key half of the rule: before the fix the map's key reached the store
+/// unchecked, so `TagStream` stored a key `UntagStream` could not be handed back.
+#[tokio::test]
+async fn a_tag_key_outside_the_modeled_character_class_is_refused_everywhere() {
+    let router = harness();
+    let stream = "tag-key-character-class";
+    create_stream(&router, stream).await;
+
+    // One legal tag, so every refusal below can be shown to have written nothing.
+    let reply = call(
+        &router,
+        "/tagStream",
+        serde_json::json!({ "StreamName": stream, "Tags": { "keep": "me" } }),
+    )
+    .await;
+    assert_eq!(
+        reply.status, 200,
+        "case \"a legal tag\": TagStream failed with {:?}",
+        reply.body
+    );
+    let expected = one_tag("keep", "me");
+
+    for (index, (case, key)) in OUTSIDE_THE_CLASS.iter().enumerate() {
+        // `TagStream`: the key arrives as a MAP key, which no walk ahead of the handler
+        // reads as a value, so the handler states the refusal.
+        let reply = call(
+            &router,
+            "/tagStream",
+            serde_json::json!({ "StreamName": stream, "Tags": tag_map(&[(key, "v")]) }),
+        )
+        .await;
+        assert_pattern_refusal(
+            case,
+            &reply,
+            "InvalidArgumentException",
+            kvs::state::TAG_KEY_PATTERN,
+            key,
+        );
+        let observed = read_tags(&router, case, serde_json::json!({ "StreamName": stream })).await;
+        assert_eq!(
+            observed, expected,
+            "case {case:?}: a refused TagStream must write nothing, expected {expected:?}, \
+             got {observed:?}"
+        );
+
+        // `UntagStream`: the same string as a LIST member, which the walk does read as a
+        // constrained leaf, so the boundary refuses it — the reason the key may never be
+        // stored in the first place.
+        let reply = call(
+            &router,
+            "/untagStream",
+            serde_json::json!({ "StreamName": stream, "TagKeyList": [*key] }),
+        )
+        .await;
+        assert_modeled_failure(case, &reply, 400, "ValidationException");
+
+        // `CreateStream`: the same map, at create time — refused, and no stream is left
+        // behind for a later call to read.
+        let planted = format!("tag-key-outside-{index}");
+        let reply = call(
+            &router,
+            "/createStream",
+            serde_json::json!({ "StreamName": planted, "Tags": tag_map(&[(key, "v")]) }),
+        )
+        .await;
+        assert_pattern_refusal(
+            case,
+            &reply,
+            "InvalidArgumentException",
+            kvs::state::TAG_KEY_PATTERN,
+            key,
+        );
+        let reply = call(
+            &router,
+            "/describeStream",
+            serde_json::json!({ "StreamName": planted }),
+        )
+        .await;
+        assert_modeled_failure(case, &reply, 404, "ResourceNotFoundException");
+    }
+}
+
+/// A tag value outside `TagValue`'s modelled character class is refused, and nothing is
+/// written — on the map-keyed `TagStream` and at create time alike.
+///
+/// A map's VALUE is a constrained leaf the request walk DOES read (the value shape's
+/// constraints ride on the map member), so this half is the boundary's refusal; the rows
+/// pin that the service refuses the same class on both sides of a tag pair.
+#[tokio::test]
+async fn a_tag_value_outside_the_modeled_character_class_is_refused() {
+    let router = harness();
+    let stream = "tag-value-character-class";
+    create_stream(&router, stream).await;
+    let expected: BTreeMap<String, String> = BTreeMap::new();
+
+    for (index, (case, value)) in OUTSIDE_THE_CLASS.iter().enumerate() {
+        let reply = call(
+            &router,
+            "/tagStream",
+            serde_json::json!({ "StreamName": stream, "Tags": tag_map(&[("k", value)]) }),
+        )
+        .await;
+        // A map's VALUE, unlike its key, IS a leaf the request walk reads, so this
+        // refusal is the one that walk states — the generic validation envelope the stack
+        // fronting a stream-addressed operation answers with.
+        assert_modeled_failure(case, &reply, 400, "ValidationException");
+        let observed = read_tags(&router, case, serde_json::json!({ "StreamName": stream })).await;
+        assert_eq!(
+            observed, expected,
+            "case {case:?}: a refused TagStream must write nothing, expected no tags, got \
+             {observed:?}"
+        );
+
+        let planted = format!("tag-value-outside-{index}");
+        let reply = call(
+            &router,
+            "/createStream",
+            serde_json::json!({ "StreamName": planted, "Tags": tag_map(&[("k", value)]) }),
+        )
+        .await;
+        // `CreateStream` names no stream by the selector pair, so its refusals — the
+        // walk's included — carry this service's modelled `InvalidArgumentException`.
+        assert_modeled_failure(case, &reply, 400, "InvalidArgumentException");
+        let reply = call(
+            &router,
+            "/describeStream",
+            serde_json::json!({ "StreamName": planted }),
+        )
+        .await;
+        assert_modeled_failure(case, &reply, 404, "ResourceNotFoundException");
+    }
+}
+
+/// A key and a value the modelled character class DOES admit are stored as sent, reported
+/// back unchanged, and removable by the same string — through `TagStream`, through
+/// `CreateStream`, and back out through `UntagStream`.
+///
+/// The other half of the rule: enforcing the expression must refuse nothing the model
+/// admits, including the categories past the ASCII letters of the recorded case.
+#[tokio::test]
+async fn a_tag_key_and_value_the_modeled_character_class_admits_round_trip() {
+    let router = harness();
+    let stream = "tag-class-round-trip";
+    create_stream(&router, stream).await;
+
+    for (index, (case, text)) in INSIDE_THE_CLASS.iter().enumerate() {
+        // The same string on both sides of one pair, so the row covers the key shape and
+        // the value shape at once.
+        let reply = call(
+            &router,
+            "/tagStream",
+            serde_json::json!({ "StreamName": stream, "Tags": tag_map(&[(text, text)]) }),
+        )
+        .await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case:?}: TagStream must accept what the modelled class admits, got {} with \
+             {:?}",
+            reply.status, reply.body
+        );
+        let observed = read_tags(&router, case, serde_json::json!({ "StreamName": stream })).await;
+        let expected = one_tag(text, text);
+        assert_eq!(
+            observed, expected,
+            "case {case:?}: expected the tag stored as sent {expected:?}, got {observed:?}"
+        );
+
+        // The key the tagging half accepted is a key the untagging half takes back.
+        let reply = call(
+            &router,
+            "/untagStream",
+            serde_json::json!({ "StreamName": stream, "TagKeyList": [*text] }),
+        )
+        .await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case:?}: UntagStream must remove the key TagStream accepted, got {} with {:?}",
+            reply.status, reply.body
+        );
+        let observed = read_tags(&router, case, serde_json::json!({ "StreamName": stream })).await;
+        assert!(
+            observed.is_empty(),
+            "case {case:?}: expected the key removed, got {observed:?}"
+        );
+
+        // And the same pair at create time, where the identical map is read.
+        let created = format!("tag-class-created-{index}");
+        let reply = call(
+            &router,
+            "/createStream",
+            serde_json::json!({ "StreamName": created, "Tags": tag_map(&[(text, text)]) }),
+        )
+        .await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case:?}: CreateStream must accept what the modelled class admits, got {} with \
+             {:?}",
+            reply.status, reply.body
+        );
+        let observed =
+            read_tags(&router, case, serde_json::json!({ "StreamName": created })).await;
+        assert_eq!(
+            observed, expected,
+            "case {case:?}: expected the created stream's tags {expected:?}, got {observed:?}"
+        );
+    }
+
+    // An empty value, which `TagValue`'s `@length(min: 0)` admits and its expression
+    // matches, is still accepted beside the rows above.
+    let reply = call(
+        &router,
+        "/tagStream",
+        serde_json::json!({ "StreamName": stream, "Tags": { "marker": "" } }),
+    )
+    .await;
+    assert_eq!(
+        reply.status, 200,
+        "case \"an empty value\": TagStream failed with {:?}",
+        reply.body
+    );
+    let observed = read_tags(
+        &router,
+        "an empty value",
+        serde_json::json!({ "StreamName": stream }),
+    )
+    .await;
+    assert_eq!(
+        observed,
+        one_tag("marker", ""),
+        "case \"an empty value\": expected the empty value stored, got {observed:?}"
+    );
+}
+
+/// A tag key outside `TagKey`'s modelled LENGTH band is refused by the map-keyed
+/// operations with the same clause the character class is refused with: one refusal
+/// naming the whole set a key must satisfy, at each published bound and one past it.
+#[tokio::test]
+async fn a_tag_key_outside_the_modeled_length_band_is_refused_by_the_map_keyed_operations() {
+    let router = harness();
+    let stream = "tag-key-length-band";
+    create_stream(&router, stream).await;
+
+    let min = kvs::state::MIN_TAG_KEY_LENGTH;
+    let max = kvs::state::MAX_TAG_KEY_LENGTH;
+    // (case, the key, whether the modelled band admits it): each published bound, one
+    // past each of them.
+    let rows: Vec<(&str, String, bool)> = vec![
+        ("one character below the minimum", "k".repeat(min - 1), false),
+        ("at the minimum", "k".repeat(min), true),
+        ("at the maximum", "k".repeat(max), true),
+        ("one character past the maximum", "k".repeat(max + 1), false),
+    ];
+
+    for (case, key, admitted) in &rows {
+        let reply = call(
+            &router,
+            "/tagStream",
+            serde_json::json!({
+                "StreamName": stream,
+                "Tags": tag_map(&[(key.as_str(), "v")])
+            }),
+        )
+        .await;
+        if *admitted {
+            assert_eq!(
+                reply.status, 200,
+                "case {case:?}: expected HTTP 200, got {} with {:?}",
+                reply.status, reply.body
+            );
+            let reply = call(
+                &router,
+                "/untagStream",
+                serde_json::json!({ "StreamName": stream, "TagKeyList": [key.clone()] }),
+            )
+            .await;
+            assert_eq!(
+                reply.status, 200,
+                "case {case:?}: UntagStream failed with {:?}",
+                reply.body
+            );
+        } else {
+            assert_modeled_failure(case, &reply, 400, "InvalidArgumentException");
+            let stated = message(&reply.body);
+            assert!(
+                stated.contains("Map keys must satisfy constraint:"),
+                "case {case:?}: expected the map-key clause, got {stated:?}"
+            );
+        }
+    }
+}
+
+/// The tagging surfaces that reach `TagKey`/`TagValue` through a STRUCTURE member —
+/// `TagResource` and `CreateSignalingChannel`, whose `Tag` carries `Key` and `Value` —
+/// refuse the same character class, and write nothing when they do.
+///
+/// Those members are constrained leaves the request walk reads, so the rule holds there
+/// through the boundary rather than through a handler; the rows pin that it holds, so the
+/// whole tagging surface admits one set of keys and values.
+#[tokio::test]
+async fn the_structure_keyed_tagging_surface_refuses_the_same_character_class() {
+    let router = harness();
+    let arn = create_stream(&router, "tag-structure-class").await;
+
+    for (index, (case, text)) in OUTSIDE_THE_CLASS.iter().enumerate() {
+        // The key half, as `Tag$Key`.
+        let reply = call(
+            &router,
+            "/TagResource",
+            serde_json::json!({
+                "ResourceARN": arn.clone(),
+                "Tags": [{ "Key": *text, "Value": "v" }]
+            }),
+        )
+        .await;
+        assert_modeled_failure(case, &reply, 400, "InvalidArgumentException");
+
+        // The value half, as `Tag$Value`.
+        let reply = call(
+            &router,
+            "/TagResource",
+            serde_json::json!({
+                "ResourceARN": arn.clone(),
+                "Tags": [{ "Key": "k", "Value": *text }]
+            }),
+        )
+        .await;
+        assert_modeled_failure(case, &reply, 400, "InvalidArgumentException");
+
+        // And the same structure at channel-create time.
+        let reply = call(
+            &router,
+            "/createSignalingChannel",
+            serde_json::json!({
+                "ChannelName": format!("tag-structure-channel-{index}"),
+                "Tags": [{ "Key": *text, "Value": "v" }]
+            }),
+        )
+        .await;
+        assert_modeled_failure(case, &reply, 400, "InvalidArgumentException");
+    }
+
+    let observed = read_resource_tags(&router, "after the refused structure tags", &arn).await;
+    assert!(
+        observed.is_empty(),
+        "case \"after the refused structure tags\": a refused tag write must store nothing, \
+         got {observed:?}"
     );
 }

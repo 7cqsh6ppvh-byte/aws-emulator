@@ -542,19 +542,76 @@ pub const MAX_TAG_KEY_LENGTH: usize = 128;
 /// its minimum is 0, so an empty value is valid.
 pub const MAX_TAG_VALUE_LENGTH: usize = 256;
 
-/// Why `key` is not a `TagKey`, or `None` when it is one.
+/// `TagKey`'s modeled `@pattern`, from
+/// `smithy_query(query="shape", shape="TagKey")`: the characters a tag key may be
+/// written with, as Unicode general categories — letters, separators and numbers, plus
+/// `_.:/=+-@`.
+pub const TAG_KEY_PATTERN: &str = r"^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$";
+
+/// `TagValue`'s modeled `@pattern`, from
+/// `smithy_query(query="shape", shape="TagValue")`: the same character class
+/// [`TAG_KEY_PATTERN`] states, written without the group.
+pub const TAG_VALUE_PATTERN: &str = r"^[\p{L}\p{Z}\p{N}_.:/=+\-@]*$";
+
+/// Whether `key` is a `TagKey`: inside the modeled length band
+/// ([`MIN_TAG_KEY_LENGTH`], [`MAX_TAG_KEY_LENGTH`]) AND admitted by the modeled
+/// expression ([`TAG_KEY_PATTERN`]).
 ///
-/// A MAP KEY's own `@length` is not among the constraints the request walk's validator
-/// checks — an empty key reaches the handler — so the operations that accept tag keys
-/// enforce it themselves. The message is built from the request, naming the member and
-/// the constraint it failed, in the form the framework's own validation envelope uses.
+/// The expression is read the one way every request of this tree is held to a modeled
+/// `@pattern` (`service_common::unapplied_patterns::modelled_pattern_admits`), so a key
+/// a handler judges is judged exactly as the request walk judges one it reaches — which
+/// is what makes a key the tagging surface accepts a key the untagging surface accepts
+/// back.
+#[must_use]
+pub fn is_tag_key(key: &str) -> bool {
+    (MIN_TAG_KEY_LENGTH..=MAX_TAG_KEY_LENGTH).contains(&key.chars().count())
+        && ::service_common::unapplied_patterns::modelled_pattern_admits(TAG_KEY_PATTERN, key)
+}
+
+/// Whether `value` is a `TagValue`: no longer than [`MAX_TAG_VALUE_LENGTH`] (its
+/// modeled minimum is 0) and admitted by [`TAG_VALUE_PATTERN`], read the way
+/// [`is_tag_key`] reads a key's expression.
+#[must_use]
+pub fn is_tag_value(value: &str) -> bool {
+    value.chars().count() <= MAX_TAG_VALUE_LENGTH
+        && ::service_common::unapplied_patterns::modelled_pattern_admits(TAG_VALUE_PATTERN, value)
+}
+
+/// How an operation that accepts a tag MAP refuses a key its key shape does not admit,
+/// or `None` when `key` is a `TagKey`.
 ///
-/// `TagKey`'s `@pattern` (`^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$`, a regular expression over
-/// Unicode general categories) is NOT evaluated here: `@pattern` checking belongs to
-/// the framework's validating walk, which owns it for every member it does reach, and
-/// a key the pattern rejects is therefore stored rather than refused. Closing that gap
-/// belongs in that walk rather than in one service's handlers.
+/// A map's KEY is the one constrained leaf no walk ahead of a handler reports — that walk
+/// reads a key as a path segment rather than as a constrained value, so NEITHER
+/// `TagKey`'s `@length` nor its `@pattern` is checked there — so an operation handed a
+/// `ResourceTags` map applies the key shape's own constraints itself and states the
+/// refusal in the framework's own envelope and clause over the MAP member
+/// (`service_common::validation_message::map_key_refusal`): one clause naming the whole
+/// set a key has to satisfy rather than the one constraint this key broke, and quoting no
+/// rejected value, which is what every refusal of this service states.
+#[must_use]
+pub fn tag_map_key_violation(member: &str, key: &str) -> Option<String> {
+    if is_tag_key(key) {
+        return None;
+    }
+    Some(::service_common::validation_message::map_key_refusal(
+        member,
+        MIN_TAG_KEY_LENGTH as i64,
+        MAX_TAG_KEY_LENGTH as i64,
+        TAG_KEY_PATTERN,
+    ))
+}
+
+/// Why `key` is not a `TagKey`, or `None` when it is one, for a key that reaches a
+/// handler as an ELEMENT of a list rather than as a map key — stated as the clause the
+/// walk states about a member it reports, at the member the key was sent under.
+///
+/// [`tag_map_key_violation`] is the same rule over the other surface: both ask
+/// [`is_tag_key`], so the keys the two tagging halves accept are the same set, and only
+/// the WORDING differs, because the position the offending value sat at differs.
 pub fn tag_key_violation(member: &str, key: &str) -> Option<String> {
+    if is_tag_key(key) {
+        return None;
+    }
     let length = key.chars().count();
     if !(MIN_TAG_KEY_LENGTH..=MAX_TAG_KEY_LENGTH).contains(&length) {
         return Some(format!(
@@ -563,21 +620,53 @@ pub fn tag_key_violation(member: &str, key: &str) -> Option<String> {
              than or equal to {MAX_TAG_KEY_LENGTH}"
         ));
     }
-    None
+    Some(member_clause_refusal(
+        member,
+        ::aws_smithy_schema_server::ViolationKind::Pattern(TAG_KEY_PATTERN.to_string()),
+    ))
 }
 
-/// Why `value` is not a `TagValue`, or `None` when it is one. The companion of
-/// [`tag_key_violation`]: a map VALUE's `@length` is checked by the request walk for a
-/// list or structure member, but not for the value side of a map, so the tagging
-/// operations check it here.
+/// Why `value` is not a `TagValue`, or `None` when it is one.
+///
+/// Unlike a map's KEY, a map's VALUE is a constrained leaf the request walk DOES read —
+/// the value shape's own constraints ride on the map member — so a value outside
+/// `TagValue`'s `@length` or [`TAG_VALUE_PATTERN`] is refused ahead of a handler. This is
+/// the writer's own backstop over the same two constraints, asking [`is_tag_value`], so
+/// the invariant the stored map carries (every pair is one the model declares) is checked
+/// where the map is written and not only at the boundary.
 pub fn tag_value_violation(member: &str, value: &str) -> Option<String> {
+    if is_tag_value(value) {
+        return None;
+    }
     if value.chars().count() > MAX_TAG_VALUE_LENGTH {
         return Some(format!(
             "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
              Member must have length less than or equal to {MAX_TAG_VALUE_LENGTH}"
         ));
     }
-    None
+    Some(member_clause_refusal(
+        member,
+        ::aws_smithy_schema_server::ViolationKind::Pattern(TAG_VALUE_PATTERN.to_string()),
+    ))
+}
+
+/// The framework's own one-clause refusal about `member`, stating the requirement `kind`
+/// names and quoting no rejected value.
+///
+/// Both sentences come from the framework through `service_common::validation_message`
+/// (`requirement` for the clause, `envelope_over` for the count), so a requirement a
+/// handler states cannot be worded differently from the one the walk states for the same
+/// constraint.
+fn member_clause_refusal(
+    member: &str,
+    kind: ::aws_smithy_schema_server::ViolationKind,
+) -> String {
+    let clause = format!(
+        "Value at '{member}' failed to satisfy constraint: {}",
+        ::service_common::validation_message::requirement(kind)
+    );
+    ::service_common::validation_message::envelope_over(std::slice::from_ref(&clause))
+        .unwrap_or(clause)
 }
 
 /// Why a `StreamName`/`StreamARN` or `ChannelName`/`ChannelARN` pair did not name a

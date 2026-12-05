@@ -154,10 +154,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle_clock();
 
-        // Every listed key must be a `TagKey`; a list member's `@length` and
-        // `@pattern` are checked by the request walk, and the same rule is applied
-        // here so both tagging operations refuse the same keys (see
-        // `crate::state::tag_key_violation`).
+        // Every listed key must be a `TagKey`. A list member's `@length` and `@pattern`
+        // are checked by the request walk, which refuses such a key ahead of this
+        // handler; the same rule is applied here over the one predicate both tagging
+        // halves ask (`crate::state::is_tag_key`), so a key this operation refuses is a
+        // key `TagStream` refuses too — and a key `TagStream` stored can always be
+        // handed back here.
         if let Some(violation) = input
             .tag_key_list
             .iter()

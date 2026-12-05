@@ -203,6 +203,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle_clock();
 
+        // A create reaches the same `ResourceTags` map `TagStream` does, whose KEY the
+        // request walk reads as a path segment rather than as a constrained value, so
+        // the key shape's modelled bounds and character class are enforced here — ahead
+        // of anything this operation asks about the store, the way the form of a request
+        // is judged before its effect (see `crate::state::tag_map_key_violation`).
+        if let Some(violation) = input.tags.iter().flatten().find_map(|(key, value)| {
+            crate::state::tag_map_key_violation("tags", key)
+                .or_else(|| crate::state::tag_value_violation("tags", value))
+        }) {
+            return Err(
+                CreateStreamErrorModeled::InvalidArgumentException(InvalidArgumentException {
+                    message: Some(violation),
+                })
+                .into(),
+            );
+        }
+
         // The stream name is the per-account, per-region identifier, so a create
         // under a name already in the store is a conflict, never an update.
         if store.streams.contains_key(&input.stream_name) {
