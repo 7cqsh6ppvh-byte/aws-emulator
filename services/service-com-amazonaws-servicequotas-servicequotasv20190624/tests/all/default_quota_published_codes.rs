@@ -244,7 +244,8 @@ async fn a_re_keyed_row_reports_the_facts_aws_publishes() {
 
 /// Every KMS per-operation request rate is published the one way its class is: the
 /// operation's name, a one-second window, that operation's `AWS/Usage` call count, and
-/// the sentence KMS publishes for the class with the operation named in it.
+/// the sentence KMS publishes for the class with the operation named in it — at the
+/// requests per second and the adjustability AWS publishes for that operation's own row.
 #[tokio::test]
 async fn a_kms_request_rate_is_published_as_its_whole_class_is() {
     let engine = emulator();
@@ -301,8 +302,8 @@ async fn a_kms_request_rate_is_published_as_its_whole_class_is() {
         );
         assert_eq!(
             quota["Adjustable"],
-            json!(true),
-            "case {case}: KMS publishes its request rates as adjustable, got {quota}"
+            json!(rate.adjustable),
+            "case {case}: expected the adjustability AWS publishes for this rate, got {quota}"
         );
 
         assert!(

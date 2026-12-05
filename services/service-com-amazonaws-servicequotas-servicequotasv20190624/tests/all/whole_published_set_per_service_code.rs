@@ -162,7 +162,8 @@ const ROWS: &[Row] = &[
         metric: Some(("ResourceCount", "CloudWatch", "AnomalyDetector")),
     },
     // A CodeCatalyst plane published as FIXED, where most rows of this table are
-    // adjustable: the flag is the quota's own published fact.
+    // adjustable: the flag is the quota's own published fact. The sentence of neither is
+    // stated, so neither publishes one.
     row(
         "codecatalyst",
         "L-FBB0CB2B",
@@ -208,11 +209,31 @@ const ROWS: &[Row] = &[
         ),
     ),
     // DataBrew's account planes beside its per-dataset one: the two RULESET planes are
-    // published under codes of their own, with the limits of their own planes.
+    // published under codes of their own, with the limits of their own planes, and the two
+    // JOB planes — the jobs an account may define and the jobs it may run at once — are
+    // likewise separate quotas under separate codes.
     row(
         "databrew",
         "L-0D2C4DFC",
         "Jobs per AWS account",
+        100.0,
+        "None",
+        true,
+        None,
+    ),
+    row(
+        "databrew",
+        "L-935D4120",
+        "Concurrent jobs per AWS account",
+        10.0,
+        "None",
+        true,
+        None,
+    ),
+    row(
+        "databrew",
+        "L-640ABD4F",
+        "Rules per ruleset",
         100.0,
         "None",
         true,

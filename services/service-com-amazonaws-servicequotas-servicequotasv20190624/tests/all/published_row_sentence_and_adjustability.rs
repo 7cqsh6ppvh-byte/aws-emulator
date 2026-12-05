@@ -202,7 +202,8 @@ const ROWS: &[Row] = &[
         ),
     ),
     // CodeCatalyst's package and team planes: every one published as FIXED, which is the
-    // opposite of the shape a row takes when the flag is not stated per row.
+    // opposite of the shape a row takes when the flag is not stated per row — and the one
+    // row whose own published sentence a source states carries it, the rest none.
     row(
         "codecatalyst",
         "L-861435F6",
@@ -210,7 +211,7 @@ const ROWS: &[Row] = &[
         150.0,
         "None",
         false,
-        None,
+        Some("The maximum number of assets in a package version"),
     ),
     row(
         "codecatalyst",

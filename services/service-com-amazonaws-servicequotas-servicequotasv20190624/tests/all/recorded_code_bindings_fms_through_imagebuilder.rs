@@ -234,17 +234,17 @@ const ROWS: &[Row] = &[
         period: None,
         metric: None,
     },
-    // glue — the code whose own quota no source states: it keeps the name and limit it has
-    // carried, and publishes no sentence, because the sentence that row was served with
-    // belongs to the quota `L-83192DBF` publishes.
+    // glue — the CRAWLER CONCURRENCY plane of an account, under the code the recording binds
+    // it to, with the limit and the sentence that recording states for the row; the
+    // security-configuration plane this code had carried is published under `L-83192DBF`.
     Row {
         service_code: "glue",
         quota_code: "L-4071B0E3",
-        quota_name: "Security configurations per account",
-        value: 200.0,
+        quota_name: "Number of crawlers running concurrently per account",
+        value: 150.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some("The maximum number of crawlers running concurrently in your account."),
         period: None,
         metric: None,
     },

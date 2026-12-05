@@ -386,7 +386,6 @@ const DISPLACED_QUOTA_NAMES: &[(&str, &str)] = &[
     ("glue", "Partitions per table"),
     ("glue", "Connections per account"),
     ("glue", "Rate of StartCrawler requests"),
-    ("glue", "Workflows per account"),
     ("glue", "Development endpoints per account"),
     ("glue", "Machine learning transforms per account"),
     ("glue", "Rate of GetTable requests"),

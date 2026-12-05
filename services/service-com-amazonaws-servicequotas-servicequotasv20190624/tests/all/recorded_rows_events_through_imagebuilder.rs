@@ -53,16 +53,11 @@ const SERVICE_CODES: &[&str] = &[
 /// quota some of its codes publish without stating every member of those rows. For the
 /// accounts one Firewall Manager admin account manages and the accounts a policy explicitly
 /// includes or excludes (`fms`), the four per-family planes of `fsx`, and the managed EC2
-/// fleets of a Region, the attributes of one matchmaking player, the
-/// `PolicyPeriodInMinutes` ceiling of a fleet configuration and the players of one
-/// matchmaking ticket (`gamelift`), it states the quota's name and — for most of them — its
+/// fleets of a Region, the attributes of one matchmaking player and the
+/// `PolicyPeriodInMinutes` ceiling of a fleet configuration (`gamelift`), it states the
+/// quota's name and — for most of them — its
 /// limit, while stating no sentence, so each of those rows carries none rather than a
 /// sentence this catalog would be wording itself, which is what the rule forbids.
-///
-/// One `glue` code is the same case reached from the other side: no source states the quota
-/// it publishes, so it keeps the row it has carried — the account's security configurations
-/// under `L-4071B0E3`, whose sentence belongs to the quota `L-83192DBF` publishes and is
-/// therefore published there rather than twice.
 ///
 /// `pub(crate)` so the suites that assert "every row carries its published sentence"
 /// read the one list rather than each keeping a copy of it.
@@ -73,11 +68,9 @@ pub(crate) const PUBLISHED_WITHOUT_A_DESCRIPTION: &[(&str, &str)] = &[
     ("fsx", "L-84EAF187"),
     ("fsx", "L-C5F860DD"),
     ("fsx", "L-DD0F7417"),
-    ("gamelift", "L-67477D57"),
     ("gamelift", "L-9F9DE0B2"),
     ("gamelift", "L-CCBBB4DA"),
     ("gamelift", "L-FDDD1260"),
-    ("glue", "L-4071B0E3"),
 ];
 
 /// Whether the row `service_code` publishes under `quota_code` is one whose own published

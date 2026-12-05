@@ -225,8 +225,11 @@ const ROWS: &[Row] = &[
 /// was served as. The `UpdateTable` call rate the account DATABASE plane's binding displaced
 /// is among them: the code that plane vacated publishes the account's concurrent job runs,
 /// which the recorded listing states for it, so that rate names no code at all.
+///
+/// The account's WORKFLOW plane is no longer among them: the recorded listing states that
+/// `L-7DD7C33A` publishes it, so it is published there (see
+/// `rebound_catalog_rows_codecatalyst_through_kms.rs`).
 const DISPLACED_QUOTA_NAMES: &[&str] = &[
-    "Workflows per account",
     "Development endpoints per account",
     "Machine learning transforms per account",
     "Triggers per account",

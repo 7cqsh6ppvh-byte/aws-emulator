@@ -67,7 +67,7 @@ pub(crate) struct PublishedRow {
 ///
 /// `pub(crate)` so the suite that asserts the same class over the served listing
 /// (`default_quota_published_codes.rs`) pins the same set instead of keeping a copy.
-pub(crate) const PUBLISHED_RATES_PER_SECOND: &[f64] = &[1.0, 5.0, 100.0, 500.0, 2000.0];
+pub(crate) const PUBLISHED_RATES_PER_SECOND: &[f64] = &[1.0, 5.0, 100.0, 500.0, 1000.0, 2000.0];
 
 /// The quotas this catalog publishes for [`KMS`], each under the `QuotaCode` AWS
 /// publishes it as.
@@ -104,9 +104,37 @@ pub(crate) const KMS_ROWS: &[PublishedRow] = &[
         quota_code: "L-FB1A2EEA",
         quota_name: "RotateKeyOnDemand request rate",
         value: 5.0,
-        adjustable: true,
+        adjustable: false,
         throttled_api: Some("RotateKeyOnDemand"),
         description: "Maximum RotateKeyOnDemand requests per second. When you reach this quota, \
+                      KMS rejects requests for this operation for the remainder of the interval.",
+    },
+    PublishedRow {
+        quota_code: "L-D7711EF4",
+        quota_name: "GetKeyRotationStatus request rate",
+        value: 1000.0,
+        adjustable: true,
+        throttled_api: Some("GetKeyRotationStatus"),
+        description: "Maximum GetKeyRotationStatus requests per second. When you reach this \
+                      quota, KMS rejects requests for this operation for the remainder of the \
+                      interval.",
+    },
+    PublishedRow {
+        quota_code: "L-E1C93865",
+        quota_name: "ReplicateKey request rate",
+        value: 5.0,
+        adjustable: true,
+        throttled_api: Some("ReplicateKey"),
+        description: "Maximum ReplicateKey requests per second. When you reach this quota, KMS \
+                      rejects requests for this operation for the remainder of the interval.",
+    },
+    PublishedRow {
+        quota_code: "L-CE1DB614",
+        quota_name: "DisableKeyRotation request rate",
+        value: 5.0,
+        adjustable: true,
+        throttled_api: Some("DisableKeyRotation"),
+        description: "Maximum DisableKeyRotation requests per second. When you reach this quota, \
                       KMS rejects requests for this operation for the remainder of the interval.",
     },
     PublishedRow {
@@ -230,9 +258,10 @@ async fn the_default_listing_publishes_every_row_of_the_kms_catalog() {
 
     // A guard on the TABLE above, not on the emulator: the rows must span both kinds of
     // row and every published rate this catalog carries, so the assertions over them are
-    // not one shape of row repeated. AWS publishes two pairs of these rates at the SAME
+    // not one shape of row repeated. AWS publishes several of these rates at the SAME
     // requests per second (`ListResourceTags` and `GetPublicKey` at 2000,
-    // `RotateKeyOnDemand` and `UpdateCustomKeyStore` at 5), so one distinct value per row
+    // `RotateKeyOnDemand`, `UpdateCustomKeyStore`, `ReplicateKey` and `DisableKeyRotation`
+    // at 5), so one distinct value per row
     // is not a property of the published catalog; the set of published rates IS, and it is
     // pinned exactly so narrowing the table fails here.
     let rates: Vec<&PublishedRow> = KMS_ROWS

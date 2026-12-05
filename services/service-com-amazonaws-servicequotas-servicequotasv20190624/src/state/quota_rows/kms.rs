@@ -12,7 +12,8 @@ const KMS_USAGE_SERVICE: &str = "KMS";
 /// one operation KMS serves per second.
 ///
 /// KMS publishes a rate quota for each of its API operations, and every member of such
-/// a row but the operation's own name and the value is the same across the class: the
+/// a row but the operation's own name, its value and (for one row the service publishes as
+/// fixed) its adjustability is the same across the class: the
 /// `QuotaName` is the operation's name followed by `request rate`, the window is one
 /// second, the usage metric is that operation's `AWS/Usage` `CallCount`
 /// ([`call_count_metric`]) under the `KMS` service dimension, and the `Description` is
@@ -65,11 +66,22 @@ pub(in crate::state) fn kms_quotas() -> Vec<QuotaRow> {
         kms_request_rate("ListResourceTags", 2000.0).code("L-FB6513A2"),
         kms_request_rate("GetParametersForImport", 1.0).code("L-515A0541"),
         kms_request_rate("GetPublicKey", 2000.0).code("L-E4FBCA5E"),
+        kms_request_rate("GetKeyRotationStatus", 1000.0).code("L-D7711EF4"),
+        kms_request_rate("ReplicateKey", 5.0).code("L-E1C93865"),
         // The recording states this code's throttled operation but not its value. SOURCE
         // for the 5: the "Request quotas for each AWS KMS API operation" table of the KMS
-        // Developer Guide's "Quotas" chapter, whose row for `RotateKeyOnDemand` publishes
-        // 5 requests per second.
-        kms_request_rate("RotateKeyOnDemand", 5.0).code("L-FB1A2EEA"),
+        // Developer Guide's "Quotas" chapter, whose row for `DisableKeyRotation` — like
+        // every key-rotation management operation's — publishes 5 requests per second.
+        kms_request_rate("DisableKeyRotation", 5.0).code("L-CE1DB614"),
+        // The recording states this code's throttled operation but not its value, and
+        // publishes the row as NOT adjustable — the one row of this rate class the service
+        // publishes that way, so the row states it rather than taking the class's
+        // adjustability. SOURCE for the 5: the "Request quotas for each AWS KMS API
+        // operation" table of the KMS Developer Guide's "Quotas" chapter, whose row for
+        // `RotateKeyOnDemand` publishes 5 requests per second.
+        kms_request_rate("RotateKeyOnDemand", 5.0)
+            .code("L-FB1A2EEA")
+            .fixed(),
         // The recording states this code's name but not its value. SOURCE for the 5: the
         // "Request quotas for each AWS KMS API operation" table of the KMS Developer
         // Guide's "Quotas" chapter, whose row for `UpdateCustomKeyStore` — like every

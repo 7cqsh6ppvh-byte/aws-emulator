@@ -238,12 +238,11 @@ async fn the_glue_data_quality_concurrency_planes_are_published_as_counts() {
             )),
             "case {case}: expected the {kind}-run plane of the account, got {quota}"
         );
-        // The two rows of the class agree on the facts the class fixes. The EVALUATION
-        // plane's figure is the one the recorded listing states under its code; the
-        // RECOMMENDATION plane's own figure and sentence no source available here states,
-        // so what is pinned for it is the acknowledged class fallback the row is built with
-        // (`src/state/quota_rows.rs`) rather than a verified published fact — it is
-        // replaced the moment that plane's own figure can be sourced.
+        // The two rows of the class agree on the facts the class fixes, each at the figure
+        // the recorded listing states under its own code. The RECOMMENDATION plane's
+        // sentence no source available here states, so what is pinned for it is the
+        // acknowledged class wording the row is built with
+        // (`src/state/quota_rows.rs`) rather than a verified published fact.
         assert_eq!(
             quota["Description"],
             json!(format!(
@@ -296,10 +295,13 @@ async fn the_glue_data_quality_concurrency_planes_are_published_as_counts() {
             "case {case}: the single read must answer the record the listing carries, got {read}"
         );
     }
+    // Each row of the class carries the figure published under ITS OWN code: the two are
+    // separate quotas, so one is never read off the other.
     assert_eq!(
-        values[0], values[1],
-        "case glue data-quality class: the recommendation plane carries the limit of its own \
-         class, which is the acknowledged fallback for a figure no source states, got {values:?}"
+        (values[0], values[1]),
+        (25.0, 50.0),
+        "case glue data-quality class: each plane carries the limit published under its own \
+         code, got {values:?}"
     );
 
     // The call rate a sourced binding displaced names no code of this catalog, so it is

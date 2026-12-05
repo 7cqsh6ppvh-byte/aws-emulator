@@ -334,7 +334,7 @@ const ROWS: &[Row] = &[
         quota_code: "L-FB1A2EEA",
         quota_name: "RotateKeyOnDemand request rate",
         value: 5.0,
-        adjustable: true,
+        adjustable: false,
         description: Some(
             "Maximum RotateKeyOnDemand requests per second. When you reach this quota, KMS \
              rejects requests for this operation for the remainder of the interval.",

@@ -377,12 +377,22 @@ const ROWS: &[Row] = &[
         )),
     },
     // CodeCatalyst's package and team planes, every one of them published as FIXED,
-    // beside the SSO-group, team and package-repository planes of the same service.
+    // beside the SSO-group, team and package-repository planes of the same service. Only
+    // the package-asset plane's own sentence is stated, so the rest publish none.
     row(
         "codecatalyst",
         "L-1EE0DDBE",
         "Number of SSO groups in a team",
         5.0,
+        "None",
+        false,
+        None,
+    ),
+    row(
+        "codecatalyst",
+        "L-4C7E2CDD",
+        "Number of project blueprints",
+        100.0,
         "None",
         false,
         None,
@@ -398,12 +408,21 @@ const ROWS: &[Row] = &[
     ),
     row(
         "codecatalyst",
+        "L-6FC3E6A1",
+        "Package asset file size",
+        5.0,
+        "None",
+        false,
+        None,
+    ),
+    row(
+        "codecatalyst",
         "L-861435F6",
         "Number of assets in a version",
         150.0,
         "None",
         false,
-        None,
+        Some("The maximum number of assets in a package version"),
     ),
     row(
         "codecatalyst",
@@ -587,8 +606,8 @@ const GAP_QUOTA_CODES: &[(&str, &str, &str)] = &[
     ),
     (
         "codecatalyst",
-        "L-6FC3E6A1",
-        "an AWS code whose published asset file size this catalog carries no value for",
+        "L-32F74AB5",
+        "an AWS code whose published comment plane this catalog carries no limit for",
     ),
 ];
 

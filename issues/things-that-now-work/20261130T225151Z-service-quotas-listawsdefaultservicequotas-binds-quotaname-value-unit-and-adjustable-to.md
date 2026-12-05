@@ -242,7 +242,7 @@ Issue-Key: service-quotas|ListAWSDefaultServiceQuotas|2xx->2xx|$.Quotas[QuotaCod
 Issue-Related: 20261128T203019Z-service-quotas-default-quota-catalog-group-e-cognito.md
 Issue-Commit: d720c64615b892beb52ef95a2ca2b3db7a379f20
 
-# ListAWSDefaultServiceQuotas binds QuotaName Value Unit and Adjustable to the wrong QuotaCode
+# ListAWSDefaultServiceQuotas binds QuotaName Value Unit and Adjustable to the wrong QuotaCode (PARTIAL CLOSE: every binding and member this report QUOTES a recorded value for is now published under the code the recording binds it to; the codes it names without stating their quota are filed as `issues/things-that-do-not-work/20261201T000000Z-service-quotas-listawsdefaultservicequotas-residual-rows-codecatalyst-through-kms.md`)
 
 > _Note: this issue was identified against the code base at commit `d720c64615b892beb52ef95a2ca2b3db7a379f20`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
@@ -250,6 +250,23 @@ Issue-Commit: d720c64615b892beb52ef95a2ca2b3db7a379f20
 ListAWSDefaultServiceQuotas
 
 ## Description
+PARTIAL CLOSE (added by the fixer). In all seven `ServiceCode`s, every row whose AWS-published
+facts this report QUOTES is now published under the `QuotaCode` the recording binds it to, and
+the quota each of those codes used to carry is published under no code at all unless a source
+states one for it: `fms` L-07FCB28B / L-F4032167 / L-9E030C62, `fsx` L-5B89F9CE / L-4EDE4065 /
+L-88479C21, `gamelift` L-C30AA854 / L-BFEEB817 / L-67477D57, `glue` L-94D025B7 / L-4071B0E3 /
+L-EEC98450 / L-7DD7C33A / L-ACAC12B6, `kms` L-FB1A2EEA (now published as NOT adjustable) plus
+the L-D7711EF4, L-E1C93865 and L-CE1DB614 rate rows, `codecatalyst` L-4C7E2CDD / L-6FC3E6A1 and
+the sentence of L-861435F6, and `databrew` L-640ABD4F / L-935D4120 / L-5748848E. What is left is
+the codes this report names WITHOUT stating the quota published under them (about fifty-four of
+`codecatalyst`, forty-six of `kms`, four of `databrew` and a dozen across `fms`, `fsx`,
+`gamelift` and `glue`), plus the `Description` strings and the one `QuotaName` string the
+recording does not state for a row whose other members it does. Those are filed as
+`issues/things-that-do-not-work/20261201T000000Z-service-quotas-listawsdefaultservicequotas-residual-rows-codecatalyst-through-kms.md`,
+which also records what closing them needs: the recorded rows themselves, since authoring a name
+or a limit under an AWS code is the silently-wrong binding this report is about. Read the
+`Issue-Key` list above as the keys of the ORIGINAL sweep, not as keys that now all match.
+
 Shared fault: for these ServiceCodes the emulator returns a default-quota list of roughly the right shape, but the per-row payload is MISBOUND — a QuotaCode is returned carrying another quota's QuotaName, Value, Unit and/or Adjustable — and part of the published set is missing entirely. The call answers HTTP 200, so a client has no signal that the numbers are wrong. This bundle carries SEVEN ServiceCodes; a fixer must close all seven before submitting.
 
 Shared AWS behaviour. Smithy: `Quotas` is a list of ServiceQuota, and within one ServiceQuota the QuotaCode (@length 1..128, @pattern ^[a-zA-Z][a-zA-Z0-9-]{1,128}$) identifies the quota whose QuotaName, Value (@range 0..1e10), Unit, Adjustable (@default false), GlobalQuota (@default false), Period, UsageMetric and Description describe it. QuotaCode is documented as the quota identifier used with ListServiceQuotas / RequestServiceQuotaIncrease, so the binding between QuotaCode and the rest of the row is the contract: AWS never returns a QuotaCode whose QuotaName/Value belong to a different quota, and it returns the whole published set for a known ServiceCode.
