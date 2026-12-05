@@ -194,8 +194,12 @@ pub fn already_finished_message(job_id: &str, thing_name: &str, status: &str) ->
 /// current state ([`to_execution_state`], written by
 /// `crate::ops::types::RefusalDocument`), which is what lets a device re-read and retry
 /// without a separate `DescribeJobExecution`.
+///
+/// The SENTENCE is the execution store's own
+/// ([`service_common::iot_job_executions::version_mismatch_message`]), so the guard reads
+/// the same here as it does on every other plane that applies it to these records.
 pub fn version_mismatch_message(expected: i64, stored: i64) -> String {
-    format!("Expected version {expected} but found version {stored}")
+    ::service_common::iot_job_executions::version_mismatch_message(expected, stored)
 }
 
 /// Apply ONE device update to a stored execution — the whole write a device's own

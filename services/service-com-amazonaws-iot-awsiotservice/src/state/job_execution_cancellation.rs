@@ -25,8 +25,8 @@
 use ::std::collections::HashMap;
 
 use ::service_common::iot_job_executions::{
-    check_status_details, JobExecutionRecord, MAX_STATUS_DETAIL_PAIRS, STATUS_CANCELED,
-    STATUS_IN_PROGRESS,
+    check_status_details, version_mismatch_message, JobExecutionRecord, MAX_STATUS_DETAIL_PAIRS,
+    STATUS_CANCELED, STATUS_IN_PROGRESS,
 };
 
 /// The member a `statusDetails` refusal names, as the model spells it on the wire
@@ -95,12 +95,7 @@ pub fn cancel_refusal(
     if let Some(expected) = expected_version {
         if expected != record.version_number {
             return Some(CancelJobExecutionRefusal::VersionConflict(
-                version_conflict_message(
-                    &record.thing_name,
-                    &record.job_id,
-                    expected,
-                    record.version_number,
-                ),
+                version_conflict_message(expected, record.version_number),
             ));
         }
     }
@@ -115,22 +110,16 @@ pub fn cancel_refusal(
 }
 
 /// How this plane refuses a cancel whose `expectedVersion` is not the version the stored
-/// execution is at.
+/// execution is at: the ONE sentence every plane that guards these records on
+/// `expectedVersion` states ([`version_mismatch_message`]).
 ///
-/// The fixed text is this plane's clause for a stale optimistic-concurrency guard; its
-/// variable parts are the pair the request addressed and BOTH versions — the one the
-/// service holds and the one the request expected — so a client learns the version to
-/// retry with without a separate read.
-pub fn version_conflict_message(
-    thing_name: &str,
-    job_id: &str,
-    expected: i64,
-    stored: i64,
-) -> String {
-    format!(
-        "Job execution for thing {thing_name} within job {job_id} is at version {stored}, \
-         not the expected version {expected}."
-    )
+/// The guard is the job execution's own, not this operation's, so its refusal reads the
+/// same here as it does for a device's report of the same record: the fixed text names
+/// neither the thing nor the job, and its only variable parts are the version the request
+/// asked for and the version the record stands at, in that order — so a client learns the
+/// version to retry with without a separate read.
+pub fn version_conflict_message(expected: i64, stored: i64) -> String {
+    version_mismatch_message(expected, stored)
 }
 
 /// How this operation refuses a cancel the addressed execution's own status does not admit

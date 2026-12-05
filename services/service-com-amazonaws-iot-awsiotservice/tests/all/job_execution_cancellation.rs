@@ -638,12 +638,11 @@ async fn a_refused_cancel_answers_its_modelled_error_and_writes_nothing() {
             details: None,
             status: 409,
             code: VERSION_CONFLICT,
-            carries: &[
-                "refuse-stale-version",
-                REFUSAL_JOB_ID,
-                "version 3",
-                "version 2",
-            ],
+            // The version-conflict sentence names neither the thing nor the job: it is
+            // the execution store's own guard, stated over the two versions alone and
+            // pinned whole by the wording suite beside this one
+            // (`job_execution_version_conflict_wording`).
+            carries: &["Expected version 2 but found version 3"],
         },
         RefusalCase {
             case: "an expectedVersion from the future",
@@ -654,12 +653,7 @@ async fn a_refused_cancel_answers_its_modelled_error_and_writes_nothing() {
             details: None,
             status: 409,
             code: VERSION_CONFLICT,
-            carries: &[
-                "refuse-future-version",
-                REFUSAL_JOB_ID,
-                "version 3",
-                "version 9",
-            ],
+            carries: &["Expected version 9 but found version 3"],
         },
         RefusalCase {
             case: "one statusDetails pair over the published maximum",

@@ -50,8 +50,8 @@
 
 use ::serde_json::{json, Map, Value};
 use ::service_common::iot_job_executions::{
-    now_epoch_seconds, JobExecutionRecord, JobExecutionStore, NEXT_JOB_ID, STATUS_IN_PROGRESS,
-    STATUS_QUEUED,
+    now_epoch_seconds, version_mismatch_message, JobExecutionRecord, JobExecutionStore, NEXT_JOB_ID,
+    STATUS_IN_PROGRESS, STATUS_QUEUED,
 };
 use ::service_common::iot_mqtt_broker::{
     broker_state, now_millis, publish_to_subscribers, DirectMessage,
@@ -625,13 +625,6 @@ fn not_found_message(job_id: &str, thing_name: &str) -> String {
         return format!("No pending job execution found for thing {thing_name}");
     }
     format!("Job execution for job {job_id} on thing {thing_name} cannot be found")
-}
-
-/// How this exchange states that the `expectedVersion` the device named is not the version the
-/// service holds: the optimistic-concurrency guard failing, reported with both versions so the
-/// device can resume from the one that stands.
-fn version_mismatch_message(expected: i64, stored: i64) -> String {
-    format!("Expected version {expected} but found version {stored}")
 }
 
 /// Publish what the service has to say about the device's NEXT execution: the execution it is

@@ -232,6 +232,25 @@ pub const FIRST_VERSION_NUMBER: i64 = 1;
 /// ("a number that identifies a particular job execution on a particular device").
 pub const FIRST_EXECUTION_NUMBER: i64 = 1;
 
+/// How the IoT Jobs planes state that the `expectedVersion` a write carried is not the
+/// `versionNumber` the addressed execution holds — the optimistic-concurrency guard every
+/// caller of these records shares ("Each time you update the job execution, its version is
+/// incremented. If the version of the job execution stored in Jobs does not match, the
+/// update is rejected").
+///
+/// ONE sentence for every plane that applies the guard — the operator's cancel, the
+/// device's own report over HTTP and the same report over the reserved MQTT topics — so a
+/// client that reads the refusal text reads the same sentence whichever plane refused it.
+/// Its fixed text is stated once here; its only variable parts are the version the request
+/// asked for and the version the record stands at, in that order, so a client recovers the
+/// version to retry with from the refusal and needs no separate read. It names neither the
+/// device nor the job and closes with no period, and nothing else of the record is
+/// disclosed.
+#[must_use]
+pub fn version_mismatch_message(expected: i64, stored: i64) -> String {
+    format!("Expected version {expected} but found version {stored}")
+}
+
 /// True while `status` leaves the execution pending.
 pub fn is_pending_status(status: &str) -> bool {
     PENDING_STATUSES.contains(&status)
