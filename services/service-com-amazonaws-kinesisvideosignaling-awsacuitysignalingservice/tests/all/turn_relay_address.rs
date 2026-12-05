@@ -113,7 +113,8 @@ async fn get_ice_server_config(
     (status, parsed)
 }
 
-/// The `Uris` of the one ICE server a 200 carries.
+/// The `Uris` every ICE server of a 200 carries, having checked the answer holds one entry
+/// per relay this service offers and that they all name one authority.
 fn served_uris(case: &str, answer: &serde_json::Value) -> Vec<String> {
     let servers = answer
         .get("IceServerList")
@@ -121,20 +122,37 @@ fn served_uris(case: &str, answer: &serde_json::Value) -> Vec<String> {
         .unwrap_or_else(|| panic!("case {case:?}: no IceServerList in {answer}"));
     assert_eq!(
         servers.len(),
-        1,
-        "case {case:?}: expected one ICE server, got {servers:?}"
+        signaling::state::OFFERED_RELAYS,
+        "case {case:?}: expected one ICE server per offered relay, got {servers:?}"
     );
-    servers[0]
-        .get("Uris")
-        .and_then(serde_json::Value::as_array)
-        .unwrap_or_else(|| panic!("case {case:?}: no Uris in {}", servers[0]))
+    let per_server: Vec<Vec<String>> = servers
         .iter()
-        .map(|uri| {
-            uri.as_str()
-                .unwrap_or_else(|| panic!("case {case:?}: a Uri is not a string"))
-                .to_string()
+        .map(|server| {
+            server
+                .get("Uris")
+                .and_then(serde_json::Value::as_array)
+                .unwrap_or_else(|| panic!("case {case:?}: no Uris in {server}"))
+                .iter()
+                .map(|uri| {
+                    uri.as_str()
+                        .unwrap_or_else(|| panic!("case {case:?}: a Uri is not a string"))
+                        .to_string()
+                })
+                .collect()
         })
-        .collect()
+        .collect();
+    for (index, uris) in per_server.iter().enumerate() {
+        assert_eq!(
+            uris, &per_server[0],
+            "case {case:?}: every offered relay is reached at the one address this emulator \
+             answers on, so ICE server {index} must carry {:?}, got {uris:?}",
+            per_server[0]
+        );
+    }
+    per_server
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("case {case:?}: the answer announced no ICE server at all"))
 }
 
 /// The ONE authority every announced URI of a 200 names, having checked they agree on it and
@@ -338,17 +356,24 @@ async fn every_announced_relay_uri_names_an_address_this_emulator_is_served_at()
             );
         }
 
-        // The record the call stored carries the SAME addresses it answered with, so a
-        // later read of that record announces nothing else.
+        // The records the call stored carry the SAME addresses it answered with, so a
+        // later read of them announces nothing else.
         let recorded = {
             let state = engine.state::<SignalingState>();
             let store = state.lock();
             let channel = store
                 .resolve_channel(case.arn)
                 .unwrap_or_else(|error| panic!("case {:?}: {error:?}", case.case));
+            assert_eq!(
+                channel.ice_servers.len(),
+                signaling::state::OFFERED_RELAYS,
+                "case {:?}: the call must record one issuance per offered relay, got {:?}",
+                case.case,
+                channel.ice_servers
+            );
             channel
-                .ice_credential
-                .as_ref()
+                .ice_servers
+                .first()
                 .unwrap_or_else(|| panic!("case {:?}: the call recorded no issuance", case.case))
                 .uris
                 .clone()

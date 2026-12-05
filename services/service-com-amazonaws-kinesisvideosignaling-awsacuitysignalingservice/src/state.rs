@@ -5,9 +5,9 @@
 //! The service is the signaling *data* plane: a channel is created by the Kinesis Video
 //! control plane (`CreateSignalingChannel`), and neither operation here creates one. So the
 //! state this crate owns is a **signaling-channel registry** keyed by channel ARN, plus
-//! what each channel's data plane holds: the TURN credential set `GetIceServerConfig`
-//! issues, the Alexa SDP offers `SendAlexaOfferToMaster` delivers, and the peers attached
-//! to the channel's own WebSocket.
+//! what each channel's data plane holds: the ICE-server set `GetIceServerConfig` issues (one
+//! TURN credential set per relay offered), the Alexa SDP offers `SendAlexaOfferToMaster`
+//! delivers, and the peers attached to the channel's own WebSocket.
 //!
 //! A channel record is seeded by whoever creates the channel: the Kinesis Video control
 //! plane's `CreateSignalingChannel` calls [`register_channel_of`] (and its
@@ -36,7 +36,7 @@ pub mod wss_endpoint;
 
 pub use alexa_answer::{reportable_answer, MAX_ANSWER_LEN};
 pub use authorization::authorization_refusal;
-pub use relay_address::{relay_authority, relay_uris, turn_uris};
+pub use relay_address::{relay_authority, relay_uris, turn_uris, OFFERED_RELAYS};
 pub use session::{Attachment, ChannelSession, PeerConnection};
 pub use wss_endpoint::{ensure_wss_endpoint, SignalingEndpoint, WSS_SCHEME};
 
@@ -344,14 +344,18 @@ pub struct SignalingChannel {
     pub viewer_client_ids: BTreeSet<String>,
     /// How long an issued TURN credential set stays valid, in seconds.
     pub ice_credential_ttl_secs: i32,
-    /// The TURN credential set this channel is currently serving, if one has been issued
-    /// and is still re-servable.
+    /// The ICE-server SET this channel is currently serving: one [`IceServerRecord`] per
+    /// relay this service offers the channel ([`OFFERED_RELAYS`]), or empty when none has
+    /// been issued or the clock has run the last issuance down.
     ///
-    /// ONE per channel, not one per viewer: the credentials belong to the channel, so
+    /// ONE set per channel, not one per viewer: the credentials belong to the channel, so
     /// every viewer asking inside an issuance's lifetime is answered with that same
     /// issuance — which is what a relay honours and what recorded behaviour shows (clients
-    /// asking concurrently share one credential).
-    pub ice_credential: Option<IceServerRecord>,
+    /// asking concurrently share one credential). The set is a LIST because the answer is:
+    /// `GetIceServerConfig` reports one `IceServer` per relay offered, and a client gathers
+    /// a relay candidate per entry, so the whole set has to be storable and re-servable,
+    /// not just its first element.
+    pub ice_servers: Vec<IceServerRecord>,
     /// Every Alexa SDP offer delivered to this channel, oldest first.
     pub offers: Vec<AlexaOffer>,
     /// How long this channel retains a message it has not delivered, in seconds: its
@@ -376,7 +380,7 @@ impl SignalingChannel {
             creation_id: parsed.creation_id,
             viewer_client_ids: BTreeSet::new(),
             ice_credential_ttl_secs: DEFAULT_ICE_CREDENTIAL_TTL_SECS,
-            ice_credential: None,
+            ice_servers: Vec::new(),
             offers: Vec::new(),
             message_ttl_secs: DEFAULT_MESSAGE_TTL_SECS,
             session: ChannelSession::default(),
@@ -401,7 +405,7 @@ impl SignalingChannel {
             .clamp(MIN_ICE_CREDENTIAL_TTL_SECS, MAX_ICE_CREDENTIAL_TTL_SECS)
     }
 
-    /// The credential set this channel is serving that is still REUSABLE at `now`, if any.
+    /// The ICE-server SET this channel is serving that is still REUSABLE at `now`, if any.
     ///
     /// Keyed on nothing but the channel: a TURN credential set is the channel's, so a
     /// viewer asking inside the issuance's lifetime is answered with the issuance already
@@ -409,46 +413,49 @@ impl SignalingChannel {
     /// clients asking concurrently are answered with ONE shared credential — and it is
     /// what a relay enforces, since the credential it honours is the one that was issued.
     ///
+    /// The whole set stands or falls together, because it was minted together: `None`
+    /// unless every record of it is still re-servable.
+    ///
     /// Reusable is narrower than unexpired: what goes on the wire is the lifetime the
     /// issuance has LEFT ([`IceServerRecord::reportable_ttl_secs`]), and the modelled
     /// `IceServer$Ttl` range starts at [`MIN_ICE_CREDENTIAL_TTL_SECS`], so an issuance
     /// with less than that left cannot be reported truthfully and is reissued instead of
     /// re-served. See [`IceServerRecord::is_reusable_at`].
-    pub fn valid_credential(&self, now: SystemTime) -> Option<&IceServerRecord> {
-        self.ice_credential
-            .as_ref()
-            .filter(|record| record.is_reusable_at(now))
+    pub fn valid_credentials(&self, now: SystemTime) -> Option<&[IceServerRecord]> {
+        let held = self.ice_servers.as_slice();
+        let reusable =
+            !held.is_empty() && held.iter().all(|record| record.is_reusable_at(now));
+        reusable.then_some(held)
     }
 
-    /// Record `record` as this channel's credential set, replacing the one it was serving,
-    /// and hand back the stored record.
+    /// Record `records` as this channel's ICE-server set, replacing the one it was serving,
+    /// and hand back the stored set.
     ///
-    /// Bounded by construction: one issuance per channel, so a caller cannot make the
-    /// record count its own.
-    pub fn record_credential(&mut self, record: IceServerRecord) -> &IceServerRecord {
-        self.ice_credential = Some(record);
-        self.ice_credential
-            .as_ref()
-            .expect("the record just stored is present")
+    /// Bounded by construction: one set per channel, of the size this service offers
+    /// ([`OFFERED_RELAYS`]), so a caller cannot make the record count its own.
+    pub fn record_credentials(&mut self, records: Vec<IceServerRecord>) -> &[IceServerRecord] {
+        self.ice_servers = records;
+        self.ice_servers.as_slice()
     }
 
-    /// Point the credential set this channel is serving at `uris` — the relay address the
-    /// request being served reached this emulator at — and hand back the stored record.
+    /// Point every record of the set this channel is serving at `uris` — the relay address
+    /// the request being served reached this emulator at — and hand back the stored set.
     ///
     /// The credentials themselves are untouched: an issuance is re-served for its whole
-    /// lifetime ([`valid_credential`](Self::valid_credential)), and only the ADDRESS a
+    /// lifetime ([`valid_credentials`](Self::valid_credentials)), and only the ADDRESS a
     /// client is sent to depends on which of this emulator's addresses the asking request
     /// arrived on. So a record minted under one address is never replayed under another,
     /// and a viewer is never handed a relay address its own call did not reach.
     ///
-    /// `None` when the channel is serving no credential set at all, which has no address
-    /// to carry.
-    pub fn readdress_credential(&mut self, uris: &[String]) -> Option<&IceServerRecord> {
-        let held = self.ice_credential.as_mut()?;
-        if held.uris != uris {
-            held.uris = uris.to_vec();
+    /// An empty slice when the channel is serving no credential set at all, which has no
+    /// address to carry.
+    pub fn readdress_credentials(&mut self, uris: &[String]) -> &[IceServerRecord] {
+        for held in &mut self.ice_servers {
+            if held.uris != uris {
+                held.uris = uris.to_vec();
+            }
         }
-        Some(held)
+        self.ice_servers.as_slice()
     }
 
     /// Append `offer` to this channel's offer log and hand back the stored record.
@@ -458,7 +465,7 @@ impl SignalingChannel {
     /// the log fits its byte bound, so repeated calls cannot grow this process without limit
     /// whatever one offer carries. The offer just taken is always kept.
     pub fn record_offer(&mut self, offer: AlexaOffer) -> &AlexaOffer {
-        // One pass, as in `record_credential`: everything above the cap is dropped
+        // One pass, as in `record_credentials`: everything above the cap is dropped
         // together, oldest first.
         let over_cap = (self.offers.len() + 1).saturating_sub(MAX_OFFERS_PER_CHANNEL);
         self.offers.drain(..over_cap);
@@ -494,7 +501,8 @@ impl SignalingChannel {
     }
 }
 
-/// One issuance of a TURN credential set, as `GetIceServerConfig` returns it.
+/// One issuance of a TURN credential set for ONE offered relay, as one element of
+/// `GetIceServerConfig`'s `IceServerList`.
 ///
 /// `Debug` is written by hand so the minted `password` is never rendered: this record is
 /// named in a `debug_assert!` message, and a secret the caller alone is meant to hold does

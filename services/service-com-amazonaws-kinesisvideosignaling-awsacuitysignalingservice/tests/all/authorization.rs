@@ -528,7 +528,7 @@ async fn a_signaling_call_is_served_only_to_a_caller_iam_permits() {
         .resolve_channel(OTHER_CHANNEL)
         .expect("the other channel is registered");
     assert!(
-        elsewhere.ice_credential.is_none() && elsewhere.offers.is_empty(),
+        elsewhere.ice_servers.is_empty() && elsewhere.offers.is_empty(),
         "a channel no permitted call addressed must hold nothing, got {elsewhere:?}"
     );
 }

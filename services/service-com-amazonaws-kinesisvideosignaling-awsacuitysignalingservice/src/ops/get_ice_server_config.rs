@@ -2,14 +2,21 @@
 
 //! @op GetIceServerConfig
 //!
-//! Issues the TURN credential set a viewer uses to reach the relay that serves a
+//! Issues the TURN credential sets a viewer uses to reach the relays that serve a
 //! signaling channel. The channel is resolved out of
-//! [`crate::state`]'s registry: the credential set is minted on this call (the operation
+//! [`crate::state`]'s registry: the credential sets are minted on this call (the operation
 //! AWS documents as "gets the ICE server configuration information ... including
 //! authenticating with the TURN relay server"), recorded ON THE CHANNEL, and returned from
 //! that record — so every viewer asking inside the issuance's `Ttl` is answered with the
 //! same credentials, which is what recorded behaviour shows for clients asking
 //! concurrently, and a channel nobody created answers `ResourceNotFoundException`.
+//!
+//! `IceServerList` carries ONE `IceServer` per relay the service offers the channel
+//! ([`crate::state::OFFERED_RELAYS`], a chosen set size — a relay and one fallback), each
+//! with its own `Uris`, `Username`, `Password` and `Ttl`: the member is a list because a
+//! client gathers one relay candidate per entry and falls back to the next when the one
+//! before it is unreachable. The whole set the channel holds goes on the wire, never one
+//! synthesized entry.
 //!
 //! The issued `Uris` are an address a WebRTC client DIALS, so every one of them names the
 //! address THIS emulator ANSWERS on — the endpoint this process is served at, which the core
@@ -406,46 +413,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The credential set is the CHANNEL's: it is minted on this call if the channel is
+        // The ICE-server SET is the CHANNEL's: it is minted on this call if the channel is
         // not already serving one, recorded on the channel, and read back out of that
         // record — so every viewer asking inside the issuance's lifetime is answered with
         // the same credentials (what recorded behaviour shows for clients asking
         // concurrently), and one the clock has run down is reissued.
-        // An issuance still being served keeps its credentials and is re-addressed onto
-        // the relay address this call reached, so a record minted under one of this
-        // emulator's addresses is never replayed under another.
-        let held = if channel.valid_credential(now).is_some() {
-            channel.readdress_credential(&relay_uris).cloned()
+        //
+        // One record per relay this service OFFERS the channel
+        // ([`crate::state::OFFERED_RELAYS`]), each with a credential set of its own, as AWS
+        // answers one `IceServer` per relay it offers. An issuance still being served keeps
+        // its credentials and is re-addressed onto the relay address this call reached, so a
+        // record minted under one of this emulator's addresses is never replayed under
+        // another.
+        let held = if channel.valid_credentials(now).is_some() {
+            Some(channel.readdress_credentials(&relay_uris).to_vec())
         } else {
             None
         };
-        let record = match held {
+        let records = match held {
             Some(held) => held,
             None => {
                 let ttl_secs = channel.ttl_secs();
                 let expires_at = now + Duration::from_secs(u64::from(ttl_secs.unsigned_abs()));
                 let store_handle = ctx.credential_store();
-                let token = mint_opaque(store_handle, USERNAME_TOKEN_LEN).ok_or_else(|| {
-                    retry_later(
-                        "A TURN credential set could not be minted; retry the call".to_string(),
-                    )
-                })?;
-                let password = mint_opaque(store_handle, PASSWORD_LEN).ok_or_else(|| {
-                    retry_later(
-                        "A TURN credential set could not be minted; retry the call".to_string(),
-                    )
-                })?;
-                let issued = IceServerRecord {
-                    uris: relay_uris,
-                    username: ice_username(expires_at, &token),
-                    password,
-                    ttl_secs,
-                    issued_at: now,
-                };
-                channel.record_credential(issued).clone()
+                let mut issued = Vec::with_capacity(crate::state::OFFERED_RELAYS);
+                for _ in 0..crate::state::OFFERED_RELAYS {
+                    let token = mint_opaque(store_handle, USERNAME_TOKEN_LEN).ok_or_else(|| {
+                        retry_later(
+                            "A TURN credential set could not be minted; retry the call".to_string(),
+                        )
+                    })?;
+                    let password = mint_opaque(store_handle, PASSWORD_LEN).ok_or_else(|| {
+                        retry_later(
+                            "A TURN credential set could not be minted; retry the call".to_string(),
+                        )
+                    })?;
+                    issued.push(IceServerRecord {
+                        uris: relay_uris.clone(),
+                        username: ice_username(expires_at, &token),
+                        password,
+                        ttl_secs,
+                        issued_at: now,
+                    });
+                }
+                channel.record_credentials(issued).to_vec()
             }
         };
 
+        // EVERY record of the set goes on the wire, in the order the channel holds them:
+        // `IceServerList` is a list because the service answers with the whole set of
+        // relays it offers, and a client gathers one relay candidate per entry.
+        //
         // `Ttl` reports the lifetime the issuance still HAS (`reportable_ttl_secs`, held
         // inside the modelled `IceServer$Ttl` range), never the raw stored field: a record
         // seeded with a lifetime outside that range must not put an out-of-range `Ttl` on
@@ -454,14 +472,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // minimum left is not re-served at all (see `IceServerRecord::is_reusable_at`), so
         // what is reported here is always inside the range and always what
         // `is_valid_at` will still honour. Read before the record's fields move out.
-        let reported_ttl_secs = record.reportable_ttl_secs(now);
         Ok(GetIceServerConfigOutput {
-            ice_server_list: Some(vec![IceServer {
-                uris: Some(record.uris),
-                username: Some(record.username),
-                password: Some(record.password),
-                ttl: Some(reported_ttl_secs),
-            }]),
+            ice_server_list: Some(
+                records
+                    .into_iter()
+                    .map(|record| IceServer {
+                        ttl: Some(record.reportable_ttl_secs(now)),
+                        uris: Some(record.uris),
+                        username: Some(record.username),
+                        password: Some(record.password),
+                    })
+                    .collect(),
+            ),
         })
     }
 }

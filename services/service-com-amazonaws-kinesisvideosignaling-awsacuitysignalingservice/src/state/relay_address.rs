@@ -82,6 +82,29 @@ pub fn relay_uris(served_base: &str) -> Vec<String> {
     turn_uris(&relay_authority(served_base))
 }
 
+/// How many relays this service OFFERS one signaling channel — the number of `IceServer`
+/// objects `GetIceServerConfig` answers with.
+///
+/// `GetIceServerConfigResponse$IceServerList` is "the list of ICE server information
+/// objects" (`smithy_query(query="operation", operation="GetIceServerConfig")`), a LIST
+/// because the service answers with the whole set of relays it offers a channel rather than
+/// one of them: an ICE agent gathers a relay candidate per entry and falls back to the next
+/// when the one before it is unreachable, so an answer carrying a single entry leaves such a
+/// client with no fallback at all.
+///
+/// Not an AWS count — a CHOSEN emulator policy, and not read off any recording: the model
+/// fixes no number, AWS's own count is per-region and per-run, and this emulator offers the
+/// smallest set that is still a set — a relay and ONE fallback — so a client that walks the
+/// list exercises the fallback path it would against AWS. Only the number is this module's
+/// to choose; what each entry carries is the modelled shape.
+///
+/// Each offered relay is reached at the one address this emulator answers on
+/// ([`relay_authority`]), because that single socket is where this process answers and an
+/// address nothing here answers on is the failure this module exists to avoid; what differs
+/// between the entries is the credential set each one is logged in with, which is what a
+/// client authenticates to a relay with.
+pub const OFFERED_RELAYS: usize = 2;
+
 /// The relay URIs that name `authority`, in the documented URI form.
 ///
 /// That form is `scheme ":" host [":" port] ["?transport=" transport]` and carries NO `//`

@@ -22,7 +22,7 @@ use signaling::state::session::PeerConnection;
 use signaling::state::{
     ComAmazonawsKinesisvideosignalingAwsacuitysignalingserviceState as SignalingState,
     SignalingChannel, MAX_ICE_CREDENTIAL_TTL_SECS, MAX_OFFERS_PER_CHANNEL,
-    MIN_ICE_CREDENTIAL_TTL_SECS, MIN_MESSAGE_TTL_SECS,
+    MIN_ICE_CREDENTIAL_TTL_SECS, MIN_MESSAGE_TTL_SECS, OFFERED_RELAYS,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -383,8 +383,8 @@ async fn get_ice_server_config_issues_recorded_turn_credentials_per_channel_and_
             .unwrap_or_else(|| panic!("case {:?}: no IceServerList in {answer}", case.case));
         assert_eq!(
             servers.len(),
-            1,
-            "case {:?}: expected one ICE server, got {servers:?}",
+            OFFERED_RELAYS,
+            "case {:?}: expected one ICE server per offered relay, got {servers:?}",
             case.case
         );
         let server = &servers[0];
@@ -497,8 +497,8 @@ async fn get_ice_server_config_issues_recorded_turn_credentials_per_channel_and_
                 .resolve_channel(case.arn)
                 .unwrap_or_else(|error| panic!("case {:?}: {error:?}", case.case));
             let held = channel
-                .ice_credential
-                .as_ref()
+                .ice_servers
+                .first()
                 .unwrap_or_else(|| panic!("case {:?}: the call recorded no issuance", case.case));
             held.expires_at()
                 .duration_since(SystemTime::UNIX_EPOCH)
@@ -576,8 +576,8 @@ async fn get_ice_server_config_issues_recorded_turn_credentials_per_channel_and_
             .resolve_channel(case.arn)
             .unwrap_or_else(|error| panic!("case {:?}: {error:?}", case.case));
         let record = channel
-            .ice_credential
-            .as_ref()
+            .ice_servers
+            .first()
             .unwrap_or_else(|| panic!("case {:?}: the channel must hold its issuance", case.case));
         assert_eq!(
             (record.username.as_str(), record.password.as_str()),
@@ -666,10 +666,11 @@ async fn get_ice_server_config_shares_one_credential_set_between_a_channels_clie
     let store = state.lock();
     for arn in [ARN, OTHER] {
         let channel = store.resolve_channel(arn).expect("the channel is registered");
-        assert!(
-            channel.ice_credential.is_some(),
-            "case {arn:?}: the channel must hold exactly one issuance, got {:?}",
-            channel.ice_credential
+        assert_eq!(
+            channel.ice_servers.len(),
+            OFFERED_RELAYS,
+            "case {arn:?}: the channel must hold exactly one issuance per offered relay, got {:?}",
+            channel.ice_servers
         );
     }
 }
@@ -701,12 +702,12 @@ async fn get_ice_server_config_reissues_an_expired_credential_set() {
         let channel = store
             .resolve_channel_mut(ARN)
             .expect("the channel is registered");
-        let held = channel
-            .ice_credential
-            .as_mut()
-            .expect("the first call must have recorded an issuance");
-        held.issued_at -= Duration::from_secs(3_600);
-        held.issued_at
+        let mut aged = None;
+        for held in &mut channel.ice_servers {
+            held.issued_at -= Duration::from_secs(3_600);
+            aged = Some(held.issued_at);
+        }
+        aged.expect("the first call must have recorded an issuance")
     };
 
     let (status, answer) = call(&router, GET_ICE_SERVER_CONFIG, &body).await;
@@ -721,8 +722,8 @@ async fn get_ice_server_config_reissues_an_expired_credential_set() {
     let store = state.lock();
     let channel = store.resolve_channel(ARN).expect("the channel is registered");
     let held = channel
-        .ice_credential
-        .as_ref()
+        .ice_servers
+        .first()
         .expect("the channel must hold the reissued credential set");
     assert_ne!(
         held.password, stale_password,
@@ -791,12 +792,14 @@ async fn get_ice_server_config_reports_a_seeded_record_inside_the_modelled_ttl_r
             let channel = store
                 .resolve_channel_mut(&arn)
                 .unwrap_or_else(|error| panic!("case {case:?}: {error:?}"));
-            let held = channel
-                .ice_credential
-                .as_mut()
-                .unwrap_or_else(|| panic!("case {case:?}: the first call recorded no issuance"));
-            held.ttl_secs = held_ttl_secs;
-            held.clone()
+            for held in &mut channel.ice_servers {
+                held.ttl_secs = held_ttl_secs;
+            }
+            channel
+                .ice_servers
+                .first()
+                .unwrap_or_else(|| panic!("case {case:?}: the first call recorded no issuance"))
+                .clone()
         };
 
         let (status, answer) = call(&router, GET_ICE_SERVER_CONFIG, &body).await;
@@ -890,12 +893,14 @@ async fn get_ice_server_config_reports_the_lifetime_an_issuance_has_left() {
             let channel = store
                 .resolve_channel_mut(&arn)
                 .unwrap_or_else(|error| panic!("case {case:?}: {error:?}"));
-            let held = channel
-                .ice_credential
-                .as_mut()
-                .unwrap_or_else(|| panic!("case {case:?}: the first call recorded no issuance"));
-            held.issued_at -= Duration::from_secs(issued_secs_ago);
-            held.clone()
+            for held in &mut channel.ice_servers {
+                held.issued_at -= Duration::from_secs(issued_secs_ago);
+            }
+            channel
+                .ice_servers
+                .first()
+                .unwrap_or_else(|| panic!("case {case:?}: the first call recorded no issuance"))
+                .clone()
         };
 
         let (status, answer) = call(&router, GET_ICE_SERVER_CONFIG, &body).await;
@@ -1626,9 +1631,15 @@ async fn get_ice_server_config_bounds_recorded_issuances_per_channel() {
     let state = engine.state::<SignalingState>();
     let store = state.lock();
     let channel = store.resolve_channel(ARN).expect("the channel is registered");
+    assert_eq!(
+        channel.ice_servers.len(),
+        OFFERED_RELAYS,
+        "the channel must hold one issuance per offered relay, after {viewers} viewers: {:?}",
+        channel.ice_servers
+    );
     let held = channel
-        .ice_credential
-        .as_ref()
+        .ice_servers
+        .first()
         .expect("the channel must hold its one issuance");
     assert_eq!(
         held.password, last_password,

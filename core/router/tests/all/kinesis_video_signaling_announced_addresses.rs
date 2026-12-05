@@ -16,8 +16,9 @@
 //! Three members of this surface carry such an address, and all three are asserted here for
 //! every row: the `HTTPS` (and `WEBRTC`) `ResourceEndpoint` of
 //! `GetSignalingChannelEndpoint`, its `WSS` `ResourceEndpoint` — the socket the signaling
-//! service serves a channel's peers on — and the `Uris` of the TURN credential set
-//! `GetIceServerConfig` issues, which a WebRTC client takes verbatim as the relay it dials.
+//! service serves a channel's peers on — and the `Uris` of every TURN credential set
+//! `GetIceServerConfig` issues (one per relay it offers the channel), which a WebRTC client
+//! takes verbatim as the relay it dials.
 //!
 //! The rows differ along the ADDRESSING a request carries, which is what the rule
 //! generalises over: the served address itself, two other names of the same interface (the
@@ -328,19 +329,27 @@ async fn every_announced_signaling_address_is_one_this_emulator_answers_on() {
         let servers = issued["IceServerList"]
             .as_array()
             .unwrap_or_else(|| panic!("case {case:?}: no IceServerList in {issued}"));
+        // One `IceServer` per relay the signaling service offers the channel — the whole set
+        // it holds, which is why the member is a list — and every entry names the SAME
+        // address, because that is where this process answers.
         assert_eq!(
             servers.len(),
-            1,
-            "case {case:?}: expected one ICE server, got {servers:?}"
+            service_com_amazonaws_kinesisvideosignaling_awsacuitysignalingservice::state::OFFERED_RELAYS,
+            "case {case:?}: expected one ICE server per offered relay, got {servers:?}"
         );
-        let uris: Vec<String> = servers[0]["Uris"]
-            .as_array()
-            .unwrap_or_else(|| panic!("case {case:?}: no Uris in {}", servers[0]))
+        let per_server: Vec<Vec<String>> = servers
             .iter()
-            .map(|uri| {
-                uri.as_str()
-                    .unwrap_or_else(|| panic!("case {case:?}: a Uri is not a string"))
-                    .to_string()
+            .map(|server| {
+                server["Uris"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("case {case:?}: no Uris in {server}"))
+                    .iter()
+                    .map(|uri| {
+                        uri.as_str()
+                            .unwrap_or_else(|| panic!("case {case:?}: a Uri is not a string"))
+                            .to_string()
+                    })
+                    .collect()
             })
             .collect();
 
@@ -353,10 +362,14 @@ async fn every_announced_signaling_address_is_one_this_emulator_answers_on() {
                 format!("{scheme}:{SERVED_AUTHORITY}?transport={transport}")
             })
             .collect();
-        assert_eq!(
-            uris, expected_uris,
-            "case {case:?}: expected the relay URIs {expected_uris:?}, got {uris:?}"
-        );
+        for (index, uris) in per_server.iter().enumerate() {
+            assert_eq!(
+                uris, &expected_uris,
+                "case {case:?}: expected ICE server {index} to carry the relay URIs \
+                 {expected_uris:?}, got {uris:?}"
+            );
+        }
+        let uris: Vec<String> = per_server.into_iter().flatten().collect();
 
         // No announced value names a host AWS publishes an endpoint at, the carried
         // addressing this process does not answer on, or the channel the call named.
