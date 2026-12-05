@@ -16,16 +16,28 @@
 //! by its `{id}` label, every one that addresses a Connect instance by its
 //! `{connectInstanceId}` label, and both tag operations, which address a campaign by
 //! ARN.
+//!
+//! The per-region stores are bounded, and the second rule here is about WHICH bound a
+//! refusal reports: the store's region ceiling and a region's own per-resource ceiling
+//! are two different things being full, so every bounded write names the one that
+//! actually stopped it and never a figure the store has not reached.
 
-use std::time::Duration;
+use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::ops::types::{
+    EncryptionConfig, IntegrationConfig, LambdaIntegrationConfig,
+};
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::state::{
+    campaign_arn, region_ceiling_message, CampaignState,
+    ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State, InsertRejected,
+    IntegrationPutRefused, OnboardingStartRefused, StoredCampaign, MAX_ONBOARDED_INSTANCES,
     MAX_REGIONS, ONBOARDING_JOB_DURATION,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::common::{call, error_code, router, Harness};
+use super::common::{call, error_code, error_message, router, router_with_engine, Harness};
 
 /// The region pairs every case runs over: `(case, home, other)`, where `home` is the
 /// region a resource is created in and `other` the region whose endpoint must not see
@@ -563,6 +575,10 @@ async fn a_campaign_arn_is_tagged_only_through_its_own_regions_endpoint() {
 /// credential scope its caller chose, so once the store holds [`MAX_REGIONS`] regions
 /// a write that would give a further one its first record is refused and stores
 /// nothing, while every region already in the store keeps serving.
+///
+/// What the refusal SAYS is part of the rule: the store's region space is what is full
+/// here, so the sentence names that ceiling and not the region's own instance ceiling,
+/// which at this point stands at one instance per region.
 #[tokio::test]
 async fn a_write_past_the_region_ceiling_is_refused_and_stores_nothing() {
     let router = router();
@@ -606,6 +622,21 @@ async fn a_write_past_the_region_ceiling_is_refused_and_stores_nothing() {
         "case \"one region past the ceiling\": expected ConflictException, got {}",
         error_code(&body)
     );
+    // The sentence names the ceiling that stopped the call. Every region in the store
+    // holds ONE instance, so the instance ceiling is nowhere near reached and reporting
+    // it here would describe a state the store is not in.
+    assert_eq!(
+        error_message(&body),
+        region_ceiling_sentence(),
+        "case \"one region past the ceiling\": expected the region-ceiling sentence, \
+         got {body}"
+    );
+    assert_ne!(
+        error_message(&body),
+        instance_ceiling_sentence(),
+        "case \"one region past the ceiling\": the store holds {MAX_REGIONS} instances, \
+         so the instance ceiling is not what stopped the call: {body}"
+    );
 
     // The refusal stored nothing: that region holds no onboarding job at all.
     let (status, body) = call(
@@ -634,6 +665,288 @@ async fn a_write_past_the_region_ceiling_is_refused_and_stores_nothing() {
         status, 200,
         "case \"a region within the ceiling\": expected HTTP 200, got {status} {body}"
     );
+}
+
+/// The region-ceiling sentence this service refuses a bounded write with, spelled out
+/// HERE rather than taken from the crate, so the assertions pin the wording and not
+/// merely the fact that every refusal calls the same helper.
+fn region_ceiling_sentence() -> String {
+    format!(
+        "The maximum number of regions ({MAX_REGIONS}) already hold records of this service; no \
+         further region can take its first record"
+    )
+}
+
+/// The sentence a start call is refused with when the REGION it was signed for already
+/// holds its maximum of onboarded instances — the other ceiling of the same write,
+/// spelled out here for the same reason.
+fn instance_ceiling_sentence() -> String {
+    format!(
+        "The maximum number of onboarded Connect instances ({MAX_ONBOARDED_INSTANCES}) already \
+         exist"
+    )
+}
+
+/// A `lambda` integration config naming `function`, for a state-level row.
+fn lambda_config(function: &str) -> IntegrationConfig {
+    IntegrationConfig::Lambda(LambdaIntegrationConfig {
+        function_arn: format!("arn:aws:lambda:us-east-1:000000000000:function:{function}"),
+    })
+}
+
+/// The record `CreateCampaign` stores, with every optional member left out — the
+/// smallest campaign a state-level row can offer the store.
+fn stored_campaign(region: &str, id: &str) -> StoredCampaign {
+    let created_at = SystemTime::now();
+    StoredCampaign {
+        id: id.to_string(),
+        arn: campaign_arn(region, id),
+        name: format!("campaign-{id}"),
+        connect_instance_id: "ceiling-instance".to_string(),
+        channel_subtype_config: None,
+        campaign_type: None,
+        source: None,
+        connect_campaign_flow_arn: None,
+        schedule: None,
+        entry_limits_config: None,
+        communication_time_config: None,
+        communication_limits_override: None,
+        tags: BTreeMap::new(),
+        lifecycle_state: CampaignState::Initialized,
+        created_at,
+        last_modified_time: created_at,
+        outbound_requests: BTreeMap::new(),
+        profile_outbound_requests: BTreeMap::new(),
+    }
+}
+
+/// EVERY bounded write of this store reports the region ceiling as its own refusal: the
+/// region space being full is not the region being full of campaigns, of onboarded
+/// instances or of instances with integrations, so each write hands back the refusal
+/// that names it and writes nothing.
+///
+/// Driven against the store itself rather than over the wire, because only the
+/// onboarding write can reach this ceiling over HTTP: a campaign and an integration both
+/// require an instance onboarded in the request's region, and onboarding that instance
+/// is itself the write the region ceiling refuses — so an HTTP caller meets the
+/// onboarding refusal first. The bound still has to hold for all three, and so does
+/// which sentence each reports.
+#[test]
+fn every_bounded_write_past_the_region_ceiling_reports_the_region_ceiling() {
+    let mut store = ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State::default();
+    let region = |index: usize| format!("zz-state-{index}");
+    let instance = "ceiling-instance";
+    let now = SystemTime::now();
+
+    // Each region takes its first record, so the store sits exactly at the ceiling with
+    // ONE onboarded instance per region — far below every per-resource ceiling.
+    for index in 0..MAX_REGIONS {
+        assert!(
+            store
+                .start_instance_onboarding(
+                    &region(index),
+                    instance,
+                    EncryptionConfig::default(),
+                    None,
+                    now,
+                )
+                .is_ok(),
+            "case \"region {index} of the ceiling\": expected the write to be taken, got a \
+             refusal"
+        );
+    }
+    let past = region(MAX_REGIONS);
+
+    let refused = store
+        .start_instance_onboarding(&past, instance, EncryptionConfig::default(), None, now)
+        .err();
+    assert_eq!(
+        refused,
+        Some(OnboardingStartRefused::RegionsFull),
+        "case \"StartInstanceOnboardingJob past the region ceiling\": expected the \
+         region-ceiling refusal, got {refused:?}"
+    );
+    assert_eq!(
+        refused.expect("a refusal").message(),
+        region_ceiling_sentence(),
+        "case \"StartInstanceOnboardingJob past the region ceiling\": expected the \
+         region-ceiling sentence"
+    );
+
+    let refused = store
+        .put_instance_integration(&past, instance, lambda_config("past-the-ceiling"))
+        .err();
+    assert_eq!(
+        refused,
+        Some(IntegrationPutRefused::RegionsFull),
+        "case \"PutConnectInstanceIntegration past the region ceiling\": expected the \
+         region-ceiling refusal, got {refused:?}"
+    );
+    assert_eq!(
+        refused.expect("a refusal").message(),
+        region_ceiling_sentence(),
+        "case \"PutConnectInstanceIntegration past the region ceiling\": expected the \
+         region-ceiling sentence"
+    );
+
+    let refused = store
+        .insert_new_campaign(&past, stored_campaign(&past, "000000000001"))
+        .err();
+    assert_eq!(
+        refused,
+        Some(InsertRejected::RegionsFull),
+        "case \"CreateCampaign past the region ceiling\": expected the region-ceiling \
+         refusal, got {refused:?}"
+    );
+
+    // Each refusal wrote nothing: the region past the ceiling holds no record of any
+    // kind, and the regions within it still hold theirs.
+    assert!(
+        store.instance_onboarding(&past, instance).is_none(),
+        "case \"the refused region\": a refused write stores no onboarding record"
+    );
+    assert_eq!(
+        store.instance_integrations(&past, instance).count(),
+        0,
+        "case \"the refused region\": a refused put stores no integration"
+    );
+    assert!(
+        store.campaign(&past, "000000000001").is_none(),
+        "case \"the refused region\": a refused create stores no campaign"
+    );
+    assert!(
+        store.instance_onboarding(&region(0), instance).is_some(),
+        "case \"a region within the ceiling\": expected its record to be untouched by the \
+         refusals"
+    );
+}
+
+/// The other half of the rule, over the wire: a start call refused because the REGION it
+/// was signed for already holds its maximum of onboarded instances reports THAT ceiling,
+/// while the store is nowhere near the region ceiling — so the two conditions come out
+/// as two different sentences from the one handler.
+#[tokio::test]
+async fn a_start_past_a_regions_instance_ceiling_names_the_instance_ceiling() {
+    let (router, engine) = router_with_engine();
+    let region = "us-east-1";
+
+    // The region is filled through the store rather than with one HTTP call per
+    // instance: what the case is about is the sentence the handler reports once the
+    // region is full, not how the records got there.
+    {
+        let state =
+            engine.state::<ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State>();
+        let mut store = state.lock();
+        let now = SystemTime::now();
+        for index in 0..MAX_ONBOARDED_INSTANCES {
+            let held = format!("held-instance-{index}");
+            assert!(
+                store
+                    .start_instance_onboarding(
+                        region,
+                        &held,
+                        EncryptionConfig::default(),
+                        None,
+                        now,
+                    )
+                    .is_ok(),
+                "case \"instance {index} of the ceiling\": expected the write to be taken, got \
+                 a refusal"
+            );
+        }
+    }
+
+    let beyond = "one-instance-too-many";
+    router.register_connect_instance(region, beyond);
+    let (status, body) = call(
+        &router,
+        region,
+        "PUT",
+        &format!("/v2/connect-instance/{beyond}/onboarding"),
+        &json!({"encryptionConfig": {"enabled": false}}),
+    )
+    .await;
+    assert_eq!(
+        status, 409,
+        "case \"one instance past the region's ceiling\": expected HTTP 409, got {status} {body}"
+    );
+    assert!(
+        error_code(&body).ends_with("ConflictException"),
+        "case \"one instance past the region's ceiling\": expected ConflictException, got {}",
+        error_code(&body)
+    );
+    assert_eq!(
+        error_message(&body),
+        instance_ceiling_sentence(),
+        "case \"one instance past the region's ceiling\": expected the instance-ceiling \
+         sentence, got {body}"
+    );
+    assert_ne!(
+        error_message(&body),
+        region_ceiling_sentence(),
+        "case \"one instance past the region's ceiling\": the store holds one region, so the \
+         region ceiling is not what stopped the call: {body}"
+    );
+
+    // An instance the region already holds a record for is not refused at all: the
+    // ceiling blocks a FURTHER instance and nothing else.
+    router.register_connect_instance(region, "held-instance-0");
+    let (status, body) = call(
+        &router,
+        region,
+        "PUT",
+        "/v2/connect-instance/held-instance-0/onboarding",
+        &json!({"encryptionConfig": {"enabled": false}}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case \"a start for an instance already in the full region\": expected HTTP 200, got \
+         {status} {body}"
+    );
+}
+
+/// The two sentences are the ones the crate composes, and they are different sentences:
+/// the figure each names is its own ceiling, so neither refusal can be read as the
+/// other.
+#[test]
+fn the_two_ceilings_are_worded_apart_at_their_single_source() {
+    assert_eq!(
+        region_ceiling_message(),
+        region_ceiling_sentence(),
+        "the region-ceiling text drifted from what the wire carries"
+    );
+    assert_eq!(
+        OnboardingStartRefused::RegionsFull.message(),
+        region_ceiling_sentence(),
+        "the onboarding write's region-ceiling text drifted from what the wire carries"
+    );
+    assert_eq!(
+        OnboardingStartRefused::InstancesFull.message(),
+        instance_ceiling_sentence(),
+        "the onboarding write's instance-ceiling text drifted from what the wire carries"
+    );
+    assert_ne!(
+        OnboardingStartRefused::RegionsFull.message(),
+        OnboardingStartRefused::InstancesFull.message(),
+        "two different things being full must read as two different refusals"
+    );
+    assert_eq!(
+        IntegrationPutRefused::RegionsFull.message(),
+        region_ceiling_sentence(),
+        "the integration put's region-ceiling text drifted from what the wire carries"
+    );
+    for refused in [
+        IntegrationPutRefused::InstanceFull,
+        IntegrationPutRefused::StoreFull,
+    ] {
+        assert_ne!(
+            refused.message(),
+            region_ceiling_sentence(),
+            "case {refused:?}: a refusal of the integration put's own ceilings must not \
+             report the region ceiling"
+        );
+    }
 }
 
 /// its own, each instance holds the campaign names its own region created (a name is

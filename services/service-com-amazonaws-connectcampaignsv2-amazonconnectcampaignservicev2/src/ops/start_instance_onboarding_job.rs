@@ -324,33 +324,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.encryption_config,
         );
         let mut store = state.lock();
-        let Some(stored) = store.start_instance_onboarding(
+        let stored = match store.start_instance_onboarding(
             &region,
             &input.connect_instance_id,
             input.encryption_config,
             failure_code,
             now,
-        ) else {
-            // The store is bounded: past its ceiling the call is refused rather than
-            // growing the process without limit. Of the errors this operation
-            // models, the conflict is the one that fits — the service's own state,
-            // not the request, is what stops it.
-            crate::state::audit_onboarding_change(
-                ctx.parts(),
-                Self::NAME,
-                &input.connect_instance_id,
-                "ConflictException",
-            );
-            return Err(StartInstanceOnboardingJobErrorModeled::ConflictException(
-                ConflictException {
-                    message: format!(
-                        "The maximum number of onboarded Connect instances ({}) already exist",
-                        crate::state::MAX_ONBOARDED_INSTANCES
-                    ),
-                    x_amz_error_type: None,
-                },
-            )
-            .into());
+        ) {
+            Ok(stored) => stored,
+            Err(refused) => {
+                // The store is bounded: past a ceiling the call is refused rather than
+                // growing the process without limit. Of the errors this operation
+                // models, the conflict is the one that fits — the service's own state,
+                // not the request, is what stops it — and the sentence names the
+                // ceiling that actually stopped it, which is why the store reports its
+                // two ceilings apart.
+                crate::state::audit_onboarding_change(
+                    ctx.parts(),
+                    Self::NAME,
+                    &input.connect_instance_id,
+                    "ConflictException",
+                );
+                return Err(StartInstanceOnboardingJobErrorModeled::ConflictException(
+                    ConflictException {
+                        message: refused.message(),
+                        x_amz_error_type: None,
+                    },
+                )
+                .into());
+            }
         };
 
         // The call changed what this service holds for the instance, so it leaves an

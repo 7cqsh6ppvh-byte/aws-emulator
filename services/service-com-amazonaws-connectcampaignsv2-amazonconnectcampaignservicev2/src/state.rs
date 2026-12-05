@@ -2481,7 +2481,8 @@ pub const MAX_ONBOARDED_INSTANCES: usize = 1_000;
 
 /// The most regions this store holds records for at once, counted per region and not
 /// per record: past it a call that would give a further region its first resource is
-/// refused exactly as a full store is, and nothing is written.
+/// refused with the same error class a full region is refused with, while the sentence
+/// names THIS ceiling ([`region_ceiling_message`]), and nothing is written.
 ///
 /// The region of a request is its SigV4 credential scope, which the caller chooses,
 /// so without a ceiling a caller could repeat a write under fresh region names until
@@ -2489,6 +2490,24 @@ pub const MAX_ONBOARDED_INSTANCES: usize = 1_000;
 /// A partition's regions are a fixed, published set; AWS publishes no limit of this
 /// kind, so the figure is the emulator's own, set well above the largest partition.
 pub const MAX_REGIONS: usize = 64;
+
+/// What a bounded write of this store is refused with when the REGION ceiling is the
+/// one it hit: the store already holds records for [`MAX_REGIONS`] regions and the
+/// request was signed for a region not among them, so there is no room for that
+/// region's first record.
+///
+/// The one sentence every bounded write reports that condition with, so the region
+/// ceiling reads the same whichever resource the write would have stored — it is one
+/// thing being full, and a DIFFERENT thing from the region's own per-resource ceiling,
+/// which each write names its own figure for. The figure is the ceiling actually
+/// reached and nothing from the request is echoed, so the refusal describes only the
+/// state the store is really in.
+pub fn region_ceiling_message() -> String {
+    format!(
+        "The maximum number of regions ({MAX_REGIONS}) already hold records of this service; no \
+         further region can take its first record"
+    )
+}
 
 /// The service-linked role every onboarded instance's config names.
 ///
@@ -2801,9 +2820,16 @@ pub struct CampaignRef<'a> {
 /// reports it. Nothing is stored in any case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InsertRejected {
-    /// The store already holds [`MAX_CAMPAIGNS`] campaigns. The caller answers
+    /// The region already holds [`MAX_CAMPAIGNS`] campaigns. The caller answers
     /// this with the modelled `ServiceQuotaExceededException` (HTTP 402).
     StoreFull,
+    /// The store already holds [`MAX_REGIONS`] regions and this campaign would be a
+    /// further one's first record: a different thing being full from the region's own
+    /// campaign ceiling, so it is reported apart from it and answered with the
+    /// sentence that names it ([`region_ceiling_message`]) under the same
+    /// `ServiceQuotaExceededException` (HTTP 402) — the service's own capacity, not
+    /// the request, is what stops either.
+    RegionsFull,
     /// A campaign is already stored under that id, so taking this one would
     /// discard the existing record. A freshly minted id cannot collide, so the
     /// caller answers this as a server fault rather than a client error.
@@ -2926,17 +2952,20 @@ impl ConfigurationRejected {
 /// [`ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State::put_instance_integration`]
 /// reports it. Nothing is written in either case.
 ///
-/// Two ceilings, kept apart because each is a different thing being full, and
+/// Three ceilings, kept apart because each is a different thing being full, and
 /// [`Self::message`] carries the sentence that names the one actually hit — so the
 /// refusal never describes a state the store is not in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntegrationPutRefused {
     /// The instance already holds [`MAX_INTEGRATIONS_PER_INSTANCE`] integrations.
     InstanceFull,
-    /// The store has no room for a FURTHER instance's integrations: the region already
-    /// holds them for [`MAX_INTEGRATION_INSTANCES`] instances, or the store already
-    /// holds [`MAX_REGIONS`] regions and this would be a new one's first.
+    /// The region has no room for a FURTHER instance's integrations: it already holds
+    /// them for [`MAX_INTEGRATION_INSTANCES`] instances.
     StoreFull,
+    /// The store already holds [`MAX_REGIONS`] regions and this put would give a
+    /// further one its first record, which is neither instance nor key space being
+    /// full ([`region_ceiling_message`]).
+    RegionsFull,
 }
 
 impl IntegrationPutRefused {
@@ -2951,6 +2980,41 @@ impl IntegrationPutRefused {
                 "The maximum number of Connect instances ({MAX_INTEGRATION_INSTANCES}) already \
                  have integrations configured"
             ),
+            Self::RegionsFull => region_ceiling_message(),
+        }
+    }
+}
+
+/// Why the store refused to start a Connect instance's onboarding job, as
+/// [`ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State::start_instance_onboarding`]
+/// reports it. Nothing is written in either case.
+///
+/// Two ceilings, kept apart because each is a different thing being full, and
+/// [`Self::message`] carries the sentence that names the one actually hit — so the
+/// refusal never describes a state the store is not in. The caller answers both with
+/// the modelled `ConflictException` (HTTP 409): of the errors the operation declares,
+/// that is the one that fits a refusal the service's own state and not the request
+/// causes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnboardingStartRefused {
+    /// The region already holds onboarding records for [`MAX_ONBOARDED_INSTANCES`]
+    /// instances, so it has no room for a further instance's first one.
+    InstancesFull,
+    /// The store already holds [`MAX_REGIONS`] regions and this call would give a
+    /// further one its first record, whatever that region holds for instances
+    /// ([`region_ceiling_message`]).
+    RegionsFull,
+}
+
+impl OnboardingStartRefused {
+    /// The sentence this refusal is reported with.
+    pub fn message(self) -> String {
+        match self {
+            Self::InstancesFull => format!(
+                "The maximum number of onboarded Connect instances \
+                 ({MAX_ONBOARDED_INSTANCES}) already exist"
+            ),
+            Self::RegionsFull => region_ceiling_message(),
         }
     }
 }
@@ -3149,10 +3213,11 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
         }
         let sequence = self.next_sequence;
         let outcome = {
-            // Past the region ceiling there is no room for a region's first campaign,
-            // which the caller answers exactly as it answers a full store.
+            // Past the region ceiling there is no room for a region's first campaign:
+            // a different thing being full from the region's own campaign ceiling, so
+            // the caller is told which one stopped the create.
             let Some(store) = self.region_mut(region) else {
-                return Err(InsertRejected::StoreFull);
+                return Err(InsertRejected::RegionsFull);
             };
             let full = store.campaigns.len() >= MAX_CAMPAIGNS;
             let id = campaign.id.clone();
@@ -3686,8 +3751,9 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
     ///   call's config, this call's `failure_code` and the due instant of this job
     ///   together.
     ///
-    /// `None` means the region already holds [`MAX_ONBOARDED_INSTANCES`] instances
-    /// and nothing was written.
+    /// `Err` means nothing was written, and which ceiling stopped it (see
+    /// [`OnboardingStartRefused`]): the region's own instance ceiling, or the store's
+    /// region ceiling, which are different things being full.
     pub fn start_instance_onboarding(
         &mut self,
         region: &str,
@@ -3695,18 +3761,21 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
         encryption_config: EncryptionConfig,
         failure_code: Option<String>,
         now: std::time::SystemTime,
-    ) -> Option<StoredInstanceOnboarding> {
+    ) -> Result<StoredInstanceOnboarding, OnboardingStartRefused> {
         // Past the region ceiling there is no room for a region's first onboarding
-        // record, which the caller answers exactly as it answers a full store.
-        let store = self.region_mut(region)?;
+        // record. That is the STORE's region space being full, not the region being
+        // full of instances, so it is reported as its own refusal.
+        let store = self
+            .region_mut(region)
+            .ok_or(OnboardingStartRefused::RegionsFull)?;
         if let Some(existing) = store.instance_onboarding.get_mut(connect_instance_id) {
             if !existing.is_on_config(&encryption_config) {
                 existing.start_job(encryption_config, failure_code, now);
             }
-            return Some(existing.clone());
+            return Ok(existing.clone());
         }
         if store.instance_onboarding.len() >= MAX_ONBOARDED_INSTANCES {
-            return None;
+            return Err(OnboardingStartRefused::InstancesFull);
         }
         let record = StoredInstanceOnboarding::starting(
             connect_instance_id.to_string(),
@@ -3717,7 +3786,7 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
         store
             .instance_onboarding
             .insert(connect_instance_id.to_string(), record.clone());
-        Some(record)
+        Ok(record)
     }
 
     /// The onboarding record `region` holds for `connect_instance_id`, or `None` when
@@ -3867,12 +3936,12 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
             (kind, arn.to_string())
         };
         let sequence = self.next_integration_sequence;
-        // Past the region ceiling there is no room for a region's first integration,
-        // which the caller answers exactly as it answers a store whose key space is
-        // full — in both the store, and not the request, is what stops the put.
+        // Past the region ceiling there is no room for a region's first integration:
+        // the STORE's region space is what is full there, not this region's key space,
+        // so the two are reported apart and the refusal names the ceiling it hit.
         let store = self
             .region_mut(region)
-            .ok_or(IntegrationPutRefused::StoreFull)?;
+            .ok_or(IntegrationPutRefused::RegionsFull)?;
         let held = store
             .instance_integrations
             .get(connect_instance_id)

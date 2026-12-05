@@ -12,8 +12,9 @@
 //! campaign name identifies a campaign within its Connect instance, so a create for
 //! a name that instance already holds mints nothing and answers the modelled
 //! `ConflictException` (HTTP 409). The store is bounded at
-//! `crate::state::MAX_CAMPAIGNS`; past that a create answers the modelled
-//! `ServiceQuotaExceededException` (HTTP 402).
+//! `crate::state::MAX_CAMPAIGNS` campaigns per region, and at
+//! `crate::state::MAX_REGIONS` regions; past either a create answers the modelled
+//! `ServiceQuotaExceededException` (HTTP 402), worded for the ceiling it hit.
 //!
 //! The `tags` the create carries are held to the same rules a tag call is: every key
 //! is checked against the key shape's modelled bounds and the map against the
@@ -395,6 +396,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             "The maximum number of campaigns ({}) already exist; delete one before creating another",
                             crate::state::MAX_CAMPAIGNS
                         ),
+                        x_amz_error_type: None,
+                    },
+                )
+                .into())
+            }
+            // The store's REGION space is full, which is a different thing being full
+            // from a region already holding its maximum of campaigns: it is refused
+            // with the same quota error, carrying the sentence that names the ceiling
+            // actually reached rather than one the store has not.
+            Err(crate::state::InsertRejected::RegionsFull) => {
+                return Err(CreateCampaignErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: crate::state::region_ceiling_message(),
                         x_amz_error_type: None,
                     },
                 )
