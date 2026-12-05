@@ -297,6 +297,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             let message = crate::state::SentVoiceMessage {
                 message_id: message_id.clone(),
+                // The region the send was signed for is part of the record, because the
+                // `ConfigurationSetName` beside it is the identity of a set only within one
+                // region: without it the record would name a set of no region in particular,
+                // while another region may hold a set of that name and this one hold none.
+                region: region.clone(),
                 configuration_set_name: input.configuration_set_name.clone(),
                 caller_id: input.caller_id,
                 destination_phone_number: Some(destination),

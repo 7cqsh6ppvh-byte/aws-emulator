@@ -16,7 +16,17 @@
 //! same region. The store therefore holds one [`RegionConfigurationSets`] partition per
 //! region, reached with [`request_region`], instead of one flat map keyed by the bare
 //! name. What the ACCOUNT holds whatever region it is addressed in — the legacy-surface
-//! entitlement and the page-token key — stays above the partitions.
+//! entitlement, the page-token key and the send log — stays above the partitions.
+//!
+//! A record of something a request DID therefore has to say which region it did it in: a
+//! `ConfigurationSetName` is the identity of a set only together with a region, so the send
+//! log's records each carry the region their request was signed for
+//! ([`SentVoiceMessage::region`]) and one region's sends are read with
+//! [`ComAmazonawsPinpointsmsvoicePinpointsmsvoiceState::sent_messages_in`]. The log itself
+//! stays ABOVE the partitions because its bound is the account's: `MAX_RECORDED_VOICE_MESSAGES`
+//! caps how many records the store keeps whatever regions they were signed for, and keeping
+//! that cap means evicting the oldest record of the account, which one chronological sequence
+//! is what makes possible.
 //!
 //! ## Bounds
 //!
@@ -79,6 +89,11 @@ pub struct ComAmazonawsPinpointsmsvoicePinpointsmsvoiceState {
     /// Every voice message `SendVoiceMessage` accepted, oldest first, capped at
     /// `MAX_RECORDED_VOICE_MESSAGES` with oldest-first eviction by the handler that
     /// pushes onto it (`ops::send_voice_message`).
+    ///
+    /// One sequence over the account, each record naming the region its send was signed
+    /// for ([`SentVoiceMessage::region`]), so what one region sent is
+    /// [`Self::sent_messages_in`] and the account-wide cap can evict the oldest record
+    /// there is.
     pub sent_messages: Vec<SentVoiceMessage>,
     /// The secret every `NextToken` this store's listing hands out is authenticated
     /// under — one key per store, drawn from the system's randomness when the store is
@@ -150,6 +165,21 @@ impl ComAmazonawsPinpointsmsvoicePinpointsmsvoiceState {
             self.regions.remove(region);
         }
         removed
+    }
+
+    /// The voice messages a request signed for `region` sent, oldest first.
+    ///
+    /// The send log is one sequence over the account ([`Self::sent_messages`]), so which
+    /// region a record belongs to is the region on the record itself — the one its send
+    /// was signed for — and that is also the region its `ConfigurationSetName` names a set
+    /// in, resolved in [`Self::region`]'s partition for exactly that region.
+    pub fn sent_messages_in<'store>(
+        &'store self,
+        region: &'store str,
+    ) -> impl Iterator<Item = &'store SentVoiceMessage> + 'store {
+        self.sent_messages
+            .iter()
+            .filter(move |message| message.region == region)
     }
 
     /// How many configuration sets the store holds across every region, which
@@ -252,6 +282,15 @@ pub struct SentVoiceMessage {
     /// `ops::send_voice_message` minted from the system's randomness, unique across this
     /// emulator's lifetime and reporting nothing about this store.
     pub message_id: String,
+    /// The region the send was signed for ([`request_region`]), which is the region every
+    /// region-scoped name on this record is resolved in — so a recorded
+    /// [`Self::configuration_set_name`] names the set of THIS region's partition, and the
+    /// record says which region's set that is even when another region holds a set of the
+    /// same name and this one holds none.
+    pub region: String,
+    /// The `ConfigurationSetName` the send named, absent when it named none. Resolved in
+    /// [`Self::region`], never account-wide: the name is the identity of a set only within
+    /// one region.
     pub configuration_set_name: Option<String>,
     pub caller_id: Option<String>,
     pub destination_phone_number: Option<String>,

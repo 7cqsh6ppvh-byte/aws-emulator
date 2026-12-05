@@ -52,6 +52,7 @@ const SENT_AT_MILLIS: u64 = 1_764_285_333_456;
 fn sent(message_id: &str, destination: &str, origination: Option<&str>) -> SentVoiceMessage {
     SentVoiceMessage {
         message_id: message_id.to_string(),
+        region: REGION.to_string(),
         configuration_set_name: Some("voice-events".to_string()),
         caller_id: None,
         destination_phone_number: Some(destination.to_string()),
