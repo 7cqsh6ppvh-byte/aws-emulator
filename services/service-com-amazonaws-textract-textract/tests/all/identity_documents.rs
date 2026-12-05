@@ -15,6 +15,9 @@
 //!   field is reported as no field at all, since nothing outside the catalog is invented;
 //! * a date field's value also carries the date it states as a `NormalizedValue` of
 //!   `ValueType` `DATE`, and a value stating no date carries none;
+//! * every field's `ValueDetection` states the `Confidence` its text was read with, and the
+//!   floor of `Percent`'s range where the page shows nothing for that field (the score
+//!   itself is `crate::identity_field_confidence`'s own rule);
 //! * `DocumentIndex` is the page's place in `DocumentPages`, counting from 1, and
 //!   `DocumentMetadata.Pages` is how many pages were submitted;
 //! * `Blocks` is "[i]ndividual word recognition, as returned by document detection" — the
@@ -81,8 +84,9 @@ fn shown_fields_of(document: &Value) -> Vec<(String, String, Option<String>)> {
 }
 
 /// Every invariant the WHOLE catalog of an identity document holds, whatever the page said:
-/// each normalized field is reported exactly once, in the catalog's own order, and a field
-/// the page shows nothing for carries neither text nor a confidence in a detection.
+/// each normalized field is reported exactly once, in the catalog's own order, and every
+/// field's value detection states the confidence its text was read with — the floor of the
+/// modelled range for a field the page shows nothing for.
 fn assert_whole_catalog(case: &str, document: &Value) {
     let read = fields_of(document);
     let reported: Vec<String> = read.iter().map(|(kind, _, _)| kind.clone()).collect();
@@ -106,20 +110,27 @@ fn assert_whole_catalog(case: &str, document: &Value) {
             .unwrap_or_else(|| panic!("case {case:?}: a field carries its value, got {field}"));
         let detected = !text_at(field, &["ValueDetection", "Text"]).is_empty();
         let confidence = value.get("Confidence").and_then(Value::as_f64);
-        match (detected, confidence) {
-            (true, Some(confidence)) => assert!(
-                (0.0..=100.0).contains(&confidence) && confidence > 0.0,
+        let Some(confidence) = confidence else {
+            panic!("case {case:?}: every value detection must report its confidence, got {field}");
+        };
+        assert!(
+            (0.0..=100.0).contains(&confidence),
+            "case {case:?}: a value detection's confidence must lie inside Percent's 0..=100, \
+             got {confidence}"
+        );
+        if detected {
+            assert!(
+                confidence > 0.0,
                 "case {case:?}: a detected value reports the confidence it was read with, \
-                 inside Percent's 0..=100, got {confidence}"
-            ),
-            (true, None) => panic!(
-                "case {case:?}: a detected value must report its confidence, got {field}"
-            ),
-            (false, None) => {}
-            (false, Some(confidence)) => panic!(
-                "case {case:?}: a field the page shows nothing for has no detection to be \
-                 confident in, got {confidence}"
-            ),
+                 got {confidence}"
+            );
+        } else {
+            assert_eq!(
+                confidence,
+                f64::from(state::identity::NO_DETECTION_CONFIDENCE),
+                "case {case:?}: a field the page shows nothing for reports the floor of the \
+                 confidence range, got {confidence}"
+            );
         }
     }
 }

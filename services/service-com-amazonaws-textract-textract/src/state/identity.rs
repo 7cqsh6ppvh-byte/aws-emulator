@@ -15,8 +15,9 @@
 //!   ([`super::labelled_split`], the ONE reader of a labelled line, shared with the `FORMS`
 //!   KEY/VALUE pairs, the `QUERIES` field index and `AnalyzeExpense`'s summary fields) are
 //!   read under the normalized field their label names ([`IDENTITY_FIELD_TYPES`]), and a
-//!   field the page shows nothing for carries NO text and no confidence, since nothing was
-//!   detected for it;
+//!   field the page shows nothing for carries EMPTY text scored at the floor of the
+//!   confidence range ([`NO_DETECTION_CONFIDENCE`]), since a value detection always states
+//!   how confidently its text was read;
 //! * a date field's value also carries the date it states as a `NormalizedValue`, and a
 //!   value stating no date carries none.
 //!
@@ -155,6 +156,16 @@ pub const IDENTITY_DATE_FIELD_TYPES: &[&str] = &["DATE_OF_BIRTH", "DATE_OF_ISSUE
 /// The one `NormalizedValue$ValueType` the model declares.
 pub const DATE_VALUE_TYPE: &str = "DATE";
 
+/// The `AnalyzeIDDetections$Confidence` a value detection with no detected text states.
+///
+/// `Confidence` is "[t]he confidence score of the detected text", targeting `Percent`, whose
+/// `@range` is `min 0, max 100` (`smithy_query(query="shape", shape="Percent")`). A value
+/// detection is reported for every normalized field of the catalog, including the fields a
+/// page shows nothing for, and the score of text that was not read is the FLOOR of that
+/// range: no confidence at all, stated as a number inside the modelled range rather than as
+/// an absent member.
+pub const NO_DETECTION_CONFIDENCE: f32 = 0.0;
+
 /// The value a page SHOWS for one normalized field: the text of it, and the confidence that
 /// text's own characters were read with.
 struct Detected {
@@ -185,9 +196,9 @@ pub fn identity_field_type(label: &str) -> Option<&'static str> {
 /// Every normalized field is reported ([`NORMALIZED_IDENTITY_FIELDS`]), carrying the value
 /// the page shows for it: the labelled line whose label names that field, read from the text
 /// really read off the page, with the confidence its own characters were read with. A field
-/// the page shows nothing for carries no text and no confidence, and a field the page labels
-/// TWICE — `DOB` and `Date of Birth` on one page — carries the FIRST of them, since one
-/// field is reported once.
+/// the page shows nothing for carries empty text scored at [`NO_DETECTION_CONFIDENCE`], and
+/// a field the page labels TWICE — `DOB` and `Date of Birth` on one page — carries the FIRST
+/// of them, since one field is reported once.
 #[must_use]
 pub fn identity_document(
     key: &str,
@@ -236,9 +247,13 @@ pub fn identity_document(
                     text: detected.map(|detected| detected.text.clone()).unwrap_or_default(),
                     normalized_value: detected
                         .and_then(|detected| normalized_date(kind, &detected.text)),
-                    // Nothing was detected for a field the page shows nothing for, so there
-                    // is no confidence in a detection to report for it.
-                    confidence: detected.map(|detected| detected.confidence),
+                    // Every value detection states how confidently its text was read: the
+                    // score of the characters this field was read from, and the floor of the
+                    // modelled range for a field the page shows nothing for, whose empty
+                    // text was read with no confidence at all.
+                    confidence: Some(
+                        detected.map_or(NO_DETECTION_CONFIDENCE, |detected| detected.confidence),
+                    ),
                 }),
             }
         })

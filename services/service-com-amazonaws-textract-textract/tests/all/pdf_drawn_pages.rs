@@ -213,7 +213,10 @@ fn drawn_document(pages: &[&GrayImage], pixels: Pixels, stated: &[&str]) -> Vec<
 }
 
 /// A `Document` carrying `bytes` inline.
-fn pdf_document(bytes: &[u8]) -> Value {
+///
+/// `pub(crate)`: `crate::identity_field_confidence` submits the same inline document, so the
+/// shape of one lives here once.
+pub(crate) fn pdf_document(bytes: &[u8]) -> Value {
     json!({ "Bytes": aws_smithy_types::base64::encode(bytes) })
 }
 
