@@ -227,7 +227,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "At any given time, you can have only one trusted entity set"
         // (`smithy_query(query="doc",shape="CreateTrustedEntitySet")`). The rule
         // bounds the set GuardDuty is KEEPING, so a set whose delete has been
-        // served does not occupy the slot — it is gone.
+        // accepted does not occupy the slot — it is on its way out and only still
+        // reported.
         if detector.live_trusted_entity_set().is_some() {
             return Err(bad_request(
                 crate::state::TRUSTED_ENTITY_SET_ALREADY_EXISTS_MESSAGE,

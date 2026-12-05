@@ -29,15 +29,17 @@
 //!    writes them, so an update carrying a `Name` outside the documented alphabet or
 //!    a `Location` that is not a valid Amazon S3 URL is refused with HTTP 400 under
 //!    the `InvalidInputException` class, naming the MEMBER, and writes nothing.
-//! 4. An id the store holds no record for is refused with the entity-set families'
-//!    absence refusal — the modelled `ResourceNotFoundException` under HTTP 404, with
+//! 4. An id the store holds no LIVE record for is refused with the entity-set
+//!    families' absence refusal — HTTP 400 under the `InvalidInputException` class in
+//!    the modelled `BadRequestException` envelope, with
 //!    one fixed sentence that names neither the member nor the caller's value — and
 //!    updates nothing. A trusted entity set being a sub-resource of a
 //!    REGIONAL detector, that covers an id only the Region that created it may
 //!    update (where the
 //!    detector is what the request fails to resolve, so the refusal is the detector
-//!    family's). A set its own DELETE has already taken away is that same absence:
-//!    the removal is complete, so no update walks a deleted set back into use.
+//!    family's). A set its own DELETE has already accepted is that same absence:
+//!    it is no longer a set the detector holds, so no update walks a set that is
+//!    being deleted back into use.
 //! 5. An update touches only the set its id names: another detector's trusted set
 //!    and the same detector's threat entity sets are untouched, and the detector's
 //!    own `UpdatedAt` does not move, because the set of sub-resources it holds is
@@ -50,10 +52,11 @@ use crate::detector_lifecycle::{
     ABSENT_DETECTOR_ID,
 };
 use crate::entity_set_id_refusal_classes::assert_entity_set_id_constraint_violation;
-use crate::set_delete_terminality::assert_entity_set_absent;
+use crate::set_delete_terminality::{assert_entity_set_absent, read_entity_set_until_absent};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING,
-    ENTITY_SET_INACTIVE, ENTITY_SET_TRANSITION_MILLIS, TRUSTED_ENTITY_SET_ID_MEMBER,
+    ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
+    ENTITY_SET_TRANSITION_MILLIS, TRUSTED_ENTITY_SET_ID_MEMBER,
 };
 
 /// The error class every client rejection on this service carries in the body's
@@ -775,10 +778,11 @@ async fn an_unresolvable_id_is_refused_rather_than_answered() {
     );
 }
 
-/// A set its own delete has taken away is not a set an update may move: the removal
-/// is complete, so the update is refused as the same absence an id no create ever
-/// minted earns, and nothing of the set comes back. Asserted on a handful of
-/// consecutive attempts, so the refusal is not a phase an update can wait out.
+/// A set its own delete has taken off the detector is not a set an update may move:
+/// it is no longer one the detector holds, so the update is refused as the same
+/// absence an id no create ever minted earns, and nothing of the set comes back.
+/// Asserted on a handful of consecutive attempts, so the refusal is not a phase an
+/// update can wait out.
 #[tokio::test]
 async fn a_set_whose_delete_was_served_cannot_be_updated() {
     // The rows differ along the update the refused call carries — a rename plus an
@@ -810,11 +814,36 @@ async fn a_set_whose_delete_was_served_cannot_be_updated() {
                 &set_id,
             );
 
-            // The refused update revived nothing: the read is refused too, so there
-            // is no set carrying the name or the location the update asked for.
+            // The refused update revived nothing: while the record the delete
+            // retained is still readable it reports a delete status and what the
+            // create stored, never the name or the location the update asked for.
             let (status, body) = get_set(&router, &detector_id, &set_id).await;
-            assert_entity_set_absent(&format!("{case}: read {attempt}"), status, &body, &set_id);
+            if status == 200 {
+                let reported = body["status"].as_str().unwrap_or_default().to_string();
+                assert!(
+                    reported == ENTITY_SET_DELETE_PENDING || reported == ENTITY_SET_DELETED,
+                    "case {case:?}: read {attempt} must report a delete status, got {body:?}"
+                );
+                let written = serde_json::to_string(&body).unwrap_or_default();
+                assert!(
+                    !written.contains("revived"),
+                    "case {case:?}: read {attempt} must carry nothing the refused update asked \
+                     for, got {body:?}"
+                );
+            } else {
+                assert_entity_set_absent(
+                    &format!("{case}: read {attempt}"),
+                    status,
+                    &body,
+                    &set_id,
+                );
+            }
         }
+
+        // And once the retained record is gone the read is refused too, so no update
+        // left a set behind on that id.
+        read_entity_set_until_absent(&router, &detector_id, "trustedentityset", &set_id, case)
+            .await;
 
         // Nor did it put anything back into the collection: the detector's single
         // trusted-entity-set slot is free, so a create is served and mints its own

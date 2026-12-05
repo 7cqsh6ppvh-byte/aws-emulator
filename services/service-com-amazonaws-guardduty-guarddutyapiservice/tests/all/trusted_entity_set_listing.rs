@@ -38,7 +38,7 @@ use crate::client_rejections::page_token_refusal;
 use crate::detector_lifecycle::{
     call, call_in, enabled_detector, error_code, new_router, Router, ABSENT_DETECTOR_ID,
 };
-use crate::set_delete_terminality::assert_entity_set_absent;
+use crate::set_delete_terminality::{assert_entity_set_absent, read_entity_set_until_absent};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_INACTIVE, ENTITY_SET_TRANSITION_MILLIS,
     NEXT_TOKEN_MEMBER,
@@ -321,9 +321,9 @@ async fn a_list_names_every_live_trusted_entity_set_in_order() {
     }
 }
 
-/// A set GuardDuty is no longer keeping drops out of the LIST and stops resolving on
-/// its own id — asserted over several create-delete cycles, each create differing from
-/// the last.
+/// A set GuardDuty is no longer keeping drops out of the LIST at once and stops
+/// resolving on its own id once the record its delete retained is gone — asserted
+/// over several create-delete cycles, each create differing from the last.
 #[tokio::test]
 async fn a_deleted_trusted_entity_set_leaves_the_list_and_the_reader() {
     let router = new_router();
@@ -352,19 +352,22 @@ async fn a_deleted_trusted_entity_set_leaves_the_list_and_the_reader() {
             "case {case:?}: a deleted set must leave the list, got {listed:?}"
         );
         gone.push(id);
+    }
 
-        // Leaving the LIST is leaving the reader too: every id a cycle deleted, this
-        // cycle's included, resolves to nothing, so the read is refused as absent.
-        for id in &gone {
-            let (status, body) = call(
-                &router,
-                "GET",
-                &format!("/detector/{detector}/trustedentityset/{id}"),
-                None,
-            )
+    // Leaving the LIST is leaving the reader too: every id a cycle deleted resolves
+    // to nothing once the record that delete retained has gone, so the read is
+    // refused as absent. Each wait ends on that refusal, never on a fixed pause.
+    for id in &gone {
+        read_entity_set_until_absent(&router, &detector, "trustedentityset", id, "deleted cycles")
             .await;
-            assert_entity_set_absent(&case, status, &body, id);
-        }
+        let (status, body) = call(
+            &router,
+            "GET",
+            &format!("/detector/{detector}/trustedentityset/{id}"),
+            None,
+        )
+        .await;
+        assert_entity_set_absent("deleted cycles", status, &body, id);
     }
 }
 

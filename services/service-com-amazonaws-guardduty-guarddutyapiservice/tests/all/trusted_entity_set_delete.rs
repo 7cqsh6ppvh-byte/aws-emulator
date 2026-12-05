@@ -15,13 +15,14 @@
 //! call:
 //!
 //! 1. `DeleteTrustedEntitySet` takes the set off the detector the instant it
-//!    answers, and the removal it performs is COMPLETE: `GetTrustedEntitySet`
-//!    refuses the id it named from the very next read, whatever status the set was
+//!    answers, and carries the removal to COMPLETION: `GetTrustedEntitySet`
+//!    reports the set's delete statuses while the record is retained and then refuses
+//!    the id it named, whatever status the set was
 //!    in when the delete arrived and whatever the create stored, so a client
 //!    confirming the removal by polling the read reaches that refusal. A SECOND
-//!    delete has nothing left to take, so it is refused the same way — the
-//!    entity-set families' absence refusal, the modelled `ResourceNotFoundException`
-//!    under HTTP 404.
+//!    delete has nothing left to take, so it is refused straight away — the
+//!    entity-set families' absence refusal, HTTP 400 under the
+//!    `InvalidInputException` class in the modelled `BadRequestException` envelope.
 //! 2. The delete is PERSISTED and is observable on the detector: its own `UpdatedAt`
 //!    moves on the first delete and not on a refused repeat.
 //! 3. A deleted set is no longer one GuardDuty keeps, so it occupies none of the
@@ -41,7 +42,7 @@ use crate::detector_lifecycle::{
     call, call_in, enabled_detector, error_code, new_router, Router, ABSENT_DETECTOR_ID,
 };
 use crate::entity_set_id_refusal_classes::assert_entity_set_id_constraint_violation;
-use crate::set_delete_terminality::assert_entity_set_absent;
+use crate::set_delete_terminality::{assert_entity_set_absent, read_entity_set_until_absent};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
     TRUSTED_ENTITY_SET_ID_MEMBER,
@@ -68,8 +69,11 @@ const SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
 /// How many times a read of a deleted id is repeated to show the refusal is not a
-/// phase: the answer is the same on every one of them, so no wait is involved.
+/// phase: the answer is the same on every one of them.
 const REPEATED_READS: usize = 3;
+
+/// The URI segment this family's collection hangs off a detector.
+const COLLECTION: &str = "trustedentityset";
 
 // ---------------------------------------------------------------------------
 // The three routes this suite drives, under `/detector/{DetectorId}/trustedentityset`.
@@ -166,10 +170,15 @@ async fn read_until_status(
     }
 }
 
-/// Assert every one of a handful of consecutive reads of `id` is refused as absent:
-/// the delete this service served took the record away, so the id resolves to
-/// nothing and no later read brings it back.
+/// Assert every one of a handful of consecutive reads of `id` is refused as absent,
+/// once the record the delete retained is gone: the set is no longer one the detector
+/// holds and nothing brings it back.
+///
+/// The read is polled until it is refused — the wait ends on that CONDITION, never on
+/// a fixed pause — so an id the detector holds no record for at all is refused by the
+/// first call while one whose delete has just been accepted is waited out.
 async fn assert_stays_absent(router: &Router, detector_id: &str, id: &str, case: &str) {
+    read_entity_set_until_absent(router, detector_id, COLLECTION, id, case).await;
     for attempt in 1..=REPEATED_READS {
         let (status, body) = get_set(router, detector_id, id).await;
         assert_entity_set_absent(&format!("{case}: read {attempt}"), status, &body, id);

@@ -10,17 +10,18 @@
 //! together.
 //!
 //! The rule under test: the service holds an entity set from the create that minted it
-//! until the delete that takes it away, and an id it holds no entity set for resolves
+//! until the delete that takes it away — and an id it holds no entity set for resolves
 //! to NOTHING — however the id came to name no set. So every one of those ways gets the
-//! one absence refusal both families share, the modelled `ResourceNotFoundException`
-//! under HTTP 404 with the fixed sentence
+//! one absence refusal both families share: HTTP 400 under the `InvalidInputException`
+//! class in the modelled `BadRequestException` envelope, with the fixed sentence
 //! `scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE`, which names neither the member nor the
 //! value:
 //!
 //! * an id no create ever minted;
 //! * an id a create minted under ANOTHER detector, in this Region or in another;
-//! * an id a delete has taken away, for the READ and the DELETE alike, and again once
-//!   a replacement has been created;
+//! * an id a delete has taken away, for the READ once the record that delete retained
+//!   is gone and for the DELETE straight away, and again once a replacement has been
+//!   created;
 //! * an id whose set was deleted and then REPLACED by a new create, where the
 //!   replacement answers on its own id and the deleted one stays out of the
 //!   collection.
@@ -38,7 +39,7 @@ use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, call_in, enabled_detector, new_router, Router};
 use crate::entity_set_id_refusal_classes::assert_entity_set_id_constraint_violation;
-use crate::set_delete_terminality::assert_entity_set_absent;
+use crate::set_delete_terminality::{assert_entity_set_absent, read_entity_set_until_absent};
 
 /// The Region the detector every case works against is created in.
 const REGION: &str = "us-east-1";
@@ -200,8 +201,13 @@ impl Family {
 
     /// Assert both the read and the delete of `set_id` answer the shared absence
     /// refusal: the two operations resolve the same id against the same store, so
-    /// neither may admit what the other turns away — and a delete that took the set
-    /// away leaves that same absence on its id, because the removal is complete.
+    /// neither may admit what the other turns away — and an id whose delete took the
+    /// set out of the detector's holdings leaves that same absence, the delete at
+    /// once and the read once the record that delete retained is gone.
+    ///
+    /// The read is polled until it is refused, so an id the detector holds no record
+    /// for at all is refused by the first call while one whose delete has just been
+    /// accepted is waited out; the wait ends on the refusal, never on a fixed pause.
     async fn assert_absent_to_both(
         &self,
         router: &Router,
@@ -209,6 +215,14 @@ impl Family {
         set_id: &str,
         case: &str,
     ) {
+        read_entity_set_until_absent(
+            router,
+            detector_id,
+            self.segment,
+            set_id,
+            &format!("{case}: read"),
+        )
+        .await;
         let (status, body) = self.get_in(router, REGION, detector_id, set_id).await;
         assert_entity_set_absent(&format!("{case}: read"), status, &body, set_id);
         let (status, body) = self.delete_in(router, REGION, detector_id, set_id).await;
@@ -327,10 +341,13 @@ async fn an_id_the_detector_holds_no_set_for_is_refused_as_absent() {
 /// The delete-then-replace loop a client runs: delete the set, confirm the detector
 /// no longer holds it by asking the DELETE again, then create the replacement and read
 /// THAT back. The rows differ along the create body, so the rule holds for every form
-/// of set, and the confirmation must reach its absence branch at once rather than
-/// after any wait.
+/// of set; the DELETE reaches its absence branch at once, while the READ does so once
+/// the record the delete retained has gone.
 #[tokio::test]
 async fn a_deleted_set_is_no_longer_held_and_its_replacement_is_a_resource_of_its_own() {
+    // Every row's store and deleted id, kept so the wait for the retained record to
+    // go is taken ONCE for the whole table rather than per row.
+    let mut awaiting_removal: Vec<(Router, String, &Family, String, String)> = Vec::new();
     for family in &FAMILIES {
         for (row, body) in create_bodies() {
             let case = format!("{}: {row}", family.case);
@@ -353,16 +370,19 @@ async fn a_deleted_set_is_no_longer_held_and_its_replacement_is_a_resource_of_it
                 "case {case:?}: expected the delete to answer 200, got {status} {deleted:?}"
             );
 
-            // The second delete a cleanup loop would make, and the read a client
-            // confirms the removal with: the detector no longer holds the set, so
-            // neither resolves it.
-            family
-                .assert_absent_to_both(&router, &detector_id, &set_id, case)
-                .await;
+            // The second delete a cleanup loop would make: the detector no longer
+            // holds the set, so it does not resolve it.
+            let (status, body_got) = family.delete_in(&router, REGION, &detector_id, &set_id).await;
+            assert_entity_set_absent(
+                &format!("{case}: second delete"),
+                status,
+                &body_got,
+                &set_id,
+            );
 
             // The replacement: a create under the same name is served, answers on an
             // id of its own and reports the location it was created with, while the
-            // deleted id stays refused.
+            // deleted id stays out of reach.
             let replacement = family
                 .create_in(&router, REGION, &detector_id, body.clone(), case)
                 .await;
@@ -382,9 +402,6 @@ async fn a_deleted_set_is_no_longer_held_and_its_replacement_is_a_resource_of_it
                 "case {case:?}: expected the replacement to report the location it was created \
                  with, got {read_back:?}"
             );
-            family
-                .assert_absent_to_both(&router, &detector_id, &set_id, case)
-                .await;
 
             // The detector's collection names the replacement and nothing else of
             // this family, so the deleted id is gone from the listing too.
@@ -403,6 +420,16 @@ async fn a_deleted_set_is_no_longer_held_and_its_replacement_is_a_resource_of_it
                 vec![replacement.as_str()],
                 "case {case:?}: the listing must name exactly the replacement, got {named:?}"
             );
+            awaiting_removal.push((router, detector_id, family, set_id, case.to_string()));
         }
+    }
+
+    // Once the record the delete retained is gone, the read a client confirms the
+    // removal with is refused too, and so is a further delete — the replacement
+    // created above did not revive the id either.
+    for (router, detector_id, family, set_id, case) in &awaiting_removal {
+        family
+            .assert_absent_to_both(router, detector_id, set_id, case)
+            .await;
     }
 }

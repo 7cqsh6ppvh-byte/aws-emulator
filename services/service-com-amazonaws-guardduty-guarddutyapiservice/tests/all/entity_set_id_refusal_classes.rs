@@ -17,9 +17,10 @@
 //!    class, carrying the validation-error template — how many violations were
 //!    detected, the member path the request spelled, and the pattern the value had to
 //!    satisfy — and nothing of the caller's value.
-//! 2. An identifier of the right FORM that names no set is an ABSENCE: HTTP 404
-//!    under the modelled `ResourceNotFoundException` — named in the header, in the
-//!    body's `__type` and in the exception's own `type` member — with the
+//! 2. An identifier of the right FORM that names no set is an ABSENCE: HTTP 400
+//!    under this service's `InvalidInputException` class in the modelled
+//!    `BadRequestException` envelope — the only client error these operations model
+//!    (`smithy_query(operation="GetThreatEntitySet")`) — with the
 //!    one fixed sentence the family
 //!    words it with, naming neither the member, nor the value, nor which family was
 //!    addressed. An id no create minted, a stored id in another spelling, one minted
@@ -48,11 +49,6 @@ const BAD_REQUEST: &str = "BadRequestException";
 
 /// The error CLASS a 400 carries in the body's `__type` and `type`.
 const INVALID_INPUT: &str = "InvalidInputException";
-
-/// The modelled error SHAPE a resource this endpoint holds no record for is refused
-/// with (`httpError` 404, `smithy_query(shape="ResourceNotFoundException")`), named
-/// in the `x-amzn-errortype` header and in the body alike.
-const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// What the entity-set family answers for an identifier of the right form that names
 /// no set.
@@ -201,15 +197,16 @@ fn constraint_violation(member: &str) -> Expected {
     }
 }
 
-/// The absence an identifier of the right form that names no set earns: the
-/// not-found class under its own status, in the header and in the body, and the
-/// family's own sentence. It is a DIFFERENT answer from the constraint violation
-/// above: a resource that does not resolve is not a claim about the request's form.
+/// The absence an identifier of the right form that names no set earns: the status
+/// and the envelope of the only client error these operations model, and the
+/// family's own sentence. It differs from the constraint violation above in the
+/// SENTENCE it carries: a resource that does not resolve is not a claim about the
+/// request's form.
 fn absent_entity_set() -> Expected {
     Expected {
-        status: 404,
-        class: RESOURCE_NOT_FOUND,
-        shape: RESOURCE_NOT_FOUND,
+        status: 400,
+        class: INVALID_INPUT,
+        shape: BAD_REQUEST,
         message: NOT_FOUND_MESSAGE.to_string(),
     }
 }

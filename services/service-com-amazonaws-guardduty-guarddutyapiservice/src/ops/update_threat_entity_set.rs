@@ -7,8 +7,9 @@
 //! outside the alphabet the member is constrained to is refused with the
 //! constraint-violation template
 //! ([`crate::scaffolded::entity_set_id_constraint_rejection`]); an id of the right form
-//! that names no set at all — one no create minted, one minted under another detector
-//! and one a delete has already taken away — is refused with the family's own absence
+//! that names no set at all — one no create minted, one minted under another detector,
+//! one whose delete has already been accepted and one a delete has taken away for good
+//! — is refused with the family's own absence
 //! ([`crate::state::entity_set_not_found`]).
 //!
 //! This is the ONLY file to touch for this operation.
@@ -78,8 +79,6 @@
 //!
 //! * `BadRequestException` (HTTP 400) — A bad request exception object.
 //! * `InternalServerErrorException` (HTTP 500) — An internal server error exception object.
-//! * `ResourceNotFoundException` (HTTP 404) — widened in through `extra_errors` (see
-//!   below): the class GuardDuty answers an entity-set id that resolves to no set with.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -95,19 +94,11 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-guardduty-guarddutyapis
 // here — hence the `UpdateThreatEntitySetError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-// `ResourceNotFoundException` is widened in through `extra_errors`: this SERVICE models
-// the shape (`httpError` 404, members `message` and `type`), and it is the class
-// GuardDuty answers an entity-set id that resolves to no set with, while this
-// operation's own `errors` list names only the `BadRequestException` envelope.
-#[smithy_macros::operation_error(
-    "com.amazonaws.guardduty#UpdateThreatEntitySet",
-    extra_errors = ["ResourceNotFoundException"]
-)]
+#[smithy_macros::operation_error("com.amazonaws.guardduty#UpdateThreatEntitySet")]
 #[derive(Debug)]
 pub enum UpdateThreatEntitySetErrorModeled {
     BadRequestException(BadRequestException),
     InternalServerErrorException(InternalServerErrorException),
-    ResourceNotFoundException(ResourceNotFoundException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -226,18 +217,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.detector_id,
             )));
         };
-        // An id the detector holds no record for is one absence, reported the way
-        // BOTH entity-set families report it
+        // An id the detector holds no LIVE record for is one absence, reported the
+        // way BOTH entity-set families report it
         // ([`crate::state::entity_set_not_found`]) rather than as a claim about the
-        // value's form or its owner — and a set a delete has already taken away is
-        // that same absence, because its record left the store with that call.
-        let Some(set) = detector.threat_entity_sets.get(&input.threat_entity_set_id) else {
-            return Err(
-                UpdateThreatEntitySetErrorModeled::ResourceNotFoundException(
-                    crate::state::entity_set_not_found(),
-                )
-                .into(),
-            );
+        // value's form or its owner. A set whose delete has already been accepted is
+        // that same absence: it is no longer one the detector holds — its record is
+        // retained only to be REPORTED, until the clock takes it away — so an update
+        // against it is an update against a set that is on its way out, and nothing
+        // walks a set being deleted back into use.
+        let Some(set) = detector
+            .threat_entity_sets
+            .get(&input.threat_entity_set_id)
+            .filter(|set| !set.is_deleting())
+        else {
+            return Err(crate::state::entity_set_not_found());
         };
 
         // Whether this request changes the set at all is decided HERE, over the

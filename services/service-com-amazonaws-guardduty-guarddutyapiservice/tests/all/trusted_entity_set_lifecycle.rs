@@ -28,8 +28,8 @@
 //! 5. A `Name` may hold only letters, numbers, dash and underscore; anything else is
 //!    refused with HTTP 400.
 //! 6. An entity-set id the detector does not hold is refused with the entity-set
-//!    families' absence refusal — HTTP 404 under the `ResourceNotFoundException`
-//!    class — never answered with a hollow 200.
+//!    families' absence refusal — HTTP 400 under the `InvalidInputException` class in
+//!    the modelled `BadRequestException` envelope — never answered with a hollow 200.
 
 use serde_json::{json, Value};
 

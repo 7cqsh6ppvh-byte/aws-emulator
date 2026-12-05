@@ -2,13 +2,15 @@
 
 //! @op GetTrustedEntitySet
 //! IMPLEMENTED: reports the trusted entity set `CreateTrustedEntitySet` stored under the
-//! detector, materialising only the status change the CLOCK already made due. An id
+//! detector, materialising only what the CLOCK already made due. An id
 //! outside the alphabet the member is constrained to is refused with the
 //! constraint-violation template
 //! ([`crate::scaffolded::entity_set_id_constraint_rejection`]); an id of the right form
 //! that names no set — one no create minted, one minted under another detector and one
-//! a delete has already taken away — is refused with the family's own absence
-//! ([`crate::state::entity_set_not_found`]), never a hollow 200.
+//! a delete has taken away for good — is refused with the family's own absence
+//! ([`crate::state::entity_set_not_found`]), never a hollow 200. A set whose delete has
+//! been ACCEPTED is still reported, with the status the removal has got to
+//! (`DELETE_PENDING`, then `DELETED`), until the clock takes the record away.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -85,8 +87,6 @@
 //!
 //! * `BadRequestException` (HTTP 400) — A bad request exception object.
 //! * `InternalServerErrorException` (HTTP 500) — An internal server error exception object.
-//! * `ResourceNotFoundException` (HTTP 404) — widened in through `extra_errors` (see
-//!   below): the class GuardDuty answers an entity-set id that resolves to no set with.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -102,19 +102,11 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-guardduty-guarddutyapis
 // here — hence the `GetTrustedEntitySetError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-// `ResourceNotFoundException` is widened in through `extra_errors`: this SERVICE models
-// the shape (`httpError` 404, members `message` and `type`), and it is the class
-// GuardDuty answers an entity-set id that resolves to no set with, while this
-// operation's own `errors` list names only the `BadRequestException` envelope.
-#[smithy_macros::operation_error(
-    "com.amazonaws.guardduty#GetTrustedEntitySet",
-    extra_errors = ["ResourceNotFoundException"]
-)]
+#[smithy_macros::operation_error("com.amazonaws.guardduty#GetTrustedEntitySet")]
 #[derive(Debug)]
 pub enum GetTrustedEntitySetErrorModeled {
     BadRequestException(BadRequestException),
     InternalServerErrorException(InternalServerErrorException),
-    ResourceNotFoundException(ResourceNotFoundException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -187,8 +179,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx);
 
-        // The lock is taken MUTABLY only to materialise the clock-owed status
-        // change below; nothing here depends on the caller.
+        // The lock is taken MUTABLY only to materialise the clock-owed changes
+        // below; nothing here depends on the caller.
         let mut state = state.lock();
         let now = crate::state::now_millis();
         let Some(detector) = state.detector_in_mut(&region, &input.detector_id) else {
@@ -196,25 +188,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::detector_id_rejection(&input.detector_id),
             ));
         };
-        // The record a delete took away is GONE from the store, so an id the
+        // Everything the CLOCK already owed this detector's sets, materialised
+        // before the id is resolved: the status each set has got to, and the removal
+        // of every record whose retention has run out. Both were due at their own
+        // instant whether or not anybody called, so this shows no caller a store a
+        // later reader would not have seen.
+        detector.settle_trusted_entity_sets(now);
+        // A record the clock has taken away is GONE from the store, so an id the
         // detector holds no record for is one absence however it came to name no
         // set: a value no create minted, one minted under another detector and one
-        // a delete has already removed.
+        // whose delete has run its course.
         let Some(set) = detector
             .trusted_entity_sets
-            .get_mut(&input.trusted_entity_set_id)
+            .get(&input.trusted_entity_set_id)
         else {
-            // The class a resource that does not resolve is refused with, carrying
-            // the one sentence BOTH entity-set families word it with
-            // ([`crate::state::entity_set_not_found`]) — which names neither the
-            // member nor the value — under that shape's own 404, so a client's
-            // not-found branch fires instead of its invalid-parameter one.
-            return Err(GetTrustedEntitySetErrorModeled::ResourceNotFoundException(
-                crate::state::entity_set_not_found(),
-            )
-            .into());
+            // The one refusal BOTH entity-set families word an id that resolves to
+            // nothing with ([`crate::state::entity_set_not_found`]) — which names
+            // neither the member nor the value — under the status and the envelope
+            // this operation's only client error carries.
+            return Err(crate::state::entity_set_not_found());
         };
-        set.settle(now);
 
         Ok(GetTrustedEntitySetOutput {
             name: set.name.clone(),

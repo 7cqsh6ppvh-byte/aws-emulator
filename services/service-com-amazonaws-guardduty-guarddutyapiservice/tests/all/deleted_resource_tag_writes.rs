@@ -34,7 +34,8 @@ use crate::resource_tag_addition::tag_in;
 use crate::resource_tag_removal::{tag_map, tagged_resources, tags_of, untag_in, uri_label, Tagged};
 use service_com_amazonaws_guardduty_guarddutyapiservice::service::refusals::INVALID_RESOURCE_ARN_MESSAGE;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    IP_SET_DELETED, TAGGED_SUB_RESOURCE_SEGMENTS, THREAT_INTEL_SET_DELETED,
+    ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, IP_SET_DELETED, TAGGED_SUB_RESOURCE_SEGMENTS,
+    THREAT_INTEL_SET_DELETED,
 };
 
 /// The Region every request in this suite is signed for.
@@ -75,8 +76,7 @@ enum OwnRead {
     },
     /// The record is no longer one the detector holds, so its own read refuses with
     /// this HTTP status: the 400 of this service's classified rejection for the
-    /// detector, a filter and a publishing destination, and the 404 of the modelled
-    /// not-found class for an entity set.
+    /// detector, a filter and a publishing destination.
     Refused(u16),
 }
 
@@ -96,8 +96,10 @@ struct Class {
     tags_still_reported: bool,
 }
 
-/// Every class a tagging ARN names. A filter, a publishing destination, an entity
-/// set and the detector itself leave nothing behind: their delete drops the record.
+/// Every class a tagging ARN names. A filter, a publishing destination and the
+/// detector itself leave nothing behind: their delete drops the record. The uploaded
+/// lists and the entity sets retain a readable one, reporting the status their removal
+/// is in.
 const CLASSES: [Class; 7] = [
     Class {
         case: "the detector itself",
@@ -132,16 +134,23 @@ const CLASSES: [Class; 7] = [
     Class {
         case: "a trusted entity set",
         segment: "trustedentityset",
-        // An entity set's delete COMPLETES the removal, so its record leaves the
-        // store with the call and its own read refuses the id afterwards.
-        own_read: OwnRead::Refused(404),
-        tags_still_reported: false,
+        // An entity set's delete is ASYNCHRONOUS: the record is retained and reports
+        // where the removal has got to, from DELETE_PENDING to the terminal DELETED,
+        // until the clock takes it away.
+        own_read: OwnRead::Reported {
+            accepted: ENTITY_SET_DELETE_PENDING,
+            terminal: ENTITY_SET_DELETED,
+        },
+        tags_still_reported: true,
     },
     Class {
         case: "a threat entity set",
         segment: "threatentityset",
-        own_read: OwnRead::Refused(404),
-        tags_still_reported: false,
+        own_read: OwnRead::Reported {
+            accepted: ENTITY_SET_DELETE_PENDING,
+            terminal: ENTITY_SET_DELETED,
+        },
+        tags_still_reported: true,
     },
     Class {
         case: "a publishing destination",
