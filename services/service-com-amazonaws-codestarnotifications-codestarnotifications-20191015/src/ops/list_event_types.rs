@@ -171,29 +171,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let grouped = st::grouped_filters(&pairs, LIST_EVENT_TYPES_FILTER_NAME_VALUES)
             .map_err(invalid)?;
 
-        let start = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => match st::decode_page_token(token) {
-                Some(position) => usize::try_from(position).unwrap_or(usize::MAX),
-                None => {
-                    return Err(ListEventTypesErrorModeled::InvalidNextTokenException(
-                        InvalidNextTokenException {
-                            message: Some(st::invalid_next_token(token)),
-                        },
-                    )
-                    .into());
-                }
-            },
-        };
-        let page_size = input.max_results.map_or(DEFAULT_PAGE_SIZE, |max| {
-            usize::try_from(max).unwrap_or(DEFAULT_PAGE_SIZE).max(1)
-        });
+        // Where this page resumes, and how a token this service did not mint is refused:
+        // the rule is the same for every paginated operation, so it lives in
+        // `crate::state` and this handler only words its own modelled error.
+        let start = st::page_start(input.next_token.as_deref()).map_err(|reason| {
+            ListEventTypesErrorModeled::InvalidNextTokenException(InvalidNextTokenException {
+                message: Some(reason),
+            })
+        })?;
+        let page_size = st::page_size_with_default(input.max_results, DEFAULT_PAGE_SIZE);
 
         // The catalog's own order is the stable total order pages walk, so a token is
         // the position in it the next page resumes at.
-        let matching: Vec<(usize, EventTypeSummary)> = st::EVENT_TYPE_CATALOG
+        let matching: Vec<(u64, EventTypeSummary)> = st::EVENT_TYPE_CATALOG
             .iter()
             .enumerate()
+            .map(|(position, entry)| (position as u64, entry))
             .filter(|(position, _)| *position >= start)
             .filter(|(_, entry)| {
                 grouped.iter().all(|(name, values)| {
@@ -215,17 +208,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
-        let has_more = matching.len() > page_size;
-        let page: Vec<(usize, EventTypeSummary)> = matching.into_iter().take(page_size).collect();
-        // Resume one position past the entry this page ended on, so the next page starts
-        // exactly where this one stopped.
-        let next_token = match (has_more, page.last()) {
-            (true, Some((position, _))) => Some(st::encode_page_token(*position as u64 + 1)),
-            _ => None,
-        };
+        // The page this request answers with, and the token it ends on: the shared
+        // computation every listing of this service pages with.
+        let (event_types, next_token) = st::take_page(matching, page_size);
 
         Ok(ListEventTypesOutput {
-            event_types: Some(page.into_iter().map(|(_, summary)| summary).collect()),
+            event_types: Some(event_types),
             next_token,
         })
     }

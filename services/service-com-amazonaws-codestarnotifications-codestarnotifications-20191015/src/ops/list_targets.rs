@@ -155,20 +155,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             })?;
 
-        let start = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => match st::decode_page_token(token) {
-                Some(position) => position,
-                None => {
-                    return Err(ListTargetsErrorModeled::InvalidNextTokenException(
-                        InvalidNextTokenException {
-                            message: Some(st::invalid_next_token(token)),
-                        },
-                    )
-                    .into());
-                }
-            },
-        };
+        // Where this page resumes, and how a token this service did not mint is refused:
+        // the rule is the same for every paginated operation, so it lives in
+        // `crate::state` and this handler only words its own modelled error.
+        let start = st::page_start(input.next_token.as_deref()).map_err(|reason| {
+            ListTargetsErrorModeled::InvalidNextTokenException(InvalidNextTokenException {
+                message: Some(reason),
+            })
+        })?;
         let page_size = st::page_size(input.max_results);
 
         let Some(state) = st::service_state(&*self.engine) else {
@@ -204,18 +198,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
-        let has_more = matching.len() > page_size;
-        let page: Vec<(u64, TargetSummary)> = matching.into_iter().take(page_size).collect();
-        // Resume one position past the target this page ended on, so the next page starts
-        // exactly where this one stopped.
-        let next_token = match (has_more, page.last()) {
-            (true, Some((sequence, _))) => Some(st::encode_page_token(sequence + 1)),
-            _ => None,
-        };
+        // The page this request answers with, and the token it ends on: the shared
+        // computation every listing of this service pages with.
+        let (targets, next_token) = st::take_page(matching, page_size);
 
         Ok(ListTargetsOutput {
             next_token,
-            targets: Some(page.into_iter().map(|(_, summary)| summary).collect()),
+            targets: Some(targets),
         })
     }
 }

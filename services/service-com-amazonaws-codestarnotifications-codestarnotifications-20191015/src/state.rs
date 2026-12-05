@@ -890,6 +890,39 @@ pub fn invalid_next_token(token: &str) -> String {
     format!("Invalid nextToken parameter {token}.")
 }
 
+/// Where a listing resumes: the position the request's `NextToken` marks, or the start of
+/// the order when the request carries none.
+///
+/// `Err` carries [`invalid_next_token`]'s text for a token this service did not mint, which
+/// each listing answers with its own modelled `InvalidNextTokenException`. ONE decode for
+/// every paginated operation, so no listing can resume a token another one refuses.
+pub fn page_start(next_token: Option<&str>) -> Result<u64, String> {
+    match next_token {
+        None => Ok(0),
+        Some(token) => decode_page_token(token).ok_or_else(|| invalid_next_token(token)),
+    }
+}
+
+/// The items one page answers with, and the `NextToken` that page ends on.
+///
+/// `matching` is every item the request matched, each beside its POSITION in the stable
+/// total order the listing pages over, from the position the request resumed at; holding
+/// more than `page_size` of them is what says something was left over.
+///
+/// The token resumes one position past the item the page ended on, so the next page starts
+/// exactly where this one stopped, and it is minted only when something was left over, so
+/// the walk ends on the page that empties the order. ONE computation for every paginated
+/// operation, whatever each one pages over.
+pub fn take_page<T>(matching: Vec<(u64, T)>, page_size: usize) -> (Vec<T>, Option<String>) {
+    let has_more = matching.len() > page_size;
+    let page: Vec<(u64, T)> = matching.into_iter().take(page_size).collect();
+    let next_token = match (has_more, page.last()) {
+        (true, Some((position, _))) => Some(encode_page_token(position + 1)),
+        _ => None,
+    };
+    (page.into_iter().map(|(_, item)| item).collect(), next_token)
+}
+
 /// The page size a listing uses when the request carries no `MaxResults`: the modelled
 /// maximum (`MaxResults`: `@range(min: 1, max: 100)`), so an unpaginated client sees as
 /// much as one page can hold and a `NextToken` for the rest.
@@ -902,11 +935,20 @@ pub const DEFAULT_PAGE_SIZE: usize = 100;
 /// below a figure that would let one request occupy the store lock.
 pub const MAX_FILTERS: usize = 32;
 
+/// How many items one page of a listing holds, for the `MaxResults` a request carried and
+/// the default the operation publishes for a request that carries none.
+///
+/// An operation whose `MaxResults` documents its own default (`ListEventTypes`) passes that
+/// default here; [`page_size`] is this with the service-wide [`DEFAULT_PAGE_SIZE`].
+pub fn page_size_with_default(max_results: Option<i32>, default: usize) -> usize {
+    max_results.map_or(default, |max| {
+        usize::try_from(max).unwrap_or(default).max(1)
+    })
+}
+
 /// How many items one page of a listing holds, for the `MaxResults` a request carried.
 pub fn page_size(max_results: Option<i32>) -> usize {
-    max_results.map_or(DEFAULT_PAGE_SIZE, |max| {
-        usize::try_from(max).unwrap_or(DEFAULT_PAGE_SIZE).max(1)
-    })
+    page_size_with_default(max_results, DEFAULT_PAGE_SIZE)
 }
 
 /// Collapse a listing's `Filters` into one entry per filter NAME, holding the values
