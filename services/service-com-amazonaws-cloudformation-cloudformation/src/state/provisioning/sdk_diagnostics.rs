@@ -800,6 +800,25 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
         "VpcLattice",
         SdkDiagnostic::Attempts,
     ),
+    // AWS WAF's SDK names it `Wafv2` — that model's own `sdkId` (`WAFV2`,
+    // `smithy_query(query="service_info")` on that service's model) written with only its
+    // initial capitalised, which is the client name its SDK carries, exactly as Amplify UI
+    // Builder's above is: the name is therefore neither the signing name (`wafv2`) nor the
+    // `cloudFormationName` the type names of its resources carry (`WAFv2`). The shape is the
+    // ATTEMPT-counting one, as the recorded `ResourceStatusReason` of an `AWS::WAFv2::WebACL`
+    // whose `Rules` declare two rules at ONE `Priority` carries it (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `apigateway__cloudformation__wafv2.deploy-webacl-\
+    // duplicate-rule-priority-rejected-and-rolls-back-the-whole-stack`, whose reason reads
+    // `Resource handler returned message: "<the service's sentence> (Service: Wafv2, Status
+    // Code: 400, Request ID: …) (SDK Attempt Count: …)" (RequestToken: …, HandlerErrorCode:
+    // InvalidRequest)`). Every resource type this emulator provisions over this signing name is
+    // that service's: the four WAFv2 ENTITY types and the web ACL ASSOCIATION, whose calls
+    // [`provisioner`] makes on this one name.
+    (
+        crate::state::provisioner::WAFV2_SIGNING_NAME,
+        "Wafv2",
+        SdkDiagnostic::Attempts,
+    ),
     // AWS X-Ray's SDK names it by that model's own `sdkId` (`XRay`,
     // `smithy_query(query="service_info")` on that service's model), which is also the
     // `cloudFormationName` the type names of its resources carry. The shape is the bare

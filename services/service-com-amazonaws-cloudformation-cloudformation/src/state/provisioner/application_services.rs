@@ -4071,7 +4071,7 @@ pub(super) async fn call_waf_regional(
 
 /// WAF's signing name and `X-Amz-Target` prefix, from the WAFv2 model (`sigv4Name: wafv2`,
 /// service shape `AWSWAF_20190729`), which speaks `awsJson1_1`.
-pub(super) const WAFV2_SIGNING_NAME: &str = "wafv2";
+pub(in crate::state) const WAFV2_SIGNING_NAME: &str = "wafv2";
 pub(super) const WAFV2_TARGET_PREFIX: &str = "AWSWAF_20190729";
 
 /// The code WAF answers for an entity it does not hold (`WAFNonexistentItemException`: "WAF

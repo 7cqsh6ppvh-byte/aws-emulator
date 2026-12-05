@@ -77,7 +77,12 @@ async fn certificate_body(emulator: &Emulator, case: &str, arn: &str) -> String 
 /// This writes only the due instant the emulator itself stores; the renewal is still
 /// applied by the service's own `materialize_due` on the next call, exactly as in
 /// production.
-fn hold_renewals(engine: &Arc<engine::InMemoryEngine>) {
+///
+/// Visible to the suites beside this one for the reason this suite's own header states:
+/// reading a renewal that is still OWED means moving the instant the emulator stored, never
+/// racing the span it chose — a read that lost that race takes the settled renewal instead,
+/// which is a different case. A suite that writes its own copy of this drifts from the rest.
+pub(crate) fn hold_renewals(engine: &Arc<engine::InMemoryEngine>) {
     move_renewals(engine, SystemTime::now() + Duration::from_secs(3600));
 }
 

@@ -273,6 +273,12 @@ async fn an_issued_certificate_is_judged_on_its_renewal_eligibility() {
         status, 200,
         "case {case:?}: renewing an eligible certificate must succeed, got {status} {response}"
     );
+    // The renewal this started is OWED for the span the service chose, and what the two reads
+    // below are about is a renewal that is still running — so the instant the emulator stored
+    // is moved out rather than raced: a read that lost that race would see the renewal the
+    // clock had already made due, which is another suite's case
+    // ([`crate::private_ca_certificate_renewal::hold_renewals`], the one seam for this).
+    crate::private_ca_certificate_renewal::hold_renewals(&engine);
     let running = describe(&router, &eligible).await;
     assert_eq!(
         running["RenewalSummary"]["RenewalStatus"].as_str(),

@@ -4809,6 +4809,12 @@ pub(in crate::state) use data_and_storage::KINESIS_SIGNING_NAME;
 /// read in ONE place and the two cannot drift apart.
 pub(in crate::state) use application_services::{SAGEMAKER_SIGNING_NAME, SAGEMAKER_TARGET_PREFIX};
 
+/// AWS WAF's own signing name, visible to the rest of this service's state for the reason
+/// Amazon Kinesis Data Streams' above is: the SDK diagnostic a provider of one of its types
+/// quotes is keyed by it ([`super::provisioning::sdk_diagnostics`]), so the name the calls are
+/// made under and the name that table is keyed by are read in ONE place.
+pub(in crate::state) use application_services::WAFV2_SIGNING_NAME;
+
 /// The STATIC-WEBSITE configuration an `AWS::S3::Bucket` declares, read by the per-type
 /// provider's UPDATE half beside this catalogue ([`super::provisioning::s3_bucket`]): the
 /// create and a changed declaration send the SAME translated request, so the template's
