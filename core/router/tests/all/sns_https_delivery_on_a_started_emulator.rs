@@ -90,7 +90,7 @@ def handler(event, context):
 "#;
 
 /// `text` as JSON, or null for a body that is not JSON at all.
-fn parsed(text: &str) -> Value {
+pub(crate) fn parsed(text: &str) -> Value {
     if text.is_empty() {
         return Value::Null;
     }
@@ -109,7 +109,7 @@ fn sns(emulator: &Started, action: &str, members: &[(&str, &str)]) -> String {
 }
 
 /// One Amazon SQS call, which must answer 200.
-fn sqs(emulator: &Started, operation: &str, body: &Value) -> Value {
+pub(crate) fn sqs(emulator: &Started, operation: &str, body: &Value) -> Value {
     let (status, text) = emulator.rpc(
         "sqs",
         &format!("AmazonSQS.{operation}"),
@@ -212,18 +212,18 @@ fn wiring(queue_url: &str) -> Value {
 
 /// One request the endpoint recorded.
 #[derive(Debug, Clone)]
-struct Recorded {
-    path: String,
-    headers: Value,
-    body: String,
+pub(crate) struct Recorded {
+    pub(crate) path: String,
+    pub(crate) headers: Value,
+    pub(crate) body: String,
 }
 
 impl Recorded {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name).and_then(Value::as_str)
     }
 
-    fn document(&self) -> Value {
+    pub(crate) fn document(&self) -> Value {
         parsed(&self.body)
     }
 }
@@ -284,7 +284,11 @@ fn recorded_for(
 
 /// Stand up the endpoint and answer the capture queue's url beside the function URL the
 /// subscription addresses.
-fn given_sink(emulator: &Started, case: &str) -> (String, String) {
+///
+/// `pub(crate)`: the suite that drives the SELF-SERVICE unsubscribe link on a started emulator
+/// ([`crate::sns_anonymous_unsubscribe_link_on_a_started_emulator`]) subscribes the same kind of
+/// recording endpoint, and a second spelling of this wiring would drift from this one.
+pub(crate) fn given_sink(emulator: &Started, case: &str) -> (String, String) {
     let created = sqs(
         emulator,
         "CreateQueue",
