@@ -22,12 +22,15 @@
 //! serves, reusing the harness in [`crate::harness`].
 
 use serde_json::{json, Value};
-use service_com_amazonaws_verifiedpermissions_verifiedpermissions::ops::INVALID_INPUT_MESSAGE;
+use service_com_amazonaws_verifiedpermissions_verifiedpermissions::ops::{
+    INVALID_INPUT_MESSAGE, REQUIRED_FOR_EVALUATION,
+};
 use service_com_amazonaws_verifiedpermissions_verifiedpermissions::state::cedar::{
     MAX_BATCH_REQUESTS, MAX_ENTITIES_PER_REQUEST, MAX_STATEMENT_BYTES,
 };
+use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{call, error_code, ok, router, store_with_mode};
+use crate::harness::{call, error_code, fault_message, field_list, ok, router, store_with_mode};
 use crate::schema::photo_app_schema;
 
 /// `{entityType, entityId}` of a scope member, or `None` when the response omits
@@ -839,4 +842,245 @@ async fn a_schema_conformant_static_policy_is_stored_and_read_back() {
             "case {policy_id:?}: a listed static policy carries definition.static, got {item}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// The member an INCOMPLETE Cedar triple is refused by naming
+// ---------------------------------------------------------------------------
+
+/// The members of the Cedar triple in the order the model declares them on an
+/// authorization request — `principal`, `action`, `resource`
+/// (`smithy_query(query="shape", shape="IsAuthorizedInput")`, and the same order
+/// in `BatchIsAuthorizedInputItem`, `IsAuthorizedWithTokenInput` and
+/// `BatchIsAuthorizedWithTokenInputItem`).
+const TRIPLE_IN_MODELLED_ORDER: [&str; 3] = ["principal", "action", "resource"];
+
+/// The members of that triple a request whose PRINCIPAL comes from a token
+/// supplies itself, in the same order.
+const TOKEN_TRIPLE_IN_MODELLED_ORDER: [&str; 2] = ["action", "resource"];
+
+/// A value shaped like a compact JWS, so it satisfies `Token`'s modelled pattern
+/// (`smithy_query(query="shape", shape="IsAuthorizedWithTokenInput")`:
+/// `^[A-Za-z0-9-_=]+.[A-Za-z0-9-_=]+.[A-Za-z0-9-_=]+$`) and the boundary
+/// validator admits it. Nothing signed it, and nothing has to: the members a
+/// request supplies are read before any token is verified, so a token-shaped
+/// value is everything a row about an absent member needs.
+const TOKEN_SHAPED: &str = "aaaa.bbbb.cccc";
+
+/// One member of the Cedar triple, well formed, as an authorization request
+/// carries it.
+fn triple_member(member: &str) -> Value {
+    match member {
+        "principal" => json!({ "entityType": "PhotoApp::User", "entityId": "alice" }),
+        "action" => json!({ "actionType": "PhotoApp::Action", "actionId": "viewPhoto" }),
+        "resource" => json!({ "entityType": "PhotoApp::Photo", "entityId": "vacation.jpg" }),
+        other => panic!("{other} is no member of the Cedar triple"),
+    }
+}
+
+/// One authorization request supplying every member in `supplies` except those
+/// in `absent` — so the only thing wrong with it is which members it leaves out.
+fn incomplete_request(supplies: &[&str], absent: &[&str]) -> Value {
+    let mut request = json!({});
+    for member in supplies.iter().filter(|member| !absent.contains(member)) {
+        request[*member] = triple_member(member);
+    }
+    request
+}
+
+/// The member such a request is refused by naming: the FIRST member the request
+/// supplies itself, in [`TRIPLE_IN_MODELLED_ORDER`], that it did not carry.
+fn first_absent(supplies: &[&str], absent: &[&str]) -> String {
+    let member = supplies
+        .iter()
+        .find(|member| absent.contains(member))
+        .expect("a row names at least one absent member");
+    format!("/{member}")
+}
+
+/// Call `operation`, require the 400 `ValidationException` an incomplete triple
+/// earns, and answer its `fieldList` as `(path, message)` pairs.
+async fn triple_refusal(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: &Value,
+) -> Vec<(String, String)> {
+    let (status, answered) = call(router, operation, body).await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected HTTP 400, got {status} with {answered}"
+    );
+    assert_eq!(
+        error_code(&answered),
+        "ValidationException",
+        "case {case:?}: expected a ValidationException, got {answered}"
+    );
+    assert_eq!(
+        fault_message(&answered),
+        INVALID_INPUT_MESSAGE,
+        "case {case:?}: expected the fixed summary as the message, got {answered}"
+    );
+    assert!(
+        answered["results"].is_null() && answered["decision"].is_null(),
+        "case {case:?}: a refused request decides nothing, got {answered}"
+    );
+    field_list(&answered)
+}
+
+/// The `fieldList` a refusal of ONE request inside a batch carries, re-rooted
+/// under the request at `index` — what the single-request form's answer becomes
+/// when the very same request is batched.
+fn within_batch_request(fields: &[(String, String)], index: usize) -> Vec<(String, String)> {
+    fields
+        .iter()
+        .map(|(path, message)| (format!("/requests/{index}{path}"), message.clone()))
+        .collect()
+}
+
+/// RULE: an authorization request is decided as a COMPLETE Cedar triple, so a
+/// member the request does not supply is refused as a bad request whose
+/// `fieldList` names the first absent member in the order the model declares the
+/// triple's members (`principal`, `action`, `resource`) with the one reason
+/// sentence this service states for it — the same member, named the same way,
+/// whichever authorization operation read the request, because the rule belongs
+/// to the request and not to the operation reading it.
+///
+/// The rows span WHICH members are absent (every non-empty combination of the
+/// triple, so a request missing two or three of them is a row and not just a
+/// request missing one), which FORM of the operation read it (single or batch,
+/// principal-supplied or token-based), and WHERE in a batch the incomplete
+/// request sits (its only request, or the second of two).
+#[tokio::test]
+async fn an_incomplete_cedar_triple_names_the_first_absent_member_in_modelled_order() {
+    let router = router();
+    let store = store_with_mode(&router, "OFF").await;
+
+    for mask in 1..(1usize << TRIPLE_IN_MODELLED_ORDER.len()) {
+        let absent: Vec<&str> = TRIPLE_IN_MODELLED_ORDER
+            .iter()
+            .enumerate()
+            .filter(|(bit, _)| mask & (1usize << bit) != 0)
+            .map(|(_, member)| *member)
+            .collect();
+        let missing = absent.join(" and no ");
+
+        // The pair whose request supplies its own principal: `IsAuthorized` and
+        // the batched form of the identical request.
+        let case = format!("a request supplying no {missing}");
+        let mut single_body = incomplete_request(&TRIPLE_IN_MODELLED_ORDER, &absent);
+        single_body["policyStoreId"] = json!(store);
+        let single = triple_refusal(&router, &case, "IsAuthorized", &single_body).await;
+        let expected = vec![(
+            first_absent(&TRIPLE_IN_MODELLED_ORDER, &absent),
+            REQUIRED_FOR_EVALUATION.to_string(),
+        )];
+        assert_eq!(
+            single, expected,
+            "case {case:?}: expected fieldList {expected:?}, got {single:?}"
+        );
+
+        let batched = format!("{case}, as the only request of a batch");
+        let fields = triple_refusal(
+            &router,
+            &batched,
+            "BatchIsAuthorized",
+            &json!({
+                "policyStoreId": store,
+                "requests": [incomplete_request(&TRIPLE_IN_MODELLED_ORDER, &absent)],
+            }),
+        )
+        .await;
+        assert_eq!(
+            fields,
+            within_batch_request(&single, 0),
+            "case {batched:?}: the batched form of a request must name the member its \
+             single-request form names, got {fields:?}"
+        );
+
+        // The same incomplete request as the SECOND of two, so the pointer the
+        // refusal carries addresses the request it is really about.
+        let second = format!("{case}, as the second request of a batch");
+        let fields = triple_refusal(
+            &router,
+            &second,
+            "BatchIsAuthorized",
+            &json!({
+                "policyStoreId": store,
+                "requests": [
+                    incomplete_request(&TRIPLE_IN_MODELLED_ORDER, &[]),
+                    incomplete_request(&TRIPLE_IN_MODELLED_ORDER, &absent),
+                ],
+            }),
+        )
+        .await;
+        assert_eq!(
+            fields,
+            within_batch_request(&single, 1),
+            "case {second:?}: expected the refusal to name the second request's member, got \
+             {fields:?}"
+        );
+
+        // The token-based pair reads only the two members such a request supplies
+        // itself, so a combination that leaves both of them present is no row for
+        // it: that request is complete.
+        let token_absent: Vec<&str> = absent
+            .iter()
+            .filter(|member| TOKEN_TRIPLE_IN_MODELLED_ORDER.contains(member))
+            .copied()
+            .collect();
+        if token_absent.is_empty() {
+            continue;
+        }
+        let case = format!(
+            "a token-based request supplying no {}",
+            token_absent.join(" and no ")
+        );
+        let mut token_body = incomplete_request(&TOKEN_TRIPLE_IN_MODELLED_ORDER, &token_absent);
+        token_body["policyStoreId"] = json!(store);
+        token_body["identityToken"] = json!(TOKEN_SHAPED);
+        let token_single =
+            triple_refusal(&router, &case, "IsAuthorizedWithToken", &token_body).await;
+        let expected = vec![(
+            first_absent(&TOKEN_TRIPLE_IN_MODELLED_ORDER, &token_absent),
+            REQUIRED_FOR_EVALUATION.to_string(),
+        )];
+        assert_eq!(
+            token_single, expected,
+            "case {case:?}: expected fieldList {expected:?}, got {token_single:?}"
+        );
+
+        let batched = format!("{case}, as the only request of a batch");
+        let fields = triple_refusal(
+            &router,
+            &batched,
+            "BatchIsAuthorizedWithToken",
+            &json!({
+                "policyStoreId": store,
+                "identityToken": TOKEN_SHAPED,
+                "requests": [
+                    incomplete_request(&TOKEN_TRIPLE_IN_MODELLED_ORDER, &token_absent),
+                ],
+            }),
+        )
+        .await;
+        assert_eq!(
+            fields,
+            within_batch_request(&token_single, 0),
+            "case {batched:?}: the batched form of a request must name the member its \
+             single-request form names, got {fields:?}"
+        );
+    }
+
+    // The store is untouched by every refusal above: a COMPLETE triple against
+    // the same store is still decided.
+    let mut complete = incomplete_request(&TRIPLE_IN_MODELLED_ORDER, &[]);
+    complete["policyStoreId"] = json!(store);
+    let decided = ok(&router, "IsAuthorized", &complete).await;
+    assert_eq!(
+        decided["decision"].as_str(),
+        Some("DENY"),
+        "case \"a complete triple after every refusal\": expected DENY from a store holding no \
+         policies, got {decided}"
+    );
 }

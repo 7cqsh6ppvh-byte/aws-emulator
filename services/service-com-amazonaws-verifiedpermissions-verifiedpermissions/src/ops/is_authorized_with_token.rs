@@ -246,17 +246,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The principal is the token's, so only the other two members of the Cedar triple
         // are read off the request — and each of them must be present for the same reason
-        // `IsAuthorized` requires all three.
-        let required = |path: &str| {
-            invalid(crate::ops::InvalidInput::new(
-                path,
-                crate::ops::REQUIRED_FOR_EVALUATION,
-            ))
-        };
-        let resource = crate::state::cedar::request_entity(input.resource.as_ref())
-            .ok_or_else(|| required(crate::ops::paths::RESOURCE))?;
-        let action = crate::state::cedar::request_action(input.action.as_ref())
-            .ok_or_else(|| required(crate::ops::paths::ACTION))?;
+        // `IsAuthorized` requires all three, read in the one order every authorization
+        // operation reads the triple in ([`crate::ops::supplied_action_and_resource`]).
+        let (action, resource) = crate::ops::supplied_action_and_resource(
+            input.action.as_ref(),
+            input.resource.as_ref(),
+        )
+        .map_err(invalid)?;
 
         // The context travels with the member it came from, so a refusal the evaluation
         // raises about it names the union arm the client sent.

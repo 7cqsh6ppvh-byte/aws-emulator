@@ -193,19 +193,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Cedar evaluates a request against a complete triple, so each of the
         // three must be present. Refused as a bad request rather than answered
         // with a deny, which would read as "evaluated and denied" — and the
-        // refusal names the absent member in `fieldList`.
-        let required = |path: &str| {
-            invalid(crate::ops::InvalidInput::new(
-                path,
-                crate::ops::REQUIRED_FOR_EVALUATION,
-            ))
-        };
-        let principal = crate::state::cedar::request_entity(input.principal.as_ref())
-            .ok_or_else(|| required(crate::ops::paths::PRINCIPAL))?;
-        let resource = crate::state::cedar::request_entity(input.resource.as_ref())
-            .ok_or_else(|| required(crate::ops::paths::RESOURCE))?;
-        let action = crate::state::cedar::request_action(input.action.as_ref())
-            .ok_or_else(|| required(crate::ops::paths::ACTION))?;
+        // refusal names the absent member in `fieldList`, read in the one order
+        // every authorization operation reads the triple in
+        // ([`crate::ops::supplied_triple`]), because the rule is the request's.
+        let (principal, action, resource) = crate::ops::supplied_triple(
+            input.principal.as_ref(),
+            input.action.as_ref(),
+            input.resource.as_ref(),
+        )
+        .map_err(invalid)?;
 
         // The context travels with the member it came from, so a refusal the
         // evaluation raises about it names the union arm the client sent.

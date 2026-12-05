@@ -261,22 +261,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // two members of the Cedar triple — and each of them must be present, because a
         // request is evaluated as a complete triple. An absent one names the member within
         // the request it belongs to, rather than being answered with a deny that would read
-        // as "evaluated and denied".
-        let required = |index: usize, member: &str| {
-            invalid(
-                crate::ops::InvalidInput::new(member, crate::ops::REQUIRED_FOR_EVALUATION)
-                    .within_batch_request(index),
-            )
-        };
+        // as "evaluated and denied", and the members are read in the one order every
+        // authorization operation reads the triple in
+        // ([`crate::ops::supplied_action_and_resource`]).
         let mut pairs: Vec<Pair> = Vec::with_capacity(input.requests.len());
         let mut contexts: Vec<serde_json::Value> = Vec::with_capacity(input.requests.len());
         for (index, item) in input.requests.iter().enumerate() {
-            pairs.push(Pair {
-                action: crate::state::cedar::request_action(item.action.as_ref())
-                    .ok_or_else(|| required(index, crate::ops::paths::ACTION))?,
-                resource: crate::state::cedar::request_entity(item.resource.as_ref())
-                    .ok_or_else(|| required(index, crate::ops::paths::RESOURCE))?,
-            });
+            let (action, resource) = crate::ops::supplied_action_and_resource(
+                item.action.as_ref(),
+                item.resource.as_ref(),
+            )
+            // The reading names the member within ONE request; the batch says which
+            // request that was.
+            .map_err(|e| invalid(e.within_batch_request(index)))?;
+            pairs.push(Pair { action, resource });
             contexts.push(
                 crate::state::cedar::context_to_cedar_json(item.context.as_ref())
                     // The conversion names the member within ONE request's `context`; the

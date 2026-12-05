@@ -1191,8 +1191,70 @@ pub fn deletion_protection_enabled() -> self::types::InvalidStateException {
 /// Shared by every authorization operation, because the rule belongs to the Cedar
 /// request and not to the operation reading it: a decision is made for a COMPLETE
 /// triple, and the member a token-based call takes from the token is the only one
-/// the request does not supply.
+/// the request does not supply. [`supplied_triple`] is the one reading that states
+/// it, so no operation can word it differently.
 pub const REQUIRED_FOR_EVALUATION: &str = "it is required to evaluate an authorization request";
+
+/// The `fieldList` entry for a member of the Cedar triple the request did not
+/// supply: the member's own pointer, with [`REQUIRED_FOR_EVALUATION`] as the
+/// reason.
+fn required_for_evaluation(path: &str) -> InvalidInput {
+    InvalidInput::new(path, REQUIRED_FOR_EVALUATION)
+}
+
+/// The complete Cedar triple an authorization request supplies, or the refusal of
+/// the FIRST member it did not.
+///
+/// The members are read in the order the model declares them on an authorization
+/// request's shape — `principal`, then `action`, then `resource`
+/// (`smithy_query(query="shape", shape="IsAuthorizedInput")`, and the same order
+/// in `BatchIsAuthorizedInputItem`), which is the order `BatchIsAuthorized`'s own
+/// documentation lists them in: "Each request contains the equivalent content of
+/// an IsAuthorized request: principal, action, resource, and context."
+///
+/// This is the SINGLE reading of those members every authorization operation goes
+/// through, for the reason [`REQUIRED_FOR_EVALUATION`] states: the rule is the
+/// Cedar REQUEST's, not the reading operation's, so a request that supplies
+/// neither of two members has to be pointed at the same member whichever
+/// operation read it — single or batch, principal-supplied or token-based. The
+/// member is named as ONE request carries it (`/action`); a batch re-roots the
+/// pointer under the request it belongs to
+/// ([`InvalidInput::within_batch_request`]).
+pub fn supplied_triple(
+    principal: Option<&self::types::EntityIdentifier>,
+    action: Option<&self::types::ActionIdentifier>,
+    resource: Option<&self::types::EntityIdentifier>,
+) -> Result<
+    (
+        crate::state::ScopeEntity,
+        crate::state::ScopeEntity,
+        crate::state::ScopeEntity,
+    ),
+    InvalidInput,
+> {
+    let principal = crate::state::cedar::request_entity(principal)
+        .ok_or_else(|| required_for_evaluation(paths::PRINCIPAL))?;
+    let (action, resource) = supplied_action_and_resource(action, resource)?;
+    Ok((principal, action, resource))
+}
+
+/// The two members of the triple a request whose PRINCIPAL comes from a token
+/// supplies, read in the same order [`supplied_triple`] reads them: `action`
+/// before `resource`.
+///
+/// The principal of such a request is the token's, so these two are everything it
+/// supplies itself — and [`supplied_triple`] delegates here, so one order serves
+/// both forms of the rule rather than two orders drifting apart.
+pub fn supplied_action_and_resource(
+    action: Option<&self::types::ActionIdentifier>,
+    resource: Option<&self::types::EntityIdentifier>,
+) -> Result<(crate::state::ScopeEntity, crate::state::ScopeEntity), InvalidInput> {
+    let action = crate::state::cedar::request_action(action)
+        .ok_or_else(|| required_for_evaluation(paths::ACTION))?;
+    let resource = crate::state::cedar::request_entity(resource)
+        .ok_or_else(|| required_for_evaluation(paths::RESOURCE))?;
+    Ok((action, resource))
+}
 
 /// Why a token-based authorization call that presented no token at all is refused.
 pub const TOKEN_REQUIRED: &str =

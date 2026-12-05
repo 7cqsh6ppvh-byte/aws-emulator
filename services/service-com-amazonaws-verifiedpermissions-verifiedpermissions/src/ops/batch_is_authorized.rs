@@ -210,26 +210,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Each request is evaluated as a complete Cedar triple, so every member of
         // every request must be present; an absent one is refused by naming the
         // request's index in the error's `fieldList`, rather than answered with a
-        // deny that would read as "evaluated and denied".
-        let required = |index: usize, member: &str| {
-            invalid(
-                crate::ops::InvalidInput::new(
-                    member,
-                    "it is required to evaluate an authorization request",
-                )
-                .within_batch_request(index),
-            )
-        };
+        // deny that would read as "evaluated and denied". The members are read in
+        // the one order every authorization operation reads the triple in
+        // ([`crate::ops::supplied_triple`]), because the rule is the request's and
+        // not this operation's: the batched form of a request names the same
+        // member the single-request form names.
         let mut triples: Vec<Triple> = Vec::with_capacity(input.requests.len());
         let mut contexts: Vec<serde_json::Value> = Vec::with_capacity(input.requests.len());
         for (index, item) in input.requests.iter().enumerate() {
+            let (principal, action, resource) = crate::ops::supplied_triple(
+                item.principal.as_ref(),
+                item.action.as_ref(),
+                item.resource.as_ref(),
+            )
+            // The reading names the member within ONE request; the batch says
+            // which request that was.
+            .map_err(|e| invalid(e.within_batch_request(index)))?;
             triples.push(Triple {
-                principal: crate::state::cedar::request_entity(item.principal.as_ref())
-                    .ok_or_else(|| required(index, crate::ops::paths::PRINCIPAL))?,
-                action: crate::state::cedar::request_action(item.action.as_ref())
-                    .ok_or_else(|| required(index, crate::ops::paths::ACTION))?,
-                resource: crate::state::cedar::request_entity(item.resource.as_ref())
-                    .ok_or_else(|| required(index, crate::ops::paths::RESOURCE))?,
+                principal,
+                action,
+                resource,
             });
             contexts.push(
                 crate::state::cedar::context_to_cedar_json(item.context.as_ref())
