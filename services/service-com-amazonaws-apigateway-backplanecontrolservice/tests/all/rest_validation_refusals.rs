@@ -70,10 +70,11 @@ const AWS_URI_WITHOUT_PATH_OR_ACTION: &str = "AWS ARN for integration must conta
 /// this service's one sentence for an unresolved method identifier.
 const NO_SUCH_METHOD: &str = "Invalid Method identifier specified";
 
-/// The message a call whose target is the method's INTEGRATION earns for the same
-/// unresolvable verb: the verb and the integration are one ADDRESS of that integration, so a
-/// verb no method stands under leaves it unresolvable. `PutIntegration` is the exception
-/// among them: it CREATES the integration, so the record it has to find is the method.
+/// The message a call whose target is the method's INTEGRATION earns for a METHOD that
+/// exists and carries no integration: the integration is the one record that slot of the
+/// method holds, so this is the refusal of a resolved method with an empty slot — a verb
+/// no method stands under earns [`NO_SUCH_METHOD`] on those same calls, which is what
+/// tells the two conditions apart.
 const NO_SUCH_INTEGRATION: &str = "Invalid Integration identifier specified";
 
 /// The sentence a `stageName` outside its alphabet is refused with: fixed text naming the
@@ -203,12 +204,11 @@ async fn a_method_is_addressed_only_by_the_verb_it_was_created_with() {
     }
 
     // The rule is the method IDENTIFIER's, not one operation's: every call that addresses
-    // a method by its `httpMethod` label resolves it the same way. One row per such call,
-    // each sent with a spelling the resource holds no method under, carrying the sentence
-    // that call's own unresolvable ADDRESS earns: a call addressing the method reports the
-    // method, one addressing the integration under it — or a response of that integration —
-    // reports the integration that address resolves to nothing, and a call that CREATES the
-    // integration reports the method it must attach it to.
+    // a method by its `httpMethod` label resolves it the same way, and a verb that names
+    // no method of the resource is refused as the unresolvable METHOD identifier whichever
+    // record under that method the call was after — the method itself, one of its
+    // responses, the integration it would carry, or a response of that integration. One
+    // row per such call, each sent with a spelling the resource holds no method under.
     let unresolved: Vec<(&str, &str, String, &str)> = vec![
         (
             "PutIntegration",
@@ -220,13 +220,13 @@ async fn a_method_is_addressed_only_by_the_verb_it_was_created_with() {
             "GetIntegration",
             "GET",
             format!("/restapis/{api}/resources/{resource}/methods/get/integration"),
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         (
             "DeleteIntegration",
             "DELETE",
             format!("/restapis/{api}/resources/{resource}/methods/get/integration"),
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         (
             "GetIntegrationResponse",
@@ -234,7 +234,7 @@ async fn a_method_is_addressed_only_by_the_verb_it_was_created_with() {
             format!(
                 "/restapis/{api}/resources/{resource}/methods/get/integration/responses/200"
             ),
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         (
             "PutMethodResponse",
@@ -271,6 +271,23 @@ async fn a_method_is_addressed_only_by_the_verb_it_was_created_with() {
         let answer = gateway.call(verb, uri, body).await;
         assert_refusal(&answer, (404, "NotFoundException"), message, &case);
     }
+
+    // The contrast: the SAME call on a verb the resource does hold a method under, whose
+    // integration slot is empty, reports the integration rather than the method — the one
+    // record that slot holds and the one the caller has to create.
+    let resolved_method = gateway
+        .call(
+            "GET",
+            &format!("/restapis/{api}/resources/{resource}/methods/GET/integration"),
+            None,
+        )
+        .await;
+    assert_refusal(
+        &resolved_method,
+        (404, "NotFoundException"),
+        NO_SUCH_INTEGRATION,
+        "GetIntegration on the GET method, which carries no integration",
+    );
 
     // And nothing was created under the other spelling: the resource still holds exactly
     // the two methods it was given.

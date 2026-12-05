@@ -165,6 +165,12 @@ async fn get_parts(gateway: &Gateway, api: &str, query: &str) -> Answer {
 }
 
 /// The ids `GetDocumentationParts` reports for `query`, asserting the modelled 200.
+///
+/// The listing also reports a location-only row for every documentable entity of the API
+/// nothing has documented yet — a part that was never created, so it carries no id — and
+/// those rows are skipped here: what the suites below assert over is the set of parts the
+/// API has STORED, which the `undocumented_documentation_parts` suite tables beside the
+/// entity rows.
 pub(crate) async fn listed_ids(
     gateway: &Gateway,
     api: &str,
@@ -179,6 +185,7 @@ pub(crate) async fn listed_ids(
     );
     page_items(&answer.body, case)
         .iter()
+        .filter(|item| item["id"].as_str().is_some())
         .map(|item| string_member(item, "id", case))
         .collect()
 }
@@ -238,6 +245,9 @@ pub(crate) async fn import_parts(
 
 /// The `(location, content map)` pairs `GetDocumentationParts` reports, so a case can
 /// assert the documentation set an import left behind whatever ids it minted.
+///
+/// The location-only rows of entities nothing documents are skipped, for the reason
+/// [`listed_ids`] gives.
 pub(crate) async fn listed_entities(
     gateway: &Gateway,
     api: &str,
@@ -251,6 +261,7 @@ pub(crate) async fn listed_entities(
     );
     page_items(&answer.body, case)
         .iter()
+        .filter(|item| item["id"].as_str().is_some())
         .map(|item| {
             let properties = string_member(item, "properties", case);
             let read: Value = serde_json::from_str(&properties).unwrap_or_else(|_| {
@@ -594,7 +605,18 @@ async fn get_documentation_parts_pages_through_creation_order_on_position_and_li
     }
 
     // Each row is a page size: below, at and past the collection's size, plus the
-    // documented maximum.
+    // documented maximum. The collection holds the parts created above AND a location-only
+    // row for every documentable entity of the API nothing documents (the API itself and
+    // each of its models), so the walk is bounded by what one whole page reports and the
+    // stored parts are picked out of it by their id.
+    let whole = get_parts(&gateway, &api, "limit=500").await;
+    let collection = page_items(&whole.body, "the whole collection").len();
+    assert!(
+        collection > ids.len(),
+        "case the whole collection: expected the entity rows beside the {} stored parts, \
+         got {collection} items",
+        ids.len()
+    );
     for limit in [1_usize, 2, 3, 7, 8, 500] {
         let case = format!("limit={limit}");
         let mut walked: Vec<String> = Vec::new();
@@ -619,12 +641,13 @@ async fn get_documentation_parts_pages_through_creation_order_on_position_and_li
             );
             walked.extend(
                 page.iter()
+                    .filter(|item| item["id"].as_str().is_some())
                     .map(|item| string_member(item, "id", &case))
                     .collect::<Vec<String>>(),
             );
             pages += 1;
             assert!(
-                pages <= ids.len() + 1,
+                pages <= collection + 1,
                 "case {case}: pagination did not terminate after {pages} pages"
             );
             match answer.body["position"].as_str() {

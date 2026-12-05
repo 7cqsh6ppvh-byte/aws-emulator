@@ -185,23 +185,26 @@ async fn an_import_creates_an_api_whose_tree_is_the_definitions_paths() {
     // declares on its own, the path forms API Gateway accepts (a path parameter, a greedy
     // proxy, a path that is only the root, a trailing separator), and the verbs put on a
     // path.
+    //
+    // The third column is the tree as the collection REPORTS it — deepest resource first
+    // and the root last, the order `crate::resource_collection_order` tables.
     let all_keys: Vec<&str> = OPERATION_KEYS.iter().map(|(key, _)| *key).collect();
     let cases: &[(&str, &[PathRow], &[&str])] = &[
-        ("one flat path", &[("/pets", &["get"])], &["/", "/pets"]),
+        ("one flat path", &[("/pets", &["get"])], &["/pets", "/"]),
         (
             "two flat paths in document order",
             &[("/pets", &["get"]), ("/items", &["post"])],
-            &["/", "/pets", "/items"],
+            &["/pets", "/items", "/"],
         ),
         (
             "a path parameter under an undeclared ancestor",
             &[("/pets/{petId}", &["get"])],
-            &["/", "/pets", "/pets/{petId}"],
+            &["/pets/{petId}", "/pets", "/"],
         ),
         (
             "three levels of nesting",
             &[("/a/b/c", &["delete"])],
-            &["/", "/a", "/a/b", "/a/b/c"],
+            &["/a/b/c", "/a/b", "/a", "/"],
         ),
         (
             "a shared ancestor is created once",
@@ -210,7 +213,7 @@ async fn an_import_creates_an_api_whose_tree_is_the_definitions_paths() {
                 ("/pets/{petId}", &["get"]),
                 ("/pets/{petId}/toys", &["get"]),
             ],
-            &["/", "/pets", "/pets/{petId}", "/pets/{petId}/toys"],
+            &["/pets/{petId}/toys", "/pets/{petId}", "/pets", "/"],
         ),
         (
             "the root path adds no resource",
@@ -220,22 +223,22 @@ async fn an_import_creates_an_api_whose_tree_is_the_definitions_paths() {
         (
             "a greedy proxy path",
             &[("/{proxy+}", &["x-amazon-apigateway-any-method"])],
-            &["/", "/{proxy+}"],
+            &["/{proxy+}", "/"],
         ),
         (
             "a trailing separator names the same resource",
             &[("/pets/", &["head"])],
-            &["/", "/pets"],
+            &["/pets", "/"],
         ),
         (
             "a path with no operations is still a resource",
             &[("/pets", &[])],
-            &["/", "/pets"],
+            &["/pets", "/"],
         ),
         (
             "every operation key on one path",
             &[("/pets", &all_keys)],
-            &["/", "/pets"],
+            &["/pets", "/"],
         ),
     ];
 
@@ -671,7 +674,7 @@ async fn the_definitions_base_path_reaches_the_imported_paths_as_basepath_asks()
         let listed = resource_paths(&gateway, &api).await;
         assert_eq!(
             listed,
-            vec!["/".to_string(), "/pets".to_string()],
+            vec!["/pets".to_string(), "/".to_string()],
             "case {case}: expected the declared paths, got {listed:?}"
         );
     }
@@ -1248,7 +1251,7 @@ async fn a_body_that_is_not_an_api_definition_is_refused_and_creates_no_api() {
         let kept_paths = resource_paths(&gateway, &kept_api).await;
         assert_eq!(
             kept_paths,
-            vec!["/".to_string(), "/pets".to_string()],
+            vec!["/pets".to_string(), "/".to_string()],
             "case {case}: a refused import must leave the account's other APIs alone, got {kept_paths:?}"
         );
     }
@@ -1264,7 +1267,7 @@ async fn a_body_that_is_not_an_api_definition_is_refused_and_creates_no_api() {
     let listed = resource_paths(&gateway, &api).await;
     assert_eq!(
         listed,
-        vec!["/".to_string(), "/orders".to_string()],
+        vec!["/orders".to_string(), "/".to_string()],
         "case after the refusals: expected the imported path, got {listed:?}"
     );
 }

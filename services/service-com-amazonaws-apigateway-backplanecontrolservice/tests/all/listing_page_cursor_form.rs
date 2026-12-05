@@ -163,12 +163,13 @@ async fn client_certificates(gateway: &Gateway) -> Collection {
     }
 }
 
-/// The resources of ONE api: the root resource every api is created with, plus the children
-/// that bring the collection to [`COUNT`] elements — a collection held inside a parent
-/// rather than by the account.
+/// The resources of ONE api: the children that bring the collection to [`COUNT`] elements
+/// and the root resource every api is created with, which the collection reports LAST
+/// because every one of them hangs off it (`crate::resource_collection_order`) — a
+/// collection held inside a parent rather than by the account.
 async fn resources(gateway: &Gateway) -> Collection {
     let (api, root) = create_api(gateway, "cursor-resources").await;
-    let mut elements = vec![root.clone()];
+    let mut elements = Vec::new();
     for index in 1..COUNT {
         let case = format!("CreateResource(#{index})");
         let body = created(
@@ -180,6 +181,7 @@ async fn resources(gateway: &Gateway) -> Collection {
         .await;
         elements.push(string_member(&body, "id", &case));
     }
+    elements.push(root.clone());
     Collection {
         listing: "GetResources",
         uri: format!("/restapis/{api}/resources"),

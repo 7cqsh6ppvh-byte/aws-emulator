@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetResources
-//! IMPLEMENTED: lists an API's stored resources in creation order — the root resource
-//! first — one `position`/`limit` page at a time. Reads only.
+//! IMPLEMENTED: lists an API's stored resource tree, deepest resource first and the root
+//! resource last ([`reported_resource_ids`]), one `position`/`limit` page at a time.
+//! Reads only.
 //!
 //! ## Shape of an operation
 //!
@@ -121,6 +122,37 @@ pub struct GetResources<Eng> {
     engine: ::std::sync::Arc<Eng>,
 }
 
+/// How deep `path` sits in its API's resource tree: the number of segments below the
+/// API's root, so `0` for the root resource's own `/` and one more for each path part a
+/// child adds.
+fn path_depth(path: &str) -> usize {
+    path.split('/').filter(|segment| !segment.is_empty()).count()
+}
+
+/// The ids of `api`'s resources in the order this collection reports them: DEEPEST FIRST,
+/// so every resource is reported before the resource it hangs off and the root — which
+/// every path of the API descends from — is reported last. Resources at one depth keep
+/// their creation order.
+///
+/// The order is a property of the resource TREE rather than of the order the records
+/// happened to be written in, so one tree is reported the same way whether it was built a
+/// resource at a time or imported whole; `position`/`limit` cut pages out of this same
+/// sequence, so a paged walk reports the tree in exactly the order one unpaged read does.
+fn reported_resource_ids(api: &crate::state::RestApiEntry) -> Vec<String> {
+    let mut ordered: Vec<&crate::state::ResourceEntry> = api.resources.values().collect();
+    ordered.sort_by_key(|resource| {
+        (
+            ::std::cmp::Reverse(path_depth(&resource.path)),
+            resource.sequence,
+            resource.id.clone(),
+        )
+    });
+    ordered
+        .into_iter()
+        .map(|resource| resource.id.clone())
+        .collect()
+}
+
 impl<Eng> GetResources<Eng> {
     /// Construct the operation from the shared engine. INFALLIBLE — the engine is a
     /// construction-time dependency, so engine access is guaranteed by the time any
@@ -156,7 +188,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some(crate::state::no_such_rest_api(&input.rest_api_id)),
             })
         })?;
-        let ordered = api.resource_ids_in_creation_order();
+        let ordered = reported_resource_ids(api);
         let page = crate::state::minted_page_of(
             &store.page_token_key(),
             &crate::state::listing_scope(Self::NAME, &[&input.rest_api_id]),

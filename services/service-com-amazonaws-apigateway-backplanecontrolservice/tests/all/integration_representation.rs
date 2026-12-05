@@ -18,9 +18,10 @@
 //!   integration's own operations, the `Method` that owns it, and the `Resource` tree the
 //!   method hangs off;
 //! * `connectionType` names "the type of the network connection to the integration
-//!   endpoint", and an integration built from an imported definition reports the one its
-//!   own extension declares and none when it declares none — while the member's documented
-//!   default (INTERNET) is what the CALL that sets an integration up fills in;
+//!   endpoint", so every integration whose TYPE describes a network hop reports one —
+//!   the value its definition or its request declared, or the documented default
+//!   (INTERNET) the service fills in — whatever created it, while a type that describes
+//!   no hop reports none;
 //! * a mapping template whose body is empty is no template, so the content type it is
 //!   keyed by is reported with a null value rather than an empty string — for an
 //!   integration's own `requestTemplates` as much as for an integration response's
@@ -302,6 +303,20 @@ async fn an_imported_integration_reports_the_connection_type_its_definition_decl
             "GET",
             json_operation("{\"type\": \"mock\"}"),
             None,
+            DEFAULT_RESPONSE_TRANSFER_MODE,
+        ),
+        (
+            // The type DOES describe a network hop and the extension names none, so the
+            // service fills the documented default in — the same value the call that sets
+            // such an integration up reports.
+            "an extension of a type that reaches a backend declaring no connection type",
+            "/defaulted",
+            "GET",
+            json_operation(
+                "{\"type\": \"http\", \"httpMethod\": \"get\", \
+                  \"uri\": \"https://example.com/pets\"}",
+            ),
+            Some(DEFAULT_CONNECTION_TYPE),
             DEFAULT_RESPONSE_TRANSFER_MODE,
         ),
         (

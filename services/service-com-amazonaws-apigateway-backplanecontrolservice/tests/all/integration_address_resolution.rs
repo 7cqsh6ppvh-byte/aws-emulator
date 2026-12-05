@@ -13,18 +13,19 @@
 //!
 //! THE RULES UNDER TEST:
 //!
-//! * An `Integration` is the ONE record a method's integration slot holds: it carries no
-//!   identifier of its own, so `(restApiId, resourceId, httpMethod)` is ONE address of it
-//!   and both halves failing — a verb the resource holds no method under, and a method
-//!   carrying no integration — leave that ONE address unresolvable. Every call whose target
-//!   is that integration, or a record hanging off it, reports the INTEGRATION it could not
-//!   resolve, so a client can tell "this method has no integration" (remediation: create
-//!   one) from "this METHOD does not exist" (remediation: create the method), which is what
-//!   a call whose own target is the method reports. The records UNDER the integration are
-//!   keyed by a `statusCode` the CALLER names, so a code that resolves to no response
-//!   reports that status code instead.
-//! * `PutIntegration` is the one exception, because it CREATES the integration: the record
-//!   it has to find is the METHOD it attaches it to, and that is what its refusal names.
+//! * A `NotFoundException` names the identifier of the request that RESOLVED TO NOTHING.
+//!   An `Integration` is the ONE record a method's integration slot holds — it carries no
+//!   identifier of its own — so the two halves of its address fail as DIFFERENT
+//!   identifiers: a verb the resource holds no method under is an unresolvable METHOD
+//!   identifier, whichever record under that method the call was after, while a method
+//!   that EXISTS and carries no integration is the unresolvable INTEGRATION. That is what
+//!   lets a client tell "this method has no integration" (remediation: create one) from
+//!   "this METHOD does not exist" (remediation: create the method). The records UNDER the
+//!   integration are keyed by a `statusCode` the CALLER names, so a code that resolves to
+//!   no response reports that status code instead.
+//! * `PutIntegration` CREATES the integration, so the record it has to find is the METHOD
+//!   it attaches it to — which is the same method identifier every other call reports for
+//!   a verb that names none.
 //! * `DeleteIntegration` asks for a method that carries no integration. A method that
 //!   carries none is already in that state, so the call answers the modelled 204 and
 //!   changes nothing — repeating it, or making it for a method that never had one, answers
@@ -35,7 +36,9 @@
 //! is unresolvable, every operation that addresses an integration or one of its responses
 //! (`Get`/`Put`/`Update`/`Delete` on both), the contrasting method-addressed calls, the
 //! status-code half, the integration type the deleted integration carried, the verb its
-//! method is addressed by, and how many times the delete is repeated.
+//! method is addressed by, and how many times the delete is repeated. The sibling
+//! `integration_address_refusals` suite sweeps the method/integration contrast across
+//! every one of those operations and several verbs.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_apigateway_backplanecontrolservice::state::{
@@ -122,7 +125,7 @@ async fn an_unresolvable_integration_address_reports_the_integration() {
             "GET",
             integration(&wired, "PUT"),
             None,
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         (
             "UpdateIntegration on a method carrying none",
@@ -136,14 +139,14 @@ async fn an_unresolvable_integration_address_reports_the_integration() {
             "PATCH",
             integration(&wired, "PUT"),
             no_patches(),
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         (
             "DeleteIntegration on a verb naming no method",
             "DELETE",
             integration(&wired, "PUT"),
             None,
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         // A record hanging off the integration: the integration's own address fails first,
         // whichever half of it did, for every call that reaches a response through it.
@@ -159,7 +162,7 @@ async fn an_unresolvable_integration_address_reports_the_integration() {
             "GET",
             integration_response(&wired, "PUT", STORED_CODE),
             None,
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         (
             "PutIntegrationResponse on a method carrying no integration",
@@ -173,7 +176,7 @@ async fn an_unresolvable_integration_address_reports_the_integration() {
             "PUT",
             integration_response(&wired, "PUT", STORED_CODE),
             Some(json!({})),
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         (
             "UpdateIntegrationResponse on a method carrying no integration",
@@ -194,7 +197,7 @@ async fn an_unresolvable_integration_address_reports_the_integration() {
             "DELETE",
             integration_response(&wired, "PUT", STORED_CODE),
             None,
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         // The call that CREATES the integration reports the method it must attach it to.
         (
@@ -440,12 +443,12 @@ async fn deleting_an_integration_a_method_does_not_carry_answers_the_modelled_20
         (
             "a verb naming no method",
             format!("/restapis/{api}/resources/{standing}/methods/PATCH/integration"),
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         (
             "the same verb in another letter case",
             format!("/restapis/{api}/resources/{standing}/methods/get/integration"),
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         (
             "an unknown resourceId",

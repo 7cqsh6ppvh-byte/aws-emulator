@@ -114,9 +114,10 @@ async fn stand_up(gateway: &Gateway, collection: &str) -> Listing {
         }
         "GetResources" => {
             let (api, root) = create_api(gateway, "position-resources").await;
-            // The root resource is the api's first resource, so it is the first element of
-            // this collection; each child adds one more.
-            let mut element_ids = vec![root.clone()];
+            // The collection reports the tree deepest first, so the children lead in
+            // creation order and the root resource — which they all hang off — is its last
+            // element (`crate::resource_collection_order`).
+            let mut element_ids = Vec::new();
             for index in 1..COUNT {
                 let case = format!("CreateResource(#{index})");
                 let body = created(
@@ -128,6 +129,7 @@ async fn stand_up(gateway: &Gateway, collection: &str) -> Listing {
                 .await;
                 element_ids.push(string_member(&body, "id", &case));
             }
+            element_ids.push(root.clone());
             Listing {
                 uri: format!("/restapis/{api}/resources"),
                 element_ids,

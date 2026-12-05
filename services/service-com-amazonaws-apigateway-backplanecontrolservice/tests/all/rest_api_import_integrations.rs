@@ -360,7 +360,7 @@ async fn overwrite_replaces_the_integrations_the_api_already_carried() {
         .collect();
     assert_eq!(
         paths,
-        vec!["/".to_string(), "/replaced".to_string()],
+        vec!["/replaced".to_string(), "/".to_string()],
         "case {case:?}: expected the root and the imported path only, got {paths:?}"
     );
     // The replaced resource is gone, so the integration it carried is unreachable.

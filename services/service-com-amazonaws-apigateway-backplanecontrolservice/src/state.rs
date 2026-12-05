@@ -337,20 +337,14 @@ impl RestApiEntry {
     }
 
     /// This API's resources in creation order — the root resource first, because it is
-    /// created with the API and so carries the lowest rank.
+    /// created with the API and so carries the lowest rank. That is the order the records
+    /// must be REBUILT in (a parent before the children that hang off it), which is what
+    /// cloning an API reads it for; the order the resource collection is REPORTED in is
+    /// the tree's own (`crate::ops::get_resources`).
     pub fn resources_in_creation_order(&self) -> Vec<&ResourceEntry> {
         let mut ordered: Vec<&ResourceEntry> = self.resources.values().collect();
         ordered.sort_by_key(|resource| (resource.sequence, resource.id.clone()));
         ordered
-    }
-
-    /// The ids of [`Self::resources_in_creation_order`], the stable sequence
-    /// [`page_of`] cuts a `GetResources` page out of.
-    pub fn resource_ids_in_creation_order(&self) -> Vec<String> {
-        self.resources_in_creation_order()
-            .into_iter()
-            .map(|resource| resource.id.clone())
-            .collect()
     }
 
     /// Every resource of this API that `resource_id` owns — itself and everything whose
@@ -3987,23 +3981,23 @@ pub const NO_SUCH_RESOURCE: &str = "Invalid Resource identifier specified";
 
 /// The `NotFoundException` message for an `httpMethod` with no method on the resource.
 ///
-/// It answers a call whose own target IS the method — the record itself, one of its method
-/// responses, or a simulated invocation of it. A call that addresses the method's
-/// INTEGRATION instead reports that integration ([`NO_SUCH_INTEGRATION`]), because a
-/// refusal names the record the call addressed rather than an intermediate one it walked
-/// through, the way a resource-addressed call reports the resource whichever half of the
-/// `(restApiId, resourceId)` pair is unresolvable ([`NO_SUCH_RESOURCE`]).
+/// Fixed text in full: neither the verb nor the account is quoted back. It answers EVERY
+/// call whose address READS that verb — the method record itself, one of its method
+/// responses, a simulated invocation of it, and the integration the method carries or a
+/// response of that integration — because the verb is the identifier that resolved to
+/// nothing, whichever record the call was ultimately after.
 pub const NO_SUCH_METHOD: &str = "Invalid Method identifier specified";
 
-/// The `NotFoundException` message for an address that resolves to no `Integration`.
+/// The `NotFoundException` message for a METHOD THAT EXISTS and carries no `Integration`.
 ///
-/// Fixed text in full: nothing from the request is quoted back. An integration is addressed
-/// THROUGH the method that carries it, so it is unresolvable both for a verb the resource
-/// holds no method under and for a method carrying no integration — one address, one
-/// refusal, which is what lets a client tell "this method has no integration" from "this
-/// METHOD does not exist" ([`NO_SUCH_METHOD`], the refusal of a method-addressed call).
-/// Every call whose target is an integration or a record hanging off one (its integration
-/// responses) reports it.
+/// Fixed text in full: nothing from the request is quoted back. An integration carries no
+/// identifier of its own — the method's own slot either holds one or does not — so this is
+/// the refusal of a call that RESOLVED the method and found no integration on it, while an
+/// unresolvable verb earns the method's own refusal ([`NO_SUCH_METHOD`]) on those same
+/// calls. Keeping the two apart is what lets a client tell "the method was never created"
+/// from "this method has no integration yet": the first means fix the resource or the
+/// verb, the second means call `PutIntegration`. Every call whose target is an integration
+/// or a record hanging off one (its integration responses) reports it.
 pub const NO_SUCH_INTEGRATION: &str = "Invalid Integration identifier specified";
 
 /// The `BadRequestException` message for a SIMULATED invocation of a method that carries

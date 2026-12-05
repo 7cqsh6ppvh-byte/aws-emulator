@@ -820,14 +820,18 @@ async fn get_rest_apis_pages_through_creation_order_on_position_and_limit() {
 }
 
 #[tokio::test]
-async fn get_resources_pages_through_creation_order_with_the_root_first() {
+async fn get_resources_pages_through_the_tree_with_the_root_last() {
     let gateway = Gateway::new();
     let (api, root) = create_api(&gateway, "petstore").await;
-    let mut expected = vec![root.clone()];
+    // The children are reported at their own depth in creation order, and the root — which
+    // every one of them hangs off — last; the sibling `resource_collection_order` suite
+    // tables that order over deeper trees.
+    let mut expected: Vec<String> = Vec::new();
     for part in ["pets", "owners", "vets", "clinics"] {
         let body = create_resource(&gateway, &api, &root, part).await;
         expected.push(string_member(&body, "id", part));
     }
+    expected.push(root.clone());
 
     for limit in [1, 2, 5, 25, 500] {
         let case = format!("GetResources(limit={limit})");
@@ -860,7 +864,7 @@ async fn get_resources_pages_through_creation_order_with_the_root_first() {
         }
         assert_eq!(
             seen, expected,
-            "case {case}: expected the root resource first then creation order {expected:?}, got {seen:?}"
+            "case {case}: expected the children at their depth then the root resource last {expected:?}, got {seen:?}"
         );
     }
 }

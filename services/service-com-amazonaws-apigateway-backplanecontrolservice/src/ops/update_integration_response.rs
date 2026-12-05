@@ -340,14 +340,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resource = store
             .resource_mut(&input.rest_api_id, &input.resource_id)
             .map_err(|message| not_found(&message))?;
+        // A verb the resource holds no method under is an unresolvable METHOD identifier,
+        // so the refusal reports the method (`crate::state::NO_SUCH_METHOD`).
         let method = resource
             .methods
             .get_mut(&verb)
-            .ok_or_else(|| not_found(crate::state::NO_SUCH_INTEGRATION))?;
+            .ok_or_else(|| not_found(crate::state::NO_SUCH_METHOD))?;
         // A method with no integration carries no integration responses either: the
-        // identifiers in the URI name a record that does not exist — the same refusal a
-        // verb the resource holds no method under answers, because an integration response
-        // is addressed through the integration and the integration through its method.
+        // identifiers in the URI name a record that does not exist.
         let integration = method
             .integration
             .as_mut()

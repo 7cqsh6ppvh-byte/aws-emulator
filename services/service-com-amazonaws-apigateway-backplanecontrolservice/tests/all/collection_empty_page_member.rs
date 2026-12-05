@@ -205,7 +205,11 @@ async fn stand_up(gateway: &Gateway, collection: &str) -> Row {
             .await;
             let part_id = string_member(&part, "id", "CreateDocumentationPart");
             Row {
-                listing: format!("/restapis/{api}/documentation/parts"),
+                // The collection also reports a location-only row for every documentable
+                // entity of the API nothing documents (the API itself and each of its
+                // models), so the listing is the slice holding the created part alone: the
+                // parts of an entity named `q`, which no such row is.
+                listing: format!("/restapis/{api}/documentation/parts?name=q"),
                 element: format!("/restapis/{api}/documentation/parts/{part_id}"),
                 // `type` selects the parts documenting one kind of API entity, and this
                 // API's one part documents another kind.
@@ -249,6 +253,20 @@ async fn listed(gateway: &Gateway, uri: &str, case: &str) -> Value {
         answer.status, answer.body
     );
     answer.body
+}
+
+/// `uri` with `query` appended — to the query string the URI already carries when it has
+/// one, which is how the documentation-part rows below name the slice of that collection
+/// they stand up (it also reports a location-only row for every documentable entity of the
+/// API nothing documents, so it never holds nothing).
+fn with_query(uri: &str, query: &str) -> String {
+    if query.is_empty() {
+        uri.to_string()
+    } else if uri.contains('?') {
+        format!("{uri}&{query}")
+    } else {
+        format!("{uri}?{query}")
+    }
 }
 
 /// Assert `body` reports a page of `count` element(s): the member is present and carries
@@ -308,12 +326,7 @@ async fn a_listing_narrowed_to_no_element_reports_the_empty_page_member() {
         };
 
         let case = format!("{collection}({narrowing})");
-        let narrowed = listed(
-            &gateway,
-            &format!("{}?{narrowing}", row.listing),
-            &case,
-        )
-        .await;
+        let narrowed = listed(&gateway, &with_query(&row.listing, &narrowing), &case).await;
         assert_page_of(&narrowed, 0, &case);
         assert!(
             narrowed["position"].is_null(),
@@ -395,7 +408,9 @@ async fn every_paginated_listing_of_this_service_reports_its_page_as_the_listing
         (
             "GetDocumentationParts",
             format!("/restapis/{api}/documentation/parts"),
-            Some(0),
+            // The API itself and the two models it was created with are documentable
+            // entities nothing documents yet, each reported with its location alone.
+            Some(3),
         ),
         (
             "GetDocumentationVersions",
@@ -522,7 +537,10 @@ async fn an_empty_page_is_the_same_answer_whatever_the_request_asked_for() {
         ),
         (
             "GetDocumentationParts",
-            format!("/restapis/{api}/documentation/parts"),
+            // Narrowed to an entity type this API has none of: the collection reports a
+            // location-only row for every documentable entity nothing documents, so the
+            // unnarrowed listing of an API is never empty.
+            format!("/restapis/{api}/documentation/parts?type=AUTHORIZER"),
             Some("position=ZZZ::::".to_string()),
         ),
         (
@@ -551,11 +569,7 @@ async fn an_empty_page_is_the_same_answer_whatever_the_request_asked_for() {
         }
         for query in &queries {
             let case = format!("{collection}({query:?})");
-            let read = if query.is_empty() {
-                uri.clone()
-            } else {
-                format!("{uri}?{query}")
-            };
+            let read = with_query(uri, query);
             let body = listed(&gateway, &read, &case).await;
             // The page holds nothing, so it carries on at no cursor and echoes no page size
             // either, whatever size the request asked for.

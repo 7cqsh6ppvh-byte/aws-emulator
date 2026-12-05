@@ -358,7 +358,9 @@ pub const DEFAULT_RESPONSE_TRANSFER_MODE: &str = "BUFFERED";
 /// stored `Integration`, whatever created it, so that no reader of the record has to
 /// default them: `responseTransferMode` is one, "the response transfer mode of the
 /// integration", which is [`DEFAULT_RESPONSE_TRANSFER_MODE`] until an integration asks to
-/// stream.
+/// stream, and `connectionType` is another on every integration whose type describes a
+/// network hop at all ([`carries_connection_members`]), where it is
+/// [`DEFAULT_CONNECTION_TYPE`] — "the default value is INTERNET".
 ///
 /// Called by every path that writes an integration — this operation, the patch
 /// (`UpdateIntegration`, where a `remove` of such a member puts the service's value back),
@@ -368,10 +370,14 @@ pub fn complete_integration(integration: &mut GetIntegrationOutput) {
     if integration.response_transfer_mode.is_none() {
         integration.response_transfer_mode = Some(DEFAULT_RESPONSE_TRANSFER_MODE.to_string());
     }
-    // The mirror image of filling a member in: an integration whose type describes no
-    // network hop carries NEITHER connection member, whatever a request set
-    // ([`carries_connection_members`]), so no reader of the record reports one.
-    if !carries_connection_members(integration.r#type.as_deref().unwrap_or_default()) {
+    if carries_connection_members(integration.r#type.as_deref().unwrap_or_default()) {
+        if integration.connection_type.is_none() {
+            integration.connection_type = Some(DEFAULT_CONNECTION_TYPE.to_string());
+        }
+    } else {
+        // The mirror image of filling a member in: an integration whose type describes no
+        // network hop carries NEITHER connection member, whatever a request set, so no
+        // reader of the record reports one.
         integration.connection_type = None;
         integration.connection_id = None;
     }
@@ -599,16 +605,11 @@ fn integration_of(
             .as_deref()
             .map(integration_method_key),
         uri: input.uri.as_deref().map(|uri| uri.trim().to_string()),
-        // "The default value is INTERNET" is documented on the member this request
-        // carries, so the call fills it in — for an integration whose type HAS a
-        // connection to describe; the completion below drops both connection members from
-        // one whose type has none ([`carries_connection_members`]).
-        connection_type: Some(
-            input
-                .connection_type
-                .clone()
-                .unwrap_or_else(|| DEFAULT_CONNECTION_TYPE.to_string()),
-        ),
+        // `connectionType` is one of the members the completion below fills in for an
+        // integration whose type has a connection to describe ([`complete_integration`]),
+        // and drops from one whose type has none, so this call stores just what the
+        // request set.
+        connection_type: input.connection_type.clone(),
         connection_id: input.connection_id.clone(),
         credentials: input.credentials.clone(),
         // The caller-sized maps are reported only when the caller set one; the cache

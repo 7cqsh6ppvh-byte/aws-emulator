@@ -193,22 +193,26 @@ async fn every_path_of_an_imported_definition_becomes_a_resource() {
     // declares, how deeply they nest, whether they share an ancestor the document never
     // declares on its own, and the path forms API Gateway accepts (a path parameter, a
     // greedy proxy, a path that is only the root, a trailing separator).
+    //
+    // The third column is the tree as the collection REPORTS it — deepest resource first
+    // and the root last, the order `crate::resource_collection_order` tables — so a row's
+    // paths are listed in that order rather than in the document's.
     let cases: &[ImportCase] = &[
-        ("one flat path", &[("/pets", &["get"])], &["/", "/pets"]),
+        ("one flat path", &[("/pets", &["get"])], &["/pets", "/"]),
         (
             "two flat paths in document order",
             &[("/pets", &["get"]), ("/items", &["get"])],
-            &["/", "/pets", "/items"],
+            &["/pets", "/items", "/"],
         ),
         (
             "a path parameter under an undeclared ancestor",
             &[("/pets/{petId}", &["get"])],
-            &["/", "/pets", "/pets/{petId}"],
+            &["/pets/{petId}", "/pets", "/"],
         ),
         (
             "three levels of nesting",
             &[("/a/b/c", &["get"])],
-            &["/", "/a", "/a/b", "/a/b/c"],
+            &["/a/b/c", "/a/b", "/a", "/"],
         ),
         (
             "a shared ancestor is created once",
@@ -217,7 +221,7 @@ async fn every_path_of_an_imported_definition_becomes_a_resource() {
                 ("/pets/{petId}", &["get"]),
                 ("/pets/{petId}/toys", &["get"]),
             ],
-            &["/", "/pets", "/pets/{petId}", "/pets/{petId}/toys"],
+            &["/pets/{petId}/toys", "/pets/{petId}", "/pets", "/"],
         ),
         (
             "the root path adds no resource",
@@ -227,17 +231,17 @@ async fn every_path_of_an_imported_definition_becomes_a_resource() {
         (
             "a greedy proxy path",
             &[("/{proxy+}", &["x-amazon-apigateway-any-method"])],
-            &["/", "/{proxy+}"],
+            &["/{proxy+}", "/"],
         ),
         (
             "a trailing separator names the same resource",
             &[("/pets/", &["get"])],
-            &["/", "/pets"],
+            &["/pets", "/"],
         ),
         (
             "a path with no operations is still a resource",
             &[("/pets", &[])],
-            &["/", "/pets"],
+            &["/pets", "/"],
         ),
     ];
 
@@ -839,7 +843,7 @@ async fn a_definition_built_to_explode_the_parse_is_refused_and_changes_nothing(
     let after = resource_paths(&gateway, &api).await;
     assert_eq!(
         after,
-        vec!["/".to_string(), "/pets".to_string()],
+        vec!["/pets".to_string(), "/".to_string()],
         "case after the bombs: expected the imported path, got {after:?}"
     );
 }

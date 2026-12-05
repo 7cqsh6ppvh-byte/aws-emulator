@@ -2200,10 +2200,10 @@ fn imported_integration(
             .string_member("uri")
             .map(|uri| scope.resolved(uri.trim())),
         // `connectionType` names "the type of the network connection to the integration
-        // endpoint", and an imported integration has the one its own definition declares:
-        // the member's documented default (INTERNET) belongs to the request member of the
-        // call that sets an integration up, so an extension that declares no connection
-        // type imports an integration that reports none.
+        // endpoint", and an imported integration carries the one its own definition
+        // declares; one that declares none is completed with the documented default
+        // below ([`complete_integration`]), exactly as any other integration of a type
+        // that describes a network hop is.
         connection_type: declared
             .string_member("connectionType")
             .map(|kind| kind.to_ascii_uppercase()),

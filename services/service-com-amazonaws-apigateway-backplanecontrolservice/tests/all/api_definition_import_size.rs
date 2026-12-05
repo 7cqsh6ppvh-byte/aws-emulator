@@ -162,7 +162,7 @@ async fn an_imported_definition_is_read_up_to_the_published_import_size() {
             let paths = resource_paths(&gateway, &created).await;
             assert_eq!(
                 paths,
-                vec!["/".to_string(), IMPORTED_PATH.to_string()],
+                vec![IMPORTED_PATH.to_string(), "/".to_string()],
                 "case {}: expected the document's resource tree, got {paths:?}",
                 row.case
             );
@@ -196,7 +196,7 @@ async fn an_overwriting_definition_is_read_up_to_the_published_import_size() {
             let paths = resource_paths(&gateway, &api).await;
             assert_eq!(
                 paths,
-                vec!["/".to_string(), IMPORTED_PATH.to_string()],
+                vec![IMPORTED_PATH.to_string(), "/".to_string()],
                 "case {}: expected the document's resource tree, got {paths:?}",
                 row.case
             );

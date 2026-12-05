@@ -697,18 +697,25 @@ async fn the_documented_collection_reports_one_item_per_entity() {
             None,
         )
         .await;
-    let items = page_items(&answer.body, "the documented collection");
+    let listed = page_items(&answer.body, "the documented collection");
+    // The collection also reports a location-only row for every documentable entity of
+    // the API nothing documents — a part that was never created, so it carries no id —
+    // and the rows below are about the STORED parts.
+    let items: Vec<&Value> = listed
+        .iter()
+        .filter(|item| item["id"].as_str().is_some())
+        .collect();
     assert_eq!(
         items.len(),
         rows.len(),
-        "case the documented collection: expected {} items, got {items:?}",
+        "case the documented collection: expected {} stored items, got {listed:?}",
         rows.len()
     );
     // The collection is ordered by the location of the entity each part documents, not by
     // the order these rows were written, so each row is looked up by its stored location.
     for entity in &rows {
         let case = entity.case;
-        let listed: Vec<&Value> = items
+        let listed: Vec<&&Value> = items
             .iter()
             .filter(|item| item["location"] == entity.stored)
             .collect();
