@@ -54,6 +54,9 @@ pub struct ServiceDelivery {
     /// `aws:SourceArn`: the resource the delivery is made on behalf of — the topic a
     /// notification was published to.
     pub source_arn: String,
+    /// `aws:SourceAccount`: the account that resource belongs to, which a record answers for
+    /// only where it is the account this service serves ([`ServicePrincipalCalls::call`]).
+    pub source_account: String,
 }
 
 /// The service DELIVERING this message as its own service principal, or `None` for every
@@ -78,6 +81,7 @@ pub fn delivering_service<Eng: Send + Sync + 'static>(
     Some(ServiceDelivery {
         principal: call.principal.clone(),
         source_arn: call.source_arn.clone(),
+        source_account: call.source_account.clone(),
     })
 }
 

@@ -1836,6 +1836,13 @@ enum QueueFacts {
         policy: Option<String>,
         master_key_id: Option<String>,
     },
+    /// The queue is there and REFUSED to report its attributes: its own policy does not
+    /// authorize the read. So neither fact is known here — and neither is a fact a delivery
+    /// depends on, because what a notification performs on a queue is a send, which that
+    /// queue's own service decides against the same document when the hand-over reaches it. A
+    /// statement about a READ of the queue is not about that send and withholds no
+    /// notification.
+    Unreadable,
     /// The queue did not answer at all — one that was deleted, or that never existed — so
     /// nothing can be handed to it, and what its service answered instead is carried along
     /// for the delivery-status record of the attempt.
@@ -1939,11 +1946,14 @@ impl<'ctx, 'op> Queues<'ctx, 'op> {
         delivery: &QueueDelivery,
     ) -> Attempted {
         let client = self.client(&queue.region);
-        let (policy, master_key_id) = match self.facts(&client, &queue.queue_url).await {
+        // Whether the queue's own document is in hand: a queue that refused to report it
+        // leaves the send to be decided where it is performed, by that queue's service.
+        let (policy, master_key_id, stated) = match self.facts(&client, &queue.queue_url).await {
             QueueFacts::Stated {
                 policy,
                 master_key_id,
-            } => (policy, master_key_id),
+            } => (policy, master_key_id, true),
+            QueueFacts::Unreadable => (None, None, false),
             QueueFacts::Unreachable(answered) => {
                 ::tracing::warn!(
                     subscription = %delivery.subscription_arn,
@@ -1954,7 +1964,9 @@ impl<'ctx, 'op> Queues<'ctx, 'op> {
                 return Attempted::new(HandOver::Refused, answered);
             }
         };
-        if !delivery_is_authorized(policy.as_deref(), &queue.queue_arn, &delivery.topic_arn) {
+        if stated
+            && !delivery_is_authorized(policy.as_deref(), &queue.queue_arn, &delivery.topic_arn)
+        {
             ::tracing::warn!(
                 subscription = %delivery.subscription_arn,
                 queue = %queue.queue_url,
@@ -2075,6 +2087,26 @@ const SOURCE_ACCOUNT_CONDITION_KEY: &str = "aws:SourceAccount";
 /// The same account under the key SNS's own documented queue policy uses for it.
 const SOURCE_OWNER_CONDITION_KEY: &str = "aws:SourceOwner";
 
+/// The condition keys that say WHAT KIND of principal is making this delivery: whether an AWS
+/// service principal is making it directly ("aws:PrincipalIsAWSService"), which service
+/// principal that is ("aws:PrincipalServiceName"), and whether a service is instead carrying
+/// some other principal's identity forward into it ("aws:ViaAWSService") — IAM's global
+/// condition keys.
+///
+/// This delivery knows each of them exactly, because it IS the principal they describe: the
+/// hand-over is made by this service as `sns.amazonaws.com`, on behalf of a topic rather than
+/// of the principal that published to it. So they are answered and declared rather than left
+/// open — a `Deny` written to refuse every caller that is NOT an AWS service, which is the
+/// shape an endpoint policy separates a service delivery from a direct call with, otherwise
+/// leaves the statement undecided and withholds a notification the policy admits.
+const PRINCIPAL_IS_AWS_SERVICE_CONDITION_KEY: &str = "aws:PrincipalIsAWSService";
+const PRINCIPAL_SERVICE_NAME_CONDITION_KEY: &str = "aws:PrincipalServiceName";
+const VIA_AWS_SERVICE_CONDITION_KEY: &str = "aws:ViaAWSService";
+
+/// The boolean literals those keys carry, as IAM spells one.
+const CONDITION_TRUE: &str = "true";
+const CONDITION_FALSE: &str = "false";
+
 /// Whether the SUBSCRIBED ENDPOINT's own resource policy allows this delivery: may this
 /// service perform `action` on `resource` for a message published to `topic_arn`?
 ///
@@ -2093,9 +2125,13 @@ const SOURCE_OWNER_CONDITION_KEY: &str = "aws:SourceOwner";
 /// ONE reading for every endpoint kind, because the question and the principal are the same
 /// for each; only the action and the resource differ.
 ///
-/// The request carries the keys such a grant is scoped by — the topic's ARN and the account
-/// it belongs to — so a policy conditioned on them is decided rather than left undecided, and
-/// a grant scoped to one topic admits that topic's notifications alone.
+/// The request carries the keys such a grant is scoped by — the topic's ARN, the account it
+/// belongs to, and what KIND of principal is making the delivery
+/// ([`PRINCIPAL_IS_AWS_SERVICE_CONDITION_KEY`]) — so a policy conditioned on them is decided
+/// rather than left undecided, and a grant scoped to one topic admits that topic's
+/// notifications alone. Keys about the ENDPOINT's own owner are the owning service's to
+/// answer, and are: that service decides this same hand-over against its own resource policy
+/// when the call reaches it.
 fn resource_policy_allows(
     policy: Option<&str>,
     action: &str,
@@ -2113,14 +2149,31 @@ fn resource_policy_allows(
         (SOURCE_ARN_CONDITION_KEY.to_string(), topic_arn.to_string()),
         (SOURCE_ACCOUNT_CONDITION_KEY.to_string(), account.clone()),
         (SOURCE_OWNER_CONDITION_KEY.to_string(), account),
+        (
+            PRINCIPAL_IS_AWS_SERVICE_CONDITION_KEY.to_string(),
+            CONDITION_TRUE.to_string(),
+        ),
+        (
+            PRINCIPAL_SERVICE_NAME_CONDITION_KEY.to_string(),
+            SNS_SERVICE_PRINCIPAL.to_string(),
+        ),
+        // The delivery is made as this service's own principal, for a topic of its own —
+        // never while carrying forward the identity of the principal that published.
+        (
+            VIA_AWS_SERVICE_CONDITION_KEY.to_string(),
+            CONDITION_FALSE.to_string(),
+        ),
     ];
-    // The three keys are DECLARED as modelled, not only supplied: this delivery knows each
-    // of them exactly, so a statement that asks whether one is present — rather than what it
-    // equals — is decided rather than left undecided.
+    // The keys are DECLARED as modelled, not only supplied: this delivery knows each of them
+    // exactly, so a statement that asks whether one is present — rather than what it equals —
+    // is decided rather than left undecided.
     let published = [
         SOURCE_ARN_CONDITION_KEY,
         SOURCE_ACCOUNT_CONDITION_KEY,
         SOURCE_OWNER_CONDITION_KEY,
+        PRINCIPAL_IS_AWS_SERVICE_CONDITION_KEY,
+        PRINCIPAL_SERVICE_NAME_CONDITION_KEY,
+        VIA_AWS_SERVICE_CONDITION_KEY,
     ];
     let request = ::service_common::iam_authorization::Request::new(action, resource, &principals)
         .with_context(&context)
@@ -2148,7 +2201,9 @@ fn delivery_is_authorized(policy: Option<&str>, queue_arn: &str, topic_arn: &str
 /// A queue that does not answer the read is one no message can be handed to either — it was
 /// deleted, or never existed — which is told apart from a queue that answered and carries no
 /// policy, because the first is an undeliverable endpoint and the second is a queue that has
-/// granted nothing.
+/// granted nothing. A queue that answered the read with a REFUSAL is a third thing: it is
+/// there, and its own policy does not authorize this read — which says nothing about the
+/// send, so the facts are simply unknown here ([`QueueFacts::Unreadable`]).
 ///
 /// ONE read for both facts: they are attributes of the same queue, and `GetQueueAttributes`
 /// answers with every name the request asks for.
@@ -2175,6 +2230,15 @@ async fn queue_facts(client: &::aws_sdk_sqs::Client, queue_url: &str) -> QueueFa
                 ),
             }
         }
+        Err(error) if read_was_unauthorized(&error) => {
+            ::tracing::warn!(
+                queue = %queue_url,
+                "a subscribed queue's own policy does not authorize a read of its \
+                 attributes, so the notification is handed to it for its own service to \
+                 decide"
+            );
+            QueueFacts::Unreadable
+        }
         Err(error) => {
             ::tracing::warn!(
                 queue = %queue_url,
@@ -2186,6 +2250,32 @@ async fn queue_facts(client: &::aws_sdk_sqs::Client, queue_url: &str) -> QueueFa
     }
 }
 
+/// Whether `error` says the endpoint's own service refused the read because nothing
+/// authorizes it, rather than reporting the resource as gone or faulting.
+///
+/// Read off the ANSWER — the unauthorized status, under either spelling of the code such a
+/// refusal is named by (the error shape's own name, and the flat code the query-compatible
+/// envelope carries) — so a refusal is told from a fault without reading an error type per
+/// endpoint kind.
+fn read_was_unauthorized<E>(
+    error: &::aws_smithy_runtime_api::client::result::SdkError<
+        E,
+        ::aws_smithy_runtime_api::client::orchestrator::HttpResponse,
+    >,
+) -> bool
+where
+    E: ::aws_smithy_types::error::metadata::ProvideErrorMetadata,
+{
+    use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
+
+    if answered_status(error) != Some(FORBIDDEN_STATUS) {
+        return false;
+    }
+    let stated = error.code().unwrap_or_default();
+    let named = stated.rsplit('#').next().unwrap_or(stated);
+    named == ACCESS_DENIED_CODE || named == ACCESS_DENIED_EXCEPTION_CODE
+}
+
 /// The HTTP status a refused delivery is reported under when the refusal was decided HERE,
 /// from the endpoint's own resource policy, rather than answered by the endpoint's service:
 /// an unauthorized request is a `403`.
@@ -2193,6 +2283,10 @@ const FORBIDDEN_STATUS: u16 = 403;
 
 /// The error code AWS answers a request no resource-based policy allows with.
 const ACCESS_DENIED_CODE: &str = "AccessDenied";
+
+/// The same refusal under its ERROR SHAPE's name, which is what a protocol that names the
+/// shape rather than a flat code reports it as.
+const ACCESS_DENIED_EXCEPTION_CODE: &str = "AccessDeniedException";
 
 /// The action a delivery to a subscribed queue is REFUSED by name under, as the refusal
 /// sentence spells it.

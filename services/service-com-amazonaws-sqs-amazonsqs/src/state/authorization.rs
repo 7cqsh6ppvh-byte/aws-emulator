@@ -181,10 +181,15 @@ const SECURE_TRANSPORT_KEY: &str = "aws:SecureTransport";
 
 /// The keys that name the resource a call was made ON BEHALF OF: "aws:SourceArn — used to
 /// compare the Amazon Resource Name (ARN) of the resource making a service-to-service
-/// request" and the account that resource belongs to. A request that reaches this gate is a
-/// caller's OWN, not one another service makes for it, so it carries NEITHER — which is a
-/// value this gate knows rather than one it cannot answer, and is why both are published
-/// with no value.
+/// request" and the account that resource belongs to.
+///
+/// A client's OWN request is made for no other resource, so it carries neither — which is a
+/// value this gate knows rather than one it cannot answer, and is why both are published. A
+/// call another service of this emulator makes as its own service principal IS made for one
+/// of that service's resources, and the credential it presents is recorded with that resource
+/// ([`super::service_delivery::delivering_service`]), so for such a call both keys are
+/// answered from that record: a grant to a service principal pinned by the resource it acts
+/// for is exactly the shape a queue policy admits a notification fan-out with.
 const SOURCE_ARN_KEY: &str = "aws:SourceArn";
 const SOURCE_ACCOUNT_KEY: &str = "aws:SourceAccount";
 
@@ -251,6 +256,27 @@ const VPC_SOURCE_IP_KEY: &str = "aws:VpcSourceIp";
 const PRINCIPAL_ORG_ID_KEY: &str = "aws:PrincipalOrgID";
 const PRINCIPAL_ORG_PATHS_KEY: &str = "aws:PrincipalOrgPaths";
 
+/// The keys that name the OWNER of the resource a call ACTS ON, which are the keys the
+/// principal ones above are compared against: "aws:ResourceAccount — the identifier of the
+/// AWS account that owns the resource being accessed" and "aws:ResourceOrgID — the
+/// identifier of the organization in AWS Organizations the resource being accessed belongs
+/// to" (IAM's global condition keys).
+///
+/// This gate ANSWERS both, because it knows both: the queue a call acts on is named by its
+/// own ARN, whose account segment is the account that owns it, and which organization THAT
+/// account belongs to is the same answer AWS Organizations gives for it
+/// ([`account_organization`]) — so the two sides of a perimeter comparison are read from one
+/// source and cannot disagree. Answering them is what lets a statement write one side as a
+/// literal and the other as the `${aws:ResourceOrgID}` POLICY VARIABLE and still be decided,
+/// rather than left undecided, which withholds a grant and refuses on evidence nothing
+/// established.
+///
+/// A resource whose owning account belongs to no organization carries no value for the
+/// second key, which is published, so a clause over it is decided from its absence rather
+/// than left undecided — the same reading [`PRINCIPAL_ORG_ID_KEY`] gets.
+const RESOURCE_ACCOUNT_KEY: &str = "aws:ResourceAccount";
+const RESOURCE_ORG_ID_KEY: &str = "aws:ResourceOrgID";
+
 /// The condition key carrying every tag KEY a request WRITES ("aws:TagKeys — compares the
 /// tag keys in a request with the keys that you specify in the policy"), multi-valued, so a
 /// policy decides it under one of IAM's set qualifiers (`ForAllValues:`/`ForAnyValue:`). A
@@ -274,7 +300,9 @@ const REQUEST_TAG_PREFIX: &str = "aws:RequestTag/";
 /// what IAM's `Null` operator asks), the principal's own ARN and account, what KIND of
 /// principal made the call and whether a service made it on that principal's behalf
 /// ([`PRINCIPAL_IS_AWS_SERVICE_KEY`], [`VIA_AWS_SERVICE_KEY`]), the organization it belongs
-/// to ([`PRINCIPAL_ORG_ID_KEY`]), the region the request addressed, whether it came over TLS,
+/// to ([`PRINCIPAL_ORG_ID_KEY`]), the account and the organization that OWN the resource the
+/// call acts on ([`RESOURCE_ACCOUNT_KEY`]), the region the request addressed, whether it came
+/// over TLS,
 /// the network path it did not come through ([`SOURCE_VPC_ENDPOINT_KEY`]), the two
 /// `aws:Source…` keys a caller's own request never carries, and the tags the request
 /// WRITES — every operation of this service knows exactly which tags its request writes, and
@@ -291,6 +319,8 @@ const PUBLISHED_CONDITION_KEYS: &[&str] = &[
     VIA_AWS_SERVICE_KEY,
     PRINCIPAL_ORG_ID_KEY,
     PRINCIPAL_ORG_PATHS_KEY,
+    RESOURCE_ACCOUNT_KEY,
+    RESOURCE_ORG_ID_KEY,
     REQUESTED_REGION_KEY,
     SECURE_TRANSPORT_KEY,
     SOURCE_VPC_ENDPOINT_KEY,
@@ -482,6 +512,7 @@ pub fn authorize_in_context<Eng: Send + Sync + 'static>(
     context.extend(principal_kind_context(engine, ctx));
     context.extend(addressed_region_context(ctx));
     context.extend(organization_context(engine));
+    context.extend(resource_owner_context(engine, resource));
     context.extend(request_context.iter().cloned());
 
     // Every spelling of the caller, the account ones included: this is the comparison a
@@ -549,16 +580,18 @@ pub fn authorize_in_context<Eng: Send + Sync + 'static>(
     Ok(())
 }
 
-/// The condition values that say WHAT KIND of principal made this request — the keys
-/// [`PRINCIPAL_IS_AWS_SERVICE_KEY`], [`PRINCIPAL_SERVICE_NAME_KEY`] and
-/// [`VIA_AWS_SERVICE_KEY`] carry.
+/// The condition values that say WHAT KIND of principal made this request, and — where a
+/// service made it — WHICH RESOURCE it made it for: the keys
+/// [`PRINCIPAL_IS_AWS_SERVICE_KEY`], [`PRINCIPAL_SERVICE_NAME_KEY`], [`VIA_AWS_SERVICE_KEY`],
+/// [`SOURCE_ARN_KEY`] and [`SOURCE_ACCOUNT_KEY`] carry.
 ///
 /// A call another service of this emulator makes as its own service principal is recorded
-/// under the credential it mints for that one call, so this gate can say which of the two a
-/// request is; every other call is a client's own request to this service's API, made by a
-/// principal that is not an AWS service. Nothing here is a call a service makes while
-/// carrying a caller's identity forward, so [`VIA_AWS_SERVICE_KEY`] is `false` either way.
-/// The network-path keys contribute no value at all: they are published precisely so that
+/// under the credential it mints for that one call, together with the resource it is calling
+/// for, so this gate can say which of the two a request is and what it is for; every other
+/// call is a client's own request to this service's API, made by a principal that is not an
+/// AWS service and for no resource of another service. Nothing here is a call a service makes
+/// while carrying a caller's identity forward, so [`VIA_AWS_SERVICE_KEY`] is `false` either
+/// way. The network-path keys contribute no value at all: they are published precisely so that
 /// their ABSENCE decides a clause over them (see [`SOURCE_VPC_ENDPOINT_KEY`]).
 fn principal_kind_context<Eng: Send + Sync + 'static>(
     engine: &Eng,
@@ -581,6 +614,8 @@ fn principal_kind_context<Eng: Send + Sync + 'static>(
     ];
     if let Some(delivery) = delivering {
         context.push((PRINCIPAL_SERVICE_NAME_KEY.to_string(), delivery.principal));
+        context.push((SOURCE_ARN_KEY.to_string(), delivery.source_arn));
+        context.push((SOURCE_ACCOUNT_KEY.to_string(), delivery.source_account));
     }
     context
 }
@@ -610,18 +645,63 @@ fn addressed_region_context(
 /// LOCKING: this takes that store's lock and no other, so a handler may ask it while holding
 /// this service's own store guard.
 fn organization_context<Eng: Send + Sync + 'static>(engine: &Eng) -> Vec<(String, String)> {
-    let Some(store) = organizations_store::service_state(engine) else {
-        return Vec::new();
-    };
+    account_organization(engine)
+        .map(|organization| vec![(PRINCIPAL_ORG_ID_KEY.to_string(), organization)])
+        .unwrap_or_default()
+}
+
+/// The condition values [`RESOURCE_ACCOUNT_KEY`] and [`RESOURCE_ORG_ID_KEY`] carry: the
+/// account that OWNS the resource this call acts on, and the organization THAT account
+/// belongs to.
+///
+/// The owner is read off the resource the call is decided against — an ARN's account segment
+/// is the account that owns it — and falls back to the account this emulator serves for the
+/// account-level namespace, which carries no resource of its own ([`account_resource`]) and
+/// is that account's. Which organization the owner belongs to is read through the same
+/// accessor the calling principal's organization is ([`account_organization`]), so the two
+/// sides of a perimeter comparison come from one source: a principal of the account that owns
+/// the queue is in the queue's own organization, which is what makes such a `Deny` inert for
+/// it and keeps it matching a principal of any other organization.
+///
+/// An owner that belongs to no organization contributes no value for the second key, which is
+/// published: a clause over it is then decided from its absence.
+fn resource_owner_context<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    resource: &str,
+) -> Vec<(String, String)> {
+    let owner = ::service_common::arn::parse(resource)
+        .map(|arn| arn.account)
+        .filter(|account| !account.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| ::engine::emulator_account_id().to_string());
+    let mut context = vec![(RESOURCE_ACCOUNT_KEY.to_string(), owner.clone())];
+    // Which organization an account belongs to is an answer this emulator holds for the ONE
+    // account it serves; for any other owner there is no membership to read, and the key
+    // carries no value rather than one taken from another account's.
+    if owner == ::engine::emulator_account_id() {
+        if let Some(organization) = account_organization(engine) {
+            context.push((RESOURCE_ORG_ID_KEY.to_string(), organization));
+        }
+    }
+    context
+}
+
+/// The id of the organization the account this emulator serves belongs to, or `None` while it
+/// belongs to none: the ONE read behind every organization key this gate answers, so the
+/// principal's and the resource's sides of a comparison cannot disagree.
+///
+/// Which organization that is belongs to AWS Organizations, so it is read from that service's
+/// own store — the same answer `organizations:DescribeOrganization` gives, and the same
+/// reading of "is this account in an organization, and which one"
+/// ([`organizations_store::ComAmazonawsOrganizationsAwsorganizationsv20161128State::caller_organization`]).
+///
+/// LOCKING: this takes that store's lock and no other, so a handler may ask it while holding
+/// this service's own store guard.
+fn account_organization<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<String> {
+    let store = organizations_store::service_state(engine)?;
     let held = store.lock();
     held.caller_organization()
-        .map(|organization| {
-            vec![(
-                PRINCIPAL_ORG_ID_KEY.to_string(),
-                organization.id.clone(),
-            )]
-        })
-        .unwrap_or_default()
+        .map(|organization| organization.id.clone())
 }
 
 /// The refusal an operation returns for a request the policies in force do not permit, or
