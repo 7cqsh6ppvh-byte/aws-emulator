@@ -80,6 +80,19 @@
 //! named and its own ceiling, so the page size a request naming none is served
 //! cannot drift between two of the lists either.
 //!
+//! ## The idempotency token
+//!
+//! Every create of this service that carries a `clientToken` remembers it the
+//! same way, and there is ONE place that rule lives: [`ClientTokens`], the map
+//! each stored kind keeps beside its records. A token names the record it
+//! created within the (appId, environmentName) the create addressed, a retry is
+//! answered from that record, and the mapping is released with the record, so no
+//! kind's token map can outlive its records — the three steps differ only in
+//! which collection the record is resolved in and where that record carries its
+//! id, exactly as [`classify_id_miss`], [`record_named`] and
+//! [`ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::mint_unused_id`] factor
+//! the store's sibling per-kind rules.
+//!
 //! ## The third-party token surface
 //!
 //! `RefreshToken` answers with an ACCESS TOKEN for a third-party provider, so the
@@ -343,6 +356,63 @@ pub const FIRST_CURSOR: u64 = 1;
 /// Which Amplify app and backend environment a component belongs to: the two
 /// `@httpLabel` members that, with the id, name a component.
 pub type EnvironmentKey = (String, String);
+
+/// Which record each `clientToken` of one stored kind named, within the app
+/// environment the create that carried it addressed.
+///
+/// The one place the idempotency-token rule lives, in the one shape every stored
+/// kind of this service holds it in: a `clientToken` names the record it created,
+/// scoped to the (appId, environmentName) the create addressed; a retry reports
+/// that record ([`Self::replayed`]); and the mapping is forgotten when the record
+/// is removed ([`Self::release`]), so a token map cannot outlive the records its
+/// entries name — the condition [`COMPONENT_QUOTA`] and [`FORM_QUOTA`] bound the
+/// store under.
+///
+/// Every kind's map is one of these, and the map it holds is private to this
+/// module, so every kind reaches it through the three steps below and the
+/// per-kind methods of the store differ only in which collection the record is
+/// resolved in and where that record carries its id — the same shape
+/// [`classify_id_miss`], [`record_named`] and
+/// [`ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::mint_unused_id`] factor
+/// the store's sibling per-kind rules into.
+#[derive(Debug, Default)]
+pub struct ClientTokens(HashMap<(EnvironmentKey, String), String>);
+
+impl ClientTokens {
+    /// The record one `clientToken` already created in the app environment the
+    /// create addressed, if that token has been seen there.
+    ///
+    /// The id the token names is resolved in `records` — the kind's collection,
+    /// keyed by (appId, environmentName) — so a token whose record has since been
+    /// removed names nothing, and a token remembered for another app environment
+    /// is not reported to a create that does not address it.
+    pub fn replayed<'a, T>(
+        &self,
+        records: &'a HashMap<EnvironmentKey, Vec<T>>,
+        key: &EnvironmentKey,
+        token: &str,
+        record_id: impl Fn(&T) -> &str,
+    ) -> Option<&'a T> {
+        let id = self.0.get(&(key.clone(), token.to_string()))?;
+        records
+            .get(key)?
+            .iter()
+            .find(|record| record_id(record) == id)
+    }
+
+    /// Remember that `token` created the record `id` in that app environment.
+    pub fn remember(&mut self, key: EnvironmentKey, token: String, id: String) {
+        self.0.insert((key, token), id);
+    }
+
+    /// Forget every token that named the record `id` in that app environment, so
+    /// the map holds no entry for a record the store no longer does. Every remove
+    /// of every kind releases its tokens through here.
+    pub fn release(&mut self, key: &EnvironmentKey, id: &str) {
+        self.0
+            .retain(|(token_key, _), token_id| !(token_key == key && token_id == id));
+    }
+}
 
 /// One Amplify UI Builder component, as this emulator persists it.
 #[derive(Debug, Clone)]
@@ -690,7 +760,7 @@ pub struct ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     /// reusing one against another app environment creates that environment's
     /// own component rather than reporting a component the request does not
     /// address.
-    pub component_tokens: HashMap<(EnvironmentKey, String), String>,
+    pub component_tokens: ClientTokens,
     /// The UI-builder metadata flags written for one app environment, keyed by
     /// the (appId, environmentName) the `PutMetadataFlag` addressed: the feature
     /// name to the value it was last set to. A feature nothing has written is
@@ -705,7 +775,7 @@ pub struct ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     /// retried start reports the first job instead of starting a second. Scoped
     /// to the (appId, environmentName) the start addressed, exactly as
     /// [`ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::component_tokens`] is.
-    pub codegen_job_tokens: HashMap<(EnvironmentKey, String), String>,
+    pub codegen_job_tokens: ClientTokens,
     /// Every form, keyed by the (appId, environmentName) it belongs to and held
     /// in creation order within that environment.
     pub forms: HashMap<EnvironmentKey, Vec<StoredForm>>,
@@ -713,7 +783,7 @@ pub struct ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     /// create reports the first form instead of minting a second. As for a
     /// component, the key carries the (appId, environmentName) the create
     /// addressed: a token is scoped to the environment it was used in.
-    pub form_tokens: HashMap<(EnvironmentKey, String), String>,
+    pub form_tokens: ClientTokens,
     /// The counter EVERY record this service pages draws its cursor from, in the
     /// order the creates that mint them arrive: all four [`PagedRecord`] kinds —
     /// [`StoredComponent::cursor`], [`StoredForm::cursor`],
@@ -732,7 +802,7 @@ pub struct ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     /// retried create reports the first theme instead of minting a second. As
     /// for a component, the key carries the (appId, environmentName) the create
     /// addressed: a token is scoped to the environment it was used in.
-    pub theme_tokens: HashMap<(EnvironmentKey, String), String>,
+    pub theme_tokens: ClientTokens,
     /// The LIVE third-party access token of each token session a token operation
     /// has answered — the session an exchange STARTED as well as the one a
     /// refresh answered — keyed by the [`ProviderTokenKey`] naming it.
@@ -846,23 +916,20 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
         if components.is_empty() {
             self.components.remove(&key);
         }
-        self.component_tokens
-            .retain(|(token_key, _), token_id| !(*token_key == key && token_id == id));
+        self.component_tokens.release(&key, id);
         Some(removed)
     }
 
     /// The component one `clientToken` already created in the app environment
     /// the create addressed, if that token has been seen there.
     pub fn replayed_component(&self, key: &EnvironmentKey, token: &str) -> Option<&StoredComponent> {
-        let id = self
-            .component_tokens
-            .get(&(key.clone(), token.to_string()))?;
-        self.component(&key.0, &key.1, id)
+        self.component_tokens
+            .replayed(&self.components, key, token, |component| &component.id)
     }
 
     /// Remember that `token` created the component `id` in that app environment.
     pub fn remember_token(&mut self, key: EnvironmentKey, token: String, id: String) {
-        self.component_tokens.insert((key, token), id);
+        self.component_tokens.remember(key, token, id);
     }
 
     /// The metadata features of one app environment: every feature in
@@ -980,13 +1047,13 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
     /// The form one `clientToken` already created in the app environment the
     /// create addressed, if that token has been seen there.
     pub fn replayed_form(&self, key: &EnvironmentKey, token: &str) -> Option<&StoredForm> {
-        let id = self.form_tokens.get(&(key.clone(), token.to_string()))?;
-        self.form(&key.0, &key.1, id)
+        self.form_tokens
+            .replayed(&self.forms, key, token, |form| &form.id)
     }
 
     /// Remember that `token` created the form `id` in that app environment.
     pub fn remember_form_token(&mut self, key: EnvironmentKey, token: String, id: String) {
-        self.form_tokens.insert((key, token), id);
+        self.form_tokens.remember(key, token, id);
     }
 
     /// How a form lookup that found nothing MISSED.
@@ -1016,8 +1083,7 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
         if forms.is_empty() {
             self.forms.remove(&key);
         }
-        self.form_tokens
-            .retain(|(token_key, _), token_id| !(*token_key == key && token_id == id));
+        self.form_tokens.release(&key, id);
         Some(removed)
     }
 
@@ -1129,15 +1195,13 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
         key: &EnvironmentKey,
         token: &str,
     ) -> Option<&StoredCodegenJob> {
-        let id = self
-            .codegen_job_tokens
-            .get(&(key.clone(), token.to_string()))?;
-        self.codegen_job(&key.0, &key.1, id)
+        self.codegen_job_tokens
+            .replayed(&self.codegen_jobs, key, token, |job| &job.id)
     }
 
     /// Remember that `token` started the codegen job `id` in that app environment.
     pub fn remember_codegen_job_token(&mut self, key: EnvironmentKey, token: String, id: String) {
-        self.codegen_job_tokens.insert((key, token), id);
+        self.codegen_job_tokens.remember(key, token, id);
     }
 
     /// How many codegen jobs the whole store holds — what [`CODEGEN_JOB_QUOTA`]
@@ -1225,21 +1289,20 @@ impl ComAmazonawsAmplifyuibuilderAmplifyuibuilderState {
         if themes.is_empty() {
             self.themes.remove(&key);
         }
-        self.theme_tokens
-            .retain(|(token_key, _), token_id| !(*token_key == key && token_id == id));
+        self.theme_tokens.release(&key, id);
         Some(removed)
     }
 
     /// The theme one `clientToken` already created in the app environment the
     /// create addressed, if that token has been seen there.
     pub fn replayed_theme(&self, key: &EnvironmentKey, token: &str) -> Option<&StoredTheme> {
-        let id = self.theme_tokens.get(&(key.clone(), token.to_string()))?;
-        self.theme(&key.0, &key.1, id)
+        self.theme_tokens
+            .replayed(&self.themes, key, token, |theme| &theme.id)
     }
 
     /// Remember that `token` created the theme `id` in that app environment.
     pub fn remember_theme_token(&mut self, key: EnvironmentKey, token: String, id: String) {
-        self.theme_tokens.insert((key, token), id);
+        self.theme_tokens.remember(key, token, id);
     }
 
     /// The live theme called `name` in one app environment, if there is one.
