@@ -1133,6 +1133,82 @@ class _LayerFinder:
         return None
 
 
+class _DirectoryLoader:
+    """Loads a namespace package: the DIRECTORIES one name was found at, and no module body
+    at all.
+
+    A namespace package has no file of its own, so there is nothing to compile and nothing to
+    run — what the module carries is its search path, which the import machinery takes off the
+    spec. The loader is stated rather than left off the spec because the module's own path is
+    what an import under it resolves against, and a spec with no loader at all is a shape the
+    machinery handles only through its own external bootstrap.
+    """
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        return None
+
+    def is_package(self, name):
+        return True
+
+    def get_source(self, name):
+        return None
+
+    def get_code(self, name):
+        return None
+
+
+class _NamespaceFinder:
+    """Resolves a name no mount holds a module FILE for to the DIRECTORIES the mounts hold
+    under it.
+
+    A directory of an import path entry that holds no ``__init__.py`` is a package all the
+    same — the import system makes one out of the directories of that name it found, with no
+    module of its own to run — so a module nested under such directories is importable by
+    its dotted name, and by the path form of the same name a `Handler` may be written in
+    ([_module_path]). It is the layout a bundler writes: the handler's module sits in a
+    subdirectory of the deployment package and nothing shipped an ``__init__.py`` beside it.
+
+    Installed BEHIND every finder that resolves a module file, because a real package or
+    module of any import path entry wins over a directory of the same name wherever that
+    directory sits: a name is a namespace package only once no entry holds a file for it.
+    The directories themselves are collected in import path order, which is the order the
+    package's ``__path__`` lists them.
+
+    Each mount is ``(sources, roots, directory)``: the entries it holds, the paths INSIDE it
+    that are import path entries (``""`` for the mount's own directory), and the directory it
+    is mounted at. The layer mount's roots are the live list site processing extends
+    ([_add_site_directories]), so a directory added to the path resolves namespaces too.
+    """
+
+    def __init__(self, mounts, spec_from_loader):
+        self._mounts = mounts
+        self._spec_from_loader = spec_from_loader
+
+    def find_spec(self, name, path=None, target=None):
+        key = name.replace(".", "/")
+        directories = []
+        for sources, roots, directory in self._mounts:
+            for inside in roots:
+                prefix = (inside + "/") if inside else ""
+                under = prefix + key + "/"
+                if not any(_entry_path(held).startswith(under) for held in sources):
+                    continue
+                found = directory + "/" + prefix + key
+                if found not in directories:
+                    directories.append(found)
+        if not directories:
+            return None
+        # What such a package carries is the search path above: the import of a module under
+        # it is resolved against those directories, by the finders of the mounts they belong
+        # to.
+        spec = self._spec_from_loader(name, _DirectoryLoader(), is_package=True)
+        spec.submodule_search_locations = directories
+        return spec
+
+
 class CognitoIdentity:
     """The IDENTITY the invocation was made with, as `context.identity`.
 
@@ -1623,6 +1699,22 @@ def _prepare(request, library):
                 runtime_sources, importlib.util.spec_from_loader, _RUNTIME_ROOT
             )
         )
+    # The DIRECTORIES of those same mounts, resolved last: a name every finder above answered
+    # nothing for is a namespace package of the directories the mounts hold under it
+    # ([_NamespaceFinder]), so a module in a subdirectory nobody shipped an `__init__.py` in
+    # is importable — and a real module or package of any mount still wins over a directory of
+    # the same name, because this finder is behind every one of them.
+    sys.meta_path.append(
+        _NamespaceFinder(
+            [
+                (sources, [""], _TASK_ROOT),
+                (layer_sources, layer_roots, _LAYER_ROOT),
+                (runtime_stdlib, [""], library or _RUNTIME_ROOT),
+                (runtime_sources, [""], _RUNTIME_ROOT),
+            ],
+            importlib.util.spec_from_loader,
+        )
+    )
     # The import PATH the handler reads off `sys.path`: the directories of the mounts above,
     # in the order a managed runtime lists them. It is set once the finders are standing,
     # because site processing comes next and an `import` line of a path-configuration file is

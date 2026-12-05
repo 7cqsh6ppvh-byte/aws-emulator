@@ -253,15 +253,19 @@ pub fn too_many_layers_message() -> String {
 /// and see how much of that limit is left". So the sum is what is judged, and either half
 /// alone being under the ceiling is not enough.
 ///
-/// The sentence states the ceiling and the size the request measured to, because those are
-/// the two numbers a caller has to compare; the sizes are measured off the archives this
+/// The sentence names the BUDGET the environment is measured against and nothing else: the
+/// size it measured to is this account's own figure, not a member of the request, and the
+/// refusal reports no computed total. The sum itself is measured off the archives this
 /// emulator holds ([`unzipped_bytes`] and the stored layer versions' own measurements), so
-/// nothing of the request is echoed back.
+/// nothing of the request is echoed back either.
 ///
-/// Recorded behaviour: corpus `simparity-wire-aws-v1`, fixture
-/// `lambda-x2x-xlsx-layer-attach-mistakes-and-size-ceiling`, step `task#7`, where a
-/// `CreateFunction` whose package and layers together expand past the ceiling is answered
-/// `400 InvalidParameterValueException` with `message` of exactly this form.
+/// The budget is the one this account holds for an unzipped deployment package
+/// ([`CODE_SIZE_UNZIPPED_LIMIT`], the figure `GetAccountSettings` reports as
+/// `AccountLimit$CodeSizeUnzipped`), which is why it is the only variable part of the text.
+///
+/// Recorded behaviour: a `CreateFunction` or `UpdateFunctionConfiguration` whose package and
+/// layers together expand past that budget is answered `400 InvalidParameterValueException`
+/// with `message` of exactly this form.
 #[must_use]
 pub fn combined_unzipped_refusal(
     code_zip_bytes: Option<&[u8]>,
@@ -270,12 +274,17 @@ pub fn combined_unzipped_refusal(
     let total = layers.iter().fold(unzipped_bytes(code_zip_bytes), |sum, layer| {
         sum.saturating_add(layer.uncompressed_code_size)
     });
-    (total > CODE_SIZE_UNZIPPED_LIMIT).then(|| {
-        format!(
-            "Function code combined with layers exceeds the maximum allowed size of \
-             {CODE_SIZE_UNZIPPED_LIMIT} bytes. The actual size is {total} bytes."
-        )
-    })
+    (total > CODE_SIZE_UNZIPPED_LIMIT).then(layers_over_budget_message)
+}
+
+/// The sentence a function whose layers overrun the unzipped deployment budget is refused
+/// with: the budget in bytes, and nothing of the request or of the measurement.
+///
+/// Shared by every write that attaches layers to a function, so one wording states the
+/// budget whichever operation the list arrived on ([`combined_unzipped_refusal`]).
+#[must_use]
+pub(crate) fn layers_over_budget_message() -> String {
+    format!("Layers consume more than the available size of {CODE_SIZE_UNZIPPED_LIMIT} bytes")
 }
 
 /// The refusal a function's `Layers` gets for an entry naming a layer version of another

@@ -59,7 +59,11 @@ fn over_the_ceiling_message() -> String {
 /// The contents are zeros, written a chunk at a time and compressed, so the archive this
 /// returns is small however much it expands to — which is exactly what makes the stored
 /// length no measure of the expanded one.
-fn archive_expanding_to(expanded: i64) -> Vec<u8> {
+///
+/// `pub(crate)` because the budget the LAYERS of a function are measured against is the same
+/// expanded quantity ([`crate::layer_budget_refusal`]), and one writer of such an archive is
+/// what keeps the two suites measuring the same thing.
+pub(crate) fn archive_expanding_to(expanded: i64) -> Vec<u8> {
     let zeros = vec![0_u8; CHUNK_BYTES];
     let mut buffer = ::std::io::Cursor::new(Vec::new());
     {
