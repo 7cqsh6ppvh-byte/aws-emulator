@@ -69,6 +69,13 @@ const UNHELD_VOLUME: &str = "fsvol-0ffffffffffffffff";
 /// no snapshot of this account.
 const UNHELD_SNAPSHOT: &str = "fsvolsnap-0ffffffffffffffff";
 
+/// The whole `SnapshotNotFound$Message` `DescribeSnapshots` states for a snapshot this store
+/// holds nothing for: fixed text, with no part taken from the request. The table in
+/// `tests/all/not_found_messages.rs` asserts the rule over a span of ids and both reporting
+/// operations; here it is what the lifecycle cases read.
+const SNAPSHOT_NOT_FOUND_ON_DESCRIBE: &str =
+    "Unable to describe snapshot because the snapshot is not found";
+
 /// One OpenZFS file system and its root volume, which is what every snapshot below is of.
 ///
 /// `copy_tags` is the root volume's own `CopyTagsToSnapshots`, and `tags` the tags the file
@@ -368,12 +375,8 @@ async fn the_clock_settles_a_snapshot_and_a_delete_or_a_gone_volume_removes_it()
         error_of(&router, "DescribeSnapshots", &json!({ "SnapshotIds": [snapshot_id] })).await;
     assert_eq!(
         (status, code.as_str(), message.as_str()),
-        (
-            400,
-            "SnapshotNotFound",
-            format!("Snapshot '{snapshot_id}' does not exist.").as_str()
-        ),
-        "case \"a snapshot the account no longer holds\": expected the refusal to name it, got \
+        (400, "SnapshotNotFound", SNAPSHOT_NOT_FOUND_ON_DESCRIBE),
+        "case \"a snapshot the account no longer holds\": expected the modelled refusal, got \
          {status} {code} {message:?}"
     );
 
@@ -557,7 +560,8 @@ async fn describe_snapshots_selects_by_ids_or_filters_and_pages_its_selection() 
          {status} {code}"
     );
 
-    // An id this store holds nothing for is a refusal naming it, not a shorter page.
+    // An id this store holds nothing for is a refusal, not a shorter page — and the
+    // sentence it states is the same whether or not the request also named ids that exist.
     let (status, code, message) = error_of(
         &router,
         "DescribeSnapshots",
@@ -566,13 +570,14 @@ async fn describe_snapshots_selects_by_ids_or_filters_and_pages_its_selection() 
     .await;
     assert_eq!(
         (status, code.as_str(), message.as_str()),
-        (
-            400,
-            "SnapshotNotFound",
-            format!("Snapshot '{UNHELD_SNAPSHOT}' does not exist.").as_str()
-        ),
-        "case \"an id the store holds nothing for\": expected the refusal to name it, got \
+        (400, "SnapshotNotFound", SNAPSHOT_NOT_FOUND_ON_DESCRIBE),
+        "case \"an id the store holds nothing for\": expected the modelled refusal, got \
          {status} {code} {message:?}"
+    );
+    assert!(
+        !message.contains(UNHELD_SNAPSHOT),
+        "case \"an id the store holds nothing for\": this class states no id, so \
+         {UNHELD_SNAPSHOT:?} must not appear in {message:?}"
     );
 
     // A `Filter` carrying no name cannot be read as a selection at all.

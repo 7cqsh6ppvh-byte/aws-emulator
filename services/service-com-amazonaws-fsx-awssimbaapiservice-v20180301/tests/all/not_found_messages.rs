@@ -8,9 +8,10 @@
 //! the caller's `ResourceARN` for `ResourceNotFound`. For those, a fixed sentence would tell
 //! a client nothing about WHICH of the resources it named was missing, so these tables
 //! assert the per-operation template over a span of identifiers rather than over one
-//! recorded id. The data repository family (task, association) is the exception FSx words as
-//! one fixed sentence naming the resource type, which the table below asserts over a span of
-//! identifiers for the same reason: the id must never reach the Message.
+//! recorded id. The data repository family (task, association) and the snapshot family are
+//! the exceptions FSx words as one fixed sentence per error class, which the tables below
+//! assert over a span of identifiers for the same reason: the id must never reach the
+//! Message.
 //!
 //! The requests go through the same front door as `file_system_lifecycle.rs` (its harness is
 //! reused), so nothing here reaches into the store directly.
@@ -31,6 +32,16 @@ const ABSENT_FILE_SYSTEM_IDS: &[&str] = &[
     "fs-00000000deadbeef",
     "fs-0123456789abcdef0",
     "fs-ffffffffffffffffff",
+];
+
+/// Absent `SnapshotId`s spanning the modelled `SnapshotId` shape: pattern
+/// `^((fs)?volsnap-[0-9a-f]{8,})$` with `length 11..28`, so both prefixes the pattern
+/// admits, the shortest legal id, the longest legal id and differing hex payloads.
+const ABSENT_SNAPSHOT_IDS: &[&str] = &[
+    "volsnap-deadbeef",
+    "volsnap-0123456789abcdef0",
+    "fsvolsnap-00000000deadbeef",
+    "fsvolsnap-ffffffffffffffffff",
 ];
 
 /// One absent resource per type FSx owns, as `(resource_type, resource_id)`.
@@ -335,6 +346,91 @@ async fn a_data_repository_not_found_message_is_one_fixed_sentence() {
                 "case {answered_code:?}: expected Message {expected:?}, got {message:?}"
             );
         }
+    }
+}
+
+/// RULE: the not-found class of FSx's SNAPSHOT resource is ONE FIXED sentence per reporting
+/// operation — `Unable to <action> snapshot because the snapshot is not found` — carrying no
+/// variable part at all, so the requested id is never echoed into it, unlike the
+/// resource-naming templates above. It is worded like the `CreateSnapshot` refusal beside it
+/// (`Unable to create a snapshot because the volume was not found`).
+///
+/// The table spans what the rule generalises over: both operations that report a missing
+/// snapshot (the paginated read that names a LIST of ids, and the delete that addresses
+/// one), how many ids the read names, and the modelled `SnapshotId` shape — pattern
+/// `^((fs)?volsnap-[0-9a-f]{8,})$` with `length 11..28`, so both prefixes, the shortest
+/// legal id, the longest, and differing hex payloads (from
+/// `smithy_query(query="operation", operation="DescribeSnapshots,DeleteSnapshot", model_path="services/service-com-amazonaws-fsx-awssimbaapiservice-v20180301/smithy-model/com-amazonaws-fsx-awssimbaapiservice-v20180301.json")`).
+#[tokio::test]
+async fn a_snapshot_not_found_message_is_one_fixed_sentence() {
+    let router = emulator().await;
+
+    // The sentence each reporting operation states, which is the whole Message.
+    let describe_states = "Unable to describe snapshot because the snapshot is not found";
+    let delete_states = "Unable to delete snapshot because the snapshot is not found";
+
+    let mut stated: Vec<(&str, String)> = Vec::new();
+    for id in ABSENT_SNAPSHOT_IDS {
+        // (case, operation, the request naming absent snapshots, the sentence it states)
+        let requests: &[(String, &str, Value, &str)] = &[
+            (
+                format!("a read naming only {id}"),
+                "DescribeSnapshots",
+                json!({ "SnapshotIds": [id] }),
+                describe_states,
+            ),
+            (
+                format!("a read naming {id} beside another absent id"),
+                "DescribeSnapshots",
+                json!({ "SnapshotIds": [id, "fsvolsnap-0aaaaaaaaaaaaaaaa"] }),
+                describe_states,
+            ),
+            (
+                format!("a delete of {id}"),
+                "DeleteSnapshot",
+                json!({ "SnapshotId": id }),
+                delete_states,
+            ),
+        ];
+        for (case, operation, request, expected) in requests {
+            let (status, code, message) = error_of(&router, operation, request).await;
+            assert_eq!(
+                (status, code.as_str()),
+                (400, "SnapshotNotFound"),
+                "case {case:?}: expected 400 SnapshotNotFound, got {status} {code} with \
+                 {message:?}"
+            );
+            assert!(
+                !message.contains(id),
+                "case {case:?}: this class states no id, so {id:?} must not appear in \
+                 {message:?}"
+            );
+            assert_eq!(
+                message, *expected,
+                "case {case:?}: expected Message {expected:?}, got {message:?}"
+            );
+            assert_message_length(case, &message);
+            stated.push((operation, message));
+        }
+    }
+
+    // One sentence per reporting operation, whatever id was asked about: the Message holds
+    // no request-derived part, so every id produces exactly the same one.
+    for operation in ["DescribeSnapshots", "DeleteSnapshot"] {
+        let mut distinct: Vec<&str> = stated
+            .iter()
+            .filter(|(asked, _)| *asked == operation)
+            .map(|(_, message)| message.as_str())
+            .collect();
+        let answered = distinct.len();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(
+            distinct.len(),
+            1,
+            "case {operation:?}: expected one fixed Message over {answered} absent ids, got \
+             {distinct:?}"
+        );
     }
 }
 

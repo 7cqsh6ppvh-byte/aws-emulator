@@ -4,7 +4,7 @@
 //! Reports the snapshots this store holds: the ones `SnapshotIds` names, or every snapshot
 //! the `Filters` admit when the request names none — "this parameter value overrides any
 //! filters", so named ids leave the filters out of the selection. An id this store holds
-//! nothing for is `SnapshotNotFound`, naming it. Pages at `MaxResults` with an opaque
+//! nothing for is `SnapshotNotFound`. Pages at `MaxResults` with an opaque
 //! `NextToken` scoped to the selection it was minted for. The ONLY file to touch for this
 //! operation.
 //!
@@ -102,7 +102,7 @@ use super::types::*;
 use crate::state::{
     decode_page_token, normalised_filters, page_size, snapshot_not_found_message,
     snapshots_page_scope, unsupported_snapshot_filter_name_message, DescribedRecord,
-    SnapshotRecord, MAX_SNAPSHOTS_PER_PAGE, SNAPSHOT_FILTER_NAMES,
+    SnapshotLookup, SnapshotRecord, MAX_SNAPSHOTS_PER_PAGE, SNAPSHOT_FILTER_NAMES,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -240,12 +240,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } else {
             // "If any IDs aren't found, a SnapshotNotFound error occurs" — rather than
             // silently returning a shorter list.
-            if let Some(missing) = requested.iter().find(|id| !store.snapshots.contains_key(*id)) {
+            if requested.iter().any(|id| !store.snapshots.contains_key(id)) {
                 return Err(DescribeSnapshotsErrorModeled::SnapshotNotFound(
                     SnapshotNotFound {
-                        // Built from the id the caller asked about, so the response says
-                        // WHICH of the requested ids is missing.
-                        message: Some(snapshot_not_found_message(missing)),
+                        // The refusal is reported against the supplied parameters as a
+                        // whole, so it states what could not be done and names no id.
+                        message: Some(snapshot_not_found_message(SnapshotLookup::Describe)),
                     },
                 )
                 .into());

@@ -1141,7 +1141,9 @@ async fn a_snapshot_is_of_a_volume_the_account_holds_and_its_token_replays_the_o
         }
     }
 
-    // A snapshot id this account holds nothing for is reported as missing, named.
+    // A snapshot id this account holds nothing for is reported as missing, with the fixed
+    // sentence this error class states for a delete: it names no identifier, the same way
+    // the create refusal above ([`VOLUME_NOT_FOUND_MESSAGE`]) names none.
     let unheld = "fsvolsnap-0ffffffffffffffff";
     let (status, code, message) = fsx_failure(
         &router,
@@ -1152,8 +1154,17 @@ async fn a_snapshot_is_of_a_volume_the_account_holds_and_its_token_replays_the_o
     .await;
     assert_eq!(
         (status, code.as_str(), message.as_str()),
-        (400, "SnapshotNotFound", format!("Snapshot '{unheld}' does not exist.").as_str()),
-        "case \"a delete of a snapshot the account does not hold\": expected the refusal to \
-         name it, got {status} {code} {message:?}"
+        (
+            400,
+            "SnapshotNotFound",
+            "Unable to delete snapshot because the snapshot is not found"
+        ),
+        "case \"a delete of a snapshot the account does not hold\": expected the modelled \
+         refusal, got {status} {code} {message:?}"
+    );
+    assert!(
+        !message.contains(unheld),
+        "case \"a delete of a snapshot the account does not hold\": this class states no id, \
+         so {unheld:?} must not appear in {message:?}"
     );
 }

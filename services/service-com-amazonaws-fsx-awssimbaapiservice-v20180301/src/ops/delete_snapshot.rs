@@ -76,7 +76,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::{snapshot_not_found_message, SNAPSHOT_LIFECYCLE_DELETING};
+use crate::state::{snapshot_not_found_message, SnapshotLookup, SNAPSHOT_LIFECYCLE_DELETING};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -188,9 +188,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // still sees the snapshot on its way out, as AWS documents.
         if store.begin_snapshot_deletion(&input.snapshot_id).is_none() {
             return Err(DeleteSnapshotErrorModeled::SnapshotNotFound(SnapshotNotFound {
-                // Built from the id the caller asked about, so the response says WHICH
-                // snapshot could not be found.
-                message: Some(snapshot_not_found_message(&input.snapshot_id)),
+                // The fixed sentence this error class states, which names no id.
+                message: Some(snapshot_not_found_message(SnapshotLookup::Delete)),
             })
             .into());
         }

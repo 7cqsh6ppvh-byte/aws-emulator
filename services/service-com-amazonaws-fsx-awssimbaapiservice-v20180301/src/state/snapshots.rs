@@ -246,14 +246,43 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
     }
 }
 
-/// The `SnapshotNotFound$Message` for a snapshot id this store holds nothing for, from the
-/// shared wording in [`super::ontap_not_found_message`] under this resource's own name.
-pub fn snapshot_not_found_message(snapshot_id: &str) -> String {
-    super::ontap_not_found_message(SNAPSHOT, snapshot_id)
+/// The `SnapshotNotFound$Message` for a snapshot this store holds nothing for, as asked
+/// about by the operation named in `action`.
+///
+/// FSx words this error class the way it words the other snapshot refusals beside it
+/// ([`snapshot_volume_not_found_message`]): one FIXED sentence saying what could not be done
+/// and that the snapshot is not found, with NO variable part at all. The lookup is reported
+/// against the supplied parameters as a whole — `DescribeSnapshots` is asked about a LIST of
+/// ids — so the requested identifier is never echoed into it, unlike the resource-naming
+/// templates of the file-system and ONTAP families ([`super::ontap_not_found_message`]).
+/// Clamped to the modelled `ErrorMessage` `length 1..256`.
+pub fn snapshot_not_found_message(action: SnapshotLookup) -> String {
+    within_error_message_length(format!(
+        "Unable to {} snapshot because the snapshot is not found",
+        action.verb()
+    ))
 }
 
-/// This resource's name as AWS writes it in prose, which the message above is built from.
-const SNAPSHOT: &str = "Snapshot";
+/// Which operation looked a snapshot up and found nothing: its verb is the only part of
+/// [`snapshot_not_found_message`] that differs between them, so a caller names the operation
+/// rather than writing the sentence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapshotLookup {
+    /// The read, `DescribeSnapshots`.
+    Describe,
+    /// The delete, `DeleteSnapshot`.
+    Delete,
+}
+
+impl SnapshotLookup {
+    /// The action as AWS writes it in the sentence.
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Describe => "describe",
+            Self::Delete => "delete",
+        }
+    }
+}
 
 /// The `BadRequest$Message` `CreateSnapshot` answers when the `VolumeId` it was given names
 /// no volume this account holds.
