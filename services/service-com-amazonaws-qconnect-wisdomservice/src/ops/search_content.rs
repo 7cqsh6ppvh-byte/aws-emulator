@@ -151,9 +151,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `knowledgeBaseId`'s `UuidOrArn` pattern, `maxResults`' `range 1..100`,
-        // `nextToken`'s `len 1..2048` and each filter member's own constraints — including
-        // `field`'s and `operator`'s value sets — are refused before this handler runs.
+        // `knowledgeBaseId`'s `UuidOrArn` pattern, `maxResults`' `range 1..100` and
+        // `nextToken`'s `len 1..2048` are refused before this handler runs, in the modelled
+        // `ValidationException` stating AWS's constraint clause. Each filter member's own
+        // bounds — `field`'s and `operator`'s value sets, and `value`'s `len 1..4096` — are
+        // refused earlier still, by the layer that validates the request BODY ahead of this
+        // service (`crate::service::body_door`), which answers its own fixed refusal and
+        // states nothing of the member, the token or the admissible set; so no token outside
+        // an enumerated type reaches the match below.
         let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Unreachable in this emulator: the router builds one `InMemoryEngine` and
