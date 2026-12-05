@@ -431,8 +431,8 @@ async fn every_error_document_carries_its_message_member() {
 }
 
 /// RULE, for the two documents the framework itself renders: a boundary refusal and the
-/// scaffold channel's 501 carry a message member too — theirs is always a non-empty
-/// string, because both are built from the request or name the operation.
+/// 501 it answers a request no modelled route names with carry a message member too —
+/// theirs is always a non-empty string, because both are built from the request.
 #[tokio::test]
 async fn the_framework_documents_carry_a_string_message_member() {
     let efs = Emulator::new();
@@ -453,15 +453,17 @@ async fn the_framework_documents_carry_a_string_message_member() {
         ));
     }
 
-    // One read of this service is still scaffolded (it has its own stub issue), so it
-    // answers the 501 whose message names the operation.
-    for (operation, path) in [(
-        "DescribeAccountPreferences",
-        "/2015-02-01/account-preferences".to_string(),
-    )] {
+    // Every operation of this service is implemented, so the scaffold channel itself has
+    // no operation left to answer through. The document the framework renders for a request
+    // this service claims but no modelled route names is the 501 beside it, and it carries
+    // a message too.
+    for path in [
+        "/2015-02-01/account-preferences/not-a-route",
+        "/2015-02-01/nothing-binds-this",
+    ] {
         rows.push((
-            format!("{operation}({path})"),
-            efs.send("GET", &path, None).await,
+            format!("an unrouted path ({path})"),
+            efs.send("GET", path, None).await,
             501,
             "NotImplemented",
         ));

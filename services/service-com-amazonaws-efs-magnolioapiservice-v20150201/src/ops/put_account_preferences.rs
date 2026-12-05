@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutAccountPreferences
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutAccountPreferences`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutAccountPreferences::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: stores the EFS resource ID preference of the Region this request is signed
+//! for, and reports it back — so `DescribeAccountPreferences` answers from the one record
+//! this set wrote. The short-id preference the model documents an error for is refused.
 //!
 //! ## Shape of an operation
 //!
@@ -152,18 +146,74 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutAccountPreferences` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutAccountPreferencesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutAccountPreferences"))
+        use crate::state as efs;
+
+        let Some(state) = efs::service_state(&*self.engine) else {
+            return Err(internal_server_error());
+        };
+        // "Use this operation to set the account preference in the current Amazon Web
+        // Services Region": the Region the request is signed for is the Region the
+        // preference is set in, so that is the key it is stored under.
+        let region = efs::request_region(ctx.parts());
+
+        // "Starting in October, 2021, you will receive an error when setting the account
+        // preference to SHORT_ID. Contact Amazon Web Services support if you receive an
+        // error and must use short IDs for file system and mount target resources." The
+        // enum's closure is already refused at the boundary, so the one value that reaches
+        // here and cannot be set is the short one.
+        if input.resource_id_type == efs::RESOURCE_ID_TYPE_SHORT_ID {
+            return Err(bad_request(format!(
+                "ResourceIdType {} is not supported; the only supported resource ID \
+                 preference is {}",
+                efs::RESOURCE_ID_TYPE_SHORT_ID,
+                efs::RESOURCE_ID_TYPE_LONG_ID
+            )));
+        }
+
+        // The preference is a setting the account CARRIES for this Region once it is set:
+        // stored here and nowhere else, so every later read reports what this call wrote.
+        // The store holds at most [`efs::MAX_PREFERENCE_REGIONS`] of them, so repeated sets
+        // signed for Region scopes the caller invents cannot grow this process without
+        // limit; a set for a Region already held only replaces its value.
+        let mut store = state.lock();
+        if store.resource_id_preferences.len() >= efs::MAX_PREFERENCE_REGIONS
+            && !store.resource_id_preferences.contains_key(&region)
+        {
+            return Err(bad_request(format!(
+                "The account preference cannot be set in more than {} Regions",
+                efs::MAX_PREFERENCE_REGIONS
+            )));
+        }
+        store
+            .resource_id_preferences
+            .insert(region, input.resource_id_type.clone());
+        drop(store);
+
+        Ok(PutAccountPreferencesOutput {
+            // "Describes the resource type and its ID preference for the user's Amazon Web
+            // Services account, in the current Amazon Web Services Region" — built by the
+            // one construction every report of a stored preference goes through.
+            resource_id_preference: Some(efs::resource_id_preference(&input.resource_id_type)),
+        })
     }
+}
+
+/// A 400 `BadRequest`: "the request is malformed or contains an error such as an invalid
+/// parameter value or a missing required parameter".
+fn bad_request(message: impl Into<String>) -> PutAccountPreferencesError {
+    PutAccountPreferencesErrorModeled::BadRequest(BadRequest {
+        error_code: "BadRequest".to_string(),
+        message: Some(message.into()),
+    })
+    .into()
+}
+
+/// A 500 `InternalServerError`, for the one case this handler cannot serve: the engine this
+/// service was mounted on holds no store for it.
+fn internal_server_error() -> PutAccountPreferencesError {
+    PutAccountPreferencesErrorModeled::InternalServerError(InternalServerError {
+        error_code: "InternalServerError".to_string(),
+        message: Some("the EFS emulator state store is unavailable".to_string()),
+    })
+    .into()
 }

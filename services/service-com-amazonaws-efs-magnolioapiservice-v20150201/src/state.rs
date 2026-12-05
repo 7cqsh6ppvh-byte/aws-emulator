@@ -56,7 +56,7 @@ pub use security_groups::{
 use crate::ops::types::{
     BackupPolicy, CreateAccessPointOutput, CreateFileSystemOutput, CreateMountTargetOutput,
     CreateReplicationConfigurationOutput, Destination, FileSystemSize, LifecyclePolicy,
-    PolicyNotFound, PosixUser, RootDirectory, Tag, UpdateFileSystemOutput,
+    PolicyNotFound, PosixUser, ResourceIdPreference, RootDirectory, Tag, UpdateFileSystemOutput,
     UpdateFileSystemProtectionOutput,
 };
 
@@ -174,6 +174,43 @@ pub const IP_ADDRESS_TYPE_DUAL_STACK: &str = "DUAL_STACK";
 pub const NETWORK_ORIGIN_AWS: &str = "AWS_NETWORK";
 /// See [`NETWORK_ORIGIN_AWS`].
 pub const NETWORK_ORIGIN_EXTERNAL: &str = "EXTERNAL_NETWORK";
+
+/// The `ResourceIdType` values of the modelled enum
+/// (`smithy_query(query="shape",shape="ResourceIdType")` -> LONG_ID | SHORT_ID), the EFS
+/// resource ID preference an account carries in one Region.
+/// `ResourceIdPreference$ResourceIdType`: "Identifies the EFS resource ID preference,
+/// either `LONG_ID` (17 characters) or `SHORT_ID` (8 characters)." The ids this store mints
+/// are 17 hex digits wide ([`MINTED_ID_HEX`]), so `LONG_ID` is the preference its own
+/// resources satisfy.
+pub const RESOURCE_ID_TYPE_LONG_ID: &str = "LONG_ID";
+/// See [`RESOURCE_ID_TYPE_LONG_ID`].
+pub const RESOURCE_ID_TYPE_SHORT_ID: &str = "SHORT_ID";
+
+/// The `Resource` values one stored resource ID preference applies to, in the order the
+/// modelled enum declares them (`smithy_query(query="shape",shape="Resource")` ->
+/// FILE_SYSTEM | MOUNT_TARGET). `ResourceIdPreference$Resources`: "Identifies the Amazon
+/// EFS resources to which the ID preference setting applies, `FILE_SYSTEM` and
+/// `MOUNT_TARGET`."
+pub const PREFERENCE_RESOURCES: [&str; 2] = ["FILE_SYSTEM", "MOUNT_TARGET"];
+
+/// The most Regions one account's resource ID preference is held for.
+///
+/// The preference is set "in the current Amazon Web Services Region", and that Region comes
+/// off the request's own credential scope — so the store would otherwise hold one entry per
+/// Region value a caller signs a set for. AWS publishes fewer Regions than this ("AWS
+/// Regions and Availability Zones", AWS General Reference), so the ceiling is above every
+/// Region an account really sets a preference in, and a set past it is refused rather than
+/// letting repeated calls grow this process without limit.
+pub const MAX_PREFERENCE_REGIONS: usize = 64;
+
+/// One Region's stored `ResourceIdType` as the modelled `ResourceIdPreference`, so the set
+/// that stored it and every later read of it report the same two members.
+pub fn resource_id_preference(resource_id_type: &str) -> ResourceIdPreference {
+    ResourceIdPreference {
+        resource_id_type: Some(resource_id_type.to_string()),
+        resources: Some(PREFERENCE_RESOURCES.map(str::to_string).to_vec()),
+    }
+}
 
 /// The region an unsigned request (one carrying no SigV4 credential scope) is
 /// attributed to.
@@ -757,6 +794,13 @@ pub struct ComAmazonawsEfsMagnolioapiserviceV20150201State {
     /// addressed by, and the key its uniqueness rule is stated over: "A file system can
     /// be part of only one replication configuration."
     pub replications: BTreeMap<String, ReplicationConfiguration>,
+    /// Region -> the `ResourceIdType` the account set for it through
+    /// `PutAccountPreferences`. "Use this operation to set the account preference in the
+    /// current Amazon Web Services Region", so the preference is keyed by the Region the
+    /// request that set it was signed for; a Region none was ever set in holds no entry at
+    /// all, which is the account preference `DescribeAccountPreferences` reports as absent
+    /// rather than one this service invented. Bounded by the Regions a caller signs for.
+    pub resource_id_preferences: BTreeMap<String, String>,
     /// `fs-…` id -> the FILES that file system holds, for the clients that have mounted it
     /// (see [`file_system_data`]). An entry is minted by the first mount and dropped with
     /// the file system, so this map is bounded by [`Self::file_systems`].

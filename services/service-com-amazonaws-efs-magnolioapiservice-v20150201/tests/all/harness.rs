@@ -82,6 +82,20 @@ impl Emulator {
         }
     }
 
+    /// This same emulator addressed as another Region: the SAME router over the SAME shared
+    /// engine, so the same account state, with requests signed for `region` instead.
+    ///
+    /// The Region a request is signed for is the one the handlers read off it, so a suite
+    /// that drives a per-Region setting reaches both Regions of ONE account here instead of
+    /// standing up a second store that shares nothing with the first.
+    pub fn in_other_region(&self, region: &str) -> Self {
+        Self {
+            router: self.router.clone(),
+            engine: Arc::clone(&self.engine),
+            region: region.to_string(),
+        }
+    }
+
     /// The Region this emulator's requests are signed in, which is the Region the handlers read
     /// off them — what a suite that names a Region-bearing value builds it from.
     pub fn region(&self) -> &str {
