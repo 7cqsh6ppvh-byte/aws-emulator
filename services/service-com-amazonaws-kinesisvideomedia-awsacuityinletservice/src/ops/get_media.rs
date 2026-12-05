@@ -170,7 +170,10 @@ pub enum GetMediaErrorModeled {
 
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::get_media::GetMediaError`). Wrapping the modeled enum is what
-/// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
+/// lets a scaffolded operation answer 501 for one whose model declares no errors at all,
+/// and what lets this IMPLEMENTED operation answer the two classes its model declares no
+/// shape for: the `AccessDeniedException` IAM refuses a call with, and the
+/// `InternalFailure` this emulator answers a fault of its own with.
 pub type GetMediaError = crate::scaffolded::Scaffolded<GetMediaErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
@@ -770,10 +773,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Unreachable in this emulator: the router builds one `InMemoryEngine` and
-            // hands it to every service. There is no modelled server fault to answer
-            // with, and inventing a client error would blame the caller for an
-            // emulator that was assembled without this service's store.
-            return Err(crate::scaffolded::Scaffolded::not_implemented("GetMedia"));
+            // hands it to every service. This operation IS implemented, so the condition
+            // is not "nobody has written it": it is this emulator assembled without the
+            // store the operation reads, which is a fault on the SERVER side and nothing
+            // the caller can fix by changing its request. Answered as the internal failure
+            // it is, in the one sentence this crate states for a missing media store —
+            // the same answer the ingest route beside it gives the same condition
+            // (`crate::service::put_media`).
+            return Err(crate::scaffolded::Scaffolded::internal_failure(
+                crate::state::STORE_UNAVAILABLE_MESSAGE,
+            ));
         };
 
         // The stream is identified by EXACTLY one of the two identifiers, by the crate's

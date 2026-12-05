@@ -664,11 +664,15 @@ fn answer(status: u16, body: String) -> RtResponse {
 /// Neither is a limit the producer reached and neither is a fault in its request, so this
 /// is the emulator's own internal failure rather than a throttle: a retry of a throttle
 /// would be a retry of something that will never clear.
+///
+/// The sentence is the crate's one statement of it ([`state::STORE_UNAVAILABLE_MESSAGE`]),
+/// so the modelled read route beside this one answers the same condition with the same
+/// words.
 fn store_unavailable() -> Refusal {
     Refusal {
         status: 500,
         code: INTERNAL_FAILURE,
-        message: "The media store is unavailable.".to_string(),
+        message: state::STORE_UNAVAILABLE_MESSAGE.to_string(),
     }
 }
 

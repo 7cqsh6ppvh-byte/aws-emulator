@@ -1045,9 +1045,22 @@ pub fn epoch_millis(t: SystemTime) -> i64 {
     }
 }
 
+/// The ONE sentence this service answers a `None` from [`service_state`] with, for either
+/// route of this endpoint.
+///
+/// An emulator assembled without this service's store cannot serve a read or take an
+/// ingest, and that is a fault of the emulator itself: it is neither a limit the caller
+/// reached nor anything wrong with the request, so both routes state it as this service's
+/// own internal failure — the modelled read through
+/// [`crate::scaffolded::Scaffolded::internal_failure`], the ingest front end through its
+/// own error envelope ([`crate::service::put_media`]) — and neither claims the operation
+/// is unimplemented.
+pub const STORE_UNAVAILABLE_MESSAGE: &str = "The media store is unavailable.";
+
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
 ///
-/// Answer `None` with a modelled server error, never with a fresh engine.
+/// Answer `None` with a server error carrying [`STORE_UNAVAILABLE_MESSAGE`], never with a
+/// fresh engine.
 pub fn service_state<Eng: Send + Sync + 'static>(
     engine: &Eng,
 ) -> Option<::engine::ServiceState<ComAmazonawsKinesisvideomediaAwsacuityinletserviceState>> {

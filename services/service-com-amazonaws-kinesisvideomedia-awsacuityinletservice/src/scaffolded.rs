@@ -40,6 +40,11 @@
 //! place it can return an error its own model does not declare — `validation` above,
 //! for a service whose model carries no client-input error. Delete the wrapper and the
 //! handler has no way to refuse a bad request at all.
+//!
+//! That is also where a fault of THIS EMULATOR is answered: an implemented operation whose
+//! store this emulator was assembled without answers [`Scaffolded::internal_failure`]
+//! (HTTP 500 `InternalFailure`), never [`Scaffolded::not_implemented`] — the operation is
+//! written, so the 501's claim is false and would be counted as a scaffolded operation.
 
 use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
 use aws_smithy_schema::{Schema, ShapeId, ShapeType};
@@ -240,6 +245,70 @@ impl SerializableStruct for AccessDenied {
     }
 }
 
+/// The `message` member of the synthetic `InternalFailure` error shape.
+static INTERNAL_FAILURE_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#InternalFailure$message",
+        "smithy.framework",
+        "message",
+    ),
+    ShapeType::String,
+    "message",
+    0,
+)
+.with_xml_name("Message");
+
+/// Schema for the synthetic `InternalFailure` error shape.
+///
+/// In the `smithy.framework` namespace for the same reason as `NotImplemented`: the shape
+/// is not in any service's model, so it must not collide with a modeled one. No Kinesis
+/// Video model declares a shape for a fault of the SERVICE — the modelled errors of these
+/// operations are all about the request or the resource — while a fault of this emulator's
+/// own assembly still has to be answered, and the wrapper is the one place an operation can
+/// answer an error its own model does not declare (see [`Scaffolded`]).
+pub static INTERNAL_FAILURE_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#InternalFailure",
+        "smithy.framework",
+        "InternalFailure",
+    ),
+    ShapeType::Structure,
+    &[&INTERNAL_FAILURE_MESSAGE],
+);
+
+/// The payload of an `InternalFailure`: which fault of this emulator stopped the call.
+#[derive(Debug, Clone)]
+pub struct InternalFailure {
+    pub message: String,
+}
+
+impl InternalFailure {
+    /// An `InternalFailure` carrying `message`.
+    ///
+    /// The wording says what of this emulator was not there to serve the call, and nothing
+    /// about the request: the caller cannot fix it by changing what it sent.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for InternalFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "InternalFailure: {}", self.message)
+    }
+}
+
+impl std::error::Error for InternalFailure {}
+
+impl SerializableStruct for InternalFailure {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&INTERNAL_FAILURE_MESSAGE, self.message.as_str())?;
+        Ok(())
+    }
+}
+
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
 /// operation's own modeled errors.
 #[derive(Debug)]
@@ -264,6 +333,16 @@ pub enum Scaffolded<E> {
     /// AWS refusing an unauthorized call to this service with, which its model declares no
     /// shape for ([`ACCESS_DENIED_SCHEMA`]).
     AccessDenied(AccessDenied),
+    /// The operation is implemented, and something it needs to RUN was not there: this
+    /// emulator's own store for the service, on an emulator assembled without it. Renders
+    /// as HTTP 500 with the error code `InternalFailure`.
+    ///
+    /// Not the same claim as [`Self::NotImplemented`], and never a substitute for it: a
+    /// 501 says nobody has written the operation, while this says the operation is
+    /// written and this emulator could not serve it. It is also not a client error —
+    /// nothing the caller sent is wrong, and no limit it reached is involved — so it
+    /// carries neither a 4xx nor a throttling code.
+    InternalFailure(InternalFailure),
 }
 
 impl<E> Scaffolded<E> {
@@ -301,6 +380,18 @@ impl<E> Scaffolded<E> {
     pub fn access_denied(message: impl Into<String>) -> Self {
         Self::AccessDenied(AccessDenied::new(message))
     }
+
+    /// Answer a fault of THIS EMULATOR, with HTTP 500 `InternalFailure`.
+    ///
+    /// Reach for this when the operation is implemented but something it needs to run was
+    /// not there — the service's own store, on an emulator assembled without it. Answer it
+    /// INSTEAD of [`Self::not_implemented`]: the operation IS written, so the 501's claim
+    /// that nobody has written it is false, and it is counted as a scaffolded operation.
+    /// `message` says what of the emulator was missing and nothing about the request,
+    /// which the caller cannot change to make the call succeed.
+    pub fn internal_failure(message: impl Into<String>) -> Self {
+        Self::InternalFailure(InternalFailure::new(message))
+    }
 }
 
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
@@ -310,6 +401,7 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
             Self::Modeled(e) => write!(f, "{e}"),
             Self::ValidationException(e) => write!(f, "{e}"),
             Self::AccessDenied(e) => write!(f, "{e}"),
+            Self::InternalFailure(e) => write!(f, "{e}"),
         }
     }
 }
@@ -323,6 +415,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
             Self::Modeled(e) => e.source(),
             Self::ValidationException(e) => e.source(),
             Self::AccessDenied(e) => e.source(),
+            Self::InternalFailure(e) => e.source(),
         }
     }
 }
@@ -338,6 +431,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.as_serializable(),
             Self::ValidationException(e) => e,
             Self::AccessDenied(e) => e,
+            Self::InternalFailure(e) => e,
         }
     }
 
@@ -347,6 +441,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.variant_schema(),
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
             Self::AccessDenied(_) => &ACCESS_DENIED_SCHEMA,
+            Self::InternalFailure(_) => &INTERNAL_FAILURE_SCHEMA,
         }
     }
 
@@ -360,6 +455,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.shape_name(),
             Self::ValidationException(_) => "ValidationException",
             Self::AccessDenied(_) => "AccessDeniedException",
+            Self::InternalFailure(_) => "InternalFailure",
         }
     }
 
@@ -375,6 +471,11 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             // The status AWS refuses an unauthorized call with, beside the
             // `AccessDeniedException` code recorded behaviour shows.
             Self::AccessDenied(_) => 403,
+            // A fault of the server, which is what this is: the request was well formed
+            // and the operation is implemented, so the failure is on this side. Retryable
+            // by an SDK's classifier, and correctly so — unlike the 501 above, which
+            // answers a call that can never succeed.
+            Self::InternalFailure(_) => 500,
         }
     }
 
@@ -388,6 +489,8 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             // Same reason: the synthetic shape carries no `awsQueryError` trait.
             Self::ValidationException(_) => None,
             Self::AccessDenied(_) => None,
+            // Same reason again: no modelled shape, so no `awsQueryError` trait.
+            Self::InternalFailure(_) => None,
         }
     }
 }
