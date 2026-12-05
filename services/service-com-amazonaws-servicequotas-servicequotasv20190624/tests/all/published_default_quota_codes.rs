@@ -64,7 +64,7 @@ const SERVICES: &[ServiceRow] = &[
         spot_checks: &[
             // A plain countable quota, and a per-key one, neither cited by the issue.
             Published {
-                quota_code: "L-65B5C802",
+                quota_code: "L-985EB478",
                 quota_name: "Usage plans per API key",
                 value: 10.0,
                 unit: "None",
@@ -140,7 +140,7 @@ const SERVICES: &[ServiceRow] = &[
     ServiceRow {
         service_code: "athena",
         service_name: "Amazon Athena",
-        published_quotas: 29,
+        published_quotas: 30,
         spot_checks: &[
             // The replenishment rate of one API's calls, and the burst multiplier on
             // it, which AWS publishes as fixed.

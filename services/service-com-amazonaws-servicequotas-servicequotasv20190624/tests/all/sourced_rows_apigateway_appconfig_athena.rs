@@ -30,11 +30,10 @@
 //! `QuotaCode` publishes which quota and for the text, window, metric, limit and
 //! adjustability of the rows it states. A member no source available here states is pinned
 //! nowhere, with ONE row of the table the exception that proves the rule: `apigateway`
-//! `L-A93447B8`, whose ADJUSTABILITY that listing states while naming no plane for the code,
+//! `L-A93447B8`, whose ADJUSTABILITY that listing states beside the plane it names for the
+//! code,
 //! is pinned beside the plane the row carries — pinning that the sourced member holds and
-//! that the plane stays reachable under one code, not that AWS publishes it there (the row
-//! table marks it as exactly that, and it is replaced the moment the code's quota can be
-//! sourced).
+//! that the plane stays reachable under one code (the row table marks it as exactly that).
 //!
 //! The harness (`client`, `emulator`, `default_quotas_by_code`) is the one
 //! `quota_workflow.rs` owns.
@@ -103,7 +102,7 @@ const ROWS: &[Row] = &[
     // apigateway — the account's request rate, the private APIs of a Region and the
     // ProductPages of ONE PortalProduct, under the codes the recorded listing binds them
     // to, beside the five planes whose published sentence that listing states and the
-    // WebSocket frame size, whose code it publishes as ADJUSTABLE.
+    // account's custom domain names, whose code it publishes as ADJUSTABLE.
     Row {
         service_code: "apigateway",
         quota_code: "L-8A5B8E43",
@@ -204,11 +203,51 @@ const ROWS: &[Row] = &[
     Row {
         service_code: "apigateway",
         quota_code: "L-A93447B8",
-        quota_name: "WebSocket frame size",
-        value: 32.0,
-        unit: "Kilobytes",
+        quota_name: "Custom Domain Names",
+        value: 120.0,
+        unit: "None",
         adjustable: true,
         description: None,
+        period: None,
+        metric: None,
+    },
+    // The usage plans of ONE API key and the result size of an AWS Lambda authorizer, under
+    // the codes the recorded listing binds them to: a count published as adjustable beside a
+    // size in kilobytes published as fixed.
+    Row {
+        service_code: "apigateway",
+        quota_code: "L-985EB478",
+        quota_name: "Usage plans per API key",
+        value: 10.0,
+        unit: "None",
+        adjustable: true,
+        description: None,
+        period: None,
+        metric: None,
+    },
+    Row {
+        service_code: "apigateway",
+        quota_code: "L-20859C74",
+        quota_name: "AWS Lambda authorizer result size",
+        value: 8.0,
+        unit: "Kilobytes",
+        adjustable: false,
+        description: None,
+        period: None,
+        metric: None,
+    },
+    // The subnets of a V2 VPC link, with the sentence that listing states for the plane.
+    Row {
+        service_code: "apigateway",
+        quota_code: "L-668C9B28",
+        quota_name: "Subnets per VPC link(V2)",
+        value: 10.0,
+        unit: "None",
+        adjustable: true,
+        description: Some(
+            "The maximum number of subnets per V2 VPC link in this account in the current \
+             Region",
+        ),
         period: None,
         metric: None,
     },
@@ -224,7 +263,10 @@ const ROWS: &[Row] = &[
         adjustable: true,
         description: Some(
             "The maximum number of treatments in a single experiment definition, excluding \
-             the control.",
+             the control. The current maximum approval limit is 50 treatments per \
+             experiment. Using fewer treatments maximizes statistical power. Limit \
+             increase requests will be automatically approved for values less than or \
+             equal to 15.",
         ),
         period: None,
         metric: None,
@@ -238,7 +280,9 @@ const ROWS: &[Row] = &[
         adjustable: true,
         description: Some(
             "The current maximum approval limit of a hosted configuration is 4,000 \
-             Kilobytes per version.",
+             Kilobytes per version. There is no additional cost to use hosted \
+             configurations. To reduce configuration size, remove unnecessary \
+             configuration data, or segment data across multiple configuration profiles.",
         ),
         period: None,
         metric: None,
@@ -365,6 +409,28 @@ const ROWS: &[Row] = &[
         unit: "None",
         adjustable: false,
         description: Some(athena_burst_multiplier_sentence!("BatchGetNamedQuery")),
+        period: None,
+        metric: None,
+    },
+    Row {
+        service_code: "athena",
+        quota_code: "L-4FF11DD3",
+        quota_name: "Replenishment rate of StartQueryExecution API calls",
+        value: 100.0,
+        unit: "None",
+        adjustable: true,
+        description: Some(athena_replenishment_rate_sentence!("StartQueryExecution")),
+        period: Some((1, "SECOND")),
+        metric: Some(call_count("Athena", "StartQueryExecution")),
+    },
+    Row {
+        service_code: "athena",
+        quota_code: "L-E20AD6B8",
+        quota_name: "On-demand DPUs per account",
+        value: 4.0,
+        unit: "None",
+        adjustable: true,
+        description: None,
         period: None,
         metric: None,
     },

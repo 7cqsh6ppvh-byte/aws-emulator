@@ -107,8 +107,8 @@ const ROWS: &[Row] = &[
     // account, the subnets of a V2 VPC link, the WebSocket message payload size, the
     // account's request rate, the private APIs of a Region and the ProductPages of one
     // PortalProduct, under the codes the recorded listing binds them to, beside the
-    // WebSocket frame size left under a code whose own quota that listing names no plane
-    // for, at the adjustability it states for the code.
+    // account's custom domain names, published under the code that listing states the
+    // adjustability of.
     Row {
         service_code: "apigateway",
         quota_code: "L-8B81B02C",
@@ -141,7 +141,10 @@ const ROWS: &[Row] = &[
         value: 10.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum number of subnets per V2 VPC link in this account in the current \
+             Region",
+        ),
         period: None,
         metric: None,
     },
@@ -198,9 +201,9 @@ const ROWS: &[Row] = &[
     Row {
         service_code: "apigateway",
         quota_code: "L-A93447B8",
-        quota_name: "WebSocket frame size",
-        value: 32.0,
-        unit: "Kilobytes",
+        quota_name: "Custom Domain Names",
+        value: 120.0,
+        unit: "None",
         adjustable: true,
         description: None,
         period: None,
@@ -432,7 +435,8 @@ const PLANES_UNDER_NO_CODE: &[(&str, &str)] = &[
     ("apigateway", "Request validators per API"),
     ("apigateway", "Tags per API"),
     ("apigateway", "Integrations per API"),
-    ("apigateway", "Custom domain names per account per Region"),
+    ("apigateway", "WebSocket frame size"),
+    ("apigateway", "WebSocket APIs per account per Region"),
     ("application-autoscaling", "Scalable targets for Neptune"),
     ("application-autoscaling", "Scalable targets for Aurora"),
     ("athena", "Burst multiplier quota for StopQueryExecution API"),
