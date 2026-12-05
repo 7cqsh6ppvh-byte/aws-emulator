@@ -22,6 +22,13 @@
 //! before it is in place ([`placement_schedule`]) — which is also the instant the task is
 //! `CONNECTED` ([`TaskRecord::report_connected`]).
 //!
+//! The LAST of those steps is not Amazon ECS's own: the attach is completed by the container
+//! agent on the host, which reports it (`SubmitAttachmentStateChanges`, whose one accepted
+//! status is `ATTACHED`), so an interface of a task placed on a container instance of this
+//! account stays `ATTACHING` for the window that agent has to report it in
+//! ([`AGENT_ATTACH_WINDOW`]) and this emulator stands in for an agent that never reports
+//! only once that window has passed.
+//!
 //! The interface belongs to the task, so it is RELEASED with it: Amazon ECS detaches and
 //! deletes it as part of STOPPING the task, so the clock takes the attachment down the other
 //! documented progression ([`INTERFACE_DETACH_LIFECYCLE`]) one step at a time while the task
@@ -116,6 +123,40 @@ pub const INTERFACE_RELEASE_STEP_SPAN: Duration = Duration::from_nanos(
 /// scenario that hands data from one task to the next over a shared volume takes), and get its
 /// answer inside an ordinary poll budget.
 pub const INTERFACE_STEP_SPAN: Duration = TRANSITION_SPAN;
+
+/// How often a client reads a TASK back to see where its launch has got to.
+///
+/// AWS fixes it: the `tasks-running` and `tasks-stopped` waiters the AWS CLI and the SDKs
+/// ship for this service poll `DescribeTasks` every 6 seconds, so 6 seconds is the cadence a
+/// client that waits on a task the way AWS tells it to reads that task at. It is a READ
+/// interval, not a span of this emulator's own: nothing here waits for it, it is what a
+/// status has to OUTLAST to be observable at all — the same measure
+/// [`DEPLOYMENT_READ_INTERVAL`] is for a service's rollout.
+pub const TASK_READ_INTERVAL: Duration = Duration::from_secs(6);
+
+/// How long Amazon ECS leaves an interface [`ATTACHMENT_STATUS_ATTACHING`] when the AGENT
+/// that completes the attach is one of this account's.
+///
+/// `SubmitAttachmentStateChanges` is "sent to acknowledge that an attachment changed
+/// states", and the one status such a report may name is [`ATTACHMENT_STATUS_ATTACHED`]
+/// ([`AGENT_REPORT_ATTACHMENT_STATUSES`]): Amazon ECS creates the interface and takes it as
+/// far as `ATTACHING`, and the attach itself is COMPLETED by the container agent on the host
+/// that runs the task. So an attachment of a task whose host runs an agent of this account —
+/// a task placed on a container instance registered to the cluster, the same hosting that
+/// makes a task's own state report attributable at all
+/// ([`unverified_task_report_violation`]) — stays `ATTACHING` while that report is
+/// outstanding. This is the window the agent has to make it in; once it passes this emulator
+/// stands in for an agent that never reported, so a task on a host nothing is running one on
+/// still comes up.
+///
+/// EMULATOR-CHOSEN, like every span here, but with a FLOOR this one has to clear: the window
+/// is what the agent plane is exercised through, so it has to outlast the cadence a client
+/// reads the task back at ([`TASK_READ_INTERVAL`]) — one step span beyond it — or a client
+/// polling `DescribeTasks` the way AWS tells it to steps straight over `ATTACHING` and can
+/// never report the attach it is the agent for. A task on the infrastructure Amazon Web
+/// Services manages has no agent of this account to wait for, and its interface is attached
+/// one [`INTERFACE_STEP_SPAN`] per documented step as every other step of its launch is.
+pub const AGENT_ATTACH_WINDOW: Duration = TASK_READ_INTERVAL.saturating_add(INTERFACE_STEP_SPAN);
 
 /// What the clock owes a task the moment it is PLACED: the `lastStatus` it is placed in,
 /// and when each of its next two transitions falls due.
@@ -287,6 +328,20 @@ impl AttachmentRecord {
         self.attachment_type == ATTACHMENT_TYPE_ELASTIC_NETWORK_INTERFACE
     }
 
+    /// How long the step that takes this attachment to `next` takes.
+    ///
+    /// One [`INTERFACE_STEP_SPAN`], as every step of the attach is — except the step into
+    /// [`ATTACHMENT_STATUS_ATTACHED`] of an attachment whose attach an agent of this account
+    /// completes, which is the window that agent has to report it in
+    /// ([`AGENT_ATTACH_WINDOW`]).
+    fn attach_step_span(&self, next: &str) -> Duration {
+        if self.awaits_agent_attach && next == ATTACHMENT_STATUS_ATTACHED {
+            AGENT_ATTACH_WINDOW
+        } else {
+            INTERFACE_STEP_SPAN
+        }
+    }
+
     /// Report the interface Amazon ECS allocated for this attachment as GONE, without
     /// passing through the release progression — what a task that stopped before Amazon ECS
     /// had ATTACHED the interface leaves behind.
@@ -446,10 +501,13 @@ impl AttachmentRecord {
         let reached = INTERFACE_ATTACH_LIFECYCLE
             .iter()
             .position(|status| *status == self.status)?;
-        // The next step falls due at `due`, and every step after it one span further on.
-        let steps_left = INTERFACE_ATTACH_LIFECYCLE.len() - 1 - reached;
-        let after_next = steps_left.checked_sub(1)?;
-        Some(due + INTERFACE_STEP_SPAN * after_next as u32)
+        // The next step falls due at `due`, and every step after it one span OF ITS OWN
+        // further on ([`Self::attach_step_span`]).
+        let mut left = INTERFACE_ATTACH_LIFECYCLE.iter().skip(reached + 1);
+        left.next()?;
+        Some(
+            left.fold(due, |at, next| at + self.attach_step_span(next)),
+        )
     }
 
     /// Materialise every step of this attachment's own progression that the clock has
@@ -466,9 +524,10 @@ impl AttachmentRecord {
                 Some(next) => {
                     self.status = next.to_string();
                     last_step = Some(due);
-                    self.next_status_due_at = self
+                    let after = self
                         .next_attach_status()
-                        .map(|_| due + INTERFACE_STEP_SPAN);
+                        .map(|after| due + self.attach_step_span(after));
+                    self.next_status_due_at = after;
                     // The interface is in place from this step on, so its own identity is
                     // what the attachment reports beside the subnet it sits in
                     // ([`Self::report_allocated_interface`]).
@@ -488,9 +547,17 @@ impl AttachmentRecord {
     /// so the first step is owed one span from the placement rather than from the instant
     /// the task was accepted. An attachment that is already in place, or whose progression
     /// an agent has ended, is left alone.
-    pub fn begin_attaching(&mut self, now: SystemTime) {
+    ///
+    /// The HOST is only known now, so this is also where it is recorded whose agent completes
+    /// the attach ([`AGENT_ATTACH_WINDOW`]): `agent_attaches` is whether the task was placed
+    /// on a container instance of this account, which runs the agent that reports it.
+    pub fn begin_attaching(&mut self, now: SystemTime, agent_attaches: bool) {
+        self.awaits_agent_attach = agent_attaches;
         if self.next_status_due_at.is_some() {
-            self.next_status_due_at = Some(now + INTERFACE_STEP_SPAN);
+            let span = self
+                .next_attach_status()
+                .map_or(INTERFACE_STEP_SPAN, |next| self.attach_step_span(next));
+            self.next_status_due_at = Some(now + span);
         }
     }
 

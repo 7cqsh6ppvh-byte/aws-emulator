@@ -10,6 +10,38 @@ Issue-Commit: 5a3ae73e2d2c3345affb720d676a0ed31aeb0d86
 
 # ecs: 3 net-new causes — the circuit-breaker rollback, task-protection expiration refresh and ENI attachment ATTACHING→ATTACHED lifecycles never become observable
 
+## Resolution
+
+Cause 1 (the deployment circuit breaker's failure and rollback) already passes against the
+emulator as it now stands: the breaker fails a rollout whose launches are lost and rolls the
+service back to the last completed deployment, and the replay key it carries reports `fixed`
+with no change made here.
+
+Cause 3 is FIXED here. The step that takes a task's `ElasticNetworkInterface` attachment to
+`ATTACHED` is the one the container AGENT on the host completes and reports, so Amazon ECS
+leaves the attachment `ATTACHING` while that report is outstanding: an interface of a task
+placed on a container instance of this account now stays `ATTACHING` for a window that
+OUTLASTS the interval a client re-reads a task at (the 6 s of the `tasks-running` /
+`tasks-stopped` waiters AWS ships for this service), and only after it does the emulator stand
+in for an agent that never reported, so no task is stranded. A report of `ATTACHED` applies to
+the attachment it named — `DescribeTasks` reports it — and brings the task's
+`PROVISIONING` -> `PENDING` forward to the instant of the report, because the attach is what
+that move was waiting for. A task on the infrastructure Amazon Web Services manages has no
+agent of this account to wait for and is attached a step at a time as before.
+
+Cause 2 remains DECLINED, as it was in the two issues that filed it before
+(`20261111T010150Z-ecs-4-net-new-causes-essential-container-exit-runtask.md` and
+`20261125T221450Z-ecs-the-service-scheduler-never-converges-5-net.md`): it is a per-run clock
+value whose rule the emulator already implements. Every call that turns protection on stores
+the instant of that call plus the period it named (120 minutes when it names none), replacing
+whatever window the task held, and every read answers that one stored instant — pinned over
+the periods the member publishes, including the SAME period re-applied, by
+`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/tests/all/task_protection_scale_in.rs::protecting_a_task_resets_its_expiry_from_the_call_that_protected_it`.
+Its check reaches a RUNNING service task within a second and then holds for over 56 s polling
+`GetTaskProtection` and asserting the date does not drift, which the emulator satisfies, so
+its own 60 s budget ends it before the second `UpdateTaskProtection` is ever made. No emulator
+change shortens that hold.
+
 > _Note: this issue was identified against the code base at commit `5a3ae73e2d2c3345affb720d676a0ed31aeb0d86`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

@@ -380,6 +380,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 status: ATTACHMENT_STATUS_PRECREATED.to_string(),
                 details,
                 next_status_due_at: Some(now + INTERFACE_STEP_SPAN),
+                // The attach of a VOLUME is Amazon ECS's own throughout: the window an
+                // agent of this account has to report an attach is the elastic network
+                // interface's ([`AGENT_ATTACH_WINDOW`]).
+                awaits_agent_attach: false,
                 // Only an elastic network interface carries one of those
                 // ([`AttachmentRecord::report_allocated_interface`]); the resource THIS
                 // attachment stands for is reported by its volume id.

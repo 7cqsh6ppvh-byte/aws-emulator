@@ -835,10 +835,16 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// of them owed [`INTERFACE_STEP_SPAN`] from `now`; the interface's own id, MAC address
     /// and private IPv4 address are reported once it is in place
     /// ([`AttachmentRecord::report_allocated_interface`]).
+    ///
+    /// `host` is the container instance the task is being placed on, and `None` for a task on
+    /// the infrastructure Amazon Web Services manages or one not placed anywhere yet: a host
+    /// of this account runs the agent that COMPLETES the attach, which is what Amazon ECS
+    /// leaves the attachment `ATTACHING` for ([`AGENT_ATTACH_WINDOW`]).
     pub fn mint_task_attachments(
         &mut self,
         network_mode: &str,
         configuration: Option<&NetworkConfiguration>,
+        host: Option<&str>,
         now: SystemTime,
     ) -> Vec<AttachmentRecord> {
         if network_mode != NETWORK_MODE_AWSVPC {
@@ -862,6 +868,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             status: ATTACHMENT_STATUS_PRECREATED.to_string(),
             details,
             next_status_due_at: Some(now + INTERFACE_STEP_SPAN),
+            awaits_agent_attach: host.is_some(),
             // The interface itself is created in Amazon VPC by the pass that runs with no
             // guard of this store held ([`super::awsvpc_interfaces`]), which is also where
             // its identity comes from.
@@ -1000,6 +1007,22 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             attachment.report_allocated_interface();
         }
         task.report_connected(now);
+        // A task does not reach `PENDING` before the interface it was allocated is IN PLACE
+        // ([`placement_schedule`]), and this report is what put it there: the move falls due
+        // at the instant of the REPORT rather than at the end of the window this emulator
+        // gives the agent to make it in ([`AGENT_ATTACH_WINDOW`]), because the task is no
+        // longer waiting for anything. Never before the one transition every placement takes,
+        // so the status the placement put the task in is still one a caller reading straight
+        // after that placement observes.
+        if task.interfaces_attached() {
+            if let Some(due) = task.pending_due_at {
+                let placed = SystemTime::try_from(task.created_at)
+                    .ok()
+                    .map(|at| at + TRANSITION_SPAN);
+                let attached = placed.map_or(now, |floor| now.max(floor));
+                task.pending_due_at = Some(due.min(attached));
+            }
+        }
         task.version += 1;
     }
 
@@ -2103,9 +2126,12 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 }
             }
             let placed_at = now + TRANSITION_SPAN;
+            // The attach this placement begins is completed by the agent of the host it was
+            // placed on, where it HAS one ([`AttachmentRecord::begin_attaching`]).
+            let agent_attaches = task.container_instance_arn.is_some();
             let mut attached_at: Option<SystemTime> = None;
             for attachment in &mut task.attachments {
-                attachment.begin_attaching(now);
+                attachment.begin_attaching(now, agent_attaches);
                 if let Some(at) = attachment.attached_due_at() {
                     attached_at = Some(attached_at.map_or(at, |seen: SystemTime| seen.max(at)));
                 }
@@ -4211,6 +4237,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         let attachments = self.mint_task_attachments(
             &definition.network_mode,
             placement.network_configuration.as_ref(),
+            container_instance_arn.as_deref(),
             now,
         );
         let schedule = placement_schedule(awaiting_capacity, &attachments, now);

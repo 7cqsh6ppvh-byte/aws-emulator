@@ -1107,6 +1107,14 @@ pub struct AttachmentRecord {
     /// the resource is in place, or an agent has reported a status that progression does
     /// not pass through.
     pub next_status_due_at: Option<SystemTime>,
+    /// Whether the attach of this attachment's resource is one an AGENT OF THIS ACCOUNT
+    /// completes and reports (`SubmitAttachmentStateChanges`), which is what Amazon ECS
+    /// leaves the attachment `ATTACHING` for: true for the interface of a task placed on a
+    /// container instance registered to the cluster, false for a task on the infrastructure
+    /// Amazon Web Services manages and for every other kind of attachment
+    /// ([`AGENT_ATTACH_WINDOW`]). Recorded with the placement, which is where the host is
+    /// known ([`AttachmentRecord::begin_attaching`]).
+    pub awaits_agent_attach: bool,
     /// The interface AMAZON VPC created for this attachment, as that store holds it
     /// ([`super::awsvpc_interfaces`]) — the three details that belong to the interface
     /// itself, which is why they are reported from here rather than derived

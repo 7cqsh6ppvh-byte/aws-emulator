@@ -28,15 +28,16 @@ pub(crate) const IDENTITY_PAIR_NOT_VALID: &str =
     "The identity document and identity document signature were not valid.";
 
 /// Long enough for every clock-owed transition the start of an `awsvpc` task takes to
-/// fall due: Amazon ECS creates and attaches the interface such a task is allocated, one
-/// `state::INTERFACE_STEP_SPAN` per documented step of
-/// `state::INTERFACE_ATTACH_LIFECYCLE`, and only then is the task `PENDING` with its own
-/// start owed one `state::TRANSITION_SPAN` later. With margin for a loaded test machine.
+/// fall due: Amazon ECS creates the interface such a task is allocated and attaches it, and
+/// only then is the task `PENDING` with its own start owed one
+/// `state::TRANSITION_SPAN` later. The attach is the longer of the two steps where the agent
+/// of the host it was placed on is the one that completes it
+/// (`state::AGENT_ATTACH_WINDOW`), which is what a task on a registered container instance
+/// waits out, so this covers both. With margin for a loaded test machine.
 pub(crate) const AWSVPC_START: std::time::Duration = std::time::Duration::from_millis(
-    (service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::INTERFACE_ATTACH_LIFECYCLE
-        .len() as u64
-        - 1)
-        * service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::INTERFACE_STEP_SPAN
+    service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::INTERFACE_STEP_SPAN
+        .as_millis() as u64
+        + service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::AGENT_ATTACH_WINDOW
             .as_millis() as u64
         + service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::TRANSITION_SPAN
             .as_millis() as u64

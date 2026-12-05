@@ -1175,6 +1175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut attachments = guard.mint_task_attachments(
                 &definition.network_mode,
                 input.network_configuration.as_ref(),
+                container_instance_arn.as_deref(),
                 now,
             );
             // And the managed Amazon EBS volume this run configured at launch, created for
