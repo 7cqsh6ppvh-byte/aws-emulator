@@ -273,11 +273,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // violations keeps the two from disagreeing on the code; the status stays with the
         // protocol: restJson1 renders a refusal as HTTP 400, which is
         // `BadRequestException`'s modelled status.
+        //
+        // The value half of a clause about a member the model marks `@sensitive` is dropped
+        // by the same decision that layer makes (`modelled_refusal::withholds_value`), so
+        // one member is never disclosed by whichever of the two seams worded the refusal.
         match refusal {
             Refusal::Invalid(violations) => Some(Refused {
                 code: "BadRequestException".to_string(),
-                message: aws_smithy_schema_server::envelope(violations)
-                    .unwrap_or_else(|| "The input you provided is invalid.".to_string()),
+                message: ::service_common::validation_message::aws_validation_refusal_withholding(
+                    &Refusal::Invalid(violations.clone()),
+                    modelled_refusal::withholds_value,
+                )
+                .map(|refused| refused.message)
+                .unwrap_or_else(|| "The input you provided is invalid.".to_string()),
             }),
             // Authentication is not this service's concern; the framework's 403 wording
             // is already what a caller needs.

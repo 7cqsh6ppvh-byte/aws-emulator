@@ -72,22 +72,28 @@
 //! THE ONE HALF OF A CLAUSE THAT IS NEITHER: a member the model marks `@sensitive` is one
 //! the service never discloses, so its clause names the member and the requirement and
 //! states NO value — `Value at '<member path>' failed to satisfy constraint: …`. That is
-//! the clause the framework's own walk writes for such a member, decided from that member's
-//! own generated schema; the shared collecting walk hands the submitted value back BESIDE
-//! the violation for the services whose refusals quote it, and this one quotes it for every
-//! member but those.
+//! the clause the framework's own walk writes for a sensitive LEAF, decided from that
+//! member's own generated schema; the shared collecting walk hands the submitted value back
+//! BESIDE the violation for the services whose refusals quote it, and this one quotes it for
+//! every member but those. WHICH members those are is read off the model itself
+//! ([`WITHHELD_MEMBERS`]), because the generated schemas the walk carries hold the
+//! CONSTRAINT traits alone: a clause about the COLLECTION a sensitive member IS — its
+//! `@length`, reported against the collection and not against an element — is otherwise
+//! restored from the request by the quoting rule above, and a collection the service must
+//! not disclose is as undisclosable as the values inside it.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use aws_smithy_schema::Schema;
 use aws_smithy_types::body::SdkBody;
 use serde_json::Value;
 use service_common::front_door::binds_to_body;
+use service_common::sensitive_members::WithheldMembers;
 use service_common::validation::{refusing_violations_with_echoes, unanchored};
 use service_common::validation_message::{
-    aws_validation_refusal_with, in_hashed_enum_order, quoting_the_submitted_collection,
-    quoting_the_whole_submitted_value,
+    aws_validation_refusal_withholding_with, in_hashed_enum_order,
+    quoting_the_submitted_collection, quoting_the_whole_submitted_value,
 };
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refusal,
@@ -107,6 +113,33 @@ const BAD_REQUEST_STATUS: u16 = 400;
 /// of this model declares it, so a body carrying it is one the framework rendered outside
 /// the modelled error path.
 const FRAMEWORK_MESSAGE_MEMBER: &str = "message";
+
+/// This service's Smithy model: the one source for which of its members carry `@sensitive`,
+/// and so for which values a refusal states none. The generated schemas the validating walk
+/// carries hold the CONSTRAINT traits alone, so the trait is read from the model the schemas
+/// themselves are built from rather than listed per member here.
+const MODEL_JSON: &str =
+    include_str!("../../smithy-model/com-amazonaws-customerprofiles-customerprofiles-20200815.json");
+
+/// The members of this model whose value a refusal WITHHOLDS, read off [`MODEL_JSON`] rather
+/// than listed here. Built once, on the first refusal that needs it, and asked per clause
+/// ([`withholds_value`]).
+static WITHHELD_MEMBERS: LazyLock<WithheldMembers> =
+    LazyLock::new(|| WithheldMembers::from_model(MODEL_JSON));
+
+/// Whether a clause reported at `member_path` states NO value, because the model marks the
+/// member it names `@sensitive`.
+///
+/// The ONE place that decision is made, so this layer and
+/// [`crate::service::EmulatedService::override_refusal`] cannot disagree about a member. The
+/// framework's walk already drops the value of a `@sensitive` LEAF as it records a violation
+/// — it carries that member's own schema — but a clause about the COLLECTION a sensitive
+/// member IS (its `@length`) is reported against the collection, whose rendering this
+/// service otherwise restores from the request: a collection the service must not disclose
+/// is exactly as undisclosable as the element values inside it.
+pub(super) fn withholds_value(member_path: &str) -> bool {
+    WITHHELD_MEMBERS.withholds_value(member_path)
+}
 
 /// Wire one `crate::ops::<module>::<Operation>` per line into the table, each wrapped in
 /// [`ModelledRefusal`] and keyed by its operation shape name — the routing key
@@ -337,7 +370,7 @@ fn constraint_refusal<O: Operation>(
             // names the member and the requirement and states NO value: the value is the
             // one thing such a clause must not disclose, so neither restoring rule below is
             // asked about it and the request's bytes never leave the walk.
-            if violation.sensitive {
+            if violation.sensitive || withholds_value(&violation.path) {
                 return violation;
             }
             // A collection's clause states the collection and a scalar's the bytes
@@ -356,8 +389,10 @@ fn constraint_refusal<O: Operation>(
     // the code that renderer travels with is `ValidationException`, a shape this model does
     // not declare, and the code this service answers with is decided in `bad_request` for
     // every layer alike.
-    aws_validation_refusal_with(&Refusal::Invalid(stated), str::to_string)
-        .map(|refused| refused.message)
+    aws_validation_refusal_withholding_with(&Refusal::Invalid(stated), str::to_string, |path| {
+        withholds_value(path)
+    })
+    .map(|refused| refused.message)
 }
 
 /// `violation` as this service states it: a `@pattern` broken by a BODY member quoted
