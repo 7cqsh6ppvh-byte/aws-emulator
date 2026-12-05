@@ -34,6 +34,12 @@
 //! over the whole raster instead: the corners disagree, so nothing here establishes where
 //! such a sheet ends, and the whole of what was examined for a page is the one answer that
 //! claims no boundary that was not measured.
+//!
+//! What is measured of a page is both its extent and its own OUTLINE — the four extreme
+//! pixels of the sheet, which touch the box around it and follow the sheet's own shape — so a
+//! `PAGE` block reports the fine-grained quadrilateral a sheet photographed out of square
+//! covers as well as the coarse box around it, exactly as a line of ink reports the outline of
+//! the marks it was read from ([`sheet_marks`]).
 
 use image::GrayImage;
 
@@ -115,11 +121,12 @@ impl Band {
 }
 
 /// Where the PAGE was detected on the submitted raster, as fractions of the raster's own
-/// width and height, measured in the frame the page was submitted in.
-pub(super) fn detected_page(gray: &GrayImage) -> Rect {
+/// width and height, measured in the frame the page was submitted in: the box around the
+/// sheet and the outline of the sheet's own corners.
+pub(super) fn detected_page(gray: &GrayImage) -> Marks {
     let (width, height) = (gray.width() as usize, gray.height() as usize);
     if width == 0 || height == 0 {
-        return Rect::whole_page();
+        return Marks::whole_page();
     }
     let whole = Bounds {
         x0: 0,
@@ -127,25 +134,75 @@ pub(super) fn detected_page(gray: &GrayImage) -> Rect {
         y0: 0,
         y1: height - 1,
     };
-    let page = framed_page(gray, &whole).unwrap_or(whole);
-    let page_width = width as f32;
-    let page_height = height as f32;
-    Rect {
-        left: (page.x0 as f32 / page_width).clamp(0.0, 1.0),
-        top: (page.y0 as f32 / page_height).clamp(0.0, 1.0),
-        width: ((page.x1 + 1 - page.x0) as f32 / page_width).clamp(0.0, 1.0),
-        height: ((page.y1 + 1 - page.y0) as f32 / page_height).clamp(0.0, 1.0),
+    // Nothing frames the raster: the page is the whole of what was examined for it, and the
+    // corners of that page are the raster's own.
+    let Some((page, band)) = framed_page(gray, &whole) else {
+        return Marks::whole_page();
+    };
+    sheet_marks(gray, &page, &band, width, height)
+}
+
+/// The sheet inside `page`, as the box around it and the OUTLINE of its own corners.
+///
+/// The outline's four points are the four EXTREME pixels of the sheet — the topmost, the
+/// rightmost, the bottommost and the leftmost pixel inside those bounds that does not carry
+/// the frame's tone — each at the corner of its own pixel facing away from the others. Every
+/// one of them is a pixel of the sheet that was really found, so the outline lies inside the
+/// box and touches each of its edges, and it follows the sheet's own shape: a sheet lying out
+/// of square with the frame around it outlines the quadrilateral it covers rather than
+/// restating the corners of the box around it, exactly as a line of ink outlines the marks it
+/// was read from ([`Ink::marks`]). A sheet square with that frame outlines its own four
+/// corners, which are the box's.
+fn sheet_marks(
+    gray: &GrayImage,
+    page: &Bounds,
+    band: &Band,
+    width: usize,
+    height: usize,
+) -> Marks {
+    let mut extremes = Extremes::default();
+    for y in page.y0..=page.y1 {
+        for x in page.x0..=page.x1 {
+            if !band.carries(level_at(gray, x, y)) {
+                extremes.mark(x, y);
+            }
+        }
+    }
+    let page_width = width.max(1) as f32;
+    let page_height = height.max(1) as f32;
+    // A pixel covers the cell `x..x+1` by `y..y+1` of the raster, which is the same cell the
+    // box below is measured over, so a corner of the outline and the edge of the box it
+    // touches are the same number.
+    let corner = |(x, y): (usize, usize), rightwards: bool, downwards: bool| Vertex {
+        x: ((x + usize::from(rightwards)) as f32 / page_width).clamp(0.0, 1.0),
+        y: ((y + usize::from(downwards)) as f32 / page_height).clamp(0.0, 1.0),
+    };
+    Marks {
+        rect: Rect {
+            left: (page.x0 as f32 / page_width).clamp(0.0, 1.0),
+            top: (page.y0 as f32 / page_height).clamp(0.0, 1.0),
+            width: ((page.x1 + 1 - page.x0) as f32 / page_width).clamp(0.0, 1.0),
+            height: ((page.y1 + 1 - page.y0) as f32 / page_height).clamp(0.0, 1.0),
+        },
+        outline: [
+            corner(extremes.top.unwrap_or((page.x0, page.y0)), false, false),
+            corner(extremes.right.unwrap_or((page.x1, page.y0)), true, false),
+            corner(extremes.bottom.unwrap_or((page.x1, page.y1)), true, true),
+            corner(extremes.left.unwrap_or((page.x0, page.y1)), false, true),
+        ],
     }
 }
 
-/// The page a FRAME leaves on this raster, or `None` when nothing frames it.
+/// The page a FRAME leaves on this raster and the frame's own tone, or `None` when nothing
+/// frames it.
 ///
 /// The candidate band is the tone the raster's border carries and its four corners agree on;
 /// it is taken in from the four edges, and what it leaves is a page only if it stands on a
 /// ground of its own. A raster whose border carries no one tone, or whose corners do not
 /// agree on it, is framed by nothing, and neither is one whose band is the page's own
-/// margins.
-fn framed_page(gray: &GrayImage, whole: &Bounds) -> Option<Bounds> {
+/// margins. The band comes back with the bounds because it is what tells a pixel of the
+/// SHEET from a pixel of the frame reaching into the box around it ([`sheet_marks`]).
+fn framed_page(gray: &GrayImage, whole: &Bounds) -> Option<(Bounds, Band)> {
     let band = border_band(gray, whole)?;
     // Take the band in from each edge: a row or a column carrying nothing but its tone — bar
     // the specks any real raster carries — carries no part of a page.
@@ -188,7 +245,7 @@ fn framed_page(gray: &GrayImage, whole: &Bounds) -> Option<Bounds> {
     if band_share(gray, &page, &band) > SHEET_CARRIES_BAND {
         return None;
     }
-    Some(page)
+    Some((page, band))
 }
 
 /// How much of `page` carries `band`'s own tone, as a share of it.

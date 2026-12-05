@@ -1635,10 +1635,11 @@ pub struct MeasuredPage {
     /// `Geometry$RotationAngle`.
     pub rotation: f32,
     /// Where the PAGE of this page was DETECTED on the submitted raster: the extent of the
-    /// sheet its marks stand on, as [`ocr`] measured it off the pixels.
+    /// sheet its marks stand on and the outline of that sheet's own corners, as [`ocr`]
+    /// measured them off the pixels.
     ///
     /// What a `PAGE` block reports as its own `Geometry`.
-    pub page: ocr::Rect,
+    pub page: ocr::Marks,
 }
 
 impl Default for MeasuredPage {
@@ -1648,7 +1649,7 @@ impl Default for MeasuredPage {
         Self {
             lines: Vec::new(),
             rotation: 0.0,
-            page: ocr::Rect::whole_page(),
+            page: ocr::Marks::whole_page(),
         }
     }
 }
@@ -1679,7 +1680,7 @@ impl DocumentContent {
 
     /// Where the PAGE of page `page_index` was detected on what was submitted, when that
     /// page was measured off pixels.
-    fn detected_page(&self, page_index: usize) -> Option<&ocr::Rect> {
+    fn detected_page(&self, page_index: usize) -> Option<&ocr::Marks> {
         self.measured_page(page_index).map(|page| &page.page)
     }
 
@@ -2178,6 +2179,28 @@ fn bounding_box(line_index: usize, column: usize, chars: usize) -> BoundingBox {
     }
 }
 
+/// Where a word that carries no measurement of its OWN sits inside the extent measured for
+/// the line it stands in: the part of that extent its own characters stand across, taken
+/// from the character column the word begins at and the characters it and its line hold.
+///
+/// The fallback for a word of a line the recogniser measured but did not separate into the
+/// words laid out for it. The finest thing measured off the page for such a word is the
+/// extent of the line it belongs to, so the word is reported inside that — which keeps it in
+/// the page's own frame, and inside the LINE that parents it — rather than on the character
+/// grid, which describes no page at all.
+fn along(line: &BoundingBox, column: usize, chars: usize, line_chars: usize) -> BoundingBox {
+    let span = line_chars.max(1) as f32;
+    let share = |columns: usize| (columns as f32 / span).clamp(0.0, 1.0);
+    let left = line.left + line.width * share(column);
+    let width = (line.width * share(chars)).min((line.left + line.width - left).max(0.0));
+    BoundingBox {
+        width,
+        height: line.height,
+        left,
+        top: line.top,
+    }
+}
+
 /// A measured rectangle as the `BoundingBox` a block reports.
 fn box_of(rect: &ocr::Rect) -> BoundingBox {
     BoundingBox {
@@ -2468,10 +2491,12 @@ fn carries_figure(word: &str) -> bool {
 /// Lay out one page's lines, numbering their words so every read path agrees on ids.
 ///
 /// The ONE place a line or a word gets its position, its size and its confidence, so the
-/// four read paths over one document cannot disagree on them. Both come from what was
-/// really read: the rectangle and the score [`ocr`] measured for the line's own ink, and
-/// the character grid plus the page's own confidence for a line whose measured words do
-/// not line up with the words laid out here.
+/// four read paths over one document cannot disagree on them. All of it comes from what was
+/// really read: the rectangle and the score [`ocr`] measured for the line's own ink and for
+/// each word of it; the extent measured for the LINE, divided along the line's own
+/// characters ([`along`]), for a word of a measured line the recogniser did not separate
+/// into the words laid out here; and the character grid plus the page's own confidence only
+/// for a line nothing was measured for at all.
 fn layout_page(
     key: &str,
     page_index: usize,
@@ -2491,14 +2516,32 @@ fn layout_page(
             let cell_texts: Vec<&str> = line.split('\t').collect();
             let is_row = cell_texts.len() > 1;
             let laid_out = words_of(line);
-            // The measured line for this one, used only when its words are the words
-            // laid out here: the recogniser separates the words of its text on exactly
-            // the gaps it measured them at, so the two lists agree, and a line where
-            // they somehow did not is laid out on the character grid rather than given
-            // another word's rectangle.
-            let measured_line = measured
-                .and_then(|page| page.lines.get(index))
-                .filter(|line| line.words.len() == laid_out.len());
+            // What was MEASURED for this line of the page, when the page was read off
+            // pixels at all.
+            let read = measured.and_then(|page| page.lines.get(index));
+            // The extent measured for the line itself: the ink of every word the
+            // recogniser read it from, whether or not those words line up with the words
+            // laid out here. A line's own marks are measured either way, so this is what
+            // the LINE reports and what a word of it that carries no measurement of its
+            // own is placed inside.
+            let measured_words: Vec<Region> = read
+                .map(|line| {
+                    line.words
+                        .iter()
+                        .map(|word| Region::measured(&word.marks, rotation))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let measured_span = Region::spanning(measured_words.iter(), rotation);
+            // The measured line taken WORD FOR WORD, which only a line whose measured
+            // words are the words laid out here can be: the recogniser separates the words
+            // of its text on exactly the gaps it measured them at, so the two lists agree,
+            // and a word of a line where they somehow did not is placed inside the line's
+            // own measured extent rather than given another word's rectangle.
+            let measured_line = read.filter(|line| line.words.len() == laid_out.len());
+            // How many characters the line sets its words across, which such a word is
+            // placed along that extent by.
+            let line_chars = line.chars().count();
             let words: Vec<WordLayout> = laid_out
                 .into_iter()
                 .enumerate()
@@ -2509,12 +2552,23 @@ fn layout_page(
                         column,
                         text,
                         id: block_id(key, "WORD", &[page_index, index, wi]),
-                        region: measured_word.map_or_else(
-                            || Region::of_box(bounding_box(index, column, chars), rotation),
-                            |word| Region::measured(&word.marks, rotation),
-                        ),
-                        confidence: measured_word
-                            .map_or(content.confidence, |word| word.confidence),
+                        region: match (measured_word, measured_span.as_ref()) {
+                            (Some(word), _) => Region::measured(&word.marks, rotation),
+                            (None, Some(span)) => Region::of_box(
+                                along(&span.bbox, column, chars, line_chars),
+                                rotation,
+                            ),
+                            (None, None) => {
+                                Region::of_box(bounding_box(index, column, chars), rotation)
+                            }
+                        },
+                        confidence: match (measured_word, read) {
+                            (Some(word), _) => word.confidence,
+                            // The score measured over the line this word stands in: the
+                            // finest measurement there is of the ink it was read from.
+                            (None, Some(line)) => line.confidence,
+                            (None, None) => content.confidence,
+                        },
                     }
                 })
                 .collect();
@@ -2577,10 +2631,14 @@ fn layout_page(
             LineLayout {
                 id: block_id(key, "LINE", &[page_index, index]),
                 index,
-                // A line spans exactly the words it was read from, whichever way those
-                // words got their boxes; a line with no words at all (which a non-blank
-                // line never is) falls back to its place on the character grid.
-                region: Region::spanning(words.iter().map(|word| &word.region), rotation)
+                // A line reports the extent MEASURED for it when its page was read off
+                // pixels, which is the ink of the words the recogniser read the line
+                // from; otherwise it spans the words laid out here, whichever way those
+                // words got their boxes; and a line with no words at all (which a
+                // non-blank line never is) falls back to its place on the character grid.
+                region: measured_span
+                    .clone()
+                    .or_else(|| Region::spanning(words.iter().map(|word| &word.region), rotation))
                     .unwrap_or_else(|| {
                         Region::of_box(
                             bounding_box(index, 0, line.trim_end().chars().count()),
@@ -2588,7 +2646,7 @@ fn layout_page(
                         )
                     }),
                 rotation,
-                confidence: measured_line.map_or(content.confidence, |line| line.confidence),
+                confidence: read.map_or(content.confidence, |line| line.confidence),
                 text: line.to_string(),
                 words,
                 cells,
@@ -2728,16 +2786,17 @@ pub fn blocks(key: &str, content: &DocumentContent, features: FeatureSet) -> Vec
         // or scanned as a page, and the part of it the sheet covers for a page inside a
         // larger frame. The box around the page's ink is NOT that extent — it is the extent
         // of the page's own CHILDREN, so a page of one line would report that line's own
-        // rectangle as the page's. The polygon is the measured rectangle's four corners,
-        // from the corner the characters were read from, which is the whole of what is
-        // measured of a sheet; a document whose text carries no measurement at all (no
-        // raster was read) reports the page it was laid out on, which is the whole of it.
-        let page_region = Region::of_box(
-            box_of(
-                content
-                    .detected_page(page_index)
-                    .unwrap_or(&ocr::Rect::whole_page()),
-            ),
+        // rectangle as the page's. The polygon is the measured sheet's own OUTLINE, taken
+        // from the same pixels as the box and so inside it and touching each of its edges:
+        // `Geometry$Polygon` is "within the bounding box, a fine-grained polygon around the
+        // recognized item", so a sheet photographed out of square with the frame around it
+        // reports the quadrilateral it covers rather than the corners of that box, while a
+        // sheet square with it reports those corners, which are its own. A document whose
+        // text carries no measurement at all (no raster was read) reports the page it was
+        // laid out on, which is the whole of it.
+        let whole_page = ocr::Marks::whole_page();
+        let page_region = Region::measured(
+            content.detected_page(page_index).unwrap_or(&whole_page),
             rotation,
         );
         page_block.geometry = Some(page_region.geometry());

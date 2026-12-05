@@ -725,7 +725,9 @@ fn a_page_block_reports_the_measured_page_of_each_page_of_a_document() {
                     None => Vec::new(),
                     Some(sheet) => (0..page_count)
                         .map(|_| state::MeasuredPage {
-                            page: sheet.clone(),
+                            // A sheet whose extent is the whole of what was measured of
+                            // it, which is what a sheet square with the raster measures as.
+                            page: state::ocr::Marks::of_rect(sheet.clone()),
                             ..state::MeasuredPage::default()
                         })
                         .collect(),

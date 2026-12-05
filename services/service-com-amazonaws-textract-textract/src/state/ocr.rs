@@ -546,12 +546,13 @@ pub struct Recognised {
     /// had to be turned to read them.
     pub rotation: f32,
     /// WHERE the PAGE was detected on the submitted raster: the extent of the sheet the
-    /// page's marks stand on, as fractions of that raster's own width and height
-    /// ([`sheet::detected_page`]).
+    /// page's marks stand on and the outline of that sheet's own corners, as fractions of
+    /// that raster's own width and height ([`sheet::detected_page`]).
     ///
-    /// What a `PAGE` block reports as its own extent. Measured off the pixels and never the
-    /// extent of the page's INK, which is the extent of the blocks the page was read into.
-    pub page: Rect,
+    /// What a `PAGE` block reports as its own `Geometry`. Measured off the pixels and never
+    /// the extent of the page's INK, which is the extent of the blocks the page was read
+    /// into.
+    pub page: Marks,
 }
 
 /// Where something sits on a page, in the page-relative fractions `BoundingBox` and
@@ -603,6 +604,36 @@ pub type Outline = [Vertex; 4];
 pub struct Marks {
     pub rect: Rect,
     pub outline: Outline,
+}
+
+impl Marks {
+    /// The whole page, outlined by its own four corners: what was measured when there is
+    /// nothing inside the page to bound it by.
+    #[must_use]
+    pub fn whole_page() -> Self {
+        Self::of_rect(Rect::whole_page())
+    }
+
+    /// A rectangle that is the whole of what was measured, outlined by its own four corners,
+    /// clockwise from its top-left one.
+    ///
+    /// For a measurement that established an extent and nothing finer: there is then no
+    /// outline to report but the rectangle's own corners.
+    #[must_use]
+    pub fn of_rect(rect: Rect) -> Self {
+        let (right, bottom) = (rect.left + rect.width, rect.top + rect.height);
+        let vertex = |x: f32, y: f32| Vertex {
+            x: x.clamp(0.0, 1.0),
+            y: y.clamp(0.0, 1.0),
+        };
+        let outline = [
+            vertex(rect.left, rect.top),
+            vertex(right, rect.top),
+            vertex(right, bottom),
+            vertex(rect.left, bottom),
+        ];
+        Self { rect, outline }
+    }
 }
 
 /// One word of a recognised line: where its ink sits, and the mean score its own
