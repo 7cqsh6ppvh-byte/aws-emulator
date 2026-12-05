@@ -2,7 +2,7 @@
 
 //! End-to-end cover for the cluster/HSM lifecycle this crate implements:
 //! `CreateCluster`, `DescribeClusters`, `CreateHsm`, `DeleteHsm`, `DeleteCluster`,
-//! `ListTags`, `TagResource`.
+//! `ListTags`, `TagResource`, `UntagResource`.
 //!
 //! Every case drives the real wire path — `POST /` with
 //! `X-Amz-Target: BaldrApiService.<Operation>` through the multi-service router — so
@@ -2720,6 +2720,204 @@ async fn tag_writes_refuse_a_key_in_the_namespace_aws_keeps_for_itself() {
             tags_by_key(&one_tag),
             "case {name:?}: expected the cluster's tag set unchanged by {key:?}, got {:?}",
             tag_keys(&listed)
+        );
+    }
+}
+
+// --- The invariant a removal keeps, over drawn tag sets ----------------------------
+//
+// The same rule as the table above, stated as an INVARIANT instead of a list of rows:
+// whatever tags a resource carries and whatever keys one request names, the tag set
+// afterwards is exactly the carried set MINUS the named keys. So the order the keys
+// arrive in, a key repeated inside one request and a key the resource never carried
+// change nothing about the answer, the same removal applied twice removes nothing more,
+// and no OTHER resource's tag set moves. The cases are drawn rather than written out, so
+// the invariant is asserted over combinations no row names.
+
+/// How many removals the property case below draws. Bounded: every case drives the
+/// operation over the wire, and each one mints a cluster, so the count stays well inside
+/// the store's own cluster ceiling.
+const DRAWN_REMOVALS: usize = 24;
+
+/// The generator's seed, fixed and stated here so a failing case is reproducible; it is
+/// printed by every assertion message below.
+const REMOVAL_SEED: &str = "cloudhsmv2-untag-resource-draw-0";
+
+/// The distinct keys a drawn case tags its cluster with and names for removal.
+///
+/// Spanning the character classes the modelled `Tag$Key` pattern admits
+/// (`smithy_query(query="shape",shape="Tag")` gives
+/// `^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$`): letters in either case, a separator the pattern
+/// lists, a space, a digit, a non-ASCII letter, and a key at the modelled length maximum.
+fn drawn_key_pool() -> Vec<String> {
+    vec![
+        "Team".to_string(),
+        // Only the case differs from the key above: a different key.
+        "team".to_string(),
+        "cost.center".to_string(),
+        "unit=1+2-3".to_string(),
+        "ns:sub".to_string(),
+        "path/seg".to_string(),
+        "a key with spaces".to_string(),
+        "Ünicode Λetters".to_string(),
+        "1_2".to_string(),
+        "owner@aws".to_string(),
+        "k".repeat(TAG_KEY_MAX),
+    ]
+}
+
+/// The value the tag of the pool key at `index` carries, so a drawn case asserts the
+/// VALUE of every tag that survives, not only its key.
+fn drawn_value(index: usize) -> String {
+    format!("value-{index}")
+}
+
+/// The drawn cases: for each one, which pool keys the cluster carries and which pool keys
+/// the `UntagResource` request names. Nothing is written to disk — failure persistence is
+/// off and a drawn case is a pair of plain index vectors.
+///
+/// The carried set spans the empty tag set through every key in the pool; the named list
+/// is drawn independently and with repetition, so it covers keys the resource carries,
+/// keys it does not, the same key more than once, and any order of them.
+fn drawn_removals() -> Vec<(Vec<usize>, Vec<usize>)> {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    assert_eq!(
+        REMOVAL_SEED.len(),
+        32,
+        "seed {REMOVAL_SEED:?}: the generator's seed is 32 bytes, got {}",
+        REMOVAL_SEED.len()
+    );
+    let mut runner = TestRunner::new_with_rng(
+        Config {
+            // The count is the caller's below, which draws one value tree per case; what
+            // this configuration contributes is that no failure is persisted to disk.
+            failure_persistence: None,
+            ..Config::default()
+        },
+        TestRng::from_seed(RngAlgorithm::ChaCha, REMOVAL_SEED.as_bytes()),
+    );
+
+    let indices: Vec<usize> = (0..drawn_key_pool().len()).collect();
+    // `TagKeyList` is modelled `len 1..50`, so a drawn list names at least one key; the
+    // empty list is a refusal, which the table above asserts.
+    let strategy = (
+        proptest::sample::subsequence(indices.clone(), 0..=indices.len()),
+        proptest::collection::vec(proptest::sample::select(indices), 1..=5),
+    );
+    (0..DRAWN_REMOVALS)
+        .map(|case| {
+            strategy
+                .new_tree(&mut runner)
+                .unwrap_or_else(|error| {
+                    panic!("seed {REMOVAL_SEED:?}: case {case} could not be generated: {error}")
+                })
+                .current()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_drawn_removal_leaves_exactly_the_tags_it_does_not_name() {
+    let emulator = Emulator::new();
+    let subnets = emulator.subnet_ids_in(REGION).await;
+    let pool = drawn_key_pool();
+
+    // A second cluster of the account, carrying every pool key: a removal names keys of
+    // THIS cluster too, and must leave its tag set alone.
+    let bystander_tags: Vec<(String, String)> = pool
+        .iter()
+        .enumerate()
+        .map(|(index, key)| (key.clone(), drawn_value(index)))
+        .collect();
+    let bystander = cluster_with_tags(
+        &emulator,
+        "the bystander cluster",
+        &subnets[0],
+        &bystander_tags,
+    )
+    .await;
+
+    for (case_index, (carried_indices, named_indices)) in drawn_removals().into_iter().enumerate() {
+        let case = format!(
+            "seed {REMOVAL_SEED:?} case {case_index} (carried {carried_indices:?}, named \
+             {named_indices:?})"
+        );
+        let carried: Vec<(String, String)> = carried_indices
+            .iter()
+            .map(|index| (pool[*index].clone(), drawn_value(*index)))
+            .collect();
+        let named: Vec<String> = named_indices
+            .iter()
+            .map(|index| pool[*index].clone())
+            .collect();
+        // The invariant, computed from the drawn case rather than read off the emulator.
+        let expected: Vec<(String, String)> = carried
+            .iter()
+            .filter(|(key, _)| !named.contains(key))
+            .cloned()
+            .collect();
+
+        let cluster_id = cluster_with_tags(&emulator, &case, &subnets[0], &carried).await;
+        let removed = emulator
+            .ok(
+                &case,
+                "UntagResource",
+                &json!({ "ResourceId": cluster_id, "TagKeyList": named }),
+            )
+            .await;
+        assert!(
+            removed.as_object().is_some_and(serde_json::Map::is_empty) || removed.is_null(),
+            "case {case:?}: UntagResource models an empty output, got {removed}"
+        );
+
+        // Both readers of the one tag set report the difference, values included.
+        let (listed, _) = list_every_tag(&emulator, &case, &cluster_id, None).await;
+        assert_eq!(
+            listed,
+            tags_by_key(&expected),
+            "case {case:?}: expected ListTags to report the carried tags minus the named \
+             keys, got {:?}",
+            tag_keys(&listed)
+        );
+        let projected = projected_tags(&emulator, &case, &cluster_id).await;
+        assert_eq!(
+            projected,
+            tags_by_key(&expected),
+            "case {case:?}: expected DescribeClusters to project the same tag set, got {:?}",
+            tag_keys(&projected)
+        );
+
+        // Order and repetition are not part of the rule, and a removal already made is
+        // not made again: the same keys reversed, each one named twice, answer the same
+        // tag set.
+        let mut again: Vec<String> = named.iter().rev().cloned().collect();
+        again.extend(named.iter().cloned());
+        emulator
+            .ok(
+                &case,
+                "UntagResource",
+                &json!({ "ResourceId": cluster_id, "TagKeyList": again }),
+            )
+            .await;
+        let (relisted, _) = list_every_tag(&emulator, &case, &cluster_id, None).await;
+        assert_eq!(
+            relisted,
+            tags_by_key(&expected),
+            "case {case:?}: expected the same removal, reversed and repeated, to leave the \
+             tag set as it was, got {:?}",
+            tag_keys(&relisted)
+        );
+
+        // A removal names a resource: the cluster that was not named keeps every tag.
+        let (bystander_listed, _) = list_every_tag(&emulator, &case, &bystander, None).await;
+        assert_eq!(
+            bystander_listed,
+            tags_by_key(&bystander_tags),
+            "case {case:?}: expected the cluster the request did not name to keep its tags, \
+             got {:?}",
+            tag_keys(&bystander_listed)
         );
     }
 }
