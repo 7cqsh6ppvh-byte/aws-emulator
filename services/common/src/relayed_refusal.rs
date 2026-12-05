@@ -88,15 +88,35 @@ pub fn relay_envelope(call: RelayedCall<'_>) -> String {
 /// ([`answered_request_id`]) rather than minting one for it.
 #[must_use]
 pub fn relay_envelope_of(call: RelayedCall<'_>, request_id: &str) -> String {
-    let RelayedCall {
-        service,
-        status,
-        attempts,
-    } = call;
     format!(
-        " (Service: {service}, Status Code: {status}, Request ID: {request_id}) \
-         (SDK Attempt Count: {attempts})"
+        "{} (SDK Attempt Count: {})",
+        relay_detail_of(call, request_id),
+        call.attempts
     )
+}
+
+/// The clause naming the relayed call ALONE — the service that answered, the status it answered
+/// with and that call's own request id — including the space that separates it from the reason
+/// it follows.
+///
+/// What a caller whose message goes ON past that clause states: a relaying service wording
+/// something of its OWN after the called service's detail — a second failure met while handling
+/// the first — states this clause, while a message that ENDS with the relayed call states the
+/// rendering that also counts the attempts ([`relay_envelope`]), which is the one a client parses
+/// that count out of. The request id belongs to the relayed CALL, so one is minted here per call.
+#[must_use]
+pub fn relay_detail(call: RelayedCall<'_>) -> String {
+    relay_detail_of(call, &new_request_id())
+}
+
+/// [`relay_detail`] for a caller that holds the relayed answer's own request id
+/// ([`answered_request_id`]) rather than minting one for it.
+#[must_use]
+pub fn relay_detail_of(call: RelayedCall<'_>, request_id: &str) -> String {
+    let RelayedCall {
+        service, status, ..
+    } = call;
+    format!(" (Service: {service}, Status Code: {status}, Request ID: {request_id})")
 }
 
 /// The header a relayed answer carries its EXTENDED request id in, where the called service
@@ -232,8 +252,8 @@ pub fn caught_exception_message(
 #[cfg(test)]
 mod tests {
     use super::{
-        caught_exception_message, relay_envelope, relay_envelope_of, relayed_refusal_message,
-        CaughtCall, RelayedCall,
+        caught_exception_message, relay_detail, relay_detail_of, relay_envelope, relay_envelope_of,
+        relayed_refusal_message, CaughtCall, RelayedCall,
     };
     use crate::query_error_envelope::is_request_id;
 
@@ -310,6 +330,50 @@ mod tests {
             assert_eq!(
                 envelope, expected,
                 "case {case:?}: expected {expected:?}, got {envelope:?}"
+            );
+        }
+    }
+
+    /// The clause on its own states the same three facts the rendering that counts attempts
+    /// opens with, and nothing after them — so a message that goes on past the relayed call
+    /// states the call once and then its own words.
+    #[test]
+    fn the_clause_alone_states_the_call_without_the_attempt_count() {
+        // (case, the service, the status, the identifier the answer carried)
+        let rows = [
+            ("a dynamodb refusal", "DynamoDb", 400u16, "11111111-2222-4333-8444-555555555555"),
+            ("a queue refusal", "Sqs", 403, "66666666-7777-4888-8999-000000000000"),
+        ];
+        for (case, service, status, request_id) in rows {
+            let call = RelayedCall::once(service, status);
+            let clause = relay_detail_of(call, request_id);
+            let expected =
+                format!(" (Service: {service}, Status Code: {status}, Request ID: {request_id})");
+            assert_eq!(
+                clause, expected,
+                "case {case:?}: expected {expected:?}, got {clause:?}"
+            );
+            let envelope = relay_envelope_of(call, request_id);
+            assert_eq!(
+                envelope,
+                format!("{clause} (SDK Attempt Count: 1)"),
+                "case {case:?}: expected the counted rendering to open with {clause:?}, got \
+                 {envelope:?}"
+            );
+            let minted = relay_detail(call);
+            assert!(
+                minted.starts_with(&format!(
+                    " (Service: {service}, Status Code: {status}, Request ID: "
+                )) && minted.ends_with(')'),
+                "case {case:?}: expected a clause naming the call, got {minted:?}"
+            );
+            let own = minted
+                .rsplit_once("Request ID: ")
+                .and_then(|(_, rest)| rest.strip_suffix(')'))
+                .unwrap_or_default();
+            assert!(
+                is_request_id(own),
+                "case {case:?}: expected a request id, got {own:?}"
             );
         }
     }

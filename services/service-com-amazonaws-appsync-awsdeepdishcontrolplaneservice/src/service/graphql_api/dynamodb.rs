@@ -233,6 +233,11 @@ pub async fn answered(
             conditional::Verdict::Retry(restated) => {
                 write_made(context, source, sync, call, write, region, table, &restated).await
             }
+            // A mapping naming another item or another call is no retry of THIS write: nothing
+            // is made again — neither the item the write addressed nor the one that mapping
+            // named is touched — and the condition failure is reported as the failure a second
+            // failure was met while handling ([`conditional::handling_failed`]).
+            conditional::Verdict::Redirected => Err(conditional::handling_failed(&refusal)),
         };
     }
     let started_at = (call == Call::Sync).then(versioned::now_millis);
