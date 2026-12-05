@@ -141,10 +141,11 @@ fn message(body: &Value) -> String {
         .to_string()
 }
 
-/// One row: the case, the object key, its content, and — for content that parses — the
-/// transaction-set value `TestParsing` must carry through and the ENVELOPE value
-/// `CreateStarterMappingTemplate` must fill its template's envelope with; `None` for the row
-/// as a whole when the content is not an interchange at all.
+/// One row: the case, the object key, its content, and — for content that parses — a
+/// transaction-BODY value both `TestParsing` and `CreateStarterMappingTemplate` must carry
+/// through (the first as the value itself, the second surfaced by a placeholder) and the
+/// ENVELOPE value `CreateStarterMappingTemplate` must fill its template's envelope with;
+/// `None` for the row as a whole when the content is not an interchange at all.
 type ReaderCase<'a> = (&'a str, &'a str, &'a str, Option<(&'a str, &'a str)>);
 
 /// RULE: a file that is an X12 interchange is parsed by every operation that reads one,
@@ -225,18 +226,13 @@ async fn one_reader_answers_for_every_operation_that_reads_an_edi_document() {
                     "case {case:?}: the template's envelope must carry the sample's \
                      {control_number:?}, got {mapping}"
                 );
-                // Its transaction-set values do NOT: a sample fills the envelope only, so
-                // every element of every body segment stays the bare placeholder and no
-                // value of the sample's own transaction set reaches the template.
+                // Its transaction-set values reach it too, each one surfaced by the
+                // placeholder at the element position the sample holds it at: a template
+                // generated for a sample describes that sample's own document.
                 assert!(
-                    !mapping.contains(value),
-                    "case {case:?}: a body element carries no value from the sample, so the \
-                     template must not carry {value:?}, got {mapping}"
-                );
-                assert!(
-                    !mapping.contains("PLACEHOLDER: "),
-                    "case {case:?}: a body element is the bare placeholder, never a value \
-                     after it, got {mapping}"
+                    mapping.contains(&format!("PLACEHOLDER: {value}")),
+                    "case {case:?}: a body element must surface the sample's {value:?} after \
+                     the placeholder, got {mapping}"
                 );
             }
             None => {
@@ -318,7 +314,7 @@ async fn a_sample_that_does_not_resolve_is_told_from_one_that_does_not_parse() {
     let mapping = response["mappingTemplate"].as_str().unwrap_or_default();
     assert!(
         !mapping.contains("PLACEHOLDER: "),
-        "a template carries the bare placeholder sentinel, never a value after it, got \
-         {mapping}"
+        "a template generated from templateDetails alone carries the bare placeholder, never \
+         a value after it, got {mapping}"
     );
 }
