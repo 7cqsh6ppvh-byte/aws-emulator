@@ -28,6 +28,10 @@
 //! the same channel id in another Region), the kind of principal (an assumed-role session,
 //! an IAM user's long-term key, the account's own published credential) and whether the
 //! channel the request names is registered here at all.
+//!
+//! One of those tables is about the ACCOUNT the channel reference names: a resource of
+//! another account is reachable from no document of this one, so it is refused here too —
+//! with the same sentence, and never with a verdict about whether that channel exists.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -37,7 +41,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
 use service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts;
 
-use crate::channel_arn_refusals::message_of;
+use crate::channel_arn_refusals::{channel_not_found, message_of, CHANNEL_NOT_OWNED};
 use crate::put_audit_events::{channel_arn, ev, Harness, Reply, DEFAULT_ACCESS_KEY_ID, REGION};
 use service_com_amazonaws_cloudtraildata_cloudtraildataservice::state::Channel;
 
@@ -1097,6 +1101,193 @@ async fn an_unentitled_caller_is_refused_before_any_submitted_value_is_read() {
             );
         }
     }
+}
+
+/// One row of the cross-account table: a channel ARN naming an account that is not the
+/// caller's, and everything about the call that varies around it.
+struct ForeignChannel {
+    case: &'static str,
+    /// The account segment of the ARN — the ONE thing that makes the resource unreachable.
+    account: &'static str,
+    /// The Region segment, so the rule is not read off the caller's own Region.
+    region: &'static str,
+    /// The channel id, in the canonical form the control plane mints one in.
+    channel_id: &'static str,
+    /// Whether a channel is registered HERE under that ARN, so the answer cannot be read as
+    /// a verdict about what this emulator holds.
+    registered: bool,
+    /// What the caller's own identity-based policy grants — every row grants this action.
+    /// `None` scopes the grant to the row's OWN foreign ARN, which can only be written once
+    /// that ARN is built.
+    grants: Option<Value>,
+    /// The `externalId` the request carries, which a reachable channel's resource policy
+    /// would be held against: a denied call never gets that far.
+    external_id: Option<&'static str>,
+}
+
+/// The table: accounts that are not the caller's, in and outside its Region, registered here
+/// and not, under grants ranging from every action on every resource down to one naming that
+/// very ARN, with and without an `externalId`.
+fn foreign_channels() -> Vec<ForeignChannel> {
+    vec![
+        ForeignChannel {
+            case: "another account, nothing registered, every action on every resource granted",
+            account: "111122223333",
+            region: REGION,
+            channel_id: "11111111-2222-3333-4444-555555555555",
+            registered: false,
+            grants: Some(allow(json!("*"))),
+            external_id: None,
+        },
+        ForeignChannel {
+            case: "another account, a channel registered here under that ARN",
+            account: "111122223333",
+            region: REGION,
+            channel_id: "22222222-3333-4444-5555-666666666666",
+            registered: true,
+            grants: Some(allow(json!(format!("{ACTION_PREFIX}:*")))),
+            external_id: None,
+        },
+        ForeignChannel {
+            case: "another account in another Region, exactly this action granted",
+            account: "444455556666",
+            region: "ap-southeast-2",
+            channel_id: "33333333-4444-5555-6666-777777777777",
+            registered: false,
+            grants: Some(allow(json!(ACTION))),
+            external_id: None,
+        },
+        ForeignChannel {
+            case: "another account, the caller's own policy naming that very ARN",
+            account: "123456789012",
+            region: REGION,
+            channel_id: "44444444-5555-6666-7777-888888888888",
+            registered: false,
+            // Scoped to the foreign ARN itself: a statement of THIS account still reaches no
+            // resource of another one.
+            grants: None,
+            external_id: None,
+        },
+        ForeignChannel {
+            case: "another account, the request also carrying an externalId",
+            account: "000000000001",
+            region: REGION,
+            channel_id: "55555555-6666-7777-8888-999999999999",
+            registered: true,
+            grants: Some(allow(json!("*"))),
+            external_id: Some("probe-external-id"),
+        },
+    ]
+}
+
+/// THE RULE: a request whose resource ARN names an account other than the caller's is
+/// refused by the authorization layer in FRONT of this service — before the channel is
+/// resolved — with HTTP 403 `AccessDeniedException` and IAM's default-deny sentence naming
+/// the principal that signed, `cloudtrail-data:PutAuditEvents` and the ARN the request
+/// carried, because no identity-based policy of the calling account reaches another
+/// account's resource however widely its statements are written. The denial states no
+/// verdict about whether that channel exists or who owns it, and the call stores nothing.
+///
+/// The control at the end holds everything but the ARN's ACCOUNT segment fixed: the same
+/// channel id in the caller's own account passes authorization and reaches the service's own
+/// `ChannelNotFound`, and a channel this account owns and holds is served.
+#[tokio::test]
+async fn a_channel_arn_of_another_account_is_denied_whatever_this_accounts_policies_grant() {
+    for row in foreign_channels() {
+        let arn = format!(
+            "arn:aws:cloudtrail:{}:{}:channel/{}",
+            row.region, row.account, row.channel_id
+        );
+        assert_ne!(
+            row.account,
+            engine::emulator_account_id(),
+            "case {:?}: the row must name an account that is not the caller's",
+            row.case
+        );
+        // A fresh engine per row: no row can pass on another's write.
+        let harness = Harness::new();
+        given_session(harness.engine());
+        let document = row.grants.clone().unwrap_or_else(|| allow_on(&arn));
+        given_role_policy(harness.engine(), Some(&document));
+        if row.registered {
+            harness.register(Channel::from_arn(&arn, "Custom").expect("a channel ARN"));
+        }
+
+        let reply = harness
+            .put_as(
+                SESSION_KEY_ID,
+                &arn,
+                row.external_id,
+                &[ev("evt-1", GOOD_EVENT)],
+            )
+            .await;
+        // The whole sentence, the status and the absent per-event members.
+        assert_refused(row.case, &reply, &session_arn(), &arn, Refusal::DefaultDeny);
+        let stated = message_of(&reply);
+        for withheld in [
+            // The service's own verdicts about a channel it resolved: neither is this
+            // caller's to observe.
+            channel_not_found(&arn),
+            CHANNEL_NOT_OWNED.to_string(),
+        ] {
+            assert!(
+                !stated.contains(&withheld),
+                "case {:?}: the denial must not state {withheld:?}, got {stated:?}",
+                row.case
+            );
+        }
+        assert!(
+            harness.ingest_log(&arn).is_empty(),
+            "case {:?}: a denied call must persist nothing, got {:?}",
+            row.case,
+            harness.ingest_log(&arn)
+        );
+    }
+
+    // The control: everything but the account segment held fixed. The same channel id in the
+    // caller's own account is authorized and meets the service's own verdict.
+    let harness = Harness::new();
+    given_session(harness.engine());
+    given_role_policy(harness.engine(), Some(&allow(json!("*"))));
+    let own = channel_arn("11111111-2222-3333-4444-555555555555");
+    let reply = harness
+        .put_as(SESSION_KEY_ID, &own, None, &[ev("evt-1", GOOD_EVENT)])
+        .await;
+    let case = "the same channel id in the caller's own account";
+    assert_eq!(
+        (reply.status, reply.error_code()),
+        (400, "ChannelNotFound".to_string()),
+        "case {case:?}: an ARN of the caller's own account reaches the service, got {} with \
+         body {}",
+        reply.status,
+        reply.body
+    );
+    let stated = message_of(&reply);
+    assert_eq!(
+        stated,
+        channel_not_found(&own),
+        "case {case:?}: expected the modelled sentence, got {stated:?}"
+    );
+
+    // And a channel this account owns and holds is served, so the denial above is the
+    // account segment's alone.
+    let held = channel_arn("66666666-7777-8888-9999-aaaaaaaaaaaa");
+    harness.register(Channel::from_arn(&held, "Custom").expect("a channel ARN"));
+    let reply = harness
+        .put_as(SESSION_KEY_ID, &held, None, &[ev("evt-1", GOOD_EVENT)])
+        .await;
+    let case = "a channel the caller's own account owns";
+    assert_eq!(
+        reply.status, 200,
+        "case {case:?}: expected the ingest, got {} with body {}",
+        reply.status, reply.body
+    );
+    assert_eq!(
+        harness.ingest_log(&held).len(),
+        1,
+        "case {case:?}: the accepted event must be stored, got {:?}",
+        harness.ingest_log(&held)
+    );
 }
 
 /// RULE: one fault is one error, so the two spellings of "not a channel ARN" are answered

@@ -1005,10 +1005,11 @@ async fn repeated_event_ids_fail_the_whole_request() {
 
 /// Ownership and the channel's external id: a channel whose resource policy includes an
 /// external id requires the request to carry exactly that value, and a channel ARN in
-/// another account is not the caller's to ingest into — which this operation refuses under
-/// the error its model declares for that fault, decided on the ARN's own account segment
-/// before the registration is read at all (the table spanning that rule lives in
-/// `tests/all/channel_arn_refusals.rs`).
+/// another account is not the caller's to ingest into — which the authorization layer in
+/// front of this operation refuses, before the registration is read at all, since a
+/// resource of another account is reachable from no document of this one (the table
+/// spanning that rule lives in `tests/all/channel_arn_refusals.rs` and
+/// `tests/all/identity_authorization.rs`).
 #[tokio::test]
 async fn ownership_and_external_id_decide_permission() {
     let harness = Harness::new();
@@ -1024,7 +1025,8 @@ async fn ownership_and_external_id_decide_permission() {
     );
 
     // A channel owned by another account. Naming it by ARN is refused on the ARN's own
-    // account segment, ahead of everything this service knows about the registration.
+    // account segment by the gate in front of this operation, ahead of everything this
+    // service knows about the registration.
     let foreign =
         "arn:aws:cloudtrail:us-east-1:111122223333:channel/25364758-697a-4b8c-8d9e-0f1021324354"
             .to_string();
@@ -1061,22 +1063,22 @@ async fn ownership_and_external_id_decide_permission() {
             400,
             "ChannelInsufficientPermission",
         ),
-        // A channel ARN in another ACCOUNT is refused on the ARN's own account segment,
-        // under the shape the model declares for that fault, whatever else the request
-        // carries.
+        // A channel ARN in another ACCOUNT is refused on the ARN's own account segment by
+        // the authorization layer, under the shape IAM refuses with rather than one of this
+        // service's own, whatever else the request carries.
         (
             "a channel in another account",
             &foreign,
             None,
-            400,
-            "ChannelInsufficientPermission",
+            403,
+            "AccessDeniedException",
         ),
         (
             "a channel in another account, external id sent",
             &foreign,
             Some("secret-123"),
-            400,
-            "ChannelInsufficientPermission",
+            403,
+            "AccessDeniedException",
         ),
     ];
 

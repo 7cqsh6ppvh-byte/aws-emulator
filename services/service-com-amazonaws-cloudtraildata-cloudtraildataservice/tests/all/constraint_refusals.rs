@@ -617,6 +617,8 @@ async fn every_answered_request_emits_one_access_record() {
             outcome: "DuplicatedAuditEventId",
         },
         Answered {
+            // A resource of another account is reachable from no document of this one, so
+            // the layer in FRONT of the operation answers this one — and records it there.
             case: "a channel ARN in another account",
             channel: format!(
                 "arn:aws:cloudtrail:us-east-1:111122223333:channel/{}",
@@ -625,9 +627,9 @@ async fn every_answered_request_emits_one_access_record() {
             registered: false,
             external_id: None,
             events: vec![ev("evt-1", GOOD_EVENT)],
-            status: 400,
-            code: "ChannelInsufficientPermission",
-            outcome: "ChannelInsufficientPermission",
+            status: 403,
+            code: "AccessDeniedException",
+            outcome: "AccessDeniedException",
         },
     ];
 
