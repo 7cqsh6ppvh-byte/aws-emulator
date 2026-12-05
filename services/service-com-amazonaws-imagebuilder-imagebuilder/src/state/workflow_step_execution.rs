@@ -31,10 +31,14 @@
 //! ([`super::IMAGE_BUILD_SPAN`]), so the steps of a workflow of that build run for exactly that
 //! span — they start when the build was queued and reach their terminal status when the build
 //! reaches its own. Nothing is written when a step is read.
+//!
+//! The listing of a run's steps (`ListWorkflowStepExecutions`) reports the same records through
+//! the same reading ([`WorkflowStepRunRecord::metadata`]), so a listed entry and a read of the
+//! entry it names cannot disagree.
 
 use std::time::SystemTime;
 
-use crate::ops::types::GetWorkflowStepExecutionOutput;
+use crate::ops::types::{GetWorkflowStepExecutionOutput, WorkflowStepMetadata};
 
 use super::{
     iso8601, new_uuid, ComAmazonawsImagebuilderImagebuilderState, DeclaredWorkflowStep,
@@ -182,6 +186,57 @@ impl WorkflowStepRunRecord {
             ),
         }
     }
+
+    /// This instance as the modelled `WorkflowStepMetadata` one entry of the listing of a run's
+    /// steps carries, read at the instant `at`.
+    ///
+    /// Every member it shares with a read of the instance is the same answer, read the same way
+    /// ([`Self::view`]), so a listed entry and a read of the entry it names cannot disagree. The
+    /// entry stands for a step of the run the request named, so it reports nothing about the run
+    /// or the build that owns it — those are members of the listing's own answer, stated once
+    /// there (the modelled `WorkflowStepMetadata` carries neither, nor the `onFailure` and
+    /// `timeoutSeconds` a read of the step reports).
+    #[must_use]
+    pub fn metadata(
+        &self,
+        build: &ImageBuildVersionRecord,
+        run: &WorkflowExecutionRecord,
+        at: SystemTime,
+    ) -> WorkflowStepMetadata {
+        let read = self.view(build, run, at);
+        WorkflowStepMetadata {
+            step_execution_id: read.step_execution_id,
+            name: read.name,
+            description: read.description,
+            action: read.action,
+            status: read.status,
+            rollback_status: read.rollback_status,
+            message: read.message,
+            inputs: read.inputs,
+            outputs: read.outputs,
+            start_time: read.start_time,
+            end_time: read.end_time,
+            attempt_number: read.attempt_number,
+            max_attempts: read.max_attempts,
+        }
+    }
+}
+
+/// The operation a page token of the step listing of ONE workflow run is issued under. See
+/// [`super::LIST_WORKFLOW_EXECUTIONS_OPERATION`].
+pub const LIST_WORKFLOW_STEP_EXECUTIONS_OPERATION: &str = "ListWorkflowStepExecutions";
+
+/// A deterministic rendering of which step instances one `ListWorkflowStepExecutions` request
+/// asked for, so a token issued for one workflow run is refused for another.
+///
+/// `maxResults` is deliberately NOT part of it, for the reason
+/// [`super::image_recipe_query_fingerprint`] states.
+#[must_use]
+pub fn workflow_step_execution_query_fingerprint(workflow_execution_id: &str) -> String {
+    format!(
+        "workflowExecutionId={};",
+        super::text(Some(workflow_execution_id))
+    )
 }
 
 impl ComAmazonawsImagebuilderImagebuilderState {

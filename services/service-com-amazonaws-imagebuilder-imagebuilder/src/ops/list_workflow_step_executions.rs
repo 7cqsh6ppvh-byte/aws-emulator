@@ -1,15 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListWorkflowStepExecutions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListWorkflowStepExecutions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListWorkflowStepExecutions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the runtime details of each STEP of one workflow run: the step instances the run
+//! this service's own store holds recorded, which are the ones `GetWorkflowStepExecution`
+//! reports one of.
+//!
+//! A run exists because a build ran a workflow, and a step instance because that run ran a step
+//! the workflow document declares ([`crate::state::WorkflowStepRunRecord`]) — so the listing is
+//! addressed by the run (`workflowExecutionId`, a required member) and carries the steps held on
+//! it, in document order. The run, the workflow build version that ran and the image build
+//! version that owns it are stated once in the listing's own answer, exactly as the sibling
+//! listing of a build's runs states the build it was asked about.
+//!
+//! A `workflowExecutionId` no build of the calling Region recorded reaches no run at all, so the
+//! listing reports the missing resource the request named rather than an empty page — the same
+//! answer a read of that run reports ([`crate::ops::get_workflow_execution`]).
+//!
+//! A page carries at most `maxResults` entries in that one order, and a `nextToken` is answered
+//! only while a step a page did not carry remains — the same paging every listing of this
+//! service answers, and a token this listing did not issue is refused as that parameter's value
+//! rather than answered as an exhausted listing.
 //!
 //! ## Shape of an operation
 //!
@@ -100,8 +111,12 @@
 //!   operation.
 //! * `InvalidPaginationTokenException` (HTTP 400) — You have provided an invalid pagination
 //!   token in your request.
+//! * `InvalidParameterValueException` (HTTP 400) — widened in through `extra_errors` (see
+//!   below): "The value that you provided for the specified parameter is invalid."
 //! * `InvalidRequestException` (HTTP 400) — The request is malformed or otherwise invalid.
 //!   Verify the request and try again.
+//! * `ResourceNotFoundException` (HTTP 404) — widened in through `extra_errors` (see below):
+//!   "At least one of the resources referenced by your request does not exist."
 //! * `ServiceException` (HTTP 500) — An internal server error occurred while Image Builder
 //!   processed the request. Retrying the request may succeed.
 //! * `ServiceUnavailableException` (HTTP 503) — The service is unable to process your request
@@ -116,19 +131,34 @@ use super::types::*;
 // `ListWorkflowStepExecutionsError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-imagebuilder-imagebuilder.json");
 
-// The operation's MODELED errors. `#[operation_error]` accepts only variants the
-// model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `ListWorkflowStepExecutionsError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.imagebuilder#ListWorkflowStepExecutions")]
+// The operation's MODELED errors, plus the one this SERVICE models for an identifier that
+// names nothing. A `workflowExecutionId` may name no run this store holds, and
+// `com.amazonaws.imagebuilder#ResourceNotFoundException` (HTTP 404, "At least one of the
+// resources referenced by your request does not exist", declared in `types/shared_types.rs`)
+// is the shape this service models for exactly that case — it is simply not listed on this
+// operation, exactly as it is not listed on `GetWorkflowExecution`, whose own identifier may
+// name nothing either. So an id that reaches nothing is reported MISSING rather than dressed
+// up as an invalid request or answered as an empty page, which are different claims a client
+// branches on.
+//
+// `InvalidParameterValueException` is widened in for the same reason the other build-version
+// and resource-addressed listings of this service declare it: the SERVICE models that shape (a
+// client error, `@httpError` 400 — "The value that you provided for the specified parameter is
+// invalid.") and it is the class Image Builder refuses a parameter of this request with, which
+// is what a `nextToken` this listing did not issue is — a value that parameter does not admit.
+#[smithy_macros::operation_error(
+    "com.amazonaws.imagebuilder#ListWorkflowStepExecutions",
+    extra_errors = ["ResourceNotFoundException", "InvalidParameterValueException"]
+)]
 #[derive(Debug)]
 pub enum ListWorkflowStepExecutionsErrorModeled {
     CallRateLimitExceededException(CallRateLimitExceededException),
     ClientException(ClientException),
     ForbiddenException(ForbiddenException),
     InvalidPaginationTokenException(InvalidPaginationTokenException),
+    InvalidParameterValueException(InvalidParameterValueException),
     InvalidRequestException(InvalidRequestException),
+    ResourceNotFoundException(ResourceNotFoundException),
     ServiceException(ServiceException),
     ServiceUnavailableException(ServiceUnavailableException),
 }
@@ -184,18 +214,131 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListWorkflowStepExecutions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListWorkflowStepExecutionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListWorkflowStepExecutions"))
+        // The id's pattern, the `maxResults` range and the token's length have all been
+        // refused past by the centralized walk before this body runs.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListWorkflowStepExecutionsErrorModeled::ServiceException(ServiceException {
+                message: Some(crate::state::store_unavailable_message()),
+            })
+        })?;
+
+        let region = crate::state::request_region(ctx.parts());
+        // The status each step reports and the instant its run ended are read from the CLOCK
+        // against the build that ran it, so the instant this page is answered at is taken
+        // once here.
+        let at = ::std::time::SystemTime::now();
+
+        // The secret this store authenticates its page tokens under, taken off the store so
+        // a `nextToken` is minted and read back as the opaque value this store issued.
+        let page_token_key = state.lock().page_token_key;
+
+        // Which listing this page belongs to: the run whose steps it walks, so a token issued
+        // for one run names no position in another's listing.
+        let mut cursor = crate::state::PageCursor {
+            operation: crate::state::LIST_WORKFLOW_STEP_EXECUTIONS_OPERATION.to_string(),
+            region: region.clone(),
+            query: crate::state::workflow_step_execution_query_fingerprint(
+                &input.workflow_execution_id,
+            ),
+            after: String::new(),
+        };
+
+        // A page carries at most `maxResults` entries, held to the modelled maximum, and at
+        // most the documented default when the request names no page size.
+        let page_size = input
+            .max_results
+            .and_then(|requested| usize::try_from(requested).ok())
+            .unwrap_or(crate::state::DEFAULT_LIST_PAGE_SIZE)
+            .clamp(1, crate::state::MAX_LIST_PAGE_SIZE);
+
+        // A pure read: the guard is taken, this page of the run's own step instances is copied
+        // out as modelled metadata, and nothing is written. The instances are held in the order
+        // the workflow document declares the steps, so the listing has one order and a token's
+        // position in it is stable. The answer is settled under the guard and the guard is
+        // released before it is reported, so nothing of the store travels out of this block.
+        let store = state.lock();
+        let answered = match store.workflow_execution(&input.workflow_execution_id, &region) {
+            None => Err(
+                ListWorkflowStepExecutionsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::missing_resource_message(
+                            crate::state::WORKFLOW_EXECUTION_RESOURCE_TYPE,
+                            &input.workflow_execution_id,
+                        )),
+                    },
+                ),
+            ),
+            Some((build, run)) => {
+                // Where this page starts: after the step instance the previous page ended at.
+                let start = match input.next_token.as_deref() {
+                    None => Some(0),
+                    Some(token) => {
+                        crate::state::decode_page_token(&page_token_key, token, &cursor)
+                            .and_then(|after| {
+                                run.steps
+                                    .iter()
+                                    .position(|step| step.step_execution_id == after)
+                            })
+                            .map(|position| position + 1)
+                    }
+                };
+                match start {
+                    // A token this listing cannot place names no position in it — one it did
+                    // not issue, one issued for another run, and one naming an instance this
+                    // run does not hold — and the only value `nextToken` admits is a position
+                    // a page of this same listing handed back, so such a value is refused as
+                    // that parameter's rather than answered as an exhausted listing.
+                    None => Err(
+                        ListWorkflowStepExecutionsErrorModeled::InvalidParameterValueException(
+                            InvalidParameterValueException {
+                                message: Some(crate::state::invalid_pagination_token_message()),
+                            },
+                        ),
+                    ),
+                    Some(start) => {
+                        let carried = &run.steps[start.min(run.steps.len())..];
+                        let page: Vec<WorkflowStepMetadata> = carried
+                            .iter()
+                            .take(page_size)
+                            .map(|step| step.metadata(build, run, at))
+                            .collect();
+                        // A `nextToken` is answered only when a step instance this page did not
+                        // carry remains, and it names the last instance the page carried — read
+                        // off the record the page was built from, so the token names an instance
+                        // of this run whatever the projection reports.
+                        let next_token = page
+                            .len()
+                            .checked_sub(1)
+                            .and_then(|last| carried.get(last))
+                            .filter(|_| carried.len() > page.len())
+                            .map(|last| {
+                                cursor.after = last.step_execution_id.clone();
+                                crate::state::encode_page_token(&page_token_key, &cursor)
+                            });
+                        Ok(ListWorkflowStepExecutionsOutput {
+                            request_id: Some(crate::state::new_request_id()),
+                            steps: Some(page),
+                            // The run and the resources that own it, stated once for the whole
+                            // page: the workflow build version that ran, and "the image build
+                            // version resource Amazon Resource Name (ARN) that's associated with
+                            // the specified runtime instance of the workflow", which is the build
+                            // this run is recorded on.
+                            workflow_build_version_arn: Some(
+                                run.workflow_build_version_arn.clone(),
+                            ),
+                            workflow_execution_id: Some(input.workflow_execution_id.clone()),
+                            image_build_version_arn: Some(build.arn.clone()),
+                            // "The output message from the list action, if applicable": nothing
+                            // of this listing produced a message.
+                            message: None,
+                            next_token,
+                        })
+                    }
+                }
+            }
+        };
+        drop(store);
+
+        Ok(answered?)
     }
 }

@@ -41,10 +41,10 @@
 //! Every case drives the real wire path — the production `MultiServiceRouter`, restJson1
 //! serialization, this service's front door and the handlers behind it — so what is asserted is
 //! what a signed AWS SDK request observes. The step ids themselves are published by
-//! `ListWorkflowStepExecutions`, which is still a scaffold stub
-//! (`src/ops/list_workflow_step_executions.rs`), so until it is written this suite reads the
-//! ids a run recorded out of the store the run filed them in ([`recorded_runs`]) and reads the
-//! step each one names over the wire.
+//! `ListWorkflowStepExecutions`, whose own suite is
+//! `tests/all/workflow_step_execution_listing.rs`; this suite is about a read of ONE instance,
+//! so it reads the ids a run recorded out of the store the run filed them in
+//! ([`recorded_runs`]) and reads the step each one names over the wire.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -413,10 +413,11 @@ async fn workflow_execution(router: &MultiServiceRouter, case: &str, id: &str) -
 /// What one workflow RUN of the build `image` recorded: its own id, the workflow build version
 /// that ran, and the id of each step instance it recorded, in document order.
 ///
-/// The ids are read out of the store the run filed them in because the operation that publishes
-/// them, `ListWorkflowStepExecutions`, is still a scaffold stub: a step's runtime details exist
-/// because a run ran the step, so nothing a request carries can derive one. The step each id
-/// names is read over the wire like any caller reads it.
+/// The ids are read out of the store the run filed them in rather than through the listing that
+/// publishes them (`ListWorkflowStepExecutions`, whose own suite covers it), so what this suite
+/// asserts about a read of one instance depends on nothing but the run that recorded it: a
+/// step's runtime details exist because a run ran the step, so nothing a request carries can
+/// derive one. The step each id names is read over the wire like any caller reads it.
 fn recorded_runs(
     engine: &Arc<engine::InMemoryEngine>,
     image: &str,
