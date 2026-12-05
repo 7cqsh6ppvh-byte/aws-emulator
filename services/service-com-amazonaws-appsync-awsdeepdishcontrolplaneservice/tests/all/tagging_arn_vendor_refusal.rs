@@ -52,6 +52,14 @@ use crate::tag_resource::list_tags;
 pub(crate) const EXPECTED_VENDOR_REFUSAL: &str =
     "Invalid input resource arn: expected vendor appsync";
 
+/// The sentence the tagging surface refuses an ARN of another REGION with: the fixed text
+/// followed by the Region it expected, which is the Region the request was addressed to —
+/// one endpoint serves one Region's resources, so an ARN of another names nothing it could
+/// resolve. Nothing of the submitted ARN is echoed.
+pub(crate) fn expected_region_refusal() -> String {
+    format!("Invalid input resource arn: expected region {REGION}")
+}
+
 /// The sentence a refusal keeps when the value's vendor field is not what failed.
 const INVALID_RESOURCE_ARN: &str = "Invalid input resource arn";
 

@@ -15,13 +15,20 @@
 //!
 //! `ResourceArn`'s modelled form describes an API's ARN alone, while the surface serves
 //! every ARN this service ISSUES for a resource that carries tags — an API of either
-//! family and a channel namespace of one — so the ARN is read against those forms
-//! ([`crate::state::tagged_resource_arn_refusal`]) and then resolved from the whole ARN
+//! family and a channel namespace of one — so the ARN is read against those forms, and
+//! against the Region the request was addressed to
+//! ([`crate::state::tagged_resource_arn_refusal`]), and then resolved from the whole ARN
 //! through the store's `tags_of_mut`, the same lookup the tag write and the tag listing go
 //! through. An ARN this account holds no resource for is a 404
 //! `NotFoundException` and a key outside `TagKey`'s rule a 400 `BadRequestException`.
 //! Every refusal is decided before anything is removed, so a refused call leaves the
 //! stored map exactly as it was.
+//!
+//! How MANY keys one call may name is not bounded here: `TagKeyList` declares `@length`
+//! 1..50, and the recorded answer to a call naming more keys than that is the REMOVAL —
+//! the keys the resource holds go and the rest are ignored — so the member carries
+//! `skip_validation` and this handler enforces the element shape's own bounds alone
+//! ([`crate::state::removed_tag_keys_report`]).
 //!
 //! ## Shape of an operation
 //!
@@ -161,9 +168,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // Which resource is untagged, and which keys go, comes from the ARN and the
-        // request's own query parameters alone, so nothing here reads the request's
-        // metadata.
-        let _ = ctx;
+        // request's own query parameters; the REGION the request was addressed to decides
+        // which endpoint's resources that ARN may name.
+        let region = crate::state::request_region(ctx);
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UntagResourceErrorModeled::InternalFailureException(
@@ -176,9 +183,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `ResourceArn`'s modelled form describes ONE of the ARNs this surface serves, so
         // the value is read against the union of the forms this service issues for a
-        // resource that carries tags (the member carries `skip_validation` for that
-        // reason), before anything is removed.
-        if let Some(message) = crate::state::tagged_resource_arn_refusal(&input.resource_arn) {
+        // resource that carries tags, and against the Region addressed (the member carries
+        // `skip_validation` for that reason), before anything is removed.
+        if let Some(message) =
+            crate::state::tagged_resource_arn_refusal(&input.resource_arn, &region)
+        {
             return Err(UntagResourceErrorModeled::BadRequestException(
                 BadRequestException {
                     message: Some(message),
@@ -188,13 +197,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A key's LENGTH is refused by the request boundary against `TagKey`'s modelled
-        // bounds before this handler runs, but its alphabet and its reserved prefix are
-        // stated by a pattern with a negative lookahead, which the boundary's regex
-        // engine cannot compile and therefore treats as satisfied — so the key's own
-        // rule is enforced here, through the same refusal the tag write uses. Checked
-        // before anything is removed, so a refused call leaves the stored tags as they
-        // were.
+        // The keys this call would remove are judged as a LIST: a key outside `TagKey`'s
+        // declared `@length` addresses no tag of any resource, and the report states that at
+        // the member AppSync names the removed keys in, quoting the whole list
+        // (`crate::state::removed_tag_keys_report`). The element bounds are the handler's
+        // because the clause quotes the whole list and because the list's own maximum is not
+        // enforced on this call at all (see the module docs).
+        //
+        // A call naming NO key does not reach here at all: `tagKeys` is the `@httpQuery`
+        // parameter this route is resolved by, so a request without it names no operation of
+        // this service and never becomes this input.
+        if let Some(message) = crate::state::removed_tag_keys_report(&input.tag_keys) {
+            return Err(UntagResourceErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(message),
+                    ..Default::default()
+                },
+            )
+            .into());
+        }
+
+        // A key's alphabet and the prefix AWS reserves are stated by a pattern with a
+        // negative lookahead, which the boundary's regex engine cannot compile and therefore
+        // treats as satisfied — so the key's own rule is enforced here, through the same
+        // refusal the tag write uses. Checked before anything is removed, so a refused call
+        // leaves the stored tags as they were.
         for key in &input.tag_keys {
             if let Some(message) = crate::state::tag_key_refusal(key) {
                 return Err(UntagResourceErrorModeled::BadRequestException(

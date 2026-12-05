@@ -48,7 +48,7 @@ use crate::tag_resource::{
     list_tags, tag_map, tag_resource, RESERVED_TAG_KEY_REFUSAL, RESOURCE_NOT_FOUND,
     TAG_WRITE_STATUS,
 };
-use crate::tagging_arn_vendor_refusal::EXPECTED_VENDOR_REFUSAL;
+use crate::tagging_arn_vendor_refusal::{expected_region_refusal, EXPECTED_VENDOR_REFUSAL};
 use crate::untag_resource::untag_resource;
 
 /// The fixed half of the text a 404 carries for an API key the addressed API does not
@@ -411,7 +411,7 @@ async fn an_absent_api_key_is_reported_with_the_id_that_named_it() {
 }
 
 /// Rule 3: a tag key under the reserved prefix takes its own fixed sentence, a key that
-/// breaks the tag-key grammar keeps the grammar's wording, and a key that merely begins
+/// breaks the tag-key grammar takes the grammar's own sentence, and a key that merely begins
 /// with those letters is ordinary.
 ///
 /// The reserved rows differ along the case of the prefix (the comparison the sentence
@@ -474,7 +474,8 @@ async fn a_reserved_tag_key_takes_its_own_refusal() {
     }
 
     // A key that breaks the GRAMMAR rather than the reserved prefix keeps the grammar's
-    // wording, which names the rejected key — so the two grounds are stated apart.
+    // wording, which states the characters a tag may hold rather than the key — so the two
+    // grounds are stated apart.
     for (case, key) in [
         ("a character outside the alphabet", "bad*key"),
         ("another character outside the alphabet", "bad!key"),
@@ -493,9 +494,8 @@ async fn a_reserved_tag_key_takes_its_own_refusal() {
              prefix's, got {written:?}"
         );
         assert!(
-            written.message.contains(key),
-            "case {case:?}: expected the grammar's refusal to name the rejected key, \
-             got {written:?}"
+            !written.message.contains(key),
+            "case {case:?}: expected the grammar's refusal to name no key, got {written:?}"
         );
     }
 
@@ -603,11 +603,11 @@ async fn a_served_tag_write_reports_no_content() {
 /// text — on each of the three operations the one tag route carries.
 ///
 /// The absent rows differ along why the ARN names nothing (an id never minted, a deleted
-/// resource, another Region, another account, a Region long enough to put the ARN on the
-/// modelled maximum length, and an ARN of the same form one character off each end of that
-/// length window — the widths the surface does not read, so such a value is resolved as the
-/// address it is). The malformed rows differ along what makes the value no ARN at all: the
-/// pattern broken in the partition, the service, the account, the resource type and the id.
+/// resource, another account, and an ARN of the same form one character off each end of the
+/// modelled length window — the widths the surface does not read, so such a value is
+/// resolved as the address it is). The malformed rows differ along what makes the value no
+/// ARN this endpoint serves: the pattern broken in the partition, the service, the account,
+/// the resource type and the id, and a Region that is not the one addressed.
 #[tokio::test]
 async fn the_tagging_surface_refuses_by_resource() {
     let router = router();
@@ -626,13 +626,13 @@ async fn the_tagging_surface_refuses_by_resource() {
     );
 
     // `ResourceArn` admits ARNs of 70 to 75 characters (`smithy_query(query="operation",
-    // operation="ListTagsForResource")` — `@length` min 70, max 75, with the Region the
-    // only segment whose width varies). A 14-character Region puts a well-formed ARN ON
-    // the maximum, so it is answered as the absent resource it names rather than as a
-    // malformed value.
-    let longest_region = "eu-west-1-abcd";
+    // operation="ListTagsForResource")` — `@length` min 70, max 75). The Region this call is
+    // addressed to is nine characters, which puts an ARN carrying the 26-character id this
+    // service mints ON the minimum, so five more characters of id put a well-formed ARN ON
+    // the maximum: it is answered as the absent resource it names rather than as a malformed
+    // value.
     let longest_arn =
-        format!("arn:aws:appsync:{longest_region}:{ACCOUNT}:apis/{ABSENT_API_ID}");
+        format!("arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{ABSENT_API_ID}abcde");
     assert_eq!(
         longest_arn.chars().count(),
         75,
@@ -642,22 +642,19 @@ async fn the_tagging_surface_refuses_by_resource() {
     // One character under the member's modelled minimum length and one over its maximum:
     // the surface does not read those widths (the recorded answer to an ARN of this form
     // off that window is the absent resource), so both are resolved as the addresses they
-    // are and name nothing.
+    // are and name nothing. The width is varied through the api id, because varying it
+    // through the Region label would name another endpoint's Region — a different answer,
+    // asserted below.
     let under_the_window = format!(
         "arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{}",
         &ABSENT_API_ID[..25]
     );
-    let over_the_window = format!(
-        "arn:aws:appsync:{longest_region}x:{ACCOUNT}:apis/{ABSENT_API_ID}"
-    );
+    let over_the_window =
+        format!("arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{ABSENT_API_ID}abcdef");
 
     let absent: &[(&str, String)] = &[
         ("an id no create minted", api_arn(ABSENT_API_ID)),
         ("a deleted resource", doomed_arn),
-        (
-            "another Region",
-            format!("arn:aws:appsync:us-east-1:{ACCOUNT}:apis/{api_id}"),
-        ),
         (
             "another account",
             format!("arn:aws:appsync:{REGION}:123456789012:apis/{api_id}"),
@@ -685,7 +682,9 @@ async fn the_tagging_surface_refuses_by_resource() {
     // The pattern broken in each segment, at a length the member's bounds admit.
     //
     // Each row carries the sentence its ground takes: a broken VENDOR field is the one
-    // the refusal diagnoses by name, every other broken field leaves the bare sentence.
+    // the refusal diagnoses by name, a REGION that is not the one addressed is the other,
+    // and every remaining broken field leaves the bare sentence.
+    let expected_region = expected_region_refusal();
     let malformed: &[(&str, String, &str)] = &[
         (
             "another partition",
@@ -716,6 +715,11 @@ async fn the_tagging_surface_refuses_by_resource() {
             "no ARN at all",
             "not-an-arn".to_string(),
             INVALID_RESOURCE_ARN,
+        ),
+        (
+            "another Region, whose resources this endpoint does not serve",
+            format!("arn:aws:appsync:us-east-1:{ACCOUNT}:apis/{api_id}"),
+            expected_region.as_str(),
         ),
     ];
 

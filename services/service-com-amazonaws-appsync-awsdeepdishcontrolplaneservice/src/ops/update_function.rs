@@ -203,6 +203,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // `dataSourceName` only REFERENCES a data source the API holds, so it is resolved
+        // rather than pattern-checked, exactly as on the create (`skip_validation` on
+        // `UpdateFunctionInput`); what is read here is its SIZE, a value longer than any
+        // identifier of this service could be being malformed input rather than a reference
+        // to something missing (`crate::state::looked_up_identifier_refusal`). The refusal
+        // comes before the stored record is touched, so it leaves the function as it was.
+        if let Some(message) = crate::state::looked_up_identifier_refusal(
+            crate::state::DATA_SOURCE_SUBJECT,
+            &input.data_source_name,
+        ) {
+            return Err(UpdateFunctionErrorModeled::BadRequestException(BadRequestException {
+                message: Some(message),
+                ..Default::default()
+            })
+            .into());
+        }
+
         // A mapping template outside the modelled `@length` of `MappingTemplate` is
         // refused here rather than at the boundary (`skip_validation` on
         // `UpdateFunctionInput`): the shape's `@pattern` admits any content, newlines

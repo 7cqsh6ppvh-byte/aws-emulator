@@ -40,9 +40,13 @@
 //! of the request: it is refused with the surface's own sentence
 //! ([`super::invalid_resource_arn_message`], which names the vendor it expected when the
 //! value is an ARN of another one) under the one client error the tagging operations model,
-//! `BadRequestException` (HTTP 400). A value of either form that this account holds no
-//! resource for is a different answer — the absent resource
-//! ([`super::RESOURCE_NOT_FOUND_MESSAGE`]) — decided by the store rather than here.
+//! `BadRequestException` (HTTP 400). A value of either form whose REGION is not the one the
+//! request was addressed to is refused too — one endpoint serves one Region's resources, so
+//! an ARN of another Region names nothing this endpoint could resolve — with the sentence
+//! that names the Region it expected ([`expected_region_resource_arn_message`]). A value of
+//! either form, in the Region addressed, that this account holds no resource for is a
+//! different answer — the absent resource ([`super::RESOURCE_NOT_FOUND_MESSAGE`]) — decided
+//! by the store rather than here.
 //!
 //! The check runs HERE rather than at the request boundary (`skip_validation` on
 //! `resourceArn` in `src/ops/types/`, the same split [`super::api_name_refusal`] and
@@ -108,15 +112,55 @@ pub fn is_tagged_resource_arn(candidate: &str) -> bool {
         )
 }
 
-/// The text `BadRequestException` (HTTP 400) carries for a tagging `resourceArn` of no
-/// form this service issues, or `None` for a value of one of them.
+/// Whether `candidate`'s REGION field names `region` — the Region the request was addressed
+/// to.
 ///
-/// The sentence is the surface's own, which names the vendor it expected when the value is
-/// an ARN of another vendor and otherwise states only that the value is not a resource ARN
-/// ([`super::invalid_resource_arn_message`]); nothing of the submitted value is echoed.
-pub fn tagged_resource_arn_refusal(candidate: &str) -> Option<String> {
-    (!is_tagged_resource_arn(candidate))
-        .then(|| super::invalid_resource_arn_message(Some(candidate)))
+/// The field is read through the tree's one parse of an ARN
+/// ([`::service_common::arn::region_of`]), which answers a Region only for an ARN of this
+/// vendor whose field is a Region LABEL; a field that is no label names no Region of this
+/// service, so it is not this endpoint's Region either.
+fn names_region(candidate: &str, region: &str) -> bool {
+    ::service_common::arn::region_of(candidate, super::ARN_SERVICE) == Some(region)
+}
+
+/// The text `BadRequestException` (HTTP 400) carries for a tagging `resourceArn` that is not
+/// one this endpoint serves, or `None` for one it does.
+///
+/// Two grounds, each with the sentence the surface states it in:
+///
+/// * a value of no form this service ISSUES for a taggable resource names nothing it could
+///   address, and takes the sentence for a malformed ARN — which names the vendor it
+///   expected when the value is an ARN of another one
+///   ([`super::invalid_resource_arn_message`]);
+/// * a value of one of those forms whose REGION is not the one the request was addressed to
+///   names a resource of ANOTHER endpoint: one endpoint serves one Region's resources, so
+///   the ARN cannot be resolved here, and the sentence names the Region this endpoint
+///   expected ([`expected_region_resource_arn_message`]) — the one field of the ARN the
+///   caller has to change.
+///
+/// Nothing of the submitted value is echoed either way. An ARN of a form this service issues,
+/// in this Region, that this account holds no resource for is a different answer — the
+/// absent resource ([`super::RESOURCE_NOT_FOUND_MESSAGE`]) — decided by the store.
+pub fn tagged_resource_arn_refusal(candidate: &str, region: &str) -> Option<String> {
+    if !is_tagged_resource_arn(candidate) {
+        return Some(super::invalid_resource_arn_message(Some(candidate)));
+    }
+    (!names_region(candidate, region)).then(|| expected_region_resource_arn_message(region))
+}
+
+/// How the tagging surface states a `resourceArn` whose Region is not the one the request
+/// was addressed to: the surface's own sentence for a refused ARN, followed by the Region it
+/// expected.
+///
+/// The Region comes from the REQUEST's own context, which is the Region whose resources this
+/// endpoint serves; the sibling that names a refused ARN's expected VENDOR is
+/// [`::service_common::validation_message::expected_vendor`], the shared statement of that
+/// half.
+pub fn expected_region_resource_arn_message(region: &str) -> String {
+    format!(
+        "{}: expected region {region}",
+        super::INVALID_RESOURCE_ARN_MESSAGE
+    )
 }
 
 #[cfg(test)]
@@ -128,24 +172,38 @@ mod tests {
     const ACCOUNT: &str = "000000000000";
     const API_ID: &str = "abcdefghijklmnopqrstuvwxyz";
 
-    /// RULE: every ARN of a form this surface addresses a resource by is accepted — the
-    /// forms this service ISSUES, and the same forms at a width the member's `@length`
-    /// window and its expression's fixed id length do not admit, because those widths are
-    /// not read here.
+    /// RULE: every ARN of a form this surface addresses a resource by, in the Region the
+    /// request was addressed to, is accepted — the forms this service ISSUES, and the same
+    /// forms at a width the member's `@length` window and its expression's fixed id length
+    /// do not admit, because those widths are not read here.
+    ///
+    /// Each row carries the Region its own ARN names as the Region the request was addressed
+    /// to, which is the pairing a caller holding an ARN of this endpoint has.
     #[test]
     fn every_issued_form_is_accepted() {
-        for (case, candidate) in [
-            ("an API's ARN", format!("arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{API_ID}")),
+        let longest_region = "r".repeat(ARN_REGION_MAX_LEN);
+        let over_long_region = "r".repeat(ARN_REGION_MAX_LEN + 1);
+        let shortest_region = "r".repeat(ARN_REGION_MIN_LEN);
+        let under_long_region = "r".repeat(ARN_REGION_MIN_LEN - 1);
+        for (case, region, candidate) in [
+            (
+                "an API's ARN",
+                REGION,
+                format!("arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{API_ID}"),
+            ),
             (
                 "a channel namespace's ARN",
+                REGION,
                 format!("arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{API_ID}/channelNamespace/default"),
             ),
             (
                 "a namespace name of one character, the shortest the name admits",
+                REGION,
                 format!("arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{API_ID}/channelNamespace/n"),
             ),
             (
                 "a namespace name at the longest the name admits",
+                REGION,
                 format!(
                     "arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{API_ID}/channelNamespace/{}",
                     "n".repeat(50)
@@ -153,10 +211,17 @@ mod tests {
             ),
             (
                 "a namespace name carrying the hyphen its expression admits",
+                REGION,
                 format!("arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{API_ID}/channelNamespace/a-1"),
             ),
             (
-                "an API in another Region and account",
+                "an API of another account in the Region addressed",
+                REGION,
+                format!("arn:aws:appsync:{REGION}:123456789012:apis/{API_ID}"),
+            ),
+            (
+                "an API in another Region, addressed through that Region's endpoint",
+                "eu-central-1",
                 format!("arn:aws:appsync:eu-central-1:123456789012:apis/{API_ID}"),
             ),
             // The ARNs this service ISSUES sit inside the member's `@length` window; the
@@ -164,52 +229,45 @@ mod tests {
             // as the address it is and resolved by the store.
             (
                 "an API ARN on the length of the ARNs this service issues",
-                format!(
-                    "arn:aws:appsync:{}:{ACCOUNT}:apis/{API_ID}",
-                    "r".repeat(ARN_REGION_MIN_LEN)
-                ),
+                shortest_region.as_str(),
+                format!("arn:aws:appsync:{shortest_region}:{ACCOUNT}:apis/{API_ID}"),
             ),
             (
                 "an API ARN on the longest the issued form reaches",
-                format!(
-                    "arn:aws:appsync:{}:{ACCOUNT}:apis/{API_ID}",
-                    "r".repeat(ARN_REGION_MAX_LEN)
-                ),
+                longest_region.as_str(),
+                format!("arn:aws:appsync:{longest_region}:{ACCOUNT}:apis/{API_ID}"),
             ),
             (
                 "an API ARN one character under the modelled minimum length",
-                format!(
-                    "arn:aws:appsync:{}:{ACCOUNT}:apis/{API_ID}",
-                    "r".repeat(ARN_REGION_MIN_LEN - 1)
-                ),
+                under_long_region.as_str(),
+                format!("arn:aws:appsync:{under_long_region}:{ACCOUNT}:apis/{API_ID}"),
             ),
             (
                 "an API ARN one character over the modelled maximum length",
-                format!(
-                    "arn:aws:appsync:{}:{ACCOUNT}:apis/{API_ID}",
-                    "r".repeat(ARN_REGION_MAX_LEN + 1)
-                ),
+                over_long_region.as_str(),
+                format!("arn:aws:appsync:{over_long_region}:{ACCOUNT}:apis/{API_ID}"),
             ),
             (
                 "an api id one character shorter than the issued one",
+                REGION,
                 format!("arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{}", &API_ID[..25]),
             ),
             (
                 "a namespace under an API ARN past the modelled maximum length",
+                over_long_region.as_str(),
                 format!(
-                    "arn:aws:appsync:{}:{ACCOUNT}:apis/{API_ID}/channelNamespace/default",
-                    "r".repeat(ARN_REGION_MAX_LEN + 1)
+                    "arn:aws:appsync:{over_long_region}:{ACCOUNT}:apis/{API_ID}/channelNamespace/default"
                 ),
             ),
             (
                 "a namespace under an API ARN on the modelled maximum length",
+                longest_region.as_str(),
                 format!(
-                    "arn:aws:appsync:{}:{ACCOUNT}:apis/{API_ID}/channelNamespace/default",
-                    "r".repeat(ARN_REGION_MAX_LEN)
+                    "arn:aws:appsync:{longest_region}:{ACCOUNT}:apis/{API_ID}/channelNamespace/default"
                 ),
             ),
         ] {
-            let refusal = tagged_resource_arn_refusal(&candidate);
+            let refusal = tagged_resource_arn_refusal(&candidate, region);
             assert!(
                 refusal.is_none(),
                 "case {case:?} ({candidate}): expected no refusal, got {refusal:?}"
@@ -286,11 +344,63 @@ mod tests {
             ),
             ("no ARN at all", "not-an-arn".to_string(), "Invalid input resource arn"),
         ] {
-            let refusal = tagged_resource_arn_refusal(&candidate);
+            let refusal = tagged_resource_arn_refusal(&candidate, REGION);
             assert_eq!(
                 refusal.as_deref(),
                 Some(expected),
                 "case {case:?} ({candidate}): expected {expected:?}, got {refusal:?}"
+            );
+        }
+    }
+
+    /// RULE: an ARN of a form this surface addresses a resource by, whose REGION is not the
+    /// one the request was addressed to, is refused with the sentence that names the Region
+    /// this endpoint expected.
+    ///
+    /// The rows differ along the RESOURCE the ARN names (an API, a channel namespace of
+    /// one), the Region it names (another Region of the same partition, a longer label than
+    /// the issued form carries, one that makes the ARN pass the member's `@length` ceiling)
+    /// and the Region the request was addressed to.
+    #[test]
+    fn an_arn_of_another_region_names_the_region_expected() {
+        // A Region label that makes the whole ARN one character longer than the member's
+        // declared ceiling, so the row crosses the length window as well as the Region.
+        let over_the_ceiling = "r".repeat(ARN_REGION_MAX_LEN + 1);
+        for (case, addressed, candidate) in [
+            (
+                "an API of another Region",
+                REGION,
+                format!("arn:aws:appsync:eu-central-1:{ACCOUNT}:apis/{API_ID}"),
+            ),
+            (
+                "a channel namespace of another Region",
+                REGION,
+                format!(
+                    "arn:aws:appsync:ap-south-1:{ACCOUNT}:apis/{API_ID}/channelNamespace/default"
+                ),
+            ),
+            (
+                "an ARN one character past the member's ceiling, naming another Region",
+                REGION,
+                format!("arn:aws:appsync:{over_the_ceiling}:{ACCOUNT}:apis/{API_ID}"),
+            ),
+            (
+                "the Region addressed read from the request rather than fixed",
+                "eu-west-1",
+                format!("arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{API_ID}"),
+            ),
+        ] {
+            let refusal = tagged_resource_arn_refusal(&candidate, addressed);
+            let expected = format!("Invalid input resource arn: expected region {addressed}");
+            assert_eq!(
+                refusal.as_deref(),
+                Some(expected.as_str()),
+                "case {case:?} ({candidate}): expected {expected:?}, got {refusal:?}"
+            );
+            let stated = refusal.unwrap_or_default();
+            assert!(
+                !stated.contains(&candidate),
+                "case {case:?}: expected nothing of the submitted ARN quoted, got {stated:?}"
             );
         }
     }

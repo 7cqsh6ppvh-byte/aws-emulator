@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcontrolplaneservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.appsync#ListApiKeysRequest")]
+// `skip_validation = ["nextToken"]`: a pagination token is OPAQUE — a value this service
+// did not write is not a resumption point but a payload its token reader cannot read — so
+// `PaginationToken`'s `@length` and `@pattern` are not re-enforced at the boundary: the
+// READER diagnoses the token in the handler, which is the answer AppSync gives for a token
+// it cannot resume from (`crate::state::pagination_token`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.appsync#ListApiKeysRequest",
+    skip_validation = ["nextToken"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListApiKeysInput {
     pub api_id: String,

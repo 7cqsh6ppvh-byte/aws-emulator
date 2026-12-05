@@ -4,8 +4,10 @@
 //! surface serves, end to end over HTTP.
 //!
 //! RULE: a tag key is judged by the key's OWN rule — the prefix AWS reserves (`aws:`,
-//! compared without regard to case) takes one fixed sentence of its own, and a key
-//! outside `TagKey`'s alphabet or length bounds takes the grammar's sentence
+//! compared without regard to case) takes one fixed sentence of its own, a key outside
+//! `TagKey`'s ALPHABET takes the TAG GRAMMAR (the one sentence that states the characters a
+//! tag may hold, which names no key), and a key outside its LENGTH bounds takes the
+//! sentence that names the key and the bounds
 //! (`smithy_query(query="shape", shape="TagKey")`: `@length` 1..128, `@pattern`
 //! `^(?!aws:)[ a-zA-Z+-=._:/]+$`) — so the SAME answer comes back whichever resource the
 //! request addresses, because the key rule is a property of the key and not of the
@@ -55,19 +57,28 @@ use crate::untag_resource::untag_resource;
 enum Refusal {
     /// The reserved prefix, which the service states as one sentence of its own.
     Reserved,
-    /// `TagKey`'s grammar, whose sentence names the rejected key.
+    /// `TagKey`'s alphabet, which the service states as the TAG GRAMMAR — the characters a
+    /// tag may hold, named without the key.
     Grammar,
     /// A key the modelled length bounds rule out. On `TagResource` the keys are map
-    /// keys, which the request boundary does not walk, so the handler states the
-    /// grammar's sentence; on `UntagResource` they are a modelled list, so the boundary
-    /// refuses the value in its own words. The status is the one answer both give.
+    /// keys, which the request boundary does not walk, so the handler states the sentence
+    /// that names the key and the bounds; on `UntagResource` they are a modelled list, so
+    /// the handler states the report over the whole list. The status is the one answer both
+    /// give.
     ByLength,
 }
 
-/// The sentence `TagKey`'s GRAMMAR is refused with: the rejected key, then the bounds
-/// and the alphabet the key broke, so a caller can fix the request from the message
-/// alone. Both published bounds are named, from the member's own `@length`.
-fn grammar_refusal(key: &str) -> String {
+/// The sentence `TagKey`'s GRAMMAR is refused with: the characters a tag may hold, and
+/// nothing of the request. The service's own copy is `state::INVALID_TAG_VALUE_MESSAGE`.
+fn grammar_refusal() -> String {
+    service_com_amazonaws_appsync_awsdeepdishcontrolplaneservice::state::INVALID_TAG_VALUE_MESSAGE
+        .to_string()
+}
+
+/// The sentence a key outside `TagKey`'s LENGTH bounds is refused with: the rejected key,
+/// then the bounds and the alphabet, so a caller can fix the request from the message alone.
+/// Both published bounds are named, from the member's own `@length`.
+fn length_refusal(key: &str) -> String {
     format!(
         "Invalid tag key {key}: a key must be between {TAG_KEY_MIN_LEN} and {TAG_KEY_MAX_LEN} \
          characters long, cannot begin with aws:, and can only contain letters, numbers, spaces \
@@ -254,24 +265,29 @@ async fn a_refused_tag_key_answers_the_same_on_every_served_resource_arn_form() 
                     }
                 }
                 Refusal::Grammar => {
-                    let expected = grammar_refusal(&key);
+                    let expected = grammar_refusal();
                     for (operation, answer) in [("TagResource", &written), ("UntagResource", &removed)] {
                         assert_eq!(
                             (answer.error_type.as_str(), answer.message.as_str()),
                             ("BadRequestException", expected.as_str()),
-                            "case {case:?} on {operation}: expected the grammar's sentence \
+                            "case {case:?} on {operation}: expected the tag grammar \
                              {expected:?}, got {answer:?}"
+                        );
+                        assert!(
+                            !answer.message.contains(&key),
+                            "case {case:?} on {operation}: expected the grammar to name no key, \
+                             got {answer:?}"
                         );
                     }
                 }
                 Refusal::ByLength => {
-                    // The write states the grammar's sentence; the removal's keys are a
-                    // modelled list, so the boundary words that one and only the status
-                    // is shared.
-                    let expected = grammar_refusal(&key);
+                    // The write states the sentence that names the key and the bounds; the
+                    // removal states the report over the whole list it was handed, so only
+                    // the status is shared.
+                    let expected = length_refusal(&key);
                     assert_eq!(
                         written.message, expected,
-                        "case {case:?} on TagResource: expected the grammar's sentence \
+                        "case {case:?} on TagResource: expected the length sentence \
                          {expected:?}, got {written:?}"
                     );
                 }

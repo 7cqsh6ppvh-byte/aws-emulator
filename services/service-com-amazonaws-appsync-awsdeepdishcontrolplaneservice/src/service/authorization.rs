@@ -85,6 +85,7 @@
 //! dispatch, so no handler of this service holds its store while this runs. Neither of
 //! those services reads this one's state.
 
+use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -653,6 +654,10 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
             // accept.
             let refused = submitted_violations::<Op>(svc.definition().protocol(), req);
             if !refused.is_empty() {
+                // The MAPS this service states a whole-map clause at ANOTHER member's name,
+                // read back from the body because the clause quotes the value the member
+                // held and no violation carries it.
+                let maps = submitted_maps(req);
                 // The clause a constraint one of a MAP's VALUES broke is stated at the map
                 // MEMBER, quoting the map the REQUEST carried and listing the value shape's
                 // whole declared set — which only a layer holding the request can build, so
@@ -671,6 +676,7 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
                 if let Some(stated) = crate::service::stated_refusal(
                     Some(Op::NAME),
                     &refused,
+                    &maps,
                     &|path| grouped.get(path).cloned(),
                 ) {
                     return svc.definition().refusal_response(
@@ -780,6 +786,42 @@ fn submitted_violations<Op: Operation>(
                 violation.value = Some(rendered);
             }
             violation
+        })
+        .collect()
+}
+
+/// The MAP the request carried at each member this service states a WHOLE-MAP clause at
+/// ([`crate::service::WHOLE_MAP_MEMBERS`]), rendered the way a clause quotes one —
+/// `{<key>=<value>, …}` in the order the request wrote the entries — keyed by that member.
+///
+/// The other half of a clause the violations cannot carry: a constraint declared on a map's
+/// VALUE shape is checked on each ENTRY and reported at that entry with that entry's value
+/// alone, where AWS states the clause at the map member and quotes the value that member
+/// held. Only this layer can answer it, because only this layer still has the request.
+///
+/// Read from the BODY, through the shared reading of a submitted map
+/// ([`::service_common::submitted_collections::submitted_map_entries`]), and bounded by the
+/// same ceiling one clause quotes a value to
+/// ([`::service_common::validation::quoted_echo`]); a member the body carries no map of
+/// strings at contributes nothing, which leaves the clause the walk itself built.
+fn submitted_maps(req: &RtRequest) -> HashMap<String, String> {
+    let Some(body) = req.body().bytes() else {
+        return HashMap::new();
+    };
+    crate::service::WHOLE_MAP_MEMBERS
+        .iter()
+        .filter_map(|member| {
+            let entries =
+                ::service_common::submitted_collections::submitted_map_entries(body, member)?;
+            let pairs: Vec<(&str, &str)> = entries
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str()))
+                .collect();
+            let rendered = ::service_common::validation::rendered_map(&pairs);
+            Some((
+                (*member).to_string(),
+                ::service_common::validation::quoted_echo(&rendered).into_owned(),
+            ))
         })
         .collect()
 }

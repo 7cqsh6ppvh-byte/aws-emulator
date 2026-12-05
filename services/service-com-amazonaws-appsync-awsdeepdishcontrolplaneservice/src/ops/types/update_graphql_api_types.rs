@@ -11,6 +11,10 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcontrolplaneservice.json");
 
+// The API's OWN user-pool configuration is judged by the HANDLER rather than at the
+// boundary, the same way `CreateGraphqlApi` judges it (see the note there): an API that does
+// not authenticate with `AMAZON_COGNITO_USER_POOLS` is not judged on the configuration and
+// stores none of it.
 #[smithy_macros::smithy(shape = "com.amazonaws.appsync#UpdateGraphqlApiRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateGraphqlApiInput {

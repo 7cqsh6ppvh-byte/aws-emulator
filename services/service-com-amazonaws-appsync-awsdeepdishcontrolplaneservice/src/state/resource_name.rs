@@ -25,13 +25,19 @@
 //! # An identifier that only ADDRESSES a resource
 //!
 //! The form is read where the value NAMES a resource the call writes — a create's or an
-//! update's `name` — and NOT where it only ADDRESSES one that already exists: a `name`,
-//! `typeName` or `fieldName` bound to the URI of a read or a delete is a LOOKUP KEY, and
-//! AppSync resolves it and reports the absent resource (the operation's modelled
-//! `NotFoundException`, HTTP 404, with that lookup's own sentence) rather than refusing the
-//! value for its characters. Those labels therefore carry `skip_validation` in
-//! `src/ops/types/` and no handler checks their form: a value outside the form simply
-//! matches no stored resource, which is the answer.
+//! update's `name`, and the FIELD a resolver is attached to — and NOT where it only
+//! ADDRESSES or REFERENCES one that already exists: a `name`, `typeName`, `fieldName`,
+//! `functionId` or `dataSourceName` bound to the URI of a read or a delete, or naming a
+//! dependency the call resolves, is a LOOKUP KEY, and AppSync resolves it and reports the
+//! absent resource (the operation's modelled `NotFoundException`, HTTP 404, with that
+//! lookup's own sentence) rather than refusing the value for its characters. Those members
+//! therefore carry `skip_validation` in `src/ops/types/` and no handler checks their form:
+//! a value outside the form matches no stored resource, which is the answer.
+//!
+//! What such a member IS still read for is its SIZE
+//! ([`looked_up_identifier_refusal`]): a value past the length this service admits is one
+//! no identifier of this service could ever be, so it is refused as malformed input rather
+//! than reported as a resource that happens to be missing.
 //!
 //! What the form is still read for is where the value NAMES a resource a call writes, which
 //! is every create and the updates that state a resource's own name
@@ -40,6 +46,20 @@
 /// `ResourceName`'s modelled length bounds.
 pub const RESOURCE_NAME_MIN_LEN: usize = 1;
 pub const RESOURCE_NAME_MAX_LEN: usize = 65_536;
+
+/// The longest identifier this service ADMITS, which is one character SHORT of the ceiling
+/// the shape declares.
+///
+/// Recorded behaviour: a value of exactly [`RESOURCE_NAME_MAX_LEN`] characters is refused.
+/// The two recorded calls that establish it are a `CreateResolver` whose `fieldName` is
+/// 65,536 characters long — which AWS refuses as an invalid name where the member NAMES a
+/// resource the call writes, rather than attaching the resolver — and a `CreateFunction`
+/// whose `dataSourceName` is that long, which AWS refuses as an invalid reference rather
+/// than reporting the data source absent the way it does for a shorter name it does not
+/// hold. So the window this service reads ends below the modelled ceiling rather than on it.
+/// Nothing in the model states that, which is why it is carried here as the bound the
+/// service applies.
+pub const ADMITTED_NAME_MAX_LEN: usize = RESOURCE_NAME_MAX_LEN - 1;
 
 /// `ResourceName`'s modelled `@pattern`, as the model writes it — anchored at both ends,
 /// so the expression has to admit the WHOLE name.
@@ -61,6 +81,15 @@ pub const FUNCTION_ID_SUBJECT: &str = "Function Id";
 /// resource carries its own spelling rather than one derived from the shape's name.
 pub const DATA_SOURCE_RESOURCE: &str = "data source";
 
+/// The resource a resolver's FIELD name belongs to, as the service names it in a refusal of
+/// that name — the subject [`invalid_field_name_message`] states, where the sentence it
+/// composes is explained.
+pub const FIELD_NAME_RESOURCE: &str = "field name";
+
+/// The subject a refusal names an EMPTY field name by, as the service writes it at the start
+/// of the sentence ([`name_not_specified_message`]).
+pub const FIELD_NAME_SUBJECT: &str = "Field name";
+
 /// [`RESOURCE_NAME_PATTERN`] compiled, which is how it is EVALUATED: see
 /// [`super::declared_pattern`] for the one reading of a `@pattern` a handler checks
 /// itself.
@@ -72,11 +101,16 @@ fn matches_resource_name_pattern(name: &str) -> bool {
     super::declared_pattern::matches_declared_pattern(&RESOURCE_NAME_REGEX, name)
 }
 
-/// Whether `name` is INSIDE the form `ResourceName` declares — its length bounds and its
-/// expression together. The one reading of that form in this module.
-fn inside_resource_name_form(name: &str) -> bool {
+/// Whether `name` is INSIDE the form `ResourceName` declares — the length this service
+/// admits ([`ADMITTED_NAME_MAX_LEN`]) and the expression together.
+///
+/// The ONE reading of that form: what a value NAMING a resource the call writes is refused
+/// against ([`resource_name_refusal`]), and what an identifier that only ADDRESSES one is
+/// read against — no stored resource can carry a name outside the form, so a value outside
+/// it matches nothing and the lookup answers the absence (see the module docs).
+pub fn is_resource_name(name: &str) -> bool {
     let length = name.chars().count();
-    (RESOURCE_NAME_MIN_LEN..=RESOURCE_NAME_MAX_LEN).contains(&length)
+    (RESOURCE_NAME_MIN_LEN..=ADMITTED_NAME_MAX_LEN).contains(&length)
         && matches_resource_name_pattern(name)
 }
 
@@ -92,7 +126,6 @@ pub fn invalid_resource_name_message(resource: &str) -> String {
 
 /// The text `BadRequestException` (HTTP 400) carries for an identifier that is outside
 /// the form the shape it targets declares, naming the identifier by `subject`.
-///
 /// One sentence, whose only variable part is WHICH identifier was refused: it recites
 /// neither the expression the value broke nor the value itself — the form a caller has to
 /// satisfy lives in the documentation the sentence sends them to. Every identifier of this
@@ -103,6 +136,22 @@ pub fn invalid_identifier_message(subject: &str) -> String {
     format!("The {subject} is invalid. Please refer to the documentation for more details.")
 }
 
+/// The text `BadRequestException` (HTTP 400) carries for a name the call REQUIRES that
+/// arrived EMPTY, naming it by `subject`.
+///
+/// AppSync tells a value that is NOT SPECIFIED apart from one that is INVALID: an empty
+/// value supplies no name at all, so the sentence states the member as missing rather than
+/// sending the caller to the documentation for a form its value never had
+/// ([`invalid_identifier_message`]). `subject` is the name as the service writes it at the
+/// start of a sentence ("Data source name", "Field name").
+///
+/// `crate::state::DATA_SOURCE_NAME_MISSING_MESSAGE` is this sentence for a data source's
+/// name, kept as a constant because a `const` cannot call a function; the test below holds
+/// the two to each other.
+pub fn name_not_specified_message(subject: &str) -> String {
+    format!("{subject} not specified.")
+}
+
 /// The refusal text for a `resource`'s `name` outside the form `ResourceName` declares —
 /// its length bounds or its expression — or `None` for one inside it.
 ///
@@ -111,7 +160,40 @@ pub fn invalid_identifier_message(subject: &str) -> String {
 /// constraints take the SAME sentence: the service states the member as invalid rather
 /// than stating which clause it broke.
 pub fn resource_name_refusal(resource: &str, name: &str) -> Option<String> {
-    (!inside_resource_name_form(name)).then(|| invalid_resource_name_message(resource))
+    (!is_resource_name(name)).then(|| invalid_resource_name_message(resource))
+}
+
+/// The text `BadRequestException` (HTTP 400) carries for a RESOLVER's `fieldName` outside
+/// that form: the sentence AppSync states for that member.
+///
+/// The word `name` appears TWICE in it — "The field name name is invalid. …" — once as the
+/// member AppSync names ("field name", [`FIELD_NAME_RESOURCE`]) and once from the template
+/// every malformed resource name is stated through ([`invalid_resource_name_message`]). The
+/// doubling is the recorded text and not a slip, which is why the sentence has an entry
+/// point of its own and the test below pins it in full: a reader "correcting" it to "The
+/// field name is invalid." would make the refusal diverge from AWS's.
+pub fn invalid_field_name_message() -> String {
+    invalid_resource_name_message(FIELD_NAME_RESOURCE)
+}
+
+/// The subject a refusal names a function's data source REFERENCE by, as the service writes
+/// it — the data source a function resolves against, rather than the `name` a data source
+/// carries ([`DATA_SOURCE_RESOURCE`]).
+pub const DATA_SOURCE_SUBJECT: &str = "DataSource";
+
+/// The refusal text for an identifier that only names a resource to LOOK UP and is too long
+/// to name one at all, or `None` for a value the lookup can answer.
+///
+/// An identifier that addresses or references a resource is resolved rather than
+/// pattern-checked (see the module docs): a value outside the form no stored name can carry
+/// simply matches nothing, and the absent resource is the answer. What is NOT a lookup is a
+/// value past the length this service admits ([`ADMITTED_NAME_MAX_LEN`]): the request
+/// carries a value no identifier of this service could ever be, so it is refused as the
+/// malformed input it is — in the service's one sentence for an invalid identifier, naming
+/// it by `subject` ([`invalid_identifier_message`]) — rather than reported as a resource
+/// that happens to be missing, which a client would retry.
+pub fn looked_up_identifier_refusal(subject: &str, name: &str) -> Option<String> {
+    (name.chars().count() > ADMITTED_NAME_MAX_LEN).then(|| invalid_identifier_message(subject))
 }
 
 #[cfg(test)]
@@ -157,8 +239,8 @@ mod tests {
             ("digits after the first character", "f1_2".to_string()),
             ("every class the expression admits", "Fn_0az".to_string()),
             (
-                "the longest name the bound admits",
-                "f".repeat(RESOURCE_NAME_MAX_LEN),
+                "the longest name this service admits",
+                "f".repeat(ADMITTED_NAME_MAX_LEN),
             ),
         ] {
             let refusal = resource_name_refusal(FUNCTION_RESOURCE, &name);
@@ -168,12 +250,62 @@ mod tests {
             );
         }
 
-        // One past the published maximum is refused, so the bound above is the bound.
-        let over_long = "f".repeat(RESOURCE_NAME_MAX_LEN + 1);
-        assert!(
-            resource_name_refusal(FUNCTION_RESOURCE, &over_long).is_some(),
-            "case \"one character past the maximum length\": expected a refusal"
-        );
+        // The modelled ceiling itself is refused, and so is anything past it, so the bound
+        // above is the bound this service applies.
+        for (case, length) in [
+            ("the modelled ceiling", RESOURCE_NAME_MAX_LEN),
+            ("one character past the modelled ceiling", RESOURCE_NAME_MAX_LEN + 1),
+        ] {
+            let over_long = "f".repeat(length);
+            assert!(
+                resource_name_refusal(FUNCTION_RESOURCE, &over_long).is_some(),
+                "case {case:?}: expected a refusal"
+            );
+        }
+    }
+
+    /// RULE: an identifier that only names a resource to LOOK UP is left to the lookup —
+    /// whatever characters it holds — until it is longer than this service admits, which is
+    /// a value no identifier could be and is refused as invalid input.
+    ///
+    /// The rows differ along the LENGTH (inside the window, on the longest admitted, on the
+    /// modelled ceiling and well past it) and along the characters the value holds, which
+    /// this rule does not read.
+    #[test]
+    fn a_looked_up_identifier_is_refused_only_past_the_admitted_length() {
+        for (case, name) in [
+            ("a name of the declared form", "orders".to_string()),
+            ("a hyphenated name the expression does not admit", "a-b".to_string()),
+            ("a name starting with a digit", "9orders".to_string()),
+            ("an empty name", String::new()),
+            (
+                "the longest name this service admits",
+                "d".repeat(ADMITTED_NAME_MAX_LEN),
+            ),
+        ] {
+            let refusal = looked_up_identifier_refusal(DATA_SOURCE_SUBJECT, &name);
+            assert!(
+                refusal.is_none(),
+                "case {case:?}: expected the value left to the lookup, got {refusal:?}"
+            );
+        }
+
+        for (case, length) in [
+            ("the modelled ceiling", RESOURCE_NAME_MAX_LEN),
+            ("far past the modelled ceiling", RESOURCE_NAME_MAX_LEN * 2),
+        ] {
+            let name = "d".repeat(length);
+            let refusal = looked_up_identifier_refusal(DATA_SOURCE_SUBJECT, &name);
+            assert_eq!(
+                refusal.as_deref(),
+                Some(
+                    "The DataSource is invalid. Please refer to the documentation for more \
+                     details."
+                ),
+                "case {case:?}: expected the service's sentence for an invalid identifier, got \
+                 {refusal:?}"
+            );
+        }
     }
 
     /// RULE: the sentence names whichever resource it was asked about.
@@ -217,5 +349,54 @@ mod tests {
                 "case {case:?}: expected the service's sentence, got {stated:?}"
             );
         }
+    }
+
+    /// RULE: a name the call requires that arrived EMPTY is stated as NOT SPECIFIED rather
+    /// than as invalid, named by its own subject — and the sentence the service states for a
+    /// data source's name is that same sentence.
+    #[test]
+    fn an_empty_name_is_stated_as_not_specified() {
+        for (case, subject, expected) in [
+            (
+                "a data source's name",
+                "Data source name",
+                super::super::DATA_SOURCE_NAME_MISSING_MESSAGE,
+            ),
+            ("a resolver's field name", "Field name", "Field name not specified."),
+        ] {
+            let stated = name_not_specified_message(subject);
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected the service's sentence, got {stated:?}"
+            );
+            assert!(
+                !stated.contains("invalid"),
+                "case {case:?}: expected the missing-value sentence rather than the invalid \
+                 one, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: a resolver's `fieldName` outside the declared form takes the sentence AppSync
+    /// states for that member, in which the word `name` appears twice — once as the member
+    /// AppSync names and once from the template every malformed name is stated through.
+    ///
+    /// Pinned in FULL here, so the doubling cannot be "corrected" into a sentence AWS does
+    /// not state.
+    #[test]
+    fn a_field_names_refusal_states_the_member_and_the_template() {
+        let stated = invalid_field_name_message();
+        assert_eq!(
+            stated,
+            "The field name name is invalid. Please refer to the documentation for more \
+             details.",
+            "case \"a resolver's field name\": expected AppSync's sentence, got {stated:?}"
+        );
+        assert_eq!(
+            stated,
+            resource_name_refusal(FIELD_NAME_RESOURCE, "echo-v2").unwrap_or_default(),
+            "case \"a value outside the form\": expected the same sentence the form refusal \
+             states, got {stated:?}"
+        );
     }
 }

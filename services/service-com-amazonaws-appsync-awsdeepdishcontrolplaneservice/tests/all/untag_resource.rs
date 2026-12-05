@@ -441,10 +441,6 @@ async fn an_arn_naming_no_resource_is_not_found() {
         ),
         ("a deleted API's ARN", deleted_arn),
         (
-            "the API's id under another Region",
-            format!("arn:aws:appsync:us-east-1:{ACCOUNT}:apis/{api_id}"),
-        ),
-        (
             "the API's id under another account",
             format!("arn:aws:appsync:{REGION}:123456789012:apis/{api_id}"),
         ),
@@ -477,6 +473,26 @@ async fn an_arn_naming_no_resource_is_not_found() {
         );
     }
 
+    // An ARN of another REGION is not an absence this endpoint can report: one endpoint
+    // serves one Region's resources, so such a value names a resource of ANOTHER endpoint
+    // and is refused as the malformed input it is, naming the Region this one expected.
+    let foreign = format!("arn:aws:appsync:us-east-1:{ACCOUNT}:apis/{api_id}");
+    let expected = format!("Invalid input resource arn: expected region {REGION}");
+    let removed = untag_resource(&router, &foreign, &keys(&["env"])).await;
+    assert_eq!(
+        (
+            removed.status,
+            removed.error_type.as_str(),
+            removed.message.as_str()
+        ),
+        (400, "BadRequestException", expected.as_str()),
+        "case \"the API's id under another Region\" ({foreign}): expected 400 \
+         BadRequestException {expected:?}, got {} {} {:?}",
+        removed.status,
+        removed.error_type,
+        removed.body
+    );
+
     // The resource that DOES exist is untouched, so the refusals are about the ARN
     // rather than about the route.
     let listed = list_tags(&router, &arn).await;
@@ -492,9 +508,11 @@ async fn an_arn_naming_no_resource_is_not_found() {
 ///
 /// The rows span the classes the rule reads: the reserved prefix, characters outside
 /// the modelled alphabet, and length on each side of the modelled bounds. The first
-/// two classes are stated by `TagKey`'s pattern and refused as AppSync's own
-/// `BadRequestException`; the length bounds are refused at the request boundary, so
-/// the row asserts the status and that nothing changed.
+/// two classes are stated as AppSync's own `BadRequestException` naming the ground — the
+/// reserved prefix in a sentence of its own, the alphabet as the TAG GRAMMAR, which names
+/// the characters a tag may hold rather than the key — while the length bounds are stated as
+/// the report over the whole key list, so the row asserts the status and that nothing
+/// changed.
 #[tokio::test]
 async fn a_key_outside_the_modelled_rule_is_refused_and_changes_nothing() {
     let router = router();
@@ -555,8 +573,11 @@ async fn a_key_outside_the_modelled_rule_is_refused_and_changes_nothing() {
                 removed.error_type, removed.body
             );
             assert!(
-                removed.message.contains("tag key"),
-                "case {label}: expected the refusal to name the rejected key, got {:?}",
+                removed.message.contains("tag key")
+                    || removed.message
+                        == service_com_amazonaws_appsync_awsdeepdishcontrolplaneservice::state::INVALID_TAG_VALUE_MESSAGE,
+                "case {label}: expected the key's own ground stated — the reserved prefix or \
+                 the tag grammar — got {:?}",
                 removed.message
             );
         }

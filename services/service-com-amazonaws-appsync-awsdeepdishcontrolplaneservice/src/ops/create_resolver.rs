@@ -202,6 +202,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // `fieldName` NAMES the field this resolver is attached to, so its form is read here
+        // rather than at the boundary (`skip_validation` on `CreateResolverInput`): the
+        // service answers a value outside the form `ResourceName` declares with ONE sentence
+        // naming that member (`crate::state::resource_name_refusal`), which only the
+        // operation that names it can choose, and an EMPTY value as the member NOT SPECIFIED
+        // — it supplies no field name at all. `typeName` and `dataSourceName` are NOT read
+        // that way: each only addresses or references something that already exists, and is
+        // resolved below.
+        let field_name_refusal = if input.field_name.is_empty() {
+            Some(crate::state::name_not_specified_message(
+                crate::state::FIELD_NAME_SUBJECT,
+            ))
+        } else if crate::state::is_resource_name(&input.field_name) {
+            None
+        } else {
+            Some(crate::state::invalid_field_name_message())
+        };
+        if let Some(message) = field_name_refusal {
+            return Err(CreateResolverErrorModeled::BadRequestException(BadRequestException {
+                message: Some(message),
+                ..Default::default()
+            })
+            .into());
+        }
+
+        // A `dataSourceName` longer than any identifier of this service could be is
+        // malformed input rather than a reference to something missing
+        // (`crate::state::looked_up_identifier_refusal`), so it is refused before the lookup
+        // below reports an absence a client would retry.
+        if let Some(message) = input.data_source_name.as_deref().and_then(|name| {
+            crate::state::looked_up_identifier_refusal(crate::state::DATA_SOURCE_SUBJECT, name)
+        }) {
+            return Err(CreateResolverErrorModeled::BadRequestException(BadRequestException {
+                message: Some(message),
+                ..Default::default()
+            })
+            .into());
+        }
+
         // A mapping template outside the modelled `@length` of `MappingTemplate` is
         // refused here rather than at the boundary (`skip_validation` on
         // `CreateResolverInput`): the shape's `@pattern` admits any content, newlines
@@ -374,6 +413,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateResolverErrorModeled::BadRequestException(BadRequestException {
                 message: Some(message),
                 ..Default::default()
+            })
+            .into());
+        }
+
+        // A resolver is attached to a field of a TYPE of the API, so a `typeName` no type
+        // could be DECLARED under names no type of it: the value is resolved as the address
+        // it is — the absent type is the answer
+        // (`crate::state::TYPE_NOT_FOUND_MESSAGE`) — rather than refused for its characters
+        // (`skip_validation` on `CreateResolverInput`, and `crate::state::resource_name` for
+        // that split). It is answered HERE rather than left to the field lookup below,
+        // because that lookup weighs the FIELD against a type the schema declares and says
+        // nothing about a type it declares nothing about.
+        //
+        // Its SIZE is left to the same lookup: the sentence an identifier too long to name
+        // anything is refused with NAMES that identifier
+        // (`crate::state::looked_up_identifier_refusal`), and no recording of this service
+        // shows the sentence it states for a TYPE — so an over-long `typeName` is answered as
+        // the absent type it names rather than given a sentence invented for it, the way
+        // `crate::service::enum_refusals` leaves a member whose sentence is unknown to the
+        // layer that states it.
+        if !crate::state::is_resource_name(&input.type_name) {
+            return Err(CreateResolverErrorModeled::NotFoundException(NotFoundException {
+                message: Some(crate::state::TYPE_NOT_FOUND_MESSAGE.to_string()),
             })
             .into());
         }

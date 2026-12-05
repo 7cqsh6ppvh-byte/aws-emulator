@@ -17,10 +17,11 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcont
 // the v1 list operations answer the service's own page-size sentence — and the boundary's
 // refusal seam, handed the broken clauses alone, cannot tell the two surfaces' `maxResults`
 // apart. See `crate::state::stated_constraints` for why the choice belongs to the
-// operation.
+// operation. `nextToken` carries it for the reason noted on `ListApiKeysInput`: a pagination
+// token is opaque, so the token READER diagnoses it in the handler.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.appsync#ListApisRequest",
-    skip_validation = ["maxResults"]
+    skip_validation = ["maxResults", "nextToken"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct ListApisInput {

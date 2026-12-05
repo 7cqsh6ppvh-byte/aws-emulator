@@ -14,10 +14,12 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcont
 // `skip_validation = ["maxResults"]`: "Retrieves the record of an existing introspection"
 // — the introspection the label addresses is resolved FIRST, so the page size is weighed
 // by the handler after that lookup rather than in front of it
-// (`crate::state::page_size_range_refusal`).
+// (`crate::state::page_size_range_refusal`). `nextToken` carries it for the reason noted on
+// `ListApiKeysInput`: a pagination token is opaque, so the token READER diagnoses it in the
+// handler.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.appsync#GetDataSourceIntrospectionRequest",
-    skip_validation = ["maxResults"]
+    skip_validation = ["maxResults", "nextToken"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct GetDataSourceIntrospectionInput {

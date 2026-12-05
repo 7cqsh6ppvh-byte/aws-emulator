@@ -17,9 +17,20 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcont
 // handler instead (`crate::state::mapping_templates_refusal`), and a `name` outside
 // `ResourceName`'s form is answered with the service's own sentence naming the resource
 // (`crate::state::resource_name_refusal`).
+//
+// `dataSourceName` carries it for the reason given there too: it only REFERENCES a data
+// source the API holds, so it is resolved rather than form-checked. `functionId` does NOT:
+// this surface carries the id to the boundary, where the service states its own
+// invalid-identifier sentence for it (`crate::service::function_id_refusal`), the way the
+// READ does — only the DELETE resolves a malformed id to the absent function.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.appsync#UpdateFunctionRequest",
-    skip_validation = ["name", "requestMappingTemplate", "responseMappingTemplate"]
+    skip_validation = [
+        "name",
+        "dataSourceName",
+        "requestMappingTemplate",
+        "responseMappingTemplate"
+    ]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateFunctionInput {

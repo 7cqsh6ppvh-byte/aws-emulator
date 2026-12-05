@@ -1,26 +1,34 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How the `functionId` an operation ADDRESSES a function by is refused when it is
-//! outside the form its target shape declares, end to end over the restJson1 wire.
+//! How the `functionId` an operation ADDRESSES a function by is answered when it is outside
+//! the form its target shape declares, end to end over the restJson1 wire.
 //!
 //! One rule is asserted here, over a table rather than over the one request that filed the
-//! issue: on every operation that addresses a function by its id, a `functionId` outside
-//! the form `ResourceName` declares — its `@pattern` `^[_A-Za-z][_0-9A-Za-z]*$` or its
-//! `@length` 1..65536 (`smithy_query(query="shape", shape="ResourceName")`) — is refused
-//! with AppSync's own modelled client error, `BadRequestException` at HTTP 400, carrying
-//! ONE sentence stating that identifier as invalid: it echoes neither the submitted id nor
-//! the expression it broke. `ValidationException` is no operation's modelled error on this
-//! service (`smithy_query(query="operation", operation="GetFunction")` — a client
-//! dispatching on the modelled error type would never match that code), and the framework's
-//! generic constraint report would both name it and quote the rejected value back.
+//! issue: the VOICE a malformed id is answered in is a property of the OPERATION carrying
+//! it, and each operation's is the one its own recording shows.
+//!
+//! * `GetFunction` and `UpdateFunction` state AppSync's own sentence for a malformed
+//!   identifier — `BadRequestException` at HTTP 400, "The Function Id is invalid. Please
+//!   refer to the documentation for more details." — which echoes neither the submitted id
+//!   nor the expression it broke. `ValidationException` is no operation's modelled error on
+//!   this service (`smithy_query(query="operation", operation="GetFunction")`), and the
+//!   framework's generic constraint report would both name it and quote the rejected value
+//!   back.
+//! * `DeleteFunction` RESOLVES the id instead: no id a create ever minted sits outside
+//!   `ResourceName`'s form — `@pattern` `^[_A-Za-z][_0-9A-Za-z]*$`, `@length` 1..65536
+//!   (`smithy_query(query="shape", shape="ResourceName")`) — so a value outside it matches no
+//!   stored function, and the answer is the absent function it found: `NotFoundException` at
+//!   HTTP 404 with "Function not found.", the same answer an id of the declared form the API
+//!   holds no function under gets.
 //!
 //! The rows differ along the OPERATION that addresses a function
 //! (`smithy_query(query="operation", operation="GetFunction,UpdateFunction,DeleteFunction")`
-//! — the three that carry `functionId` as a constrained `ResourceName` label) and along
-//! WHICH character outside the expression the id carries and WHERE it sits. The other half
-//! of the rule is asserted too: an id INSIDE the declared form is resolved rather than
-//! refused — it reads back the function it names, and names nothing when the API holds no
-//! such function — so the refusal is about the FORM of the id and not about the lookup.
+//! — the three that carry `functionId` as a constrained `ResourceName` label) and along WHICH
+//! character outside the expression the id carries and WHERE it sits. The other half of the
+//! rule is asserted too: an id INSIDE the declared form is resolved on every one of them —
+//! it reads back the function it names, and names nothing when the API holds no such
+//! function — so the refusal is about the FORM of the id and not about the lookup. Either
+//! way the function the call did not name survives.
 //!
 //! The `@length` ceiling is not reachable over the wire (a request line cannot carry a
 //! label of 65,537 characters), so the clause that states it is asserted on the refusal
@@ -36,15 +44,25 @@ use crate::error_contract::{call, create_api, router, Answer};
 const BAD_REQUEST: &str = "BadRequestException";
 const BAD_REQUEST_STATUS: u16 = 400;
 
+/// The status and error shape an absent function takes
+/// (`smithy_query(query="operation", operation="DeleteFunction")` — `NotFoundException`,
+/// `@httpError` 404).
+const NOT_FOUND: &str = "NotFoundException";
+const NOT_FOUND_STATUS: u16 = 404;
+
 /// The error code the framework would name a constraint refusal with — a shape no
-/// operation of this service models, which is why no refusal below may carry it.
+/// operation of this service models, which is why no answer below may carry it.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
-/// The sentence the service refuses a malformed function id with.
+/// The sentence the service refuses a malformed function id with, where it refuses the form
+/// at all.
 const INVALID_FUNCTION_ID: &str =
     "The Function Id is invalid. Please refer to the documentation for more details.";
 
-/// `ResourceName`'s modelled expression, which no refusal below may publish.
+/// The sentence the DELETE states for the function it could not find.
+const FUNCTION_NOT_FOUND: &str = "Function not found.";
+
+/// `ResourceName`'s modelled expression, which no answer below may publish.
 const RESOURCE_NAME_PATTERN: &str = r"^[_A-Za-z][_0-9A-Za-z]*$";
 
 /// One GraphQL API, one data source under it, and one function on that data source.
@@ -81,7 +99,7 @@ async fn fixture(router: &MultiServiceRouter, name: &str) -> (String, String, St
 }
 
 /// An `UpdateFunction` body naming `name` and `data_source`: well formed throughout, so
-/// the only thing a refusal below can be about is the id in the path.
+/// the only thing an answer below can be about is the id in the path.
 fn function_body(name: &str, data_source: &str) -> Value {
     json!({
         "name": name,
@@ -116,12 +134,16 @@ async fn address_function(
     }
 }
 
-/// The operations addressed below, in the order the model declares their routes.
+/// The operations that state the service's own sentence for a malformed id, in the order the
+/// model declares their routes.
+const REFUSING_OPERATIONS: &[&str] = &["GetFunction", "UpdateFunction"];
+
+/// Every operation that addresses a function by its id.
 const ADDRESSING_OPERATIONS: &[&str] = &["GetFunction", "UpdateFunction", "DeleteFunction"];
 
 /// The ids OUTSIDE the form `ResourceName` declares: each class of character the
 /// expression does not admit, at each position it can sit. Every one is a value a client
-/// can put in a request line, which is what makes the refusal reachable.
+/// can put in a request line, which is what makes the answer reachable.
 const MALFORMED_IDS: &[(&str, &str)] = &[
     ("a leading digit", "1dfnmbaqz5fvdjkrxoth6qjuxe"),
     ("digits only", "0123456789"),
@@ -133,9 +155,8 @@ const MALFORMED_IDS: &[(&str, &str)] = &[
     ("a leading plus, where a leading underscore is admitted", "+private"),
 ];
 
-/// RULE: a malformed function id is the service's own `BadRequestException` stating that
-/// identifier as invalid, on every operation that addresses a function by it, and the
-/// refused call writes nothing.
+/// RULE: on the operations that refuse the FORM, a malformed function id is the service's own
+/// `BadRequestException` stating that identifier as invalid, and the call writes nothing.
 #[tokio::test]
 async fn a_malformed_function_id_states_the_identifier_under_the_services_own_code() {
     let router = router();
@@ -149,7 +170,7 @@ async fn a_malformed_function_id_states_the_identifier_under_the_services_own_co
     .await;
 
     for &(class, malformed) in MALFORMED_IDS {
-        for operation in ADDRESSING_OPERATIONS {
+        for operation in REFUSING_OPERATIONS {
             let case = format!("{operation} with {class}");
             let answer =
                 address_function(&router, operation, &api_id, malformed, &data_source).await;
@@ -178,7 +199,7 @@ async fn a_malformed_function_id_states_the_identifier_under_the_services_own_co
             );
         }
 
-        // None of the three refusals touched the stored function.
+        // Neither refusal touched the stored function.
         let after = call(
             &router,
             "GET",
@@ -195,9 +216,55 @@ async fn a_malformed_function_id_states_the_identifier_under_the_services_own_co
     }
 }
 
-/// RULE's other half: an id INSIDE the declared form is RESOLVED — the minted id reads the
-/// function back, and an id of that form the API does not hold is a not-found rather than
-/// the malformed-id refusal.
+/// RULE, the DELETE's half: the id is RESOLVED there, so a malformed one answers the absent
+/// function — the same answer an id of the declared form the API holds no function under
+/// gets — and the function the call did not name survives.
+#[tokio::test]
+async fn a_malformed_function_id_names_the_absent_function_on_the_delete() {
+    let router = router();
+    let (api_id, data_source, function_id) = fixture(&router, "Api_function_id_delete").await;
+
+    let mut rows: Vec<(&str, &str)> = MALFORMED_IDS.to_vec();
+    rows.push(("an id of the declared form the API does not hold", "fabsentid"));
+
+    for (class, addressed) in &rows {
+        let answer =
+            address_function(&router, "DeleteFunction", &api_id, addressed, &data_source).await;
+        assert_eq!(
+            (
+                answer.status,
+                answer.error_type.as_str(),
+                answer.message.as_str()
+            ),
+            (NOT_FOUND_STATUS, NOT_FOUND, FUNCTION_NOT_FOUND),
+            "case \"DeleteFunction with {class}\": expected {NOT_FOUND_STATUS} {NOT_FOUND} \
+             {FUNCTION_NOT_FOUND:?}, got {answer:?}"
+        );
+        assert_ne!(
+            answer.message, INVALID_FUNCTION_ID,
+            "case \"DeleteFunction with {class}\": expected the absence rather than a refusal \
+             of the form, got {answer:?}"
+        );
+    }
+
+    // The function the calls did not name is still there, and still deletable by its own id.
+    let deleted = address_function(
+        &router,
+        "DeleteFunction",
+        &api_id,
+        &function_id,
+        &data_source,
+    )
+    .await;
+    assert_eq!(
+        deleted.status, 200,
+        "case \"the id the create minted\": expected the delete to be served, got {deleted:?}"
+    );
+}
+
+/// RULE's other half: an id INSIDE the declared form is RESOLVED on every operation — the
+/// minted id reads the function back, and an id of that form the API does not hold is a
+/// not-found rather than the malformed-id refusal.
 #[tokio::test]
 async fn a_function_id_inside_the_declared_form_is_resolved() {
     let router = router();
@@ -230,8 +297,8 @@ async fn a_function_id_inside_the_declared_form_is_resolved() {
             let answer = address_function(&router, operation, &api_id, absent, &data_source).await;
             assert_eq!(
                 (answer.status, answer.error_type.as_str()),
-                (404, "NotFoundException"),
-                "case {case:?}: expected 404 NotFoundException, got {answer:?}"
+                (NOT_FOUND_STATUS, NOT_FOUND),
+                "case {case:?}: expected {NOT_FOUND_STATUS} {NOT_FOUND}, got {answer:?}"
             );
             assert_ne!(
                 answer.message, INVALID_FUNCTION_ID,

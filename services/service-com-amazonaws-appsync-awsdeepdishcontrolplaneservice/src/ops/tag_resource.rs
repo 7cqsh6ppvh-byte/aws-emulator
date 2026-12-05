@@ -157,8 +157,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // Which resource is tagged, and with what, comes from the request body and the
-        // ARN alone, so nothing here reads the request's metadata.
-        let _ = ctx;
+        // ARN; the REGION the request was addressed to decides which endpoint's resources
+        // that ARN may name.
+        let region = crate::state::request_region(ctx);
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(TagResourceErrorModeled::InternalFailureException(
@@ -171,9 +172,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `ResourceArn`'s modelled form describes ONE of the ARNs this surface serves, so
         // the value is read against the union of the forms this service issues for a
-        // resource that carries tags (the member carries `skip_validation` for that
-        // reason), before anything is written.
-        if let Some(message) = crate::state::tagged_resource_arn_refusal(&input.resource_arn) {
+        // resource that carries tags, and against the Region addressed (the member carries
+        // `skip_validation` for that reason), before anything is written.
+        if let Some(message) =
+            crate::state::tagged_resource_arn_refusal(&input.resource_arn, &region)
+        {
             return Err(TagResourceErrorModeled::BadRequestException(BadRequestException {
                 message: Some(message),
                 ..Default::default()

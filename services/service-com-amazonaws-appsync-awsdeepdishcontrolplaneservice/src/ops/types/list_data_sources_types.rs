@@ -11,7 +11,12 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcontrolplaneservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.appsync#ListDataSourcesRequest")]
+// `skip_validation = ["nextToken"]`: see the note on `ListApiKeysInput` — a pagination
+// token is opaque, so the token READER diagnoses it in the handler.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.appsync#ListDataSourcesRequest",
+    skip_validation = ["nextToken"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListDataSourcesInput {
     pub api_id: String,

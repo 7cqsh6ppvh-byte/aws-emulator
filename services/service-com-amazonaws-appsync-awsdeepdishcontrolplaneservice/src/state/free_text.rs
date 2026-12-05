@@ -96,25 +96,48 @@ fn template_size_message(member: &str) -> String {
     )
 }
 
+/// The subjects a refusal names an EMPTY mapping template by, as the service writes them at
+/// the start of the sentence — the template's DIRECTION and the member it is
+/// ([`template_missing_message`]).
+const REQUEST_TEMPLATE_SUBJECT: &str = "Request mapping template";
+const RESPONSE_TEMPLATE_SUBJECT: &str = "Response mapping template";
+
+/// The text AppSync states an EMPTY mapping template with: the member stated as NOT
+/// SPECIFIED, named by its own direction — `None` for a member that is neither of the two
+/// templates, which this service states no such sentence for.
+///
+/// An empty template supplies no template at all, so the service states the member as
+/// missing rather than reciting the bounds a value it never had would have to sit inside:
+/// the same split it takes for every other name a call requires
+/// (`crate::state::name_not_specified_message`, whose subject this names). The two members
+/// are matched EXPLICITLY, so a third member reaching this cannot be given one of their
+/// sentences by default.
+fn template_missing_message(member: &str) -> Option<String> {
+    let subject = match member {
+        REQUEST_MAPPING_TEMPLATE_MEMBER => REQUEST_TEMPLATE_SUBJECT,
+        RESPONSE_MAPPING_TEMPLATE_MEMBER => RESPONSE_TEMPLATE_SUBJECT,
+        _ => return None,
+    };
+    Some(super::name_not_specified_message(subject))
+}
+
 /// The refusal text for a mapping template outside `MappingTemplate`'s modelled
 /// `@length`, or `None` for one inside it — including a member the request omits, which
 /// sets no template at all.
 ///
 /// The two bounds are worded differently, as the service words them: a template past the
 /// ceiling takes the size sentence ([`template_size_message`]), and one below the minimum —
-/// i.e. an empty template, which is no template at all rather than an over-large one — takes
-/// the member-and-range wording.
+/// i.e. an empty template, which is no template at all rather than an over-large one — is
+/// stated as the member NOT SPECIFIED ([`template_missing_message`]).
 pub fn mapping_template_refusal(member: &str, template: Option<&str>) -> Option<String> {
     let template = template?;
     if template.chars().count() > MAPPING_TEMPLATE_MAX_LEN {
         return Some(template_size_message(member));
     }
-    length_refusal(
-        member,
-        template,
-        MAPPING_TEMPLATE_MIN_LEN,
-        MAPPING_TEMPLATE_MAX_LEN,
-    )
+    if template.chars().count() < MAPPING_TEMPLATE_MIN_LEN {
+        return template_missing_message(member);
+    }
+    None
 }
 
 /// The refusal text for the pair of mapping templates one create or update carries,
@@ -182,17 +205,14 @@ mod tests {
     #[test]
     fn a_template_outside_the_modelled_length_is_refused_by_member() {
         let too_long = template(MAPPING_TEMPLATE_MAX_LEN + 1);
-        // An EMPTY template is no template at all: it takes the member-and-range wording.
+        // An EMPTY template is no template at all: it is stated as the member NOT SPECIFIED.
         let cases: &[(&str, Option<&str>, Option<&str>, &str)] = &[
-            ("an empty request template", Some(""), None, "request"),
-            ("an empty response template", None, Some(""), "response"),
+            ("an empty request template", Some(""), None, "Request"),
+            ("an empty response template", None, Some(""), "Response"),
         ];
-        for (case, request, response, member) in cases {
+        for (case, request, response, direction) in cases {
             let refusal = mapping_templates_refusal(*request, *response);
-            let expected = format!(
-                "Invalid {member}MappingTemplate given. Must be between \
-                 {MAPPING_TEMPLATE_MIN_LEN} and {MAPPING_TEMPLATE_MAX_LEN} characters long."
-            );
+            let expected = format!("{direction} mapping template not specified.");
             assert_eq!(
                 refusal.as_deref(),
                 Some(expected.as_str()),

@@ -47,6 +47,12 @@ const RESOURCE_NAME_MAX_LEN: usize = 65_536;
 const INVALID_DATA_SOURCE_NAME: &str =
     "The data source name is invalid. Please refer to the documentation for more details.";
 
+/// The sentence the service refuses an EMPTY data-source name with: AppSync tells a value
+/// that is NOT SPECIFIED apart from one that is INVALID, so an empty name states the member
+/// as missing rather than sending the caller to the documentation. Written out here for the
+/// same reason as the sentence above.
+const DATA_SOURCE_NAME_NOT_SPECIFIED: &str = "Data source name not specified.";
+
 /// `CreateDataSource`'s path for `api_id`.
 fn create_path(api_id: &str) -> String {
     format!("/v1/apis/{api_id}/datasources")
@@ -89,13 +95,21 @@ fn malformed_names() -> Vec<(&'static str, String)> {
         ("a non-ASCII letter", "cliënts".to_string()),
         ("an emoji", "orders🎉".to_string()),
         ("a newline inside the name", "orders\ntable".to_string()),
-        ("an empty name, short of the minimum length", String::new()),
         (
             "one character past the maximum length",
             "d".repeat(RESOURCE_NAME_MAX_LEN + 1),
         ),
+        (
+            "the modelled ceiling itself, which this service does not admit",
+            "d".repeat(RESOURCE_NAME_MAX_LEN),
+        ),
     ]
 }
+
+/// The longest data-source name this service ADMITS, one character short of the ceiling
+/// `ResourceName` declares: recorded behaviour refuses a name of exactly that ceiling, so
+/// the window ends below it (`crate::state::ADMITTED_NAME_MAX_LEN` carries the same reading).
+const ADMITTED_NAME_MAX_LEN: usize = RESOURCE_NAME_MAX_LEN - 1;
 
 /// How long a name a request line still carries comfortably.
 const ADDRESSABLE_NAME_LEN: usize = 1_024;
@@ -214,8 +228,8 @@ async fn a_data_source_name_inside_the_declared_form_round_trips() {
             "Orders_Table_42".to_string(),
         ),
         (
-            "the longest name the bound admits",
-            "d".repeat(RESOURCE_NAME_MAX_LEN),
+            "the longest name this service admits",
+            "d".repeat(ADMITTED_NAME_MAX_LEN),
         ),
     ] {
         let created = call(&router, "POST", &create_path(&api_id), Some(body(&name))).await;
@@ -280,4 +294,58 @@ async fn a_data_source_name_inside_the_declared_form_round_trips() {
             );
         }
     }
+}
+
+/// RULE: a data-source name the call REQUIRES that arrived EMPTY is stated as NOT SPECIFIED
+/// rather than as invalid — AppSync tells a missing value apart from a malformed one — under
+/// the operation's own modelled client error, and the refused call writes nothing.
+///
+/// The rows differ along the OPERATION that requires the name (the create and the update,
+/// each carrying it in the body) and along what else the request carries, which the rule
+/// does not read.
+#[tokio::test]
+async fn an_empty_data_source_name_is_stated_as_not_specified() {
+    let router = router();
+    let api_id = create_api(&router, "Api_data_source_name_missing").await;
+
+    let seeded = "orders";
+    let created = call(&router, "POST", &create_path(&api_id), Some(body(seeded))).await;
+    assert_eq!(
+        created.status, 200,
+        "case seed the data source: expected 200, got {created:?}"
+    );
+
+    for (case, path, request) in [
+        ("CreateDataSource", create_path(&api_id), body("")),
+        (
+            "UpdateDataSource",
+            data_source_path(&api_id, seeded),
+            json!({"name": "", "type": "NONE", "description": "renamed"}),
+        ),
+    ] {
+        let answer = call(&router, "POST", &path, Some(request)).await;
+        assert_eq!(
+            (
+                answer.status,
+                answer.error_type.as_str(),
+                answer.message.as_str()
+            ),
+            (
+                BAD_REQUEST_STATUS,
+                BAD_REQUEST,
+                DATA_SOURCE_NAME_NOT_SPECIFIED
+            ),
+            "case {case:?} with an empty name: expected {BAD_REQUEST_STATUS} {BAD_REQUEST} \
+             {DATA_SOURCE_NAME_NOT_SPECIFIED:?}, got {answer:?}"
+        );
+    }
+
+    // The refusals left the API holding the one data source it was seeded with, under the
+    // name it was created with.
+    let read = get_data_source(&router, &api_id, seeded).await;
+    assert_eq!(
+        read.body["dataSource"]["name"],
+        json!(seeded),
+        "case \"a refused write\": expected the seeded data source untouched, got {read:?}"
+    );
 }

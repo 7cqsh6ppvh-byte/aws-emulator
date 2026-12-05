@@ -83,6 +83,11 @@ const RESOURCE_NOT_FOUND: &str = "Resource was not found";
 /// AppSync's fixed text for a value that is no resource ARN of this service at all.
 const INVALID_RESOURCE_ARN: &str = "Invalid input resource arn";
 
+/// The Region every call of this suite is addressed to, which is the Region a tagging ARN
+/// has to name — the one the shared harness signs for
+/// (`crate::error_contract`), written out here because a refusal states it.
+const REGION: &str = "eu-west-1";
+
 /// The data source every API here is seeded with, whose name is INSIDE the declared form.
 const SEEDED_DATA_SOURCE: &str = "orders";
 
@@ -593,32 +598,35 @@ async fn the_tagging_surface_resolves_an_arn_of_its_form_whatever_its_width() {
     /// An api id of the 26 characters this service mints, which no create here mints.
     const ABSENT_ID: &str = "abcdefghijklmnopqrstuvwxyz";
 
-    // The widths of the one field the issued form varies in, around the member's modelled
-    // 70..75 window: a Region label of 9 characters puts the ARN on 70 and one of 14 on 75.
+    // The widths of the fields the issued form varies in, around the member's modelled
+    // 70..75 window, with the Region label FIXED at the Region these calls are addressed to
+    // (`eu-west-1`, nine characters, which puts an ARN carrying a 26-character id on 70): a
+    // value of another Region names a resource of another endpoint, which is a different
+    // answer (below), so the width is varied through the api id.
     let absent: Vec<(&str, String)> = vec![
         (
             "an ARN on the modelled minimum length",
-            format!("arn:aws:appsync:us-west-2:{ACCOUNT}:apis/{ABSENT_ID}"),
+            format!("arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{ABSENT_ID}"),
         ),
         (
             "an ARN on the modelled maximum length",
-            format!("arn:aws:appsync:eu-west-1-abcd:{ACCOUNT}:apis/{ABSENT_ID}"),
+            format!("arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{ABSENT_ID}abcde"),
         ),
         (
             "an ARN one character under the modelled minimum length",
-            format!("arn:aws:appsync:us-west-2:{ACCOUNT}:apis/{}", &ABSENT_ID[..25]),
+            format!("arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{}", &ABSENT_ID[..25]),
         ),
         (
             "an ARN one character over the modelled maximum length",
-            format!("arn:aws:appsync:eu-west-1-abcde:{ACCOUNT}:apis/{ABSENT_ID}"),
+            format!("arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{ABSENT_ID}abcdef"),
         ),
         (
             "an ARN far under the modelled minimum length",
-            format!("arn:aws:appsync:us-west-2:{ACCOUNT}:apis/a"),
+            format!("arn:aws:appsync:{REGION}:{ACCOUNT}:apis/a"),
         ),
         (
             "an ARN far over the modelled maximum length",
-            format!("arn:aws:appsync:us-west-2:{ACCOUNT}:apis/{ABSENT_ID}{ABSENT_ID}"),
+            format!("arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{ABSENT_ID}{ABSENT_ID}"),
         ),
     ];
 
@@ -674,6 +682,36 @@ async fn the_tagging_surface_resolves_an_arn_of_its_form_whatever_its_width() {
                 (BAD_REQUEST.0, BAD_REQUEST.1, INVALID_RESOURCE_ARN),
                 "case {case:?} ({candidate}) on {operation}: expected {} {} \
                  {INVALID_RESOURCE_ARN:?}, got {answer:?}",
+                BAD_REQUEST.0,
+                BAD_REQUEST.1
+            );
+        }
+    }
+
+    // A value of the issued form whose REGION is not the one addressed names a resource of
+    // ANOTHER endpoint, so it is refused with the sentence that names the Region expected —
+    // whatever its width, which is what tells this refusal apart from the absences above.
+    let foreign_region = format!("Invalid input resource arn: expected region {REGION}");
+    for (case, candidate) in [
+        (
+            "another Region at the modelled minimum length",
+            format!("arn:aws:appsync:us-west-2:{ACCOUNT}:apis/{ABSENT_ID}"),
+        ),
+        (
+            "another Region one character over the modelled maximum length",
+            format!("arn:aws:appsync:eu-west-1-abcde:{ACCOUNT}:apis/{ABSENT_ID}"),
+        ),
+    ] {
+        for (operation, answer) in tagging_calls(&router, &candidate).await {
+            assert_eq!(
+                (
+                    answer.status,
+                    answer.error_type.as_str(),
+                    answer.message.as_str()
+                ),
+                (BAD_REQUEST.0, BAD_REQUEST.1, foreign_region.as_str()),
+                "case {case:?} ({candidate}) on {operation}: expected {} {} \
+                 {foreign_region:?}, got {answer:?}",
                 BAD_REQUEST.0,
                 BAD_REQUEST.1
             );

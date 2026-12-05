@@ -310,10 +310,6 @@ async fn an_arn_naming_no_resource_is_not_found() {
         ),
         ("a deleted API's ARN", deleted_arn),
         (
-            "the API's id under another Region",
-            format!("arn:aws:appsync:us-east-1:{ACCOUNT}:apis/{api_id}"),
-        ),
-        (
             "the API's id under another account",
             format!("arn:aws:appsync:{REGION}:123456789012:apis/{api_id}"),
         ),
@@ -330,6 +326,28 @@ async fn an_arn_naming_no_resource_is_not_found() {
             answer.body
         );
     }
+
+    // An ARN of another REGION is not an absence this endpoint can report: one endpoint
+    // serves one Region's resources, so such a value names a resource of ANOTHER endpoint
+    // and is refused as the malformed input it is, naming the Region this one expected.
+    let foreign = format!("arn:aws:appsync:us-east-1:{ACCOUNT}:apis/{api_id}");
+    let expected = format!("Invalid input resource arn: expected region {REGION}");
+    let answer = list_tags(&router, &foreign).await;
+    assert_eq!(
+        (answer.status, answer.error_type.as_str()),
+        (400, "BadRequestException"),
+        "case \"the API's id under another Region\" ({foreign}): expected 400 \
+         BadRequestException, got {} {} {:?}",
+        answer.status,
+        answer.error_type,
+        answer.body
+    );
+    assert_eq!(
+        answer.body["message"].as_str(),
+        Some(expected.as_str()),
+        "case \"the API's id under another Region\": expected {expected:?}, got {:?}",
+        answer.body
+    );
 
     // The resource that DOES exist is still listed, so the refusals above are about
     // the ARN that named nothing rather than about the route.

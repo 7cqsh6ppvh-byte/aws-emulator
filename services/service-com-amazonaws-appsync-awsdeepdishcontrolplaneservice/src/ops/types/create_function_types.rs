@@ -20,9 +20,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcont
 // `ResourceName`'s form is answered with the service's own sentence NAMING the resource
 // (`crate::state::resource_name_refusal`), which only this operation can choose — the
 // boundary's refusal seam is handed the broken clauses with no operation to key on.
+//
+// `dataSourceName` carries it too: that member only REFERENCES a data source the API
+// already holds, so AppSync looks the name up and reports the absent data source rather
+// than refusing the value for its characters — a name no stored data source can carry
+// simply matches none (`crate::state::resource_name`). What the handler does read is its
+// SIZE, which is the one thing a reference can get so wrong that it names no data source at
+// all (`crate::state::looked_up_identifier_refusal`).
 #[smithy_macros::smithy(
     shape = "com.amazonaws.appsync#CreateFunctionRequest",
-    skip_validation = ["name", "requestMappingTemplate", "responseMappingTemplate"]
+    skip_validation = [
+        "name",
+        "dataSourceName",
+        "requestMappingTemplate",
+        "responseMappingTemplate"
+    ]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct CreateFunctionInput {

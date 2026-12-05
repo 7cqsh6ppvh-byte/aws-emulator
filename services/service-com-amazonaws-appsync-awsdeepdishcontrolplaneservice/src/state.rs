@@ -125,6 +125,11 @@ pub use batching::*;
 mod added_tags;
 pub use added_tags::*;
 
+/// The tag keys an untag call lists, judged as the keys the call REMOVES: the element
+/// shape's declared length, and the report a key outside it is refused with.
+mod removed_tag_keys;
+pub use removed_tag_keys::*;
+
 /// The environmental-variable map a write carries, judged as the MAP the request sent: the
 /// key shape's declared bounds and alphabet, and the report a key outside them is refused
 /// with.
@@ -3279,16 +3284,25 @@ pub const RESERVED_TAG_KEY_MESSAGE: &str =
 /// Why `key` is not a tag key a caller may set, as the text a `BadRequestException`
 /// (HTTP 400) states it with, or `None` when it is one.
 ///
-/// The two grounds are worded separately, because the service states them separately: a
-/// key under the reserved prefix takes [`RESERVED_TAG_KEY_MESSAGE`], and a key outside
-/// `TagKey`'s length bounds or alphabet takes [`invalid_tag_key_message`]. Shared by
-/// every operation that carries tag keys, so one key is refused one way.
+/// The three grounds are worded separately, because the service states them separately: a
+/// key under the reserved prefix takes [`RESERVED_TAG_KEY_MESSAGE`], a key outside
+/// `TagKey`'s length bounds takes [`invalid_tag_key_message`], and a key holding a
+/// character outside the alphabet that shape's pattern admits takes the TAG GRAMMAR
+/// ([`INVALID_TAG_VALUE_MESSAGE`]) — the one sentence that states the characters a TAG may
+/// hold, which is the same sentence a tag VALUE outside that alphabet takes: the grammar is
+/// one rule about one alphabet, so the service states it once however the offending text
+/// reached it, and it names no key.
+///
+/// Shared by every operation that carries tag keys, so one key is refused one way.
 pub fn tag_key_refusal(key: &str) -> Option<String> {
     if is_reserved_tag_key(key) {
         return Some(RESERVED_TAG_KEY_MESSAGE.to_string());
     }
-    if !is_tag_key(key) {
+    if !(TAG_KEY_MIN_LEN..=TAG_KEY_MAX_LEN).contains(&key.chars().count()) {
         return Some(invalid_tag_key_message(key));
+    }
+    if !is_tag_key(key) {
+        return Some(INVALID_TAG_VALUE_MESSAGE.to_string());
     }
     None
 }
@@ -3325,9 +3339,33 @@ pub fn tag_limit_exceeded_message(requested: usize) -> String {
     )
 }
 
+/// AppSync's refusal text for a CREATE carrying more tags than one resource may hold: the
+/// resultant tag set and the quota it must not pass.
+///
+/// `quota` is the bound the broken constraint carries, so the sentence states the model's
+/// own ceiling rather than a number spelled here; nothing of the submitted map is echoed.
+/// The tags are stated as the "user" tags because the quota is on the tags a CALLER sets —
+/// the ones AWS reserves for itself ([`RESERVED_TAG_KEY_PREFIX`]) are not a caller's to
+/// submit.
+pub fn tag_set_quota_message(quota: i64) -> String {
+    format!("The resultant tag set must not have more than {quota} user tags.")
+}
+
 /// AppSync's fixed, request-independent text for an API that is absent, carried by
 /// `NotFoundException` (HTTP 404) by every operation that resolves an `apiId`.
 pub const API_NOT_FOUND_MESSAGE: &str = "API not found.";
+
+/// AppSync's text for a member the model rules out outright — one that is absent though
+/// the operation requires it, or that carries no value the member could hold — naming the
+/// member and nothing of the request.
+///
+/// The one copy of that sentence: the boundary's own wording for an absent required member
+/// (`crate::service::member_refusal`) and the handlers that weigh such a member themselves
+/// state it from here, so a member the model rules out is refused one way wherever the
+/// judgement is made.
+pub fn invalid_member_message(member: &str) -> String {
+    format!("Invalid {member} given.")
+}
 
 /// AppSync's fixed, request-independent text for a tagged resource that is absent,
 /// carried by `NotFoundException` (HTTP 404) by every operation that resolves a

@@ -194,10 +194,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // at the boundary (`skip_validation` on `UpdateDataSourceInput`), for the reason
         // the create's own refusal states: the service answers it with ONE sentence
         // naming the resource whose name it is (`crate::state::resource_name_refusal`),
-        // under the operation's own modelled `BadRequestException`.
-        if let Some(message) =
+        // under the operation's own modelled `BadRequestException` — and an EMPTY name as
+        // the member NOT SPECIFIED, the same way the create states it.
+        let name_refusal = if input.name.is_empty() {
+            Some(crate::state::DATA_SOURCE_NAME_MISSING_MESSAGE.to_string())
+        } else {
             crate::state::resource_name_refusal(crate::state::DATA_SOURCE_RESOURCE, &input.name)
-        {
+        };
+        if let Some(message) = name_refusal {
             return Err(UpdateDataSourceErrorModeled::BadRequestException(BadRequestException {
                 message: Some(message),
                 ..Default::default()

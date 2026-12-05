@@ -13,9 +13,15 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcont
 
 // `skip_validation = ["resourceArn"]`: see the note on `ListTagsForResourceInput` — the
 // route's own member is read against the ARN forms this service issues, in the handler.
+//
+// `skip_validation = ["tagKeys"]`: the list the call names is judged in the handler
+// (`crate::state::removed_tag_keys_report`), because the clause AppSync states quotes the
+// WHOLE list where the boundary's walk reports one element of it, and because the list's own
+// `@length` MAXIMUM is not enforced on this call at all — a call naming more keys than
+// `TagKeyList` admits is performed (see `crate::ops::untag_resource`).
 #[smithy_macros::smithy(
     shape = "com.amazonaws.appsync#UntagResourceRequest",
-    skip_validation = ["resourceArn"]
+    skip_validation = ["resourceArn", "tagKeys"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct UntagResourceInput {

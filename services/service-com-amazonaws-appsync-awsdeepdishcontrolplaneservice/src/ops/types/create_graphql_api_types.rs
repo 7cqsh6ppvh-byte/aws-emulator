@@ -11,6 +11,13 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcontrolplaneservice.json");
 
+// The API's OWN user-pool configuration is judged by the HANDLER rather than at the
+// boundary: it configures the `AMAZON_COGNITO_USER_POOLS` authentication type, and an API
+// that does not authenticate with that type is not judged on it at all — the create
+// SUCCEEDS, echoes the configuration it was sent and stores none of it
+// (`crate::ops::create_graphql_api`). The member that carries the choice is on the
+// configuration's own shape, so the `skip_validation` for it sits there (`shared_types`,
+// `UserPoolConfig`).
 #[smithy_macros::smithy(shape = "com.amazonaws.appsync#CreateGraphqlApiRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct CreateGraphqlApiInput {

@@ -413,7 +413,20 @@ pub struct LogConfig {
     pub exclude_verbose_content: bool,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.appsync#UserPoolConfig")]
+// `skip_validation = ["defaultAction"]`: the action a user-pool configuration takes for a
+// request its pool does not match belongs to the `AMAZON_COGNITO_USER_POOLS` authentication
+// type, and an API that does not authenticate with that type is NOT judged on it — the call
+// succeeds, echoes the configuration it was sent and stores none of it
+// (`crate::ops::create_graphql_api`). WHETHER the value is judged therefore depends on
+// another member of the same request, which the boundary's walk cannot express, so the
+// handlers take it (`crate::state::user_pool_default_action_refusal`). This shape is reached
+// by `CreateGraphqlApi` and `UpdateGraphqlApi` alone — an additional provider's pool is
+// `CognitoUserPoolConfig`, which declares no such member
+// (`smithy_query(query="shape", shape="CognitoUserPoolConfig")`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.appsync#UserPoolConfig",
+    skip_validation = ["defaultAction"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct UserPoolConfig {
     pub user_pool_id: String,

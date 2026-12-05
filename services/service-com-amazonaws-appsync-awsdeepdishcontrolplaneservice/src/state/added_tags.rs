@@ -6,27 +6,35 @@
 //! that map before the resource exists: a key no tag could be addressed by leaves a resource
 //! carrying a tag no caller can name, so the create is refused and nothing is written.
 //!
-//! The judgement is over the KEY SHAPE's declared `@length`: `TagMap`'s key targets `TagKey`,
-//! `@length` 1..128 (`smithy_query(query="shape", shape="TagMap,TagKey")`), and a map's keys
-//! are the one constraint class no walk ahead of a handler reports — the validating walk
-//! treats a key as a path segment rather than as a constrained leaf
+//! The judgement is over the whole KEY RULE: `TagMap`'s key targets `TagKey`, `@length`
+//! 1..128 with `@pattern "^(?!aws:)[ a-zA-Z+-=._:/]+$"`
+//! (`smithy_query(query="shape", shape="TagMap,TagKey")`), and a map's keys are the one
+//! constraint class no walk ahead of a handler reports — the validating walk treats a key as
+//! a path segment rather than as a constrained leaf
 //! (`vendor/smithy-schema-server/src/constraints.rs`), which is the same split
 //! [`crate::state::is_environment_variable_key`] is there for — so the handler applies it.
 //!
-//! The REFUSAL is the validation report over the member AppSync names the added tags in
-//! (`addedTags`, [`ADDED_TAGS_MEMBER`]), quoting the map the request carried and listing what
-//! a key of it has to satisfy
-//! ([`::service_common::validation_message::map_key_refusal_quoting`], the tree's one
-//! statement of a map-key clause). It carries the key shape's two length requirements and no
-//! expression: the report states the requirements the tagging judgement applies, and the
-//! alphabet and the prefix AWS reserves are the TAGGING surface's own rule, worded there as
-//! the service words it ([`crate::state::tag_key_refusal`]).
+//! The two halves of that rule are worded differently, because the service words them
+//! differently:
+//!
+//! * a key outside the shape's declared `@length` takes the validation report over the
+//!   member AppSync names the added tags in (`addedTags`, [`ADDED_TAGS_MEMBER`]), quoting the
+//!   map the request carried and listing what a key of it has to satisfy
+//!   ([`::service_common::validation_message::map_key_refusal_quoting`], the tree's one
+//!   statement of a map-key clause). It carries the key shape's two length requirements and
+//!   no expression: the report states the requirements that judgement applies;
+//! * a key holding a character tags may not hold, or sitting under the prefix AWS reserves,
+//!   takes the TAGGING surface's own sentence for that ground
+//!   ([`crate::state::tag_key_refusal`]) — the same sentence the tag write and the untag
+//!   state, because it is one rule about one alphabet wherever a key is submitted.
 //!
 //! Shared by every operation whose input carries a `TagMap` beside the resource it creates
 //! (`CreateApi`, `CreateGraphqlApi`, `CreateChannelNamespace`, `CreateDomainName`), so one
 //! unusable key is refused one way whichever resource the call mints.
 
 use std::collections::HashMap;
+
+use ::aws_smithy_schema_server::constraints::ViolationKind;
 
 use super::{TAG_KEY_MAX_LEN, TAG_KEY_MIN_LEN};
 
@@ -40,21 +48,38 @@ fn tag_key_length_admitted(key: &str) -> bool {
     (TAG_KEY_MIN_LEN..=TAG_KEY_MAX_LEN).contains(&key.chars().count())
 }
 
-/// The refusal text for a create whose `tags` carry a key outside `TagKey`'s declared
-/// `@length`, or `None` for a map whose every key is inside it — a request carrying no tags
-/// at all included.
+/// The refusal text for a create whose `tags` carry a key no tag could be addressed by, or
+/// `None` for a map whose every key is one — a request carrying no tags at all included.
 ///
-/// ONE clause for the map member whatever key got it wrong and however many keys did, which
-/// is what a clause about map keys states: the requirements are the key shape's whole
-/// declared set as the judgement applies it, not the one bound a key crossed.
+/// A key outside `TagKey`'s declared `@length` states the report at the added-tags member:
+/// ONE clause whatever key got it wrong and however many keys did, which is what a clause
+/// about map keys states — the requirements are the key shape's whole declared set as the
+/// judgement applies it, not the one bound a key crossed.
 ///
 /// The map is quoted the way a clause quotes one — `{<key>=<value>, …}` in KEY order
 /// ([`::service_common::validation::rendered_map_in_key_order`]) — because the map reaches a
 /// handler as the built input's own unordered map, so the order the request wrote its entries
 /// in is not there to state. A rendering past the largest value one clause quotes leaves the
 /// clause without its value half rather than growing the answer with the request.
+///
+/// Every OTHER ground a key can be refused on — a character tags may not hold, the prefix
+/// AWS reserves — takes the tagging surface's own sentence for it
+/// ([`super::tag_key_refusal`]), and is stated after the report: a key the length rule
+/// already refuses is not diagnosed twice. The keys are weighed in KEY order, so a map
+/// getting two of them wrong is refused the same way on every call.
 pub fn added_tags_refusal(tags: Option<&HashMap<String, String>>) -> Option<String> {
     let tags = tags?;
+    if let Some(report) = added_tags_length_report(tags) {
+        return Some(report);
+    }
+    let mut keys: Vec<&str> = tags.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    keys.into_iter().find_map(super::tag_key_refusal)
+}
+
+/// The report for a `tags` map carrying a key outside `TagKey`'s declared `@length`, or
+/// `None` when every key is inside it (see [`added_tags_refusal`]).
+fn added_tags_length_report(tags: &HashMap<String, String>) -> Option<String> {
     if tags.keys().all(|key| tag_key_length_admitted(key)) {
         return None;
     }
@@ -74,6 +99,42 @@ pub fn added_tags_refusal(tags: Option<&HashMap<String, String>>) -> Option<Stri
             None,
         ),
     )
+}
+
+/// The minimum length of a `TagValue`: the shape declares `min: 0`, so the empty string is
+/// a value a tag may carry (`smithy_query(query="shape", shape="TagValue")`).
+pub const TAG_VALUE_MIN_LEN: usize = 0;
+
+/// The maximum length of a `TagValue` ([`TAG_VALUE_MIN_LEN`]).
+pub const TAG_VALUE_MAX_LEN: usize = 256;
+
+/// The report a refusal states for a tag whose VALUE is outside `TagValue`'s declared
+/// `@length`, over the map `quoted` the call carried — or `None` when the map the clause
+/// would quote is not in hand, which leaves the refusal to the clause the validating walk
+/// built for the ENTRY.
+///
+/// The value shape's constraints are checked by that walk ON EACH ENTRY and reported at the
+/// entry (`<map member>.<key>`) with the one bound that was crossed, where AppSync reports
+/// them at the member it names the added tags by ([`ADDED_TAGS_MEMBER`]), quoting the whole
+/// map that member held and listing the value shape's WHOLE declared set
+/// ([`::service_common::validation_message::map_value_set_requirement`], the tree's one
+/// statement of a map-value clause) — so one offending map is ONE validation error however
+/// many of its entries got it wrong.
+pub fn added_tags_value_report(quoted: Option<&str>) -> Option<String> {
+    let requirements = [
+        ::service_common::validation_message::requirement(ViolationKind::MaxLength(
+            TAG_VALUE_MAX_LEN as i64,
+        )),
+        ::service_common::validation_message::requirement(ViolationKind::MinLength(
+            TAG_VALUE_MIN_LEN as i64,
+        )),
+    ];
+    let clause = format!(
+        "Value '{}' at '{ADDED_TAGS_MEMBER}' failed to satisfy constraint: {}",
+        quoted?,
+        ::service_common::validation_message::map_value_set_requirement(&requirements),
+    );
+    ::service_common::validation_message::envelope_over(&[clause])
 }
 
 #[cfg(test)]

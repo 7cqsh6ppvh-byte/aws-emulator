@@ -209,6 +209,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The API's OWN `userPoolConfig` configures the `AMAZON_COGNITO_USER_POOLS`
+        // authentication type, so it is judged — and kept — only by an API that
+        // authenticates with that type, exactly as on the create: an API of any other type is
+        // not judged on it (`skip_validation` on `UserPoolConfig$defaultAction` in
+        // `src/ops/types/`), the stored API is left carrying none, and the response echoes
+        // the configuration the request sent.
+        let configures_user_pool = input.authentication_type
+            == crate::service::graphql_api::user_pool::USER_POOL_AUTH_TYPE;
+        if configures_user_pool {
+            if let Some(message) = input.user_pool_config.as_ref().and_then(|config| {
+                crate::state::user_pool_default_action_refusal(&config.default_action)
+            }) {
+                return Err(crate::scaffolded::Scaffolded::validation(message));
+            }
+        }
+        let echoed_user_pool_config = input.user_pool_config.clone();
+        let stored_user_pool_config = if configures_user_pool {
+            input.user_pool_config
+        } else {
+            None
+        };
+
         // The configuration the API is to be left with has to be well formed on the
         // same grounds as the one it was created with — an authentication type that
         // is set up through a member of its own needs that member, no authentication
@@ -218,7 +240,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(message) = crate::state::graphql_api_config_refusal(
             &input.authentication_type,
             input.open_id_connect_config.as_ref(),
-            input.user_pool_config.as_ref(),
+            echoed_user_pool_config.as_ref(),
             input.lambda_authorizer_config.as_ref(),
             input
                 .additional_authentication_providers
@@ -272,7 +294,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.resolver_count_limit = input.resolver_count_limit;
         record.merged_api_execution_role_arn = input.merged_api_execution_role_arn;
         record.log_config = input.log_config;
-        record.user_pool_config = input.user_pool_config;
+        record.user_pool_config = stored_user_pool_config;
         record.open_id_connect_config = input.open_id_connect_config;
         record.lambda_authorizer_config = input.lambda_authorizer_config;
         record.additional_authentication_providers = input
@@ -295,7 +317,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Answer from the STORED record, so this body is the one `GetGraphqlApi` and
         // `ListGraphqlApis` answer with afterwards — minus the API's `dns` records,
         // which this reply does not carry (`crate::state::GraphqlApiRecord::to_updated_graphql_api`).
-        let graphql_api = record.to_updated_graphql_api();
+        let graphql_api = GraphqlApi {
+            user_pool_config: record
+                .user_pool_config
+                .clone()
+                .or(echoed_user_pool_config),
+            ..record.to_updated_graphql_api()
+        };
         drop(guard);
 
         // Turning logging on brings no log group into existence: the group an API's records

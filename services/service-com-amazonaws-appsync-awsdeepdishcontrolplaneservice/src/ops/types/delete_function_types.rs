@@ -11,7 +11,17 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcontrolplaneservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.appsync#DeleteFunctionRequest")]
+// `skip_validation = ["functionId"]`: this operation's recorded answer to an id outside the
+// form `ResourceName` declares is the ABSENT function, not a refusal of the value — the
+// label only ADDRESSES a function of the API, and an id no minted function can carry simply
+// matches none, so the lookup answers and the function the call did not name survives. The
+// READ states the service's invalid-identifier sentence for the same id instead
+// (`crate::service::function_id_refusal`), which is the per-operation reading the rest of
+// this service takes; `crate::state::resource_name` carries that split.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.appsync#DeleteFunctionRequest",
+    skip_validation = ["functionId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DeleteFunctionInput {
     pub api_id: String,

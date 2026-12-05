@@ -193,10 +193,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // answers it with ONE sentence naming the resource whose name it is, which only
         // the operation that names that resource can choose (see
         // `crate::state::resource_name_refusal`), and with the operation's own modelled
-        // `BadRequestException` rather than a code this operation does not model.
-        if let Some(message) =
+        // `BadRequestException` rather than a code this operation does not model. An EMPTY
+        // name supplies no name at all, which the service states as the member NOT SPECIFIED
+        // rather than as an invalid one (`crate::state::DATA_SOURCE_NAME_MISSING_MESSAGE`,
+        // the same sentence a resolver that names no data source takes).
+        let name_refusal = if input.name.is_empty() {
+            Some(crate::state::DATA_SOURCE_NAME_MISSING_MESSAGE.to_string())
+        } else {
             crate::state::resource_name_refusal(crate::state::DATA_SOURCE_RESOURCE, &input.name)
-        {
+        };
+        if let Some(message) = name_refusal {
             return Err(CreateDataSourceErrorModeled::BadRequestException(BadRequestException {
                 message: Some(message),
                 ..Default::default()

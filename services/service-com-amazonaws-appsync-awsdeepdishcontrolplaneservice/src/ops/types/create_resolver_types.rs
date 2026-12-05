@@ -21,9 +21,24 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcont
 // it refused every such template before this handler ran. The shape's `@length` is the
 // bound that remains, and `crate::state::mapping_templates_refusal` is where this
 // operation enforces it.
+//
+// `typeName`, `fieldName` and `dataSourceName` carry it too, each for the voice AppSync
+// states that member in: `typeName` only ADDRESSES a type of the API, so a value no type
+// could be declared under matches none and the absent type is the answer
+// (`crate::state::TYPE_NOT_FOUND_MESSAGE`); `dataSourceName` only REFERENCES a data source
+// the API holds, so it is looked up the same way; and `fieldName` NAMES the field the
+// resolver is attached to, which AppSync refuses in its own sentence naming that member
+// (`crate::state::resource_name_refusal`) rather than with the member's modelled
+// expression.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.appsync#CreateResolverRequest",
-    skip_validation = ["requestMappingTemplate", "responseMappingTemplate"]
+    skip_validation = [
+        "typeName",
+        "fieldName",
+        "dataSourceName",
+        "requestMappingTemplate",
+        "responseMappingTemplate"
+    ]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct CreateResolverInput {

@@ -154,9 +154,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A pure read: the tags reported are the ones the resource holds, and
-        // nothing about them depends on this request's metadata.
-        let _ = ctx;
+        // A pure read: the tags reported are the ones the resource holds. What the request's
+        // metadata decides is which endpoint's resources the ARN may name.
+        let region = crate::state::request_region(ctx);
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListTagsForResourceErrorModeled::InternalFailureException(
@@ -169,10 +169,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `ResourceArn`'s modelled form describes ONE of the ARNs this surface serves, so
         // the value is read against the union of the forms this service issues for a
-        // resource that carries tags (the member carries `skip_validation` for that
-        // reason): a value of no such form names nothing this service could address and is
-        // the malformed request it is, under the one client error these operations model.
-        if let Some(message) = crate::state::tagged_resource_arn_refusal(&input.resource_arn) {
+        // resource that carries tags, and against the Region addressed (the member carries
+        // `skip_validation` for that reason): a value of no such form, or one naming another
+        // Region, names nothing this endpoint could address and is the malformed request it
+        // is, under the one client error these operations model.
+        if let Some(message) =
+            crate::state::tagged_resource_arn_refusal(&input.resource_arn, &region)
+        {
             return Err(ListTagsForResourceErrorModeled::BadRequestException(BadRequestException {
                 message: Some(message),
                 ..Default::default()

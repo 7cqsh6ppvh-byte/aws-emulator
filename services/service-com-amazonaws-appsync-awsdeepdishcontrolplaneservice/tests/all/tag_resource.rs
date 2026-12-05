@@ -450,10 +450,6 @@ async fn an_arn_naming_no_resource_is_not_found() {
         ),
         ("a deleted API's ARN", deleted_arn),
         (
-            "the API's id under another Region",
-            format!("arn:aws:appsync:us-east-1:{ACCOUNT}:apis/{api_id}"),
-        ),
-        (
             "the API's id under another account",
             format!("arn:aws:appsync:{REGION}:123456789012:apis/{api_id}"),
         ),
@@ -482,6 +478,22 @@ async fn an_arn_naming_no_resource_is_not_found() {
         );
     }
 
+    // An ARN of another REGION is not an absence this endpoint can report: one endpoint
+    // serves one Region's resources, so such a value names a resource of ANOTHER endpoint
+    // and is refused as the malformed input it is, naming the Region this one expected.
+    let foreign = format!("arn:aws:appsync:us-east-1:{ACCOUNT}:apis/{api_id}");
+    let expected = format!("Invalid input resource arn: expected region {REGION}");
+    let written = tag_resource(&router, &foreign, json!({ "env": "prod" })).await;
+    assert_eq!(
+        (written.status, written.error_type.as_str(), written.message.as_str()),
+        (400, "BadRequestException", expected.as_str()),
+        "case \"the API's id under another Region\" ({foreign}): expected 400 \
+         BadRequestException {expected:?}, got {} {} {:?}",
+        written.status,
+        written.error_type,
+        written.body
+    );
+
     // The resource that DOES exist is untouched, so the refusals are about the ARN
     // rather than about the route.
     let listed = list_tags(&router, &arn).await;
@@ -496,7 +508,10 @@ async fn an_arn_naming_no_resource_is_not_found() {
 /// Rule 4: a key outside `TagKey`'s rule is refused, and the stored map is untouched.
 ///
 /// The rows span the classes the rule reads: length on each side of the modelled
-/// bounds, the reserved prefix, and characters outside the modelled alphabet.
+/// bounds, the reserved prefix, and characters outside the modelled alphabet. Each ground
+/// is stated in the words the service states it in — the bounds name the rejected key, the
+/// reserved prefix and the alphabet name the ground itself — so the row asserts the status
+/// and that the refusal is one of those sentences.
 #[tokio::test]
 async fn a_key_outside_the_modelled_rule_is_a_bad_request() {
     let router = router();
@@ -507,6 +522,8 @@ async fn a_key_outside_the_modelled_rule_is_a_bad_request() {
     .await;
     let arn = created["arn"].as_str().expect("the created API carries an ARN").to_string();
 
+    let grammar =
+        service_com_amazonaws_appsync_awsdeepdishcontrolplaneservice::state::INVALID_TAG_VALUE_MESSAGE;
     let too_long = "k".repeat(TAG_KEY_MAX_LEN + 1);
     let cases: [(&str, String); 7] = [
         ("a key one character under the minimum of 1", String::new()),
@@ -533,8 +550,8 @@ async fn a_key_outside_the_modelled_rule_is_a_bad_request() {
             written.body
         );
         assert!(
-            written.message.contains("tag key"),
-            "case {label}: expected the refusal to name the rejected key, got {:?}",
+            written.message.contains("tag key") || written.message == grammar,
+            "case {label}: expected the key's own ground stated, got {:?}",
             written.message
         );
 

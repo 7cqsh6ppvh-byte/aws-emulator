@@ -15,11 +15,10 @@
 //! takes the wrong branch.
 //!
 //! It is asserted over a TABLE whose rows differ along what the rule generalises over: the
-//! OPERATION and its HTTP method, WHERE the offending value sits (a map key, a map value, a
-//! list element, a query parameter), the CLASS of constraint broken (a minimum length, a
-//! maximum length, a pattern) and the kind of shape that declares it (a map, a list, a
-//! string). Each clause's expression is read from the model, named on the constant that
-//! carries it.
+//! OPERATION and its HTTP method, WHERE the offending value sits (a map, a map value, a
+//! string member), the CLASS of constraint broken (a minimum length, a maximum length, a
+//! pattern) and the kind of shape that declares it (a map, a string). Each clause's
+//! expression is read from the model, named on the constant that carries it.
 
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_appsync_awsdeepdishcontrolplaneservice::state;
@@ -59,10 +58,10 @@ const DOMAIN_NAME_MAX_LEN: usize = 253;
 /// `CreateDomainName`'s path. Source: the `http` binding of `CreateDomainName`.
 const DOMAIN_NAMES_PATH: &str = "/v1/domainnames";
 
-/// `PaginationToken`'s declared expression. Source:
-/// `smithy_query(query="shape", shape="PaginationToken")`.
-const PAGINATION_TOKEN_PATTERN: &str = r"^[\S]+$";
-
+/// `PaginationToken`'s declared expression is not re-enforced at the request boundary: a
+/// token is OPAQUE, so the token READER diagnoses one this service did not write
+/// (`crate::state::pagination_token`), and no row here breaks it.
+///
 /// The modelled maximum of `EnvironmentVariableMap`, the entries one API may carry. Source:
 /// `smithy_query(query="shape", shape="EnvironmentVariableMap")` — `@length` 0..50.
 const ENVIRONMENT_VARIABLES_MAX: usize = 50;
@@ -207,16 +206,6 @@ fn rows(api_id: &str, api_arn: &str) -> Vec<Row> {
                 "Map value must satisfy constraint: [Member must have length less than or \
                  equal to {ENVIRONMENT_VARIABLE_VALUE_MAX}, Member must have length greater \
                  than or equal to {ENVIRONMENT_VARIABLE_VALUE_MIN}]"
-            ),
-        },
-        Row {
-            case: "a pagination token outside its declared pattern",
-            method: "GET",
-            path: "/v1/domainnames?nextToken=has%20a%20space".to_string(),
-            body: None,
-            member: "nextToken".to_string(),
-            requirement: format!(
-                "Member must satisfy regular expression pattern: {PAGINATION_TOKEN_PATTERN}"
             ),
         },
     ]

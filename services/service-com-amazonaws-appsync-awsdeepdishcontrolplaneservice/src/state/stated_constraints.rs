@@ -307,6 +307,48 @@ pub fn evaluated_template_refusal(template: &str) -> Option<String> {
     ))
 }
 
+/// The member path a refusal of an API's own user-pool configuration's default action is
+/// reported at: `userPoolConfig.defaultAction`, spelled as the framework's validating walk
+/// spells a member of a nested structure.
+pub const USER_POOL_DEFAULT_ACTION_MEMBER: &str = "userPoolConfig.defaultAction";
+
+/// The values `DefaultAction` declares — "the action that you want your GraphQL API to take
+/// when a request that uses Amazon Cognito user pool authentication doesn't match the Amazon
+/// Cognito user pool configuration" (`smithy_query(query="shape",
+/// shape="DefaultAction,UserPoolConfig")`) — in the order the model declares them, which is
+/// the order a report recites them in.
+pub const USER_POOL_DEFAULT_ACTIONS: &[&str] = &["ALLOW", "DENY"];
+
+/// The constraint report for a `userPoolConfig.defaultAction` outside the value set
+/// `DefaultAction` declares, or `None` for a value inside it.
+///
+/// The check runs in the handler (`UserPoolConfig$defaultAction` carries `skip_validation`
+/// in `src/ops/types/shared_types.rs`) because WHETHER it runs at all depends on another
+/// member: the configuration configures the `AMAZON_COGNITO_USER_POOLS` authentication type,
+/// and an API that does not authenticate with that type is not judged on it — the
+/// configuration is neither validated nor stored (see `crate::ops::create_graphql_api`),
+/// which the boundary's walk cannot express.
+///
+/// The REPORT is the one the validating layer builds for a value outside an enumerated set,
+/// with the rejected value withheld — it is precisely the value the set does not contain —
+/// under the code that layer answers with, which is what this member's refusals carry.
+pub fn user_pool_default_action_refusal(action: &str) -> Option<String> {
+    if USER_POOL_DEFAULT_ACTIONS.contains(&action) {
+        return None;
+    }
+    constraint_report(vec![Violation {
+        path: USER_POOL_DEFAULT_ACTION_MEMBER.to_string(),
+        kind: ViolationKind::EnumValue(
+            USER_POOL_DEFAULT_ACTIONS
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect(),
+        ),
+        value: None,
+        sensitive: false,
+    }])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

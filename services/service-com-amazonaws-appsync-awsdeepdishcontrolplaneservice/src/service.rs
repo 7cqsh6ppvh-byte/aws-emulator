@@ -246,12 +246,12 @@ fn member_refusal(violations: &[Violation]) -> Option<Refused> {
         let label = refusal_label(member);
         let range = RANGED_MEMBERS.iter().find(|(name, ..)| *name == member);
         let message = match violation.kind {
-            ViolationKind::MissingRequiredMember => format!("Invalid {label} given."),
+            ViolationKind::MissingRequiredMember => crate::state::invalid_member_message(label),
             ViolationKind::MinValue(_) | ViolationKind::MaxValue(_) => match range {
                 Some((_, min, max, sentence)) => range_message(label, *min, *max, *sentence),
                 // A range this model does not declare cannot be stated; name the
                 // member alone rather than inventing bounds for it.
-                None => format!("Invalid {label} given."),
+                None => crate::state::invalid_member_message(label),
             },
             _ => return None,
         };
@@ -307,9 +307,23 @@ fn authorizer_ttl_refusal(violations: &[Violation]) -> Option<Refused> {
 /// enumerate `SDL` and `JSON`).
 const FORMAT_MEMBER: &str = "format";
 
+/// The operations that READ a caller-supplied type definition, which the `format` says how
+/// to read: `CreateType` and `UpdateType` each take a `definition` beside the member
+/// (`smithy_query(query="operation", operation="CreateType,UpdateType")`).
+///
+/// A `format` the service does not enumerate names no reading of that definition, so these
+/// operations state the DEFINITION as unreadable rather than the member as invalid — the
+/// refusal the caller gets for a definition the declared format could not be parsed under
+/// (`crate::state::DEFINITION_NOT_READABLE_MESSAGE`). Every other operation carrying the
+/// member only REPORTS in that format and states the member itself
+/// ([`format_refusal`]).
+const DEFINITION_READING_OPERATIONS: &[&str] = &["CreateType", "UpdateType"];
+
 /// AppSync's own refusal for a `format` whose value is outside the enumerated set the
 /// member's type declares: its `BadRequestException`, naming the member and the rejected
-/// value — the one value the caller has to change, and the one the service does echo.
+/// value — the one value the caller has to change, and the one the service does echo —
+/// except on an operation that READS a definition in that format
+/// ([`DEFINITION_READING_OPERATIONS`]), which states the definition it could not read.
 ///
 /// The framework's generic report would name `ValidationException`, a shape no operation
 /// of this service models, so a client matching on `BadRequestException` would never
@@ -317,12 +331,18 @@ const FORMAT_MEMBER: &str = "format";
 /// members AppSync states FIXED text for, and this one sentence quotes the rejected value.
 /// A member in neither keeps the framework's wording with the rejected value lifted out
 /// ([`without_rejected_enum_values`]).
-fn format_refusal(violations: &[Violation]) -> Option<Refused> {
+fn format_refusal(operation: Option<&str>, violations: &[Violation]) -> Option<Refused> {
     violations.iter().find_map(|violation| {
         if violated_member(&violation.path) != FORMAT_MEMBER
             || !matches!(violation.kind, ViolationKind::EnumValue(_))
         {
             return None;
+        }
+        if operation.is_some_and(|named| DEFINITION_READING_OPERATIONS.contains(&named)) {
+            return Some(Refused {
+                code: BAD_REQUEST_CODE.to_string(),
+                message: crate::state::DEFINITION_NOT_READABLE_MESSAGE.to_string(),
+            });
         }
         let value = violation.value.as_deref()?;
         Some(Refused {
@@ -349,13 +369,23 @@ const RECITED_AUTHENTICATION_TYPES: &[&str] = &[
     "API_KEY",
 ];
 
+/// The order this service recites the values of `HandlerBehavior` in — the behaviour a
+/// channel namespace's publish and subscribe handlers take.
+///
+/// The SERVICE's order again: the model declares `CODE`, `DIRECT`
+/// (`smithy_query(query="shape", shape="HandlerBehavior")`) and a recorded refusal of one of
+/// those handlers recites the DIRECT behaviour first, so the set a clause states is rendered
+/// from here rather than from the declaration order.
+const RECITED_HANDLER_BEHAVIORS: &[&str] = &["DIRECT", "CODE"];
+
 /// Every enumerated type whose permitted set this service recites in an order of its own,
 /// each as the WHOLE set in that order.
 ///
 /// A clause's set is matched to an entry by the values it holds rather than by the member
 /// it is stated at, because the violation carries the value set and not the shape that
 /// declared it; an enum absent from here keeps the order the model declares.
-const RECITED_VALUE_SETS: &[&[&str]] = &[RECITED_AUTHENTICATION_TYPES];
+const RECITED_VALUE_SETS: &[&[&str]] =
+    &[RECITED_AUTHENTICATION_TYPES, RECITED_HANDLER_BEHAVIORS];
 
 /// The order this service traverses a structure's members in when it recites ONE clause
 /// per offending member.
@@ -603,39 +633,105 @@ fn resource_arn_refusal(violations: &[Violation]) -> Option<Refused> {
         })
 }
 
-/// The member every operation that carries tags holds them in: a `TagMap`, whose VALUES the
-/// request boundary checks against `TagValue`'s declared expression (its KEYS are checked by
-/// the handlers' own rule, `crate::state::tag_key_refusal`).
+/// The member every operation that carries tags holds them in: a `TagMap`, whose entry
+/// COUNT and whose VALUES the request boundary checks (its KEYS are checked by the
+/// handlers' own rule, `crate::state::tag_key_refusal` and
+/// `crate::state::added_tags_refusal`).
 const TAGS_MEMBER: &str = "tags";
 
-/// AppSync's own refusal for a tag whose VALUE carries a character tags may not hold: the
-/// service's `BadRequestException` with the one sentence that states the permitted
-/// characters (`crate::state::INVALID_TAG_VALUE_MESSAGE`).
+/// The members this service states a clause about the WHOLE collection at, which is what
+/// [`submitted_maps`] reads back out of the request: a clause about one entry of a tag map
+/// quotes the map that member held, and no violation carries it.
+pub(crate) const WHOLE_MAP_MEMBERS: &[&str] = &[TAGS_MEMBER];
+
+/// The operations that state a tag map past the per-resource quota in the SERVICE's own
+/// words rather than as the modelled map's own `@length` clause: the `/v2/apis…` creates
+/// that carry a `TagMap` (`smithy_query(query="operation", operation="CreateApi,
+/// CreateChannelNamespace")`).
 ///
-/// A tag value is not a member with a form of its own to report: the service states the tag
-/// GRAMMAR, the same way it states the grammar of a tag key — so the clause the framework
-/// would build for the broken expression, and the value it would echo, are both replaced by
-/// that one sentence. Only a `@pattern` violation: a value past the length bound is refused
-/// for its size rather than for its characters, so it keeps the clause the model's own
-/// constraint words.
+/// It is a per-operation reading, the way every other voice of this service is: the recorded
+/// refusal of a `/v2/apis…` create carrying more tags than a resource may hold states the
+/// resultant tag SET and the quota, where the v1 tagging write's own recording shows the
+/// validating layer's clause for the same shape (`crate::state::stated_constraints` carries
+/// the same split for the other members of that surface). A map SHORT of the modelled
+/// minimum states the layer's report on these operations too, under the layer's own code,
+/// which is the voice that surface answers every constraint in.
+const QUOTA_STATING_CREATES: &[&str] = &["CreateApi", "CreateChannelNamespace"];
+
+/// AppSync's own refusal for a `tags` map this service words itself — the whole map against
+/// the per-resource tag quota, and a tag VALUE against the value shape's declared form.
 ///
-/// `None` when no violation is a tag value's expression, which leaves every other refusal
-/// to the wordings the rest of this file states.
-fn tag_value_refusal(violations: &[Violation]) -> Option<Refused> {
-    violations
-        .iter()
-        .find(|violation| {
-            // The path of a map VALUE is the member followed by the entry's key, so the
-            // first segment names the map and a second one is what makes it an entry.
-            let mut segments = violation.path.split('.');
-            segments.next() == Some(TAGS_MEMBER)
-                && segments.next().is_some()
-                && matches!(violation.kind, ViolationKind::Pattern(_))
-        })
-        .map(|_| Refused {
-            code: BAD_REQUEST_CODE.to_string(),
-            message: crate::state::INVALID_TAG_VALUE_MESSAGE.to_string(),
-        })
+/// Three rules, each the service's own wording for one class:
+///
+/// * a map holding more tags than a resource may hold is, on the operations that state it
+///   ([`QUOTA_STATING_CREATES`]), the service's `BadRequestException` naming the resultant
+///   set and the quota (`crate::state::tag_set_quota_message`); a map SHORT of the modelled
+///   minimum is the validating layer's report with no value quoted, under that layer's own
+///   code, which is the voice that surface states its constraints in;
+/// * a tag whose VALUE carries a character tags may not hold is the one sentence that states
+///   the permitted characters (`crate::state::INVALID_TAG_VALUE_MESSAGE`): a tag value is not
+///   a member with a form of its own to report, so the service states the tag GRAMMAR, the
+///   same way it states the grammar of a tag key;
+/// * a tag whose VALUE is outside the value shape's declared `@length` is stated at the
+///   member AppSync names the ADDED tags by, quoting the whole map and listing the value
+///   shape's whole set (`crate::state::added_tags_value_report`) — the map comes from
+///   `maps`, because the walk reports such a clause at one ENTRY and carries only that
+///   entry's value.
+///
+/// `None` when no violation is one of those classes, which leaves every other refusal to the
+/// wordings the rest of this file states.
+fn tag_map_refusal(
+    operation: Option<&str>,
+    violations: &[Violation],
+    maps: &HashMap<String, String>,
+) -> Option<Refused> {
+    violations.iter().find_map(|violation| {
+        // The path of a map VALUE is the member followed by the entry's key, so the first
+        // segment names the map and a second one is what makes it an entry.
+        let mut segments = violation.path.split('.');
+        if segments.next() != Some(TAGS_MEMBER) {
+            return None;
+        }
+        let entry = segments.next().is_some();
+        match (entry, &violation.kind) {
+            (false, ViolationKind::MaxLength(max)) => operation
+                .filter(|named| QUOTA_STATING_CREATES.contains(named))
+                .map(|_| Refused {
+                    code: BAD_REQUEST_CODE.to_string(),
+                    message: crate::state::tag_set_quota_message(*max),
+                }),
+            (false, ViolationKind::MinLength(_)) => operation
+                .filter(|named| QUOTA_STATING_CREATES.contains(named))
+                .and_then(|_| {
+                    // The value half is dropped from the clause: the report this surface
+                    // states quotes none (see `crate::state::stated_constraints`), and it is
+                    // dropped through the tree's one statement of that rendering rather than
+                    // by writing the clause here.
+                    let stated =
+                        ::service_common::validation_message::aws_validation_refusal_withholding_violations(
+                            &Refusal::Invalid(vec![violation.clone()]),
+                            |_| true,
+                        )?;
+                    Some(Refused {
+                        code: FRAMEWORK_REFUSAL_CODE.to_string(),
+                        message: stated.message,
+                    })
+                }),
+            (true, ViolationKind::Pattern(_)) => Some(Refused {
+                code: BAD_REQUEST_CODE.to_string(),
+                message: crate::state::INVALID_TAG_VALUE_MESSAGE.to_string(),
+            }),
+            (true, ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)) => {
+                Some(Refused {
+                    code: BAD_REQUEST_CODE.to_string(),
+                    message: crate::state::added_tags_value_report(
+                        maps.get(TAGS_MEMBER).map(String::as_str),
+                    )?,
+                })
+            }
+            _ => None,
+        }
+    })
 }
 
 /// The member every operation that writes a resolver or a function carries its APPSYNC_JS
@@ -660,22 +756,33 @@ const CODE_MEMBER: &str = "code";
 /// in that handler (`crate::state::evaluated_code_refusal`), which is the only place the
 /// two can be told apart.
 ///
-/// Only the MAXIMUM: a definition shorter than the modelled minimum keeps the framework's
-/// own report, which no recording words differently.
+/// Both bounds the member declares, each in the sentence the service states it in: a
+/// definition PAST the ceiling is told its size ([`code_ceiling_message`]), and one SHORT of
+/// the floor — an empty definition, which is no definition at all — is told that the runtime
+/// it was written for was left without code ([`CODE_NOT_PROVIDED_MESSAGE`]).
 fn code_length_refusal(violations: &[Violation]) -> Option<Refused> {
     violations.iter().find_map(|violation| {
         if violation.path != CODE_MEMBER {
             return None;
         }
-        let ViolationKind::MaxLength(max) = violation.kind else {
-            return None;
+        let message = match violation.kind {
+            ViolationKind::MaxLength(max) => code_ceiling_message(max),
+            ViolationKind::MinLength(_) => CODE_NOT_PROVIDED_MESSAGE.to_string(),
+            _ => return None,
         };
         Some(Refused {
             code: BAD_REQUEST_CODE.to_string(),
-            message: code_ceiling_message(max),
+            message,
         })
     })
 }
+
+/// The text AppSync states an EMPTY `code` with: the definition a runtime was named for is
+/// missing, which is what a value short of the member's modelled floor leaves behind.
+///
+/// Fixed text — it states neither the member nor the bound, because what the caller has to
+/// supply is the definition itself.
+const CODE_NOT_PROVIDED_MESSAGE: &str = "Code must be provided for the provided runtime.";
 
 /// The text AppSync states a `code` past its modelled ceiling with: fixed text whose one
 /// variable part is the limit.
@@ -703,8 +810,12 @@ const FUNCTION_ID_MEMBER: &str = "functionId";
 /// publish the member's pattern, under [`FRAMEWORK_REFUSAL_CODE`] — a shape no operation
 /// of this service models — so a client's typed-error dispatch would miss it too.
 ///
-/// Keyed on the MEMBER rather than on one operation, because the identifier is the same
-/// identifier on each operation that addresses a function by it, and so is the refusal.
+/// Keyed on the MEMBER, because every operation whose request REACHES this seam states that
+/// one sentence for it. Which operations reach it is the per-operation reading the rest of
+/// this service takes: the READ and the UPDATE carry the member to the boundary, and the
+/// DELETE does not — its recorded answer to the same malformed id is the ABSENT function, so
+/// the id is resolved there instead (`skip_validation` on `DeleteFunctionInput`, and
+/// `crate::state::resource_name` for that split).
 ///
 /// `None` when no violation is of that member and kind, which leaves every other refusal
 /// to the wordings the rest of this file states.
@@ -747,6 +858,10 @@ fn function_id_refusal(violations: &[Violation]) -> Option<Refused> {
 /// them ([`recited`]) and the envelope is the framework's
 /// (`::service_common::validation_message::envelope_over`), as every other report of this
 /// file is.
+///
+/// The one map member this service states a clause at ANOTHER member for — a `tags` map,
+/// whose clause names the tags the call ADDS — is worded ahead of this one
+/// ([`tag_map_refusal`]), so this states every other map's.
 ///
 /// `None` when no violation earns such a clause, which leaves every other refusal to the
 /// wordings the rest of this file states.
@@ -845,17 +960,20 @@ fn declared_form_refusal(violations: &[Violation]) -> Option<Refused> {
 ///   permitted values WITHOUT echoing the rejected value
 ///   ([`without_rejected_enum_values`]), under the validating layer's own code, which is
 ///   what this service's recordings show for them;
-/// * a tag whose VALUE carries a character tags may not hold is its own
-///   `BadRequestException` stating the tag grammar ([`tag_value_refusal`]), the way the
-///   service states the grammar of a tag key;
-/// * a `code` past the ceiling its target shape declares is its own
-///   `BadRequestException` naming that ceiling ([`code_length_refusal`]), so the
-///   submitted definition is not echoed back into the message;
+/// * a `tags` map this service words itself — the whole map against the per-resource tag
+///   quota on the creates that state it, a tag VALUE's characters as the tag grammar, and a
+///   tag VALUE's length as the report at the member AppSync names the added tags by
+///   ([`tag_map_refusal`]);
+/// * a `code` past the ceiling its target shape declares, or empty, is its own
+///   `BadRequestException` naming that ceiling or the definition it was left without
+///   ([`code_length_refusal`]), so the submitted definition is not echoed back into the
+///   message;
 /// * a `functionId` outside the form its target shape declares is its own
 ///   `BadRequestException` stating that identifier as invalid
-///   ([`function_id_refusal`]), echoing neither the submitted id nor the expression;
-/// * a constraint one of a MAP's VALUES broke is its own `BadRequestException` stating ONE
-///   clause at the map MEMBER, quoting the map the request carried and listing the value
+///   ([`function_id_refusal`]), echoing neither the submitted id nor the expression — on the
+///   operations that carry it to the boundary at all;
+/// * a constraint one of ANOTHER map's VALUES broke is its own `BadRequestException` stating
+///   ONE clause at the map MEMBER, quoting the map the request carried and listing the value
 ///   shape's whole declared set ([`map_value_refusal`]), rather than the framework's clause
 ///   about one entry;
 /// * a value that breaks the FORM its target shape declares — a `@length` bound or
@@ -863,24 +981,32 @@ fn declared_form_refusal(violations: &[Violation]) -> Option<Refused> {
 ///   constraint report ([`declared_form_refusal`]), because the sentence is right and
 ///   only the code was a shape no operation of this service models.
 ///
-/// Every other refusal keeps the framework's wording and code (`None`).
+/// `maps` carries the MAP the request held at each member this service states a whole-map
+/// clause at ANOTHER member's name ([`WHOLE_MAP_MEMBERS`]), which neither a violation nor the
+/// shared grouping below can: the walk reports a clause about a map's values at one ENTRY,
+/// and the grouping names the member the map arrived on. It is empty where the request is not
+/// in hand, and a wording that needs a map it does not hold declines, leaving the clause the
+/// walk built.
 ///
 /// `grouped_map_values` answers the clause a MAP member's own layer states for a violation
 /// of one of its VALUES, by that violation's path — `None` for every violation it states
 /// none for, and for the seam that holds no request to read one from.
+///
+/// Every other refusal keeps the framework's wording and code (`None`).
 pub(crate) fn stated_refusal(
     operation: Option<&str>,
     violations: &[Violation],
+    maps: &HashMap<String, String>,
     grouped_map_values: &dyn Fn(&str) -> Option<String>,
 ) -> Option<Refused> {
     resource_arn_refusal(violations)
         .or_else(|| authorizer_ttl_refusal(violations))
         .or_else(|| member_refusal(violations))
-        .or_else(|| format_refusal(violations))
+        .or_else(|| format_refusal(operation, violations))
         .or_else(|| reported_enum_refusal(operation, violations))
         .or_else(|| enum_refusals::stated(operation, violations))
         .or_else(|| without_rejected_enum_values(violations))
-        .or_else(|| tag_value_refusal(violations))
+        .or_else(|| tag_map_refusal(operation, violations, maps))
         .or_else(|| code_length_refusal(violations))
         .or_else(|| function_id_refusal(violations))
         .or_else(|| map_value_refusal(violations, grouped_map_values))
@@ -1077,7 +1203,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // this seam is not handed, so a violation of a map's values keeps the
             // framework's per-entry clause here; the layer every operation of this service
             // is served behind states it where the request is still in hand.
-            Refusal::Invalid(violations) => stated_refusal(None, violations, &|_| None),
+            Refusal::Invalid(violations) => {
+                stated_refusal(None, violations, &HashMap::new(), &|_| None)
+            }
             // Authentication refusals, and any refusal kind added later, keep the
             // framework's wording.
             _ => None,
@@ -1117,11 +1245,6 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 mod tests {
     use super::*;
 
-    /// `ResourceName`'s modelled expression, as the model writes it — the text the
-    /// framework's own report would publish, which is what the cases below assert is
-    /// absent from the service's own sentence.
-    use crate::state::RESOURCE_NAME_PATTERN;
-
     /// One violation of `path`, of `kind`, over `value`.
     fn violation(path: &str, kind: ViolationKind, value: &str) -> Violation {
         Violation {
@@ -1132,86 +1255,158 @@ mod tests {
         }
     }
 
-    /// RULE: a `functionId` outside the form its target shape declares takes the service's
-    /// one sentence for that identifier, under the service's own client error — whichever
-    /// clause of the form the value broke, and with nothing of the value or the expression
-    /// in it.
+    /// RULE: a `tags` map past the per-resource quota is stated by the creates that word it
+    /// in the SERVICE's sentence, naming the resultant set and the quota the broken
+    /// constraint carries, under the service's own client error — and a map SHORT of the
+    /// modelled minimum takes the validating layer's report, with no value quoted, under
+    /// that layer's own code.
     ///
-    /// The maximum-length clause is only reachable here: `ResourceName`'s ceiling is
-    /// larger than the request line a client can send a label on, so a unit case is the
-    /// only way to state that the clause takes the same sentence.
+    /// The rows differ along the OPERATION (each create that states the quota), the BOUND
+    /// crossed and the map the request carried.
     #[test]
-    fn a_function_id_outside_the_declared_form_states_the_identifier() {
-        for (case, kind) in [
-            (
-                "outside the expression",
-                ViolationKind::Pattern(RESOURCE_NAME_PATTERN.to_string()),
-            ),
-            ("shorter than the minimum", ViolationKind::MinLength(1)),
-            ("longer than the maximum", ViolationKind::MaxLength(65_536)),
-        ] {
-            let rejected = "1not_an_id";
-            let refused = function_id_refusal(&[violation(
-                FUNCTION_ID_MEMBER,
-                kind.clone(),
-                rejected,
-            )]);
-            let Some(refused) = refused else {
-                panic!("case {case:?}: expected the service's refusal, got None");
-            };
-            assert_eq!(
-                (refused.code.as_str(), refused.message.as_str()),
-                (
-                    BAD_REQUEST_CODE,
-                    "The Function Id is invalid. Please refer to the documentation for more \
-                     details."
-                ),
-                "case {case:?}: got {refused:?}"
+    fn a_tag_map_outside_its_bounds_is_stated_by_the_creates_that_word_it() {
+        let maps = HashMap::from([(TAGS_MEMBER.to_string(), "{stage=beta}".to_string())]);
+        for operation in QUOTA_STATING_CREATES {
+            let refused = tag_map_refusal(
+                Some(operation),
+                &[violation(TAGS_MEMBER, ViolationKind::MaxLength(50), "51 entries")],
+                &maps,
             );
-            assert!(
-                !refused.message.contains(rejected)
-                    && !refused.message.contains(RESOURCE_NAME_PATTERN),
-                "case {case:?}: expected neither the value nor the expression stated, got \
-                 {refused:?}"
+            assert_eq!(
+                refused,
+                Some(Refused {
+                    code: BAD_REQUEST_CODE.to_string(),
+                    message: "The resultant tag set must not have more than 50 user tags."
+                        .to_string(),
+                }),
+                "case {operation:?} past the quota: got {refused:?}"
+            );
+
+            let refused = tag_map_refusal(
+                Some(operation),
+                &[violation(TAGS_MEMBER, ViolationKind::MinLength(1), "0 entries")],
+                &maps,
+            );
+            assert_eq!(
+                refused,
+                Some(Refused {
+                    code: FRAMEWORK_REFUSAL_CODE.to_string(),
+                    message: "1 validation error detected: Value at 'tags' failed to satisfy \
+                              constraint: Member must have length greater than or equal to 1"
+                        .to_string(),
+                }),
+                "case {operation:?} under the minimum: got {refused:?}"
             );
         }
     }
 
-    /// RULE's edge: this wording is the `functionId` member's own, for the classes that
-    /// state a broken FORM — anything else keeps the wording its own class is stated in.
+    /// RULE: a tag whose VALUE is outside the value shape's declared `@length` is stated at
+    /// the member AppSync names the ADDED tags by, quoting the whole map the request carried;
+    /// one whose value carries a character tags may not hold states the tag grammar instead.
+    ///
+    /// The rows differ along the bound crossed, the entry it was crossed at, and the
+    /// constraint class.
     #[test]
-    fn only_a_function_ids_broken_form_takes_that_sentence() {
-        for (case, violations) in [
+    fn a_tag_values_form_is_stated_over_the_whole_map() {
+        let quoted = "{stage=beta, team=orders}";
+        let maps = HashMap::from([(TAGS_MEMBER.to_string(), quoted.to_string())]);
+        for (case, kind) in [
+            ("past the value ceiling", ViolationKind::MaxLength(256)),
+            ("short of the value floor", ViolationKind::MinLength(0)),
+        ] {
+            let refused = tag_map_refusal(
+                Some("TagResource"),
+                &[violation("tags.stage", kind, "vvv")],
+                &maps,
+            );
+            assert_eq!(
+                refused,
+                Some(Refused {
+                    code: BAD_REQUEST_CODE.to_string(),
+                    message: format!(
+                        "1 validation error detected: Value '{quoted}' at 'addedTags' failed to \
+                         satisfy constraint: Map value must satisfy constraint: [Member must have \
+                         length less than or equal to 256, Member must have length greater than \
+                         or equal to 0]"
+                    ),
+                }),
+                "case {case:?}: got {refused:?}"
+            );
+        }
+
+        let refused = tag_map_refusal(
+            Some("TagResource"),
+            &[violation(
+                "tags.stage",
+                ViolationKind::Pattern(r"^[\s\w+-=\.:/@]*$".to_string()),
+                "beta!",
+            )],
+            &maps,
+        );
+        assert_eq!(
+            refused.map(|refused| refused.message),
+            Some(crate::state::INVALID_TAG_VALUE_MESSAGE.to_string()),
+            "case \"a character tags may not hold\": expected the tag grammar"
+        );
+    }
+
+    /// RULE's edge: a map the clause would quote that is not in hand leaves the refusal to
+    /// the clause the validating walk built, and an operation that does not state the quota
+    /// keeps the walk's own clause for the map's own bounds.
+    #[test]
+    fn a_clause_this_service_cannot_state_is_left_to_the_walk() {
+        for (case, operation, violations) in [
             (
-                "another member outside its expression",
-                vec![violation(
-                    "name",
-                    ViolationKind::Pattern(RESOURCE_NAME_PATTERN.to_string()),
-                    "1name",
-                )],
+                "a tag value with no map read back",
+                Some("TagResource"),
+                vec![violation("tags.stage", ViolationKind::MaxLength(256), "vvv")],
             ),
             (
-                "the member absent altogether",
-                vec![Violation {
-                    path: FUNCTION_ID_MEMBER.to_string(),
-                    kind: ViolationKind::MissingRequiredMember,
-                    value: None,
-                    sensitive: false,
-                }],
+                "a map past its maximum on an operation that does not state the quota",
+                Some("TagResource"),
+                vec![violation(TAGS_MEMBER, ViolationKind::MaxLength(50), "51 entries")],
             ),
             (
-                "a member whose path merely ends in the member's name",
-                vec![violation(
-                    "pipelineConfig.functionId",
-                    ViolationKind::Pattern(RESOURCE_NAME_PATTERN.to_string()),
-                    "1id",
-                )],
+                "a map past its maximum with no operation in hand",
+                None,
+                vec![violation(TAGS_MEMBER, ViolationKind::MaxLength(50), "51 entries")],
             ),
         ] {
-            let refused = function_id_refusal(&violations);
+            let refused = tag_map_refusal(operation, &violations, &HashMap::new());
             assert!(
                 refused.is_none(),
-                "case {case:?}: expected no function-id refusal, got {refused:?}"
+                "case {case:?}: expected the walk's own clause, got {refused:?}"
+            );
+        }
+    }
+
+    /// RULE: a `code` outside the bounds its target shape declares takes the service's own
+    /// sentence for the bound it crossed — the ceiling the constraint carries for a
+    /// definition that is too large, and the missing definition for an empty one — with
+    /// nothing of the submitted module in it.
+    #[test]
+    fn a_code_outside_its_bounds_states_the_services_sentence() {
+        for (case, kind, expected) in [
+            (
+                "past the ceiling",
+                ViolationKind::MaxLength(32_768),
+                "Code must be 32768 bytes or less",
+            ),
+            (
+                "an empty definition",
+                ViolationKind::MinLength(1),
+                "Code must be provided for the provided runtime.",
+            ),
+        ] {
+            let submitted = "export function request(ctx) {}";
+            let refused = code_length_refusal(&[violation(CODE_MEMBER, kind, submitted)]);
+            assert_eq!(
+                refused,
+                Some(Refused {
+                    code: BAD_REQUEST_CODE.to_string(),
+                    message: expected.to_string(),
+                }),
+                "case {case:?}: got {refused:?}"
             );
         }
     }

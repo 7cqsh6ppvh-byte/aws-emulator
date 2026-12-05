@@ -145,19 +145,18 @@ fn refused_templates() -> Vec<(String, String, bool)> {
 /// The two bounds are worded differently, as the service words them: a template PAST the
 /// ceiling is refused for its SIZE, stated in the unit the service states that limit in and
 /// naming the direction the member is written for, while one below the minimum is no
-/// template at all and is named by the member and the bound.
+/// template at all and is stated as the member NOT SPECIFIED — named by its direction, at
+/// the start of the sentence.
 fn template_refusal(member: &str, past_the_ceiling: bool) -> String {
+    let direction = member.strip_suffix("MappingTemplate").unwrap_or(member);
     if past_the_ceiling {
-        let direction = member.strip_suffix("MappingTemplate").unwrap_or(member);
         return format!(
             "Invalid {direction} template given, must be less than {}kb in size.",
             TEMPLATE_MAX_LEN / 1_024
         );
     }
-    format!(
-        "Invalid {member} given. Must be between {TEMPLATE_MIN_LEN} and {TEMPLATE_MAX_LEN} \
-         characters long."
-    )
+    let (first, rest) = direction.split_at(1);
+    format!("{}{rest} mapping template not specified.", first.to_uppercase())
 }
 
 /// A `CreateResolver` body attaching a resolver to `field`, carrying `request` and

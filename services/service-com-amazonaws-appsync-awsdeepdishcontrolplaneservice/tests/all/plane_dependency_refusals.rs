@@ -746,7 +746,7 @@ async fn an_update_appsync_cannot_run_is_refused_and_changes_nothing() {
         (
             "an update carrying an empty request template",
             json!({"dataSourceName": DATA_SOURCE, "requestMappingTemplate": ""}),
-            "Invalid requestMappingTemplate given. Must be between 1 and 65536 characters long.",
+            "Request mapping template not specified.",
         ),
     ];
 
