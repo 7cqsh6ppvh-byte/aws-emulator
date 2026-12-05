@@ -1193,6 +1193,154 @@ async fn an_endpoint_is_reported_for_every_protocol_the_request_names() {
     }
 }
 
+/// RULE: the `Protocols` of an endpoint request name a SET of `ChannelProtocol`s — the
+/// modeled `ListOfProtocols` carries no `uniqueItems`
+/// (`smithy_query(query="shape", shape="ListOfProtocols")`: a list of `ChannelProtocol`
+/// bounded only by `@length(min: 1, max: 5)`), so a legal request may name the same value
+/// more than once — and the answer carries exactly ONE endpoint per DISTINCT protocol
+/// asked for. The answer therefore depends on that set alone: neither how many times a
+/// protocol is named nor in what order changes which endpoints are announced or what each
+/// one addresses.
+///
+/// The protocol catalog is the modeled `ChannelProtocol` enum (exposed as
+/// [`kvs::ops::types::CHANNEL_PROTOCOL_VALUES`]), so the rows cover `WEBRTC` — which the
+/// issue did not cite — on a channel configured for ingestion, as that protocol requires.
+/// The rows differ along which protocol repeats, how many times it does (up to the five
+/// elements the member's `@length` admits at most), and how many distinct protocols the
+/// multiset holds.
+#[tokio::test]
+async fn one_endpoint_is_reported_per_distinct_protocol_however_often_it_is_named() {
+    let router = harness();
+    let channel = "endpoint-protocol-set";
+    let arn = create_channel(&router, channel).await;
+    // `WEBRTC` is announced only for a channel configured for ingestion, which is a
+    // mapping into a stream that retains data.
+    let stream = "endpoint-protocol-set-stream";
+    let stream_arn = create_stream(&router, stream, 24).await;
+    wait_until_stream_active(&router, stream).await;
+    wait_until_active(&router, channel).await;
+    let answer = call(
+        &router,
+        "/updateMediaStorageConfiguration",
+        serde_json::json!({
+            "ChannelARN": arn.clone(),
+            "MediaStorageConfiguration": { "Status": "ENABLED", "StreamARN": stream_arn }
+        }),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "configuring the channel for ingestion must be served, got {} with {:?}",
+        answer.status, answer.body
+    );
+
+    // What each protocol resolves to, read once per protocol from a request that names it
+    // alone: a repeated protocol must be answered with the very same address, not a
+    // second one.
+    let mut alone: std::collections::BTreeMap<&str, String> = std::collections::BTreeMap::new();
+    for protocol in kvs::ops::types::CHANNEL_PROTOCOL_VALUES {
+        let answer = endpoint_request(&router, &arn, &[protocol], "MASTER").await;
+        assert_eq!(
+            answer.status, 200,
+            "case {protocol:?} alone: expected HTTP 200, got {} with {:?}",
+            answer.status, answer.body
+        );
+        let listed = answer.body["ResourceEndpointList"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            listed.len(),
+            1,
+            "case {protocol:?} alone: expected one endpoint, got {listed:?}"
+        );
+        let reported = listed[0]["ResourceEndpoint"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !reported.is_empty(),
+            "case {protocol:?} alone: expected an addressable endpoint, got {listed:?}"
+        );
+        alone.insert(protocol, reported);
+    }
+
+    // (case, the protocols the request names, the distinct protocols the answer carries)
+    let rows: Vec<(&str, Vec<&str>, Vec<&str>)> = vec![
+        ("one protocol named twice", vec!["WSS", "WSS"], vec!["WSS"]),
+        (
+            "another protocol named twice",
+            vec!["HTTPS", "HTTPS"],
+            vec!["HTTPS"],
+        ),
+        (
+            "the ingestion protocol named twice",
+            vec!["WEBRTC", "WEBRTC"],
+            vec!["WEBRTC"],
+        ),
+        (
+            "one protocol filling the whole list",
+            vec!["WSS", "WSS", "WSS", "WSS", "WSS"],
+            vec!["WSS"],
+        ),
+        (
+            "a repeat after another protocol",
+            vec!["HTTPS", "WSS", "WSS"],
+            vec!["HTTPS", "WSS"],
+        ),
+        (
+            "a repeat before another protocol",
+            vec!["WSS", "WSS", "HTTPS"],
+            vec!["HTTPS", "WSS"],
+        ),
+        (
+            "both protocols of a pair repeated, interleaved",
+            vec!["WSS", "HTTPS", "WSS", "HTTPS"],
+            vec!["HTTPS", "WSS"],
+        ),
+        (
+            "every protocol, two of them repeated",
+            vec!["WSS", "WEBRTC", "HTTPS", "WEBRTC", "WSS"],
+            vec!["HTTPS", "WEBRTC", "WSS"],
+        ),
+    ];
+
+    for (case, protocols, expected) in rows {
+        let answer = endpoint_request(&router, &arn, &protocols, "MASTER").await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: expected HTTP 200, got {} with {:?}",
+            answer.status, answer.body
+        );
+        let listed = answer.body["ResourceEndpointList"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let announced: Vec<String> = listed
+            .iter()
+            .map(|entry| entry["Protocol"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            announced, expected,
+            "case {case:?}: expected one endpoint per distinct protocol {expected:?}, got \
+             {announced:?} in {listed:?}"
+        );
+        for (index, protocol) in expected.iter().enumerate() {
+            let reported = listed[index]["ResourceEndpoint"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let expected_endpoint = alone
+                .get(protocol)
+                .unwrap_or_else(|| panic!("case {case:?}: {protocol} was read alone above"));
+            assert_eq!(
+                &reported, expected_endpoint,
+                "case {case:?}: {protocol} must address {expected_endpoint:?}, got {reported:?}"
+            );
+        }
+    }
+}
+
 /// RULE: `ListSignalingChannels` pages over the stored index in name order, filtered by
 /// the modeled `ChannelNameCondition` (whose one `ComparisonOperator`, `BEGINS_WITH`,
 /// makes it a name prefix), and emits a `NextToken` only while a channel is left over.

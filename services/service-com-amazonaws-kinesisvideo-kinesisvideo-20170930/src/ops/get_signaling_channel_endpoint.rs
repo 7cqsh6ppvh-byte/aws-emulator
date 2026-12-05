@@ -3,7 +3,9 @@
 //! @op GetSignalingChannelEndpoint
 //! Reports one endpoint per `ChannelProtocol` the request asks for, for the stored
 //! signaling channel the `ChannelARN` names, listed by `ChannelProtocol` value rather
-//! than in the order the request names them. Every endpoint is an address THIS emulator
+//! than in the order — or as many times as — the request names them: the request's
+//! `Protocols` list names a SET of protocols, so each distinct value is answered exactly
+//! once however many of the list's elements carry it. Every endpoint is an address THIS emulator
 //! ANSWERS on under the scheme that protocol names, because the endpoint has to be
 //! reachable: a client takes it and connects back here — the address this process answers
 //! on for the `HTTPS` and `WEBRTC` protocols
@@ -296,10 +298,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The endpoint list is one entry per protocol the caller asked for. The protocols
-        // are checked first and the store's guard is dropped before any address is
-        // resolved, because the `WSS` one opens a listener.
-        let mut requested: Vec<String> = protocols;
+        // The endpoint list is one entry per PROTOCOL the caller asked for, not one per
+        // element of the list the request carried: `ListOfProtocols` declares no
+        // `uniqueItems`, so a legal request may name the same `ChannelProtocol` more than
+        // once, and what it names either way is the SET of protocols to resolve an
+        // endpoint for. Collecting the elements into a set is therefore what the answer is
+        // built from, so the answer depends on that set alone and an address is resolved
+        // once per protocol. The protocols are checked first, and the store's guard is
+        // dropped before any address is resolved, because the `WSS` one opens a listener.
+        let requested: ::std::collections::BTreeSet<String> = protocols.into_iter().collect();
         for protocol in &requested {
             // `ChannelProtocol` is a modeled enum, so the boundary already refuses a
             // value outside its set; this re-states the same rule from the one list the
@@ -342,9 +349,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // protocols is reported in the same order whichever order the request named them
         // in (`HTTPS` before `WSS`, as a recorded multi-protocol answer shows; that pair
         // is the only one a recording covers, so `WEBRTC`'s place in a mixed answer
-        // follows the same rule rather than an observed one).
-        requested.sort();
-
+        // follows the same rule rather than an observed one). The set above iterates in
+        // that order, which is why it is the collection the answer is walked out of.
         let mut endpoints = Vec::with_capacity(requested.len());
         for protocol in requested {
             // "If you specify WSS as the protocol, this API produces a secure websocket
