@@ -293,6 +293,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // The documented value set of `throttleConfig.rateLimit` (see
+            // `crate::state::throttle_config_violation`): the initial endpoint carries the
+            // member too, so an unsupported rate is refused on this write path as well.
+            if let Some(message) = crate::state::throttle_config_violation(
+                "endpointConfig.throttleConfig",
+                config.throttle_config.as_ref(),
+            ) {
+                return Err(CreateWebFunctionErrorModeled::ValidationException(
+                    ValidationException { message },
+                )
+                .into());
+            }
             // The initial endpoint serves the initial revision, so the rule pairing an
             // endpoint's TYPE with the network connector the revision it serves is pinned
             // to is decided here, on the revision this very request carries.

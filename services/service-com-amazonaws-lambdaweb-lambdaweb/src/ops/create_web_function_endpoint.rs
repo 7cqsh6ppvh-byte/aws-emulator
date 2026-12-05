@@ -467,6 +467,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(validation(message));
         }
+        // The documented value set of `throttleConfig.rateLimit` (see
+        // `crate::state::throttle_config_violation`): decided by the request alone, so it
+        // is taken here, before the store is consulted — an unsupported rate is refused
+        // rather than stored and then reported by every endpoint reader.
+        if let Some(message) =
+            crate::state::throttle_config_violation("throttleConfig", input.throttle_config.as_ref())
+        {
+            return Err(validation(message));
+        }
 
         // The Region the call was signed for, which is the one a function's own ARN
         // names when the endpoint is created in the Region the function was.

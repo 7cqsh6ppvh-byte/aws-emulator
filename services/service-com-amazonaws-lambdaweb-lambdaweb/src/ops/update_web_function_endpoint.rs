@@ -377,6 +377,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(validation(message));
         }
+        // The documented value set of `throttleConfig.rateLimit` (see
+        // `crate::state::throttle_config_violation`), the one rule this update's
+        // `throttleConfig` is held to that the boundary validator cannot enforce: decided
+        // by the request alone, so it is taken before the store is consulted and the
+        // stored endpoint is left exactly as it was.
+        if let Some(message) =
+            crate::state::throttle_config_violation("throttleConfig", input.throttle_config.as_ref())
+        {
+            return Err(validation(message));
+        }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
 

@@ -19,6 +19,14 @@
 //! service cannot word a constraint differently from the services that state the same
 //! sentence. Only the order inside an enum clause moves, and a refusal carrying no enum
 //! clause is left to the framework entirely.
+//!
+//! The order this module imposes is a property of an enumerated TYPE — the front door
+//! holds a table of that type's admissible values and this is the order that table is
+//! walked — so it does NOT reach a value set a HANDLER states because the model could not
+//! express it: `crate::state::throttle_config_violation` refuses a rate outside the
+//! closed set `ThrottleConfig$rateLimit` documents, and lists that set in the order the
+//! member's own documentation lists it. That divergence is deliberate; the two sides cite
+//! each other so neither reads as an oversight.
 
 use ::service_common::validation_message::in_hashed_enum_order;
 use ::smithy_server_runtime::{Refusal, Refused, Violation};

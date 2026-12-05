@@ -13,6 +13,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::SystemTime;
 
+use smithy_server_runtime::{Violation, ViolationKind};
+
 use crate::ops::types::{
     Filter, FunctionEndpointSummary, RegionalEndpoint, RevisionWeight, ScalingConfig,
     ServiceConfig, ThrottleConfig, AUTH_TYPE_VALUES, AUTO_DEPLOYMENT_MODE_VALUES,
@@ -171,6 +173,71 @@ impl EndpointConfiguration for ThrottleConfig {
 /// documented clear of a previously set value on an update.
 pub fn configured<C: EndpointConfiguration>(requested: Option<C>) -> Option<C> {
     requested.filter(EndpointConfiguration::is_configured)
+}
+
+/// The `rateLimit` values an endpoint's throttling configuration may be set to, in the
+/// order the member lists them.
+///
+/// The model constrains the member to `@range(min: 0)`, but its own documentation states
+/// the narrower rule — a closed set: "The value must be one of the following supported
+/// values: `0`, `100`, `200`, `300`, `400`, `500`, `600`, `700`, `800`, `900`, `1000`,
+/// `2000`, `3000`, `4000`, `5000`, `6000`, `7000`, `8000`, `9000`, or `10000`." (source:
+/// `smithy_query(query="doc", shape="ThrottleConfig", member="rateLimit")`). The largest
+/// of them is the account-level total this service reports
+/// ([`super::MAX_TOTAL_RATE_LIMIT`]), so every value in the set stays reachable.
+pub const SUPPORTED_RATE_LIMITS: [i32; 20] = [
+    0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1_000, 2_000, 3_000, 4_000, 5_000, 6_000,
+    7_000, 8_000, 9_000, 10_000,
+];
+
+/// Why `requested` is not a throttling configuration this service can set, or `None`
+/// when it is — one more rule the model cannot express and the boundary validator
+/// therefore cannot enforce ([`SUPPORTED_RATE_LIMITS`]), applied by every write path that
+/// carries a `throttleConfig` so a value outside the set is refused rather than stored
+/// and then reported by every endpoint reader. The caller answers `Some` with a
+/// `ValidationException`.
+///
+/// `member` is the request member that CARRIES the configuration, as the request spells it
+/// (`throttleConfig` where the write takes one directly, `endpointConfig.throttleConfig`
+/// on the function create), so the refusal names the member the caller has to fix.
+///
+/// A configuration that sets no `rateLimit` at all asks for no rate: it is the absent
+/// configuration on a create and the documented clear of a previously set value on an
+/// update ([`configured`]), so there is nothing for the rule to judge.
+///
+/// Nothing about the SENTENCE is written here: a value outside a declared value set is a
+/// constraint failure, and this service already states one in the framework's counted
+/// envelope over the framework's own clause (see `crate::service`), so the refusal is
+/// built from the very violation the boundary would have carried had the model been able
+/// to express the set. The envelope, the clause, the member path and the echoed value are
+/// therefore the same for a rate outside the documented set as for one outside the
+/// modelled bound.
+pub fn throttle_config_violation(
+    member: &str,
+    requested: Option<&ThrottleConfig>,
+) -> Option<String> {
+    let rate_limit = requested?.rate_limit?;
+    if SUPPORTED_RATE_LIMITS.contains(&rate_limit) {
+        return None;
+    }
+    let violation = Violation {
+        path: format!("{member}.rateLimit"),
+        // The set is the one the member's documentation lists, in the order it lists it:
+        // an ascending list of rates is how that documentation states the rule, and it is
+        // not an enumerated TYPE, so the order this service lists an enum's values in
+        // (`crate::service`, a property of the front door's table of a type's values) does
+        // not apply to it.
+        kind: ViolationKind::EnumValue(SUPPORTED_RATE_LIMITS.iter().map(i32::to_string).collect()),
+        value: Some(rate_limit.to_string()),
+        sensitive: false,
+    };
+    // The envelope counts the clauses it is given and there is exactly one, so it always
+    // states this refusal; the clause alone is the fallback, because a refused rate must
+    // never come back as no refusal at all.
+    Some(
+        ::aws_smithy_schema_server::constraints::envelope(::std::slice::from_ref(&violation))
+            .unwrap_or_else(|| violation.message()),
+    )
 }
 
 /// One stored endpoint of a web function.
@@ -736,9 +803,10 @@ pub fn endpoint_filters(filters: &[Filter]) -> Result<Vec<EndpointFilter<'_>>, S
 /// `None` when it is. The caller answers `Some` with a `ValidationException`.
 ///
 /// Two of the rules the model cannot express and the boundary validator therefore
-/// cannot enforce — the two that are decided by the endpoint configuration alone (the
-/// third, which pairs the endpoint's type with the revisions it serves, is
-/// [`connector_endpoint_type_violation`]):
+/// cannot enforce — the two that pair the endpoint's NAME and Regions with the Region it
+/// is created in (of the others, [`connector_endpoint_type_violation`] pairs the
+/// endpoint's type with the revisions it serves and [`throttle_config_violation`] judges
+/// its requested rate, both of them decided on values this function is not handed):
 ///
 /// * the `endpointName` naming rule its member documentation states, and
 /// * the `regions` rule: "Required when the endpoint type is `MultiRegion` or

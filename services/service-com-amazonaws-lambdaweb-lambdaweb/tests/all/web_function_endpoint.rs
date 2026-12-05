@@ -79,7 +79,7 @@ fn is_an_address_the_emulator_answers_on(value: &str) -> bool {
 
 /// A `revisionConfig` good enough to create the initial revision an endpoint
 /// serves.
-fn initial_revision(case: &str) -> Value {
+pub(crate) fn initial_revision(case: &str) -> Value {
     json!({
         "buildConfig": build_config("nodejs24.x", "demo-bucket", "app.zip", None),
         "serviceConfig": { "executionRoleArn": role_arn(case) },
@@ -108,7 +108,11 @@ async fn create_with_endpoint(
 }
 
 /// `GET /web-functions/{functionName}/endpoints/{endpointName}`.
-async fn get_endpoint(emulator: &Emulator, function_name: &str, endpoint_name: &str) -> Reply {
+pub(crate) async fn get_endpoint(
+    emulator: &Emulator,
+    function_name: &str,
+    endpoint_name: &str,
+) -> Reply {
     emulator
         .send(
             "GET",
@@ -135,7 +139,7 @@ fn endpoint_of(reply: &Reply) -> Value {
 }
 
 /// A member of a JSON object, or `Value::Null` when it is absent.
-fn member(object: &Value, name: &str) -> Value {
+pub(crate) fn member(object: &Value, name: &str) -> Value {
     object.get(name).cloned().unwrap_or(Value::Null)
 }
 
@@ -173,8 +177,10 @@ struct EndpointCase {
 /// The table: the rule generalises over the endpoint type, the Regions asked for and
 /// which optional members the configuration carries, so the rows differ along all
 /// three. `scalingConfig.maxEnvironments` is `@range(2..10000)` and
-/// `throttleConfig.rateLimit` is `@range(0..)` (model: shapes `ScalingConfig` /
-/// `ThrottleConfig`), so the rows that carry them sit on those published bounds.
+/// `throttleConfig.rateLimit` is one of the supported values its member documents
+/// (model: shapes `ScalingConfig` / `ThrottleConfig`), so the rows that carry them sit on
+/// those published bounds — the value set itself is pinned by the
+/// `endpoint_throttle_config` suite.
 fn endpoint_cases() -> Vec<EndpointCase> {
     vec![
         EndpointCase {
@@ -808,7 +814,11 @@ async fn a_deleted_function_takes_its_endpoint_with_it() {
 
 /// `PUT /web-functions/{functionName}/endpoints` — `CreateWebFunctionEndpoint`
 /// (model: `smithy_query(query="operation", operation="CreateWebFunctionEndpoint")`).
-async fn create_endpoint(emulator: &Emulator, function_name: &str, body: Value) -> Reply {
+pub(crate) async fn create_endpoint(
+    emulator: &Emulator,
+    function_name: &str,
+    body: Value,
+) -> Reply {
     emulator
         .send(
             "PUT",
@@ -830,7 +840,7 @@ async fn create_revision(emulator: &Emulator, function_name: &str) -> String {
 /// `CreateWebFunctionEndpoint` adds one to — and that revision's `revisionId`: the
 /// minimal revision configuration, through the one helper that drives that route
 /// ([`function_with`]).
-async fn function_with_a_revision(emulator: &Emulator, function_name: &str) -> String {
+pub(crate) async fn function_with_a_revision(emulator: &Emulator, function_name: &str) -> String {
     function_with(emulator, function_name, initial_revision(function_name)).await
 }
 
@@ -2010,7 +2020,7 @@ const SIGNED_AUTHORIZATION: &str = "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/2026
 /// `PATCH /web-functions/{functionName}/endpoints/{endpointName}` —
 /// `UpdateWebFunctionEndpoint` (model: `smithy_query(query="operation",
 /// operation="UpdateWebFunctionEndpoint")`).
-async fn update_endpoint(
+pub(crate) async fn update_endpoint(
     emulator: &Emulator,
     function_name: &str,
     endpoint_name: &str,
