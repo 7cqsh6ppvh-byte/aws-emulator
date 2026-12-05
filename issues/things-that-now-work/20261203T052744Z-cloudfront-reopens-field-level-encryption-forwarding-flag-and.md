@@ -92,3 +92,48 @@ Prior art: 20261127T211620Z-cloudfront-field-level-encryption-config-loses-its-d
 6. Confirm the modeled contract with smithy_query(query='operation', operation='CreateFieldLevelEncryptionConfig,GetFieldLevelEncryptionConfig,ListFieldLevelEncryptionConfigs,DeleteFieldLevelEncryptionProfile', model_path='services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/smithy-model/com-amazonaws-cloudfront-cloudfront2020-05-31.json') and smithy_query(query='shape', shape='QueryArgProfileConfig,FieldLevelEncryptionSummary').
 7. Negative controls for cause 4: a stale/wrong If-Match must still answer 412 PreconditionFailed, a missing or malformed If-Match 400 InvalidIfMatchVersion, an unknown id 404 NoSuchFieldLevelEncryptionProfile, and a profile referenced by an FLE config 409 FieldLevelEncryptionProfileInUse.
 8. Re-replay all four representative steps (cloudfront-field-level-encryption-duplicate-and-ifmatch-errors#task#4 and #task#6, cloudfront-field-level-encryption-lifecycle#task#9, cloudfront-fle-config-not-found-and-invalid-ifmatch-errors#teardown#7) plus the other affected steps listed above; all four causes must close before submitting.
+
+## Resolution
+
+All four causes are DECLINED, on measurements taken from the replayed fixtures themselves
+rather than from the report's account of them. Nothing in the emulator changed; the rules the
+causes ask for are the ones it already implements, and the dimension of them no suite covered
+is now pinned by
+`tests/all/field_level_encryption_forwarding_flag_every_projection.rs`.
+
+- Causes 1-3 ask for a value no modelled rule produces. The REQUEST the replay delivers to
+  `cloudfront-field-level-encryption-duplicate-and-ifmatch-errors#task#4` — read off the wire by
+  instrumenting the one seam that sees the raw body, `Service::override_operation` — carries
+  `<ForwardWhenQueryArgProfileIsUnknown>true</ForwardWhenQueryArgProfileIsUnknown>` beside one
+  query-argument mapping, and states no `ContentTypeProfileConfig` at all. The create of each of
+  the other three fixtures carries the same. So the report's premise ("the recordings submit
+  false") is not what the corpus holds: the emulator answers the boolean the request submitted,
+  and the recorded answer is its NEGATION. A probe that refused every create submitting `false`
+  never fired, so no recorded create here submits `false` either: the only rules that reproduce
+  the recorded answers are "always report false" and "report the negation", and
+  `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` is a `@required` boolean with no
+  `@default` and no service-side value, so neither is a rule the model admits. Both also
+  contradict the behavioural corpus, which requires `true` to read back `true`
+  (`cloudfront.op-contract-get-field-level-encryption-config`, cause 8 of the open
+  20261029T175823Z-cloudfront-10-more-divergences-the-edge-data-plane.md) and `false` to read
+  back `false` (`cloudfront.op-contract-create-field-level-encryption-config`).
+- Cause 4 is DECLINED as a per-run version token the replay binds to another resource.
+  Instrumenting the version mint (`#[track_caller]` on the store's `next_etag`) shows that the
+  whole of `cloudfront-fle-config-not-found-and-invalid-ifmatch-errors` mints exactly THREE
+  tokens — the public key's, the profile's and the configuration's — and that the `If-Match` the
+  replay delivers to `teardown#7` is the CONFIGURATION's token; the profile's own token is never
+  sent. No read and no refused call re-mints a token, so the profile's version is the stored one
+  the rule asks for. Admitting that delete would mean admitting a version token issued to a
+  different resource, which makes the modelled `PreconditionFailed` unreachable and contradicts
+  the recorded 412s of `cfetag-field-level-encryption-profile-etag-chain#task#5` and
+  `cfetag-public-key-etag-chain#task#6`. The rule itself is pinned by
+  `tests/all/field_level_encryption_profile_delete.rs` (whose rows already answer 412 for "a
+  version token that is the configuration's", 204 for the profile's own, 400 for an absent or
+  unreadable one, 404 for an id no profile holds and 409 while a configuration names it) and by
+  `tests/all/if_match_is_the_entitys_own_version.rs`.
+- Still diverging on these fixtures and NOT this issue's keys:
+  `GetFieldLevelEncryptionConfig`'s unreadable-identifier sentence at
+  `cloudfront-fle-config-not-found-and-invalid-ifmatch-errors#task#4`, and `DeletePublicKey` at
+  `teardown#8`, which carries the same mis-bound token as `teardown#7` and is owned by the open
+  20261202T020006Z-cloudfront-reopens-deletepublickey-refuses-a-current-etag-delete.md. Neither
+  is affected by this change.
