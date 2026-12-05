@@ -597,9 +597,11 @@ impl Granularity {
         }
     }
 
-    /// The most intervals one series at this granularity reaches BACK over,
-    /// which is how far back either bound of a period may reach
-    /// ([`MAX_DAILY_DAYS`], [`MAX_MONTHLY_MONTHS`]).
+    /// The most intervals one series at this granularity covers, the PRESENT
+    /// one included ([`MAX_DAILY_DAYS`], [`MAX_MONTHLY_MONTHS`]) — so a period
+    /// inside the window carries at most this many data points, and the
+    /// earliest interval a bound may name is this many intervals back counting
+    /// the present one ([`Granularity::reported_window`]).
     fn max_intervals(self) -> usize {
         match self {
             Self::Daily => MAX_DAILY_DAYS,
@@ -625,12 +627,17 @@ impl Granularity {
     /// which case the window is unknown and no period can be reported over.
     fn reported_window(self) -> Option<Window> {
         let present = self.present_bound()?;
-        let intervals = i64::try_from(self.max_intervals()).ok()?;
+        // The window is the stated number of intervals ENDING at the present
+        // one, and the present interval is one of them, so the earliest
+        // interval a bound may name lies all the OTHERS back: a window of n
+        // intervals reaches back n - 1 of them from the present one, and a
+        // period over the whole window carries exactly n data points.
+        let back = i64::try_from(self.max_intervals().saturating_sub(1)).ok()?;
         let earliest = match self {
-            Self::Daily => present.checked_sub(intervals)?,
+            Self::Daily => present.checked_sub(back)?,
             Self::Monthly => {
                 let mut month = present;
-                for _ in 0..intervals {
+                for _ in 0..back {
                     month = previous_month(month)?;
                 }
                 month
@@ -652,9 +659,9 @@ impl Granularity {
 /// a data point for, while the end names the first interval it does NOT report.
 #[derive(Debug, Clone, Copy)]
 struct Window {
-    /// The earliest interval either bound may name: the present one less the
-    /// most intervals a series reaches back over
-    /// ([`Granularity::max_intervals`]).
+    /// The earliest interval either bound may name: the present one less all
+    /// the OTHER intervals of the window, the present one being one of the
+    /// intervals a series covers ([`Granularity::max_intervals`]).
     earliest: EpochDay,
     /// The present interval ([`Granularity::present_bound`]) — the last one a
     /// series reports a data point for, and so the latest the inclusive start
@@ -1163,7 +1170,7 @@ fn period_too_long(granularity: Granularity) -> ListEfficiencyMetricsError {
         ),
         START,
         format!(
-            "a {} series reaches back at most {intervals} {name}",
+            "a {} series covers at most {intervals} {name}",
             granularity.aggregation()
         ),
     )
