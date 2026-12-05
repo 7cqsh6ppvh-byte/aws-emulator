@@ -188,7 +188,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 MAX_ENTRIES,
             )));
         }
-        if input.entries.is_empty() {
+        // A batch that names no entry asks for nothing: the minimum the service
+        // applies to the list (`crate::state::MIN_BATCH_ENTRIES`), refused in the
+        // one sentence every batch read of this service states that minimum in.
+        if input.entries.len() < crate::state::MIN_BATCH_ENTRIES {
             return Err(invalid_request(
                 crate::state::EMPTY_BATCH_MESSAGE.to_string(),
             ));

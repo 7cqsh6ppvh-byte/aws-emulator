@@ -53,8 +53,10 @@
 //!    the SAME request-validation report a modelled bound is reported in, naming
 //!    the member, the requirement it broke and the value the request sent; and a
 //!    batch read handed an `entries` list that
-//!    names NOTHING states one clause about that collection, naming the member
-//!    and the requirement, in every reader of the family.
+//!    names NOTHING states the validation framework's size-constraint sentence
+//!    about that collection — the collection, the constraint class and the
+//!    minimum it must satisfy, and nothing of the request — in every reader of
+//!    the family.
 //!
 //! The expected strings below are written out BY HAND from those rules, as an
 //! independent oracle: the suite never calls the crate's message helpers, so a
@@ -1401,15 +1403,53 @@ async fn a_batch_over_its_entry_cap_states_the_services_limit_sentence() {
     }
 }
 
-/// The clause a batch read refuses an `entries` list naming NOTHING with, written
-/// out by hand as the oracle: a clause about a collection, so it names the member
-/// and the requirement and quotes no value. A different refusal from the cap
-/// sentence — a batch that asks for nothing has reached no limit — and one clause
-/// for every batch read, so the family cannot answer an empty batch three ways.
-const EMPTY_BATCH_REFUSAL: &str = "entries must not be empty.";
+/// The sentence a batch read refuses an `entries` list naming NOTHING with,
+/// written out by hand as the oracle: the validation framework's size-constraint
+/// form over the collection — the collection, the constraint class and the
+/// minimum one request must satisfy — and nothing of the request, since a list
+/// that names nothing has no value for a clause to quote.
+///
+/// A different refusal from the cap sentence — a batch that asks for nothing has
+/// reached no limit — and one sentence for every batch read, so the family cannot
+/// answer an empty batch three ways.
+const EMPTY_BATCH_REFUSAL: &str =
+    "Entries size failed to satisfy constraint: Must be at least 1 entry per request.";
+
+/// What a request to `operation` carries BESIDE the empty `entries` list, so the
+/// rows below span the forms such a request takes rather than the one an issue
+/// recorded: nothing else at all, a `nextToken` of the modelled form that no walk
+/// of this service issued, and — for the readers that model one — a page size.
+///
+/// `maxResults` is bound by the history and the aggregate reader only; the
+/// latest-value read binds no such member
+/// (`smithy_query(query="operation", operation="BatchGetAssetPropertyValue")`),
+/// so the rows carrying a page size are those two readers'.
+///
+/// Every row is refused by the same sentence: what the list itself must carry is
+/// a requirement on the list, so nothing else the request holds changes it.
+fn empty_batch_requests(operation: &str) -> Vec<(&'static str, Value)> {
+    let mut rows = vec![
+        ("nothing but the empty list", json!({ "entries": [] })),
+        (
+            "a token beside it",
+            json!({ "entries": [], "nextToken": "QUFBQQ==" }),
+        ),
+    ];
+    if operation != "BatchGetAssetPropertyValue" {
+        rows.push((
+            "the smallest page size beside it",
+            json!({ "entries": [], "maxResults": 1 }),
+        ));
+        rows.push((
+            "a large page size beside it",
+            json!({ "entries": [], "maxResults": 1000 }),
+        ));
+    }
+    rows
+}
 
 #[tokio::test]
-async fn a_batch_read_naming_no_entry_states_one_clause_about_the_collection() {
+async fn a_batch_read_naming_no_entry_states_the_collections_size_constraint() {
     let router = router();
 
     // The READS of the family: the write's entries are what it stores, so it is
@@ -1418,24 +1458,31 @@ async fn a_batch_read_naming_no_entry_states_one_clause_about_the_collection() {
         .into_iter()
         .filter(|batch| batch.operation != "BatchPutAssetPropertyValue")
     {
-        let case = format!("{} with no entry", batch.operation);
-        let (status, code, message) =
-            answered(&router, "POST", batch.uri, Some(json!({ "entries": [] }))).await;
-        assert_eq!(
-            (status, code.as_str()),
-            (400, INVALID_REQUEST),
-            "case {case:?}: a batch naming no entry is a 400 {INVALID_REQUEST}, \
-             got {status} {code} {message:?}"
-        );
-        assert_eq!(
-            message, EMPTY_BATCH_REFUSAL,
-            "case {case:?}: expected {EMPTY_BATCH_REFUSAL:?}, got {message:?}"
-        );
-        assert_ne!(
-            message,
-            limit_sentence(batch.cap),
-            "case {case:?}: an empty batch has reached no limit, got {message:?}"
-        );
+        for (shape, body) in empty_batch_requests(batch.operation) {
+            let case = format!("{} with no entry, {shape}", batch.operation);
+            let (status, code, message) =
+                answered(&router, "POST", batch.uri, Some(body)).await;
+            assert_eq!(
+                (status, code.as_str()),
+                (400, INVALID_REQUEST),
+                "case {case:?}: a batch naming no entry is a 400 {INVALID_REQUEST}, \
+                 got {status} {code} {message:?}"
+            );
+            assert_eq!(
+                message, EMPTY_BATCH_REFUSAL,
+                "case {case:?}: expected {EMPTY_BATCH_REFUSAL:?}, got {message:?}"
+            );
+            assert_ne!(
+                message,
+                limit_sentence(batch.cap),
+                "case {case:?}: an empty batch has reached no limit, got {message:?}"
+            );
+            assert!(
+                !message.contains(&batch.cap.to_string()),
+                "case {case:?}: the sentence states the minimum, not the operation's \
+                 cap, got {message:?}"
+            );
+        }
     }
 }
 

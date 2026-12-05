@@ -174,10 +174,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
         // A batch that names no entry at all asks for nothing, which is the other
-        // end of the same bound — refused in the one clause every batch read of
-        // this service states it in, so the three readers answer an empty batch
-        // alike.
-        if input.entries.is_empty() {
+        // end of the same bound: the minimum the service applies to the list
+        // (`crate::state::MIN_BATCH_ENTRIES`), refused in the one sentence every
+        // batch read of this service states that minimum in, so the three readers
+        // answer an empty batch alike.
+        if input.entries.len() < crate::state::MIN_BATCH_ENTRIES {
             return Err(invalid_request(
                 crate::state::EMPTY_BATCH_MESSAGE.to_string(),
             ));

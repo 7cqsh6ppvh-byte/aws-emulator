@@ -48,18 +48,27 @@ pub fn batch_value_limit_message(limit: usize) -> String {
     limit_reached_message(limit, "values per entry")
 }
 
+/// How many entries a batch read's `entries` list must carry at the least: a
+/// request that names none asks for nothing. The model carries no `@length` on
+/// any of the `entries` lists
+/// (`smithy_query(query="shape", shape="BatchGetAssetPropertyValueHistoryEntries")`),
+/// so this minimum is the service's own and is enforced before any entry is read.
+pub const MIN_BATCH_ENTRIES: usize = 1;
+
 /// The message a BATCH read refuses a request whose `entries` list names nothing
-/// with: a clause about a COLLECTION, so it names the member and the requirement
-/// and quotes no value — a list has no scalar rendering for a clause to quote.
+/// with: AWS's validation-framework sentence for a COLLECTION whose size broke a
+/// constraint — the collection, the constraint class, and the requirement it
+/// failed — and nothing of the request, since a list that names nothing has no
+/// value for a clause to quote.
 ///
 /// A different refusal from the cap above ([`batch_entry_limit_message`]), which
 /// is the service's sentence for a request OVER its documented entry cap: a batch
-/// that asks for nothing has reached no limit. No AWS text is recorded for this
-/// one — the model carries no `@length` on `entries`, so the boundary validator
-/// states nothing for it either — so the crate's refusal-wording suite pins it
-/// over every batch read, and it is stated in ONE place so a reword cannot reach
-/// one reader and not another.
-pub const EMPTY_BATCH_MESSAGE: &str = "entries must not be empty.";
+/// that asks for nothing has reached no limit. The sentence is entirely fixed
+/// text — the minimum it states is [`MIN_BATCH_ENTRIES`], never a count taken
+/// from the request — and it is stated in ONE place so a reword cannot reach one
+/// reader and not another.
+pub const EMPTY_BATCH_MESSAGE: &str =
+    "Entries size failed to satisfy constraint: Must be at least 1 entry per request.";
 
 /// The message a batch operation refuses a request that repeats an `entryId`
 /// with. Entirely fixed text, naming nothing of the request.
@@ -181,14 +190,19 @@ mod tests {
         }
     }
 
-    /// RULE: an `entries` list that names nothing is refused with the one clause
-    /// about that collection, which is NOT the limit sentence a request over the
-    /// cap states: a batch that asks for nothing has reached no limit.
+    /// RULE: an `entries` list that names nothing is refused in the
+    /// validation-framework's size-constraint sentence about that collection,
+    /// which is NOT the limit sentence a request over the cap states: a batch
+    /// that asks for nothing has reached no limit.
     #[test]
     fn an_empty_entry_list_states_one_clause_about_the_collection() {
-        assert!(
-            EMPTY_BATCH_MESSAGE.starts_with("entries "),
-            "expected a clause about the member, got {EMPTY_BATCH_MESSAGE:?}"
+        assert_eq!(
+            EMPTY_BATCH_MESSAGE,
+            format!(
+                "Entries size failed to satisfy constraint: Must be at least \
+                 {MIN_BATCH_ENTRIES} entry per request."
+            ),
+            "expected the collection's size-constraint sentence, got {EMPTY_BATCH_MESSAGE:?}"
         );
         for cap in [10usize, 16, 128] {
             assert_ne!(
