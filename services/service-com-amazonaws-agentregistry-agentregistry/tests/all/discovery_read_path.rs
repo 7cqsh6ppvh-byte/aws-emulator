@@ -2750,6 +2750,132 @@ async fn a_search_token_resumes_only_the_search_it_was_issued_for() {
     }
 }
 
+/// The query the bulk registry's records are walked by below, and how many of them one
+/// page of that walk carries — small enough that the walk spans several pages, so a token
+/// is issued and replayed at all.
+const BULK_QUERY: &str = "bulk";
+const BULK_PAGE: usize = 5;
+
+/// Walk every page of the bulk keyword search, naming the registry on each page by
+/// `forms[page % forms.len()]` — so a walk can name it one way on the page a token is
+/// issued for and another way on the page that replays it — and return the record ids in
+/// page order.
+async fn search_every_page_naming(
+    router: &MultiServiceRouter,
+    case: &str,
+    forms: &[&str],
+) -> Vec<String> {
+    let mut collected = Vec::new();
+    let mut next_token: Option<String> = None;
+    for page in 0..64 {
+        let mut body = search_body(forms[page % forms.len()], BULK_QUERY, Some(KEYWORD));
+        body["maxResults"] = json!(BULK_PAGE);
+        if let Some(token) = &next_token {
+            body["nextToken"] = json!(token);
+        }
+        let (status, response) = post(router, SEARCH_PATH, &body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: page {page} must be 200, got {status}: {response}"
+        );
+        collected.extend(record_ids(case, &response));
+        next_token = response["nextToken"].as_str().map(str::to_string);
+        if next_token.is_none() {
+            return collected;
+        }
+    }
+    panic!("case {case:?}: the search never reached a final page: {collected:?}");
+}
+
+/// A `RegistryIdentifier` names one registry in either of the two forms the model admits —
+/// "You can provide either the full Amazon Web Services Resource Name (ARN) or the registry
+/// ID" — so two requests naming one registry, one by each form, describe ONE search: a
+/// token issued for a page that spelled the registry one way resumes for a request that
+/// spells it the other, and the walk serves the same records in the same order and each
+/// exactly once whichever form each page named.
+///
+/// The contrast is what the token does name: the registry it was issued for and not
+/// whichever one the replay spells — a replay naming ANOTHER registry describes another
+/// search and is refused, in either form.
+#[tokio::test]
+async fn a_search_token_resumes_the_registry_its_pages_name_in_either_admitted_form() {
+    let router = seeded_router();
+    let arn = owner::registry_arn(REGION, BULK_REGISTRY);
+    let id = BULK_REGISTRY;
+    // (case, the form each page of the walk names the registry in, cycled): every page one
+    // form, and alternating from either form — so a token issued under one form is replayed
+    // under the other and back.
+    let walks: [(&str, Vec<&str>); 4] = [
+        ("every page names the registry id", vec![id]),
+        ("every page names the registry ARN", vec![arn.as_str()]),
+        (
+            "page 1 names the registry id and the next its ARN",
+            vec![id, arn.as_str()],
+        ),
+        (
+            "page 1 names the registry ARN and the next its id",
+            vec![arn.as_str(), id],
+        ),
+    ];
+    let mut by_one_form: Option<Vec<String>> = None;
+    for (case, forms) in &walks {
+        let served = search_every_page_naming(&router, case, forms).await;
+        assert!(
+            served.len() > BULK_PAGE,
+            "case {case:?}: the walk must span more than one page for a token to be \
+             replayed at all, got {served:?}"
+        );
+        let mut once = served.clone();
+        once.sort();
+        once.dedup();
+        assert_eq!(
+            once.len(),
+            served.len(),
+            "case {case:?}: expected each record served exactly once, got {served:?}"
+        );
+        match &by_one_form {
+            None => by_one_form = Some(served),
+            Some(expected) => assert_eq!(
+                &served, expected,
+                "case {case:?}: expected the records a walk naming one form serves, \
+                 {expected:?}, got {served:?}"
+            ),
+        }
+    }
+
+    // A token still names ONE registry: replayed for a search over another registry — named
+    // by its id or by its ARN, the same two forms — it names no page.
+    let other_arn = owner::registry_arn(REGION, REGISTRY);
+    let mut first = search_body(id, BULK_QUERY, Some(KEYWORD));
+    first["maxResults"] = json!(BULK_PAGE);
+    let token = first_page_token(&router, "the first page of the bulk search", &first).await;
+    for (case, other) in [
+        ("another registry by id", REGISTRY),
+        ("another registry by ARN", other_arn.as_str()),
+    ] {
+        let mut body = search_body(other, BULK_QUERY, Some(KEYWORD));
+        body["maxResults"] = json!(BULK_PAGE);
+        body["nextToken"] = json!(token);
+        let (status, response) = post(&router, SEARCH_PATH, &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status}: {response}"
+        );
+        assert_eq!(
+            response["reason"].as_str(),
+            Some("FieldValidationFailed"),
+            "case {case:?}: a token issued for another search is a field-validation \
+             failure, got {response}"
+        );
+        let message = response["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("nextToken") && message.contains("registryIds"),
+            "case {case:?}: the refusal must name nextToken and the members a resuming \
+             request repeats, got {message:?}"
+        );
+    }
+}
+
 /// "A pagination token expires 15 minutes after the service returns the first page": a
 /// token names a page of its search until that instant and none after it, whatever else
 /// about the request is unchanged.

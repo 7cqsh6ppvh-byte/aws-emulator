@@ -49,6 +49,16 @@ impl SearchFingerprint {
     /// filter and the ranking method it asked for — the four members `nextToken` names, and
     /// nothing else, so `maxResults` may differ from page to page as any paginated read
     /// allows.
+    ///
+    /// Every one of those members is read into the canonical text the same way the read
+    /// itself reads it, so two requests that describe ONE search fingerprint alike however
+    /// each of them spelled it: a registry is named by the id inside the
+    /// `RegistryIdentifier` that carried it, whichever of the two admitted forms that was
+    /// ([`super::registry_id_from_identifier`] — the same read the registry whose records
+    /// the page is cut from is resolved by); a filter expression is taken in key order
+    /// ([`canonical_document`]); and the ranking method is the one the request RESOLVED to,
+    /// which is what the caller is handed back and what the records were ranked by, rather
+    /// than the member as it arrived.
     pub fn of(
         search_query: &str,
         registry_ids: &[String],
@@ -59,7 +69,11 @@ impl SearchFingerprint {
         field(&mut canonical, "q", search_query);
         let _ = write!(canonical, "n{};", registry_ids.len());
         for registry_id in registry_ids {
-            field(&mut canonical, "r", registry_id);
+            field(
+                &mut canonical,
+                "r",
+                super::registry_id_from_identifier(registry_id),
+            );
         }
         field(&mut canonical, "t", search_type);
         match filters {
