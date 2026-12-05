@@ -12,12 +12,13 @@
 //!
 //! The identity is that SERVICE's rather than anything a naming rule could compute: the create
 //! takes no identifier at all and answers the `Id` it minted (a `UUID`) with the `Arn` built
-//! around it — `arn:aws:app-integrations:<region>:<account>:data-integration/<id>` — and that
-//! ARN is the type's primary identifier, what its `Ref` returns and one of the two forms the
-//! `Identifier` of every later call on the integration takes. So the ARN the create answered
-//! becomes this resource's physical id ([`super::template::identity_is_service_assigned`] names
-//! the type), replacing the stand-in the naming rules computed, and the `Id` inside it is the
-//! type's other published attribute.
+//! around it — `arn:aws:app-integrations:<region>:<account>:data-integration/<id>`. That `Id` is
+//! the type's primary identifier and what its `Ref` returns, and it is one of the two forms the
+//! `Identifier` of every later call on the integration takes (the ARN being the other). So the
+//! `Id` the create answered becomes this resource's physical id
+//! ([`super::template::identity_is_service_assigned`] names the type), replacing the stand-in the
+//! naming rules computed, and the ARN built around it is reached through the type's published
+//! `DataIntegrationArn` attribute.
 //!
 //! The resource is finished when the create answers: that service records the integration
 //! synchronously and reports no provisioning status for one, so there is no readiness wait.
@@ -56,8 +57,8 @@ const TAGS_URI: &str = "/tags";
 /// identifier.
 const APPINTEGRATIONS_NOT_FOUND: &str = "ResourceNotFoundException";
 
-/// The members the create answers the identity it minted in: the `Arn` it built and the `Id`
-/// inside it.
+/// The members the create answers the identity it minted in: the `Id` it assigned and the `Arn`
+/// it built around that id.
 const ARN_MEMBER: &str = "Arn";
 const ID_MEMBER: &str = "Id";
 
@@ -122,7 +123,8 @@ const DATA_INTEGRATION_MAPPED_PROPERTIES: &[&str] = &[
 /// member of that service's own answer each is read off.
 ///
 /// Source: the type's own "Return values" section — the ARN that service minted for the
-/// integration and the id inside it. Both are its to produce, so each is a STAND-IN until
+/// integration and the id that ARN is built around, which is also the resource's physical id.
+/// Both are its to produce, so each is a STAND-IN until
 /// [`create_appintegrations_data_integration`] has reported what the create really answered.
 const DATA_INTEGRATION_ATTRIBUTES: &[(&str, &str)] =
     &[("DataIntegrationArn", ARN_MEMBER), ("Id", ID_MEMBER)];
@@ -134,9 +136,13 @@ const DATA_INTEGRATION_ATTRIBUTES: &[(&str, &str)] =
 /// order the stand-in table computes them in.
 pub(crate) const DATA_INTEGRATION_ATTRIBUTE_NAMES: &[&str] = &["DataIntegrationArn", "Id"];
 
-/// The attribute carrying the ARN that service minted, which is also this resource's physical
-/// id — the one value the create cannot be reported without.
+/// The attribute carrying the ARN that service built around the id it minted, which is how a
+/// client reaches that ARN: the resource's physical id is the `Id` itself.
 pub(crate) const DATA_INTEGRATION_ARN_ATTRIBUTE: &str = "DataIntegrationArn";
+
+/// The attribute carrying the `Id` that service minted, which is this resource's physical id —
+/// the one value the create cannot be reported without.
+pub(crate) const DATA_INTEGRATION_ID_ATTRIBUTE: &str = ID_MEMBER;
 
 /// The scalar properties `GetDataIntegration` reports back under the names the type declares,
 /// for drift detection: the name the integration is held under, its description, the key its
@@ -166,9 +172,10 @@ const DATA_INTEGRATION_REPORTED_PROPERTIES: &[(&str, &str)] = &[
 /// holds an integration under are all its own refusals, which fail the resource and roll the
 /// stack back rather than publishing an identity for an integration nothing holds.
 ///
-/// What comes back is the ARN that service built around the id it minted, which no naming rule
-/// could compute: it is this resource's physical id and one of the two attributes the type
-/// publishes, so both are reported off the create's own answer.
+/// What comes back is the `Id` that service minted and the ARN it built around that id, neither
+/// of which a naming rule could compute: the `Id` is this resource's physical id — what `Ref`
+/// returns — and both are attributes the type publishes, so each is reported off the create's
+/// own answer.
 pub(super) async fn create_appintegrations_data_integration(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -197,14 +204,16 @@ pub(super) async fn create_appintegrations_data_integration(
         Some(&Value::Object(request)),
     )
     .await?;
+    // The two values the create answers the identity it minted in, neither of which anything
+    // here could invent: the `Id` that becomes this resource's physical id, and the `Arn` built
+    // around it that every ARN-named attribute of the resource is re-pointed at. A 2xx answer
+    // missing either is reported as a FAILURE rather than recorded as a resource addressed by an
+    // identity nothing minted or left publishing the stand-in ARN the naming rules computed.
+    let Some(id) = reported_text(&answered, ID_MEMBER) else {
+        return Err(answered_no_identity(ID_MEMBER));
+    };
     let Some(arn) = reported_text(&answered, ARN_MEMBER) else {
-        // The create answered 2xx without the ARN its output models. Nothing addresses a data
-        // integration by an identity nothing minted, so this is reported as a failure rather
-        // than recorded as a resource with a physical id this module invented.
-        return Err(Refusal {
-            code: UNIDENTIFIED_FAILURE.to_string(),
-            message: format!("{CREATE_DATA_INTEGRATION} answered no {ARN_MEMBER}"),
-        });
+        return Err(answered_no_identity(ARN_MEMBER));
     };
     let mut attributes = BTreeMap::new();
     // The ARN that service minted, under every spelling the uniform convention answers a
@@ -220,9 +229,20 @@ pub(super) async fn create_appintegrations_data_integration(
         }
     }
     Ok(Created {
-        physical_resource_id: Some(arn),
+        physical_resource_id: Some(id),
         attributes,
     })
+}
+
+/// The failure a create that answered 2xx WITHOUT one of the two values it models the identity in
+/// is reported as ([`create_appintegrations_data_integration`]): neither the id a later call
+/// addresses the integration by nor the ARN its tagging calls take is this module's to invent, so
+/// the resource fails rather than being recorded with a value nothing minted.
+fn answered_no_identity(member: &str) -> Refusal {
+    Refusal {
+        code: UNIDENTIFIED_FAILURE.to_string(),
+        message: format!("{CREATE_DATA_INTEGRATION} answered no {member}"),
+    }
 }
 
 /// Apply a changed declaration to the data integration the stack created, through
@@ -288,7 +308,9 @@ pub(super) async fn update_appintegrations_data_integration(
 /// ask on every deployment; an integration that service no longer holds has no tags to
 /// reconcile.
 ///
-/// Those calls address the resource by its ARN, which is this resource's physical id.
+/// Those calls address the resource by its ARN, which is not this resource's physical id (that
+/// is the `Id` the integration's `Ref` returns), so the ARN is read back off the integration
+/// itself rather than rebuilt here. A record carrying no ARN has no tags to reconcile.
 pub(super) async fn retag_appintegrations_data_integration(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -296,7 +318,14 @@ pub(super) async fn retag_appintegrations_data_integration(
     declared: &Value,
     propagated: &[(String, String)],
 ) -> Result<(), Refusal> {
-    let arn = resource.physical_resource_id.clone();
+    let reported =
+        read_appintegrations_data_integration(ctx, region, &resource.physical_resource_id).await?;
+    let Some(arn) = reported
+        .as_ref()
+        .and_then(|reported| reported_text(reported, ARN_MEMBER))
+    else {
+        return Ok(());
+    };
     let answered = match call_rest_json_named(
         ctx,
         APPINTEGRATIONS_SIGNING_NAME,
@@ -461,6 +490,16 @@ mod tests {
             DATA_INTEGRATION_ATTRIBUTE_NAMES.contains(&DATA_INTEGRATION_ARN_ATTRIBUTE),
             "case {APPINTEGRATIONS_DATA_INTEGRATION:?}: expected the ARN attribute among the \
              published names, got {DATA_INTEGRATION_ATTRIBUTE_NAMES:?}"
+        );
+        assert!(
+            DATA_INTEGRATION_ATTRIBUTE_NAMES.contains(&DATA_INTEGRATION_ID_ATTRIBUTE),
+            "case {APPINTEGRATIONS_DATA_INTEGRATION:?}: expected the id attribute among the \
+             published names, got {DATA_INTEGRATION_ATTRIBUTE_NAMES:?}"
+        );
+        assert_ne!(
+            DATA_INTEGRATION_ID_ATTRIBUTE, DATA_INTEGRATION_ARN_ATTRIBUTE,
+            "case {APPINTEGRATIONS_DATA_INTEGRATION:?}: expected the published identity and the \
+             published ARN to be distinct attributes, got {DATA_INTEGRATION_ID_ATTRIBUTE:?}"
         );
     }
 

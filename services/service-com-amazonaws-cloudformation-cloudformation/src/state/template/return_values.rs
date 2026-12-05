@@ -1849,10 +1849,10 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
             == crate::state::provisioner::personalize_resources::PERSONALIZE_EVENT_TRACKER
         // An AMAZON APPINTEGRATIONS data integration is one more: `CreateDataIntegration` takes
         // the integration's NAME and no identifier at all, and answers the `Id` that service
-        // minted (a `UUID`) with the `Arn` built around it — the type's primary identifier,
-        // which its `Ref` returns, and one of the two forms every later call's `Identifier`
-        // takes. No name CloudFormation decides is such an ARN, so the identity in force is the
-        // one that service answered.
+        // minted (a `UUID`) with the `Arn` built around it — that `Id` being the type's primary
+        // identifier, which its `Ref` returns, and one of the two forms every later call's
+        // `Identifier` takes. No name CloudFormation decides is such a `UUID`, so the identity
+        // in force is the one that service answered.
         || resource_type
             == appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION
         // The three Amplify UI Builder entities are three more: each create takes the app and

@@ -73,7 +73,7 @@ const UNRESOLVABLE_KEY_ARN: &str =
 /// One AppIntegrations call over the `restJson1` wire its model declares, on the method and URI
 /// that operation's own `@http` binding names, signed for `app-integrations` — that model's own
 /// `sigv4Name` — in the Region the stack's resources live in.
-async fn appintegrations(
+pub(crate) async fn appintegrations(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
@@ -108,14 +108,17 @@ async fn appintegrations(
 }
 
 /// That service's own read of one data integration, by the identifier the stack published.
-async fn get_data_integration(router: &MultiServiceRouter, identifier: &str) -> (u16, Value) {
+pub(crate) async fn get_data_integration(
+    router: &MultiServiceRouter,
+    identifier: &str,
+) -> (u16, Value) {
     let encoded = identifier.replace(':', "%3A").replace('/', "%2F");
     appintegrations(router, "GET", &format!("/dataIntegrations/{encoded}"), None).await
 }
 
 /// The `(Arn, SourceURI)` pair of every data integration that service holds, which is what says
 /// whether the deployment really created one and under which identity.
-async fn listed_data_integrations(router: &MultiServiceRouter) -> Vec<(String, String)> {
+pub(crate) async fn listed_data_integrations(router: &MultiServiceRouter) -> Vec<(String, String)> {
     let (status, body) = appintegrations(router, "GET", "/dataIntegrations", None).await;
     assert_eq!(
         status, 200,
@@ -353,27 +356,29 @@ async fn deployed_and_torn_down(row: &Row) {
     let id = output_value(&described, ID_OUTPUT)
         .unwrap_or_else(|| panic!("case {case:?}: no {ID_OUTPUT} output in {described}"));
 
-    // The handle the stack publishes IS the identity that service minted: the ARN it built
-    // around the id it assigned, which is the type's primary identifier.
+    // The handle the stack publishes IS the identity that service minted: the `Id` it assigned,
+    // which is the type's primary identifier. The ARN is reached through the type's own
+    // `DataIntegrationArn` attribute, and it is the ARN built around that very handle — which is
+    // how a client that composes the ARN itself out of `Ref` reaches the resource.
     assert_eq!(
-        handle, arn,
-        "case {case:?}: expected Ref to publish the ARN the type's primary identifier is, got \
-         {handle:?} beside {arn:?}"
+        handle, id,
+        "case {case:?}: expected Ref to publish the id the type's primary identifier is, got \
+         {handle:?} beside {id:?}"
     );
     assert_eq!(
         arn,
-        format!("arn:aws:app-integrations:{REGION}:{ACCOUNT}:data-integration/{id}"),
-        "case {case:?}: expected the published ARN to be the one built around the published id \
-         {id:?}, got {arn:?}"
+        format!("arn:aws:app-integrations:{REGION}:{ACCOUNT}:data-integration/{handle}"),
+        "case {case:?}: expected the published ARN to be the one built around the published \
+         handle {handle:?}, got {arn:?}"
     );
 
-    // ...and it is the identity the stack reports for the resource itself, which is what a
-    // client that reads the stack's resources — rather than its outputs — addresses the
+    // ...and the handle is the identity the stack reports for the resource itself, which is what
+    // a client that reads the stack's resources — rather than its outputs — addresses the
     // integration by.
     assert_eq!(
         physical_resource_id(&router, case, row.stack_name, INTEGRATION_ID).await,
-        arn,
-        "case {case:?}: expected the stack to report the ARN AppIntegrations minted as the \
+        handle,
+        "case {case:?}: expected the stack to report the id AppIntegrations minted as the \
          resource's physical id"
     );
 
@@ -793,8 +798,8 @@ async fn every_published_spelling_of_the_identity_is_the_one_appintegrations_min
     }
     assert_eq!(
         output_value(&described, HANDLE_OUTPUT).as_deref(),
-        Some(arn.as_str()),
-        "case {case:?}: expected Ref to report the ARN AppIntegrations minted, got {described}"
+        Some(id.as_str()),
+        "case {case:?}: expected Ref to report the id AppIntegrations minted, got {described}"
     );
     assert_eq!(
         output_value(&described, "Id").as_deref(),
@@ -802,10 +807,11 @@ async fn every_published_spelling_of_the_identity_is_the_one_appintegrations_min
         "case {case:?}: expected Id to report the id AppIntegrations minted, got {described}"
     );
     // The `<Type>Id` of the uniform convention is "the physical id `Ref` returns", which for
-    // this type IS the ARN — so it names the resource rather than a value nothing resolves.
+    // this type IS that minted id — so it names the resource rather than a value nothing
+    // resolves.
     assert_eq!(
         output_value(&described, "DataIntegrationId").as_deref(),
-        Some(arn.as_str()),
+        Some(id.as_str()),
         "case {case:?}: expected DataIntegrationId to report the published identity, got \
          {described}"
     );

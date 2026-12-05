@@ -4043,9 +4043,9 @@ pub(crate) fn return_values(
             (name.to_string(), attributes)
         }
         // Amazon AppIntegrations' own control plane: the data integration an
-        // `AWS::AppIntegrations::DataIntegration` declares. "Ref returns the DataIntegration
-        // ARN" — the type's primary identifier — and `Fn::GetAtt` reads that same ARN under
-        // `DataIntegrationArn` beside the `Id` inside it.
+        // `AWS::AppIntegrations::DataIntegration` declares. "Ref returns the DataIntegration Id"
+        // — the type's primary identifier — and `Fn::GetAtt` reads the ARN built around that id
+        // under `DataIntegrationArn` beside the `Id` itself.
         //
         // That service MINTS both: `CreateDataIntegration` takes the integration's name, its
         // key and its source and no identifier at all, and answers the `Id` it assigned (a
@@ -4062,10 +4062,13 @@ pub(crate) fn return_values(
             );
             attributes.insert(
                 appintegrations_data_integrations::DATA_INTEGRATION_ARN_ATTRIBUTE.to_string(),
-                arn.clone(),
+                arn,
             );
-            attributes.insert("Id".to_string(), id);
-            (arn, attributes)
+            attributes.insert(
+                appintegrations_data_integrations::DATA_INTEGRATION_ID_ATTRIBUTE.to_string(),
+                id.clone(),
+            );
+            (id, attributes)
         }
         // AWS Amplify's own control plane: the app an `AWS::Amplify::App` declares. "Ref
         // returns the ARN of the app"; `Fn::GetAtt` reads [`AMPLIFY_APP_ATTRIBUTES`]. Every
