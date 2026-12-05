@@ -29,6 +29,13 @@
 //! here: [`DataPlane::safety_rule_violation`] evaluates them for a proposed transaction,
 //! which is what the two update operations ask before they write anything.
 //!
+//! The ORDER those pieces are driven in is the write path of this API, so it is stated
+//! once as well ([`DataPlane::update_states`]): resolve every routing control the
+//! transaction names against the registry, evaluate the deployed safety rules over the
+//! state it would leave, then commit each switch. Both update operations drive that one
+//! sequence and differ only in how they resolve their input and which generated error enum
+//! they lift its refusal ([`RoutingControlUpdateRefusal`]) into.
+//!
 //! No pagination-token table lives here either: `ListRoutingControls` encodes its cursor
 //! (the filter it was issued for, plus the routing control the next page starts at) into
 //! the opaque `NextToken` itself, so issuing a page costs no state write.
@@ -353,6 +360,71 @@ impl DataPlane<'_> {
         None
     }
 
+    /// The cluster hosting the routing control under `routing_control_arn`, or the refusal
+    /// an ARN the control plane minted nothing for is answered with.
+    ///
+    /// This is the first step of [`DataPlane::update_states`] on its own, for the one
+    /// operation that needs the cluster as well as the resolution: an ARN that addresses no
+    /// resource at all gets the same answer whichever update asked for it.
+    pub fn cluster_for_update(
+        &self,
+        routing_control_arn: &str,
+    ) -> Result<&str, RoutingControlUpdateRefusal> {
+        self.cluster_of(routing_control_arn).ok_or_else(|| {
+            RoutingControlUpdateRefusal::RoutingControlNotFound(routing_control_arn.to_string())
+        })
+    }
+
+    /// Apply `proposed` — one transaction, as the `(routing control ARN, state)` pairs it
+    /// would leave behind — and answer the transitions it committed, or the single refusal
+    /// that stopped it and left nothing written.
+    ///
+    /// This is the WRITE PATH of this API, stated once for every operation that moves a
+    /// switch: resolve every routing control the transaction names against the control
+    /// plane's registry ([`DataPlane::cluster_for_update`]), evaluate the deployed safety
+    /// rules over the state the transaction would leave
+    /// ([`DataPlane::safety_rule_violation`], with the rules `overridden` names left out of
+    /// it), then commit each pair through [`DataPlane::set_state`]. A single update is the
+    /// one-entry case of that transaction, so the two update operations drive this and
+    /// differ only in how they resolve their input and which generated error enum they lift
+    /// the refusal into.
+    ///
+    /// Nothing is written before the last check has passed, and the caller holds the guards
+    /// throughout, so a refused transaction leaves no partial mutation and no other request
+    /// observes the registry in between.
+    pub fn update_states(
+        &mut self,
+        proposed: &[(String, RoutingControlState)],
+        overridden: Option<&[String]>,
+    ) -> Result<Vec<CommittedTransition>, RoutingControlUpdateRefusal> {
+        // An ARN the control plane minted nothing for addresses no resource at all, which
+        // is answered before any rule is consulted.
+        for (routing_control_arn, _) in proposed {
+            self.cluster_for_update(routing_control_arn)?;
+        }
+
+        // The safety rules of the control panels hosting those controls are the standing
+        // answer to whether this change may be made, so they are evaluated over the state
+        // the transaction WOULD leave, and nothing is written when one of them does not
+        // hold.
+        if let Some(violation) = self.safety_rule_violation(proposed, overridden) {
+            return Err(RoutingControlUpdateRefusal::SafetyRule(violation));
+        }
+
+        // Commit: every ARN resolved above, under these same guards, so each write lands.
+        let mut committed = Vec::with_capacity(proposed.len());
+        for (routing_control_arn, new_state) in proposed {
+            if let Some(previous_state) = self.set_state(routing_control_arn, *new_state) {
+                committed.push(CommittedTransition {
+                    routing_control_arn: routing_control_arn.clone(),
+                    previous_state,
+                    new_state: *new_state,
+                });
+            }
+        }
+        Ok(committed)
+    }
+
     /// One registry record as the routing control this data plane reports.
     fn project(&self, record: &RoutingControlRecord) -> RoutingControl {
         RoutingControl {
@@ -369,6 +441,39 @@ impl DataPlane<'_> {
             owner: record.owner.clone(),
         }
     }
+}
+
+/// One switch a transaction moved: the routing control, the state it was in, and the state
+/// it is in now.
+///
+/// What [`DataPlane::update_states`] answers a committed transaction with, and so what the
+/// audit record of a state-changing call reports
+/// ([`crate::service::audit::routing_control_states_updated`]).
+#[derive(Debug, Clone)]
+pub struct CommittedTransition {
+    /// ARN of the routing control whose switch moved.
+    pub routing_control_arn: String,
+    /// The state it was in before this transaction.
+    pub previous_state: RoutingControlState,
+    /// The state it is in now.
+    pub new_state: RoutingControlState,
+}
+
+/// Why this API refused a routing-control state update, as the write path
+/// ([`DataPlane::update_states`]) decides it: the two refusals that are about the
+/// transaction itself rather than about the shape of one request.
+///
+/// It names the modelled CLASS of the answer and nothing else, so the sentence stays in
+/// [`crate::service::handler_refusal`] and each update operation only lifts it into its own
+/// generated error enum — the one part of the answer that is per operation.
+#[derive(Debug, Clone)]
+pub enum RoutingControlUpdateRefusal {
+    /// The transaction named an ARN the control plane minted no routing control for, which
+    /// is a `ResourceNotFoundException` for that ARN.
+    RoutingControlNotFound(String),
+    /// A deployed safety rule the transaction would leave unsatisfied, which is a
+    /// `ValidationException` stating that rule's own sentence.
+    SafetyRule(SafetyRuleViolation),
 }
 
 /// A deployed safety rule a proposed transaction would leave unsatisfied.

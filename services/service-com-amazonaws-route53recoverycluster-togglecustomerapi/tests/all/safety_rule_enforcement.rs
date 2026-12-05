@@ -26,8 +26,8 @@ use serde_json::{json, Value};
 
 use super::common::{
     call, create_assertion_rule, create_control_panel, create_cluster, create_gating_rule,
-    create_routing_control, emulator, error_code, error_message, get_state, Control, Panel,
-    RuleConfigSpec,
+    create_routing_control, emulator, error_code, error_message, get_state, unknown_arn_like,
+    Control, Panel, RuleConfigSpec, RESOURCE_NOT_FOUND_STATUS,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -1016,4 +1016,273 @@ async fn enforcement_follows_the_control_plane_rule_set() {
         after, "Off",
         "case the new rule overridden: the update must move {arn} to Off, got {after}"
     );
+}
+
+/// The two operations that move a routing control's switch, each of which states ONE
+/// transaction its own way: `UpdateRoutingControlState` as the members of its own input,
+/// `UpdateRoutingControlStates` as a one-entry entry list. A single update is the one-entry
+/// case of a batch, so both state the same transaction.
+const WRITE_OPERATIONS: [&str; 2] = ["UpdateRoutingControlState", "UpdateRoutingControlStates"];
+
+/// Drive one `(routing control, state)` transaction through `operation`, whichever of
+/// [`WRITE_OPERATIONS`] it is.
+async fn drive(
+    router: &MultiServiceRouter,
+    operation: &str,
+    routing_control_arn: &str,
+    state: &str,
+    overrides: &[String],
+) -> (u16, Value) {
+    if operation == WRITE_OPERATIONS[0] {
+        update(router, routing_control_arn, state, overrides).await
+    } else {
+        update_batch(router, &[(routing_control_arn.to_string(), state)], overrides).await
+    }
+}
+
+/// What one operation answered one step with: the status, the modelled error class, the
+/// sentence (with this fixture's own ARNs named for what they are) and the state it left
+/// the panel's controls in.
+#[derive(Debug, PartialEq, Eq)]
+struct Answered {
+    status: u16,
+    error: String,
+    message: String,
+    states: Vec<String>,
+}
+
+/// One operation's answers to the whole step table, in order.
+#[derive(Debug)]
+struct Transcript {
+    operation: &'static str,
+    answered: Vec<Answered>,
+}
+
+/// One fixture's transcript line with the ARNs the control plane minted for THAT fixture
+/// replaced by what each of them is to the transaction.
+///
+/// Every ARN is minted per fixture, so what the two operations must agree on is WHICH ARN
+/// of the request each stage of the write path reports — the control the transaction named,
+/// the rule that refused it — and not the value one fixture happened to get.
+fn with_fixture_arns_named(message: &str, named: &[(&str, &str)]) -> String {
+    let mut normalised = message.to_string();
+    for (arn, what_it_is) in named {
+        normalised = normalised.replace(arn, what_it_is);
+    }
+    normalised
+}
+
+/// One transaction the write path is asked for, and the answer it must give.
+struct WriteStep {
+    case: &'static str,
+    /// The routing control the transaction names, as an index into the panel's controls —
+    /// `None` for a well-formed ARN the control plane minted no routing control for.
+    control: Option<usize>,
+    /// The state the transaction asks for.
+    state: &'static str,
+    /// Whether the request lists the panel's deployed rule in `SafetyRulesToOverride`.
+    override_rule: bool,
+    /// The HTTP status the transaction is answered with.
+    status: u16,
+    /// The modelled error class it is refused with, or `""` for one that commits.
+    error: &'static str,
+    /// The state each of the panel's two controls is in once it has been answered.
+    states: [&'static str; 2],
+}
+
+/// RULE: moving a routing control's switch follows ONE write path — resolve every control
+/// the transaction names against the control plane's registry (else the not-found
+/// refusal), evaluate the deployed safety rules over the state the transaction would leave
+/// (else the validation refusal), then commit every pair — so the single and the batch
+/// update, asked the same transaction, answer it identically: the same status, the same
+/// modelled error class, the same sentence, and the same state left behind.
+///
+/// The steps span the stages that write path has: a transaction the rules permit, one a
+/// deployed rule refuses, that same one with the rule overridden, an ARN the control plane
+/// minted nothing for, a control the rule does not assert, and a write of the state a
+/// control is already in.
+#[tokio::test]
+async fn both_update_operations_drive_one_write_path_and_answer_alike() {
+    // The deployed rule asserts the FIRST control alone ("at least one of the controls it
+    // asserts must be On"), so taking that control down is refused while putting it up is
+    // not, and the second control is a control no rule names.
+    const STEPS: [WriteStep; 6] = [
+        WriteStep {
+            case: "a transaction the deployed rule permits",
+            control: Some(0),
+            state: "On",
+            override_rule: false,
+            status: 200,
+            error: "",
+            states: ["On", "Off"],
+        },
+        WriteStep {
+            case: "a transaction the deployed rule refuses",
+            control: Some(0),
+            state: "Off",
+            override_rule: false,
+            status: 400,
+            error: "ValidationException",
+            states: ["On", "Off"],
+        },
+        WriteStep {
+            case: "that same transaction with the rule overridden",
+            control: Some(0),
+            state: "Off",
+            override_rule: true,
+            status: 200,
+            error: "",
+            states: ["Off", "Off"],
+        },
+        WriteStep {
+            case: "an ARN the control plane minted nothing for",
+            control: None,
+            state: "On",
+            override_rule: false,
+            status: RESOURCE_NOT_FOUND_STATUS,
+            error: "ResourceNotFoundException",
+            states: ["Off", "Off"],
+        },
+        WriteStep {
+            case: "a control the deployed rule does not assert",
+            control: Some(1),
+            state: "On",
+            override_rule: false,
+            status: 200,
+            error: "",
+            states: ["Off", "On"],
+        },
+        WriteStep {
+            case: "a write of the state a control is already in",
+            control: Some(1),
+            state: "On",
+            override_rule: false,
+            status: 200,
+            error: "",
+            states: ["Off", "On"],
+        },
+    ];
+
+    // What each operation answered, step by step: the status, the error class, the
+    // sentence, and the state it left the panel in. Each operation runs over its OWN
+    // fixture, so both are asked the same transactions from the same start state.
+    let mut transcripts: Vec<Transcript> = Vec::new();
+
+    for operation in WRITE_OPERATIONS {
+        let (router, panel, controls) = panel_with_controls(2).await;
+        let unknown = unknown_arn_like(&controls[0].arn);
+        let rule = create_assertion_rule(
+            &router,
+            &panel.arn,
+            "write-path-gate",
+            std::slice::from_ref(&controls[0].arn),
+            RuleConfigSpec {
+                rule_type: "ATLEAST",
+                threshold: 1,
+                inverted: false,
+            },
+        )
+        .await;
+
+        let mut answered = Vec::new();
+        for step in &STEPS {
+            // What each ARN of this fixture is to the transactions below, so the two
+            // fixtures' transcripts can be compared.
+            let named = [
+                (controls[0].arn.as_str(), "<the asserted control>"),
+                (controls[1].arn.as_str(), "<the unasserted control>"),
+                (unknown.as_str(), "<an ARN nothing was minted for>"),
+                (rule.as_str(), "<the deployed rule>"),
+            ];
+            let case = format!("{operation}: {}", step.case);
+            let arn = step.control.map_or_else(
+                || unknown.clone(),
+                |index| controls[index].arn.clone(),
+            );
+            let overrides: Vec<String> = if step.override_rule {
+                vec![rule.clone()]
+            } else {
+                Vec::new()
+            };
+
+            let (status, body) = drive(&router, operation, &arn, step.state, &overrides).await;
+            assert_eq!(
+                status, step.status,
+                "case {case}: expected status {}, got {status} with {body}",
+                step.status
+            );
+            assert_eq!(
+                error_code(&body),
+                step.error,
+                "case {case}: expected error class {:?}, got {body}",
+                step.error
+            );
+
+            // Each stage of the write path states its refusal in this API's one wording
+            // for it, so the sentence is checked as well as the class.
+            let message = error_message(&body);
+            match step.error {
+                "ResourceNotFoundException" => {
+                    let expected = format!("Routing Control '{unknown}' not found");
+                    assert_eq!(
+                        message, expected,
+                        "case {case}: expected the refusal {expected:?}, got {message:?}"
+                    );
+                }
+                "ValidationException" => assert!(
+                    message.contains(&rule),
+                    "case {case}: the refusal must name the safety rule {rule}, got {message:?}"
+                ),
+                _ => assert_eq!(
+                    body,
+                    json!({}),
+                    "case {case}: a committed transaction answers the empty output shape, \
+                     got {body}"
+                ),
+            }
+
+            let mut states = Vec::new();
+            for control in &controls {
+                states.push(reported_state(&router, &control.arn).await);
+            }
+            let reported: Vec<&str> = states.iter().map(String::as_str).collect();
+            assert_eq!(
+                reported.as_slice(),
+                step.states.as_slice(),
+                "case {case}: expected the panel left in {:?}, got {reported:?}",
+                step.states
+            );
+
+            answered.push(Answered {
+                status,
+                error: error_code(&body),
+                message: with_fixture_arns_named(&message, &named),
+                states,
+            });
+        }
+        transcripts.push(Transcript {
+            operation,
+            answered,
+        });
+    }
+
+    // One write path, so neither operation can answer a transaction the way the other does
+    // not — a change to the order of its stages, to which refusal one of them answers, or
+    // to what a committed transaction reports shows up as a transcript that no longer
+    // matches.
+    let first = &transcripts[0];
+    let second = &transcripts[1];
+    for (step, (left, right)) in STEPS
+        .iter()
+        .zip(first.answered.iter().zip(second.answered.iter()))
+    {
+        assert_eq!(
+            left,
+            right,
+            "case {}: {} and {} must answer one transaction alike, got {left:?} and {right:?}",
+            step.case,
+            first.operation,
+            second.operation
+        );
+    }
 }

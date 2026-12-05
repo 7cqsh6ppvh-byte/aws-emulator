@@ -45,6 +45,8 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// The audit record a call that moved a routing control's switch leaves.
+pub mod audit;
 /// Whether IAM lets a request perform the action it asks for: the decision every operation
 /// of this API takes before it reads a routing control or moves a switch.
 pub mod authorization;

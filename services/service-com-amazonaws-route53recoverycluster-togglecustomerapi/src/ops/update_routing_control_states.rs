@@ -301,16 +301,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ));
             }
 
-            let Some(cluster) = plane.cluster_of(&entry.routing_control_arn) else {
-                return Err(
-                    UpdateRoutingControlStatesErrorModeled::ResourceNotFoundException(
-                        crate::service::handler_refusal::routing_control_not_found(
-                            &entry.routing_control_arn,
-                        ),
-                    )
-                    .into(),
-                );
-            };
+            let cluster = plane
+                .cluster_for_update(&entry.routing_control_arn)
+                .map_err(update_refused)?;
 
             // A cluster endpoint only serves its own cluster, so one batch cannot
             // span two of them.
@@ -330,41 +323,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             resolved.push((entry.routing_control_arn.clone(), new_state));
         }
 
-        // The batch is ONE transaction, so the safety rules are evaluated over the state
-        // every named control would be in once the whole set is applied — a batch can
-        // therefore satisfy a rule that neither of its entries could on its own. A rule
-        // the request named is left out of the evaluation (break glass).
-        if let Some(violation) =
-            plane.safety_rule_violation(&resolved, input.safety_rules_to_override.as_deref())
-        {
-            return Err(
-                UpdateRoutingControlStatesErrorModeled::ValidationException(
-                    crate::service::handler_refusal::safety_rule_violation(violation),
-                )
-                .into(),
-            );
-        }
+        // The batch is ONE transaction, so it is committed through this API's write path
+        // ([`crate::state::DataPlane::update_states`]): the deployed safety rules are
+        // evaluated over the state every named control would be in once the WHOLE set is
+        // applied — a batch can therefore satisfy a rule that neither of its entries could
+        // on its own — and nothing is written unless they all hold. A rule the request
+        // named is left out of that evaluation (break glass).
+        let committed = plane
+            .update_states(&resolved, input.safety_rules_to_override.as_deref())
+            .map_err(update_refused)?;
 
-        // Commit: every ARN above resolved through these same guards, so each write
-        // lands.
-        for (arn, new_state) in resolved {
-            if let Some(previous_state) = plane.set_state(&arn, new_state) {
-                // Audit record per committed entry: the caller's presented
-                // access-key id (never a secret), the resource, and the transition.
-                tracing::info!(
-                    operation = "UpdateRoutingControlStates",
-                    caller_akid = %caller_akid,
-                    routing_control_arn = %arn,
-                    previous_state = previous_state.as_wire(),
-                    new_state = new_state.as_wire(),
-                    "routing control state updated"
-                );
-            }
-        }
+        // Audit record per committed entry: the caller's presented access-key id (never a
+        // secret), the resource, and the transition.
+        crate::service::audit::routing_control_states_updated(
+            Self::NAME,
+            &caller_akid,
+            &committed,
+        );
 
         // The modelled output carries no members: the state changes ARE the result.
         Ok(UpdateRoutingControlStatesOutput {})
     }
+}
+
+/// This operation's channel for the refusals this API's write path answers
+/// ([`crate::state::RoutingControlUpdateRefusal`]): the refusals themselves are the ones
+/// [`crate::service::handler_refusal`] states for every handler, and only the wrap into
+/// this operation's error enum is local.
+fn update_refused(
+    refusal: crate::state::RoutingControlUpdateRefusal,
+) -> UpdateRoutingControlStatesError {
+    match refusal {
+        crate::state::RoutingControlUpdateRefusal::RoutingControlNotFound(
+            routing_control_arn,
+        ) => UpdateRoutingControlStatesErrorModeled::ResourceNotFoundException(
+            crate::service::handler_refusal::routing_control_not_found(&routing_control_arn),
+        ),
+        crate::state::RoutingControlUpdateRefusal::SafetyRule(violation) => {
+            UpdateRoutingControlStatesErrorModeled::ValidationException(
+                crate::service::handler_refusal::safety_rule_violation(violation),
+            )
+        }
+    }
+    .into()
 }
 
 /// The resources an authorization decision is taken over for this batch: the routing

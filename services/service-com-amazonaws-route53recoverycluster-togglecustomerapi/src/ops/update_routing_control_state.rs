@@ -246,41 +246,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // control nor a rule guarding it can change between the checks and the write.
         let mut plane = stores.lock();
 
-        // An ARN the control plane minted nothing for addresses no resource at all, which
-        // is answered before any rule is consulted.
-        if plane.cluster_of(&input.routing_control_arn).is_none() {
-            return Err(not_found(&input.routing_control_arn));
-        }
-
-        // The safety rules of the control panel hosting this control are the standing
-        // answer to whether this change may be made, so they are evaluated over the state
-        // the control WOULD be in, and nothing is written when one of them does not hold.
-        let proposed = [(input.routing_control_arn.clone(), new_state)];
-        if let Some(violation) = plane.safety_rule_violation(
-            &proposed,
-            input.safety_rules_to_override.as_deref(),
-        ) {
-            return Err(
-                UpdateRoutingControlStateErrorModeled::ValidationException(
-                    crate::service::handler_refusal::safety_rule_violation(violation),
-                )
-                .into(),
-            );
-        }
-
-        let Some(previous_state) = plane.set_state(&input.routing_control_arn, new_state) else {
-            return Err(not_found(&input.routing_control_arn));
-        };
+        // A single update is the ONE-ENTRY case of this API's write path, so it drives the
+        // same sequence a batch does ([`crate::state::DataPlane::update_states`]): resolve
+        // the control against the registry, gate on the deployed safety rules, commit.
+        let committed = plane
+            .update_states(
+                &[(input.routing_control_arn.clone(), new_state)],
+                input.safety_rules_to_override.as_deref(),
+            )
+            .map_err(update_refused)?;
 
         // Audit record for a state-changing call: the caller's presented access-key
         // id (never a secret), the resource, and the transition.
-        tracing::info!(
-            operation = "UpdateRoutingControlState",
-            caller_akid = %caller_akid,
-            routing_control_arn = %input.routing_control_arn,
-            previous_state = previous_state.as_wire(),
-            new_state = new_state.as_wire(),
-            "routing control state updated"
+        crate::service::audit::routing_control_states_updated(
+            Self::NAME,
+            &caller_akid,
+            &committed,
         );
 
         // The modelled output carries no members: the state change IS the result.
@@ -288,13 +269,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// This operation's channel for the `ResourceNotFoundException` a `RoutingControlArn` the
-/// control plane minted no routing control for is refused with: the refusal itself is the
-/// one [`crate::service::handler_refusal::routing_control_not_found`] states for every
-/// handler, and only the wrap into this operation's error enum is local.
-fn not_found(routing_control_arn: &str) -> UpdateRoutingControlStateError {
-    UpdateRoutingControlStateErrorModeled::ResourceNotFoundException(
-        crate::service::handler_refusal::routing_control_not_found(routing_control_arn),
-    )
+/// This operation's channel for the refusals this API's write path answers
+/// ([`crate::state::RoutingControlUpdateRefusal`]): the refusals themselves are the ones
+/// [`crate::service::handler_refusal`] states for every handler, and only the wrap into
+/// this operation's error enum is local.
+fn update_refused(
+    refusal: crate::state::RoutingControlUpdateRefusal,
+) -> UpdateRoutingControlStateError {
+    match refusal {
+        crate::state::RoutingControlUpdateRefusal::RoutingControlNotFound(
+            routing_control_arn,
+        ) => UpdateRoutingControlStateErrorModeled::ResourceNotFoundException(
+            crate::service::handler_refusal::routing_control_not_found(&routing_control_arn),
+        ),
+        crate::state::RoutingControlUpdateRefusal::SafetyRule(violation) => {
+            UpdateRoutingControlStateErrorModeled::ValidationException(
+                crate::service::handler_refusal::safety_rule_violation(violation),
+            )
+        }
+    }
     .into()
 }
