@@ -163,7 +163,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request — from here, where the object store those runs reach can be reached. A
         // build whose own window has closed has reached its terminal state, and the same
         // request that was withheld for it a moment ago deletes it now.
-        crate::state::settle_due_builds(ctx.callback(), &*self.engine, &state, &region).await;
+        crate::state::settle_due_builds(ctx.callback(), &self.engine, &state, &region).await;
 
         let mut guard = state.lock();
         let mut deleted: Vec<String> = Vec::new();

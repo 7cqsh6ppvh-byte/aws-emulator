@@ -368,7 +368,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // below, so it is taken against the builds the clock already owes a transition to
         // rather than against records that are only waiting to be read
         // (`crate::state::build_run::settle_due_builds`).
-        crate::state::settle_due_builds(ctx.callback(), &*self.engine, &state, &region).await;
+        crate::state::settle_due_builds(ctx.callback(), &self.engine, &state, &region).await;
 
         // READ PASS: take the shared lock only long enough to copy the project and
         // settle the idempotency question, then release it so none of the

@@ -33,7 +33,11 @@ use super::project_build_lifecycle::REGION;
 const LOGS_TARGET: &str = "Logs_20140328";
 
 /// CodeBuild's `X-Amz-Target` prefix, from that service's own OPERATIONS.md.
-const CODEBUILD_TARGET: &str = "CodeBuild_20161006";
+///
+/// `pub(crate)`: the suite that drives a call this service stops serving
+/// (`super::abandoned_settling_call_leaves_the_run_owed`) addresses the same operations, so it
+/// names the prefix from here rather than spelling it a second time.
+pub(crate) const CODEBUILD_TARGET: &str = "CodeBuild_20161006";
 
 /// The trust policy a build project's service role carries.
 const CODEBUILD_TRUST: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow",

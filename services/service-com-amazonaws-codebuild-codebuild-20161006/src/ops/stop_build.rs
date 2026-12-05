@@ -161,7 +161,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A build the clock already finished keeps the outcome it reached, so the runs it
         // owes are performed before this call decides anything — from here, where the
         // object store those runs reach can be reached.
-        crate::state::settle_due_builds(ctx.callback(), &*self.engine, &state, &region).await;
+        crate::state::settle_due_builds(ctx.callback(), &self.engine, &state, &region).await;
         // The stop itself is one critical section, taken as a BLOCK so the guard is
         // released at its end — before the publications below, which reach other services.
         let (build, stopped) = {

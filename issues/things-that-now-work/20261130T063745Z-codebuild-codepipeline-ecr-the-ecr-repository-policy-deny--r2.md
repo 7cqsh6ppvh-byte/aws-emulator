@@ -54,3 +54,42 @@ Actual (emulator): execution does not survive step 2. The BatchGetBuilds poll on
 9. ecr DeleteRepositoryPolicy(repositoryName=<denied-repo>), repeat step 7 unchanged. EXPECT buildStatus 'SUCCEEDED' and DescribeImages to report 'pull-verified' in imageDetails[0].imageTags.
 10. Repeat step 7 against <allowed-repo> (never carried the Deny). EXPECT 'SUCCEEDED' and the 'pull-verified' tag present.
 11. Re-replay codebuild__codepipeline__ecr.ecr-repository-policy-denies-codebuild-role-blocks-pull to confirm the fix.
+
+## Resolution
+
+The one way the emulator could leave a started build with NO terminal `buildStatus` to observe
+is closed: a build's run no longer belongs to the request that admitted it. The run is claimed
+out of the store and then performed by a TASK OF ITS OWN, which the admitting call waits for —
+so a caller that waits is still told what the build came to, and a caller that goes away (an
+abandoned or timed-out request, whose future this service stops driving) leaves the run with
+that task, which performs it, records it, meters it and publishes its state change anyway.
+Before this, the claim was taken by the call itself and given up only by recording, so a call
+dropped in between left the build holding a claim nobody was honouring: every later
+`BatchGetBuilds` reported `IN_PROGRESS` with `currentPhase` `QUEUED` for ever, which is exactly
+the observation this issue reports as absent. The run also happens ONCE: one build has one
+claim and the claim is resolved by the task that holds it, so no number of abandoned calls can
+start a second run — and a run that is LOST (a task that dies without recording what it
+answered) gives its claim back, so the clock owes that build its run again rather than the
+build wedging. Pinned by
+services/service-com-amazonaws-codebuild-codebuild-20161006/tests/all/abandoned_settling_call_leaves_the_run_owed.rs,
+which wedges at `IN_PROGRESS` without the change.
+
+The differential itself — the seeded repositories, the repository-policy `Deny` overriding the
+build role's identity `Allow` so the pull build ends `FAILED`, the `ImageNotFoundException` and
+its message for the absent `pull-verified` tag, the identical build succeeding once the policy
+is gone, and the never-denied control repository — is served and graded end to end over the
+real operations by tests/all/build_outcome_at_the_first_read.rs
+(`a_repository_policy_decides_a_pull_build`) and
+tests/all/ecr_repository_policy_authorizes_a_build.rs.
+
+NOT reachable from this emulator's behaviour: the recorded check's own 60 s budget. It drives
+five builds one after another and sleeps 15 s between the reads of each (`_wait_for_build`), so
+it spends at least 75 s of client sleep before its last build settles, whatever the emulator
+answers. A build settles here a provisioning span after the start
+(`state::BUILD_SETTLE_MILLIS`, 750 ms) — three orders of magnitude faster than AWS, which
+spends minutes — but it cannot settle before the caller's FIRST read, and it must not:
+`codebuild.retry-build-account-limit-exceeded-blocked` (resolved,
+issues/things-that-now-work/20261129T185908Z-codebuild-a-retried-build-is-already-succeeded-on.md)
+requires the independent read issued immediately after a start to report `IN_PROGRESS`, as AWS
+does because provisioning alone outlasts a call.
+

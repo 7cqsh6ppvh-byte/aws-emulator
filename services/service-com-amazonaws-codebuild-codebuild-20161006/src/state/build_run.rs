@@ -42,7 +42,10 @@
 //! of this service shares. A run is CLAIMED out of the store before it starts
 //! ([`ComAmazonawsCodebuildCodebuild20161006State::claim_due_build_runs`]) and recorded
 //! into it after, so two calls that arrive together run one build once; a build whose run
-//! is still in flight is still `IN_PROGRESS`, which is what it is.
+//! is still in flight is still `IN_PROGRESS`, which is what it is. A call that goes away
+//! before it records anything gives the claim BACK ([`HeldClaim`]): nothing of that build's
+//! transition happened, so the clock owes it again rather than the build holding a claim
+//! nobody is honouring.
 //!
 //! What one run costs is bounded before it starts: the bytes a source or cache object
 //! contributes ([`super::build_source`], [`super::build_cache`]), the entries and the
@@ -83,6 +86,42 @@ pub struct ClaimedRun {
     pub cache_restorable: bool,
 }
 
+/// The claim ONE RUN holds on the build it is performing, given back only if the task
+/// performing it dies without recording what it answered.
+///
+/// The claim exists so that two calls which arrive together run one build once
+/// ([`ComAmazonawsCodebuildCodebuild20161006State::due_builds`]), and it is the running
+/// build's own once the run has been recorded. In between it belongs to the run: the task that
+/// performs it holds this guard, so a run that is lost — a panic — leaves the transition the
+/// clock owes that build owed exactly as it was before the claim
+/// ([`ComAmazonawsCodebuildCodebuild20161006State::release_claimed_run`]), and the next pass
+/// over the queue owes it again. Without that, a build would hold a claim nobody is honouring
+/// and report `IN_PROGRESS` for ever, however often it is read, never reaching a terminal
+/// `buildStatus` at all.
+///
+/// The guard lives in the RUN'S OWN task and not in the call that admitted the build, which is
+/// what keeps one build's run to one: a caller that stops waiting for its answer does not take
+/// the run with it ([`settle_due_builds`]), so nothing a caller does can start a second run of
+/// a build whose first one is still being performed, and what a run does happens once.
+struct HeldClaim<'a> {
+    /// The store the claim lives in.
+    state: &'a ::engine::ServiceState<ComAmazonawsCodebuildCodebuild20161006State>,
+    /// The id the store keys the claimed build by.
+    id: &'a str,
+    /// Set once this run has been recorded, which is when the claim stops being the run's to
+    /// give back.
+    recorded: bool,
+}
+
+impl Drop for HeldClaim<'_> {
+    fn drop(&mut self) {
+        if self.recorded {
+            return;
+        }
+        self.state.lock().release_claimed_run(self.id);
+    }
+}
+
 /// Run every build whose run the clock owes and which needs the object store, and record
 /// what each one answered.
 ///
@@ -91,9 +130,17 @@ pub struct ClaimedRun {
 /// record it, and the steps between them are calls to another emulated service. `engine` is
 /// the shared engine those services' own stores live in, which is what the verdicts a build's
 /// environment turns on are asked of ([`super::build_secrets`]).
+///
+/// Each run is performed by a TASK OF ITS OWN, which the call then waits for: a caller that
+/// waits is told what the build came to, and a caller that goes away — an abandoned or
+/// timed-out request, whose future this service stops driving — leaves the run with the task,
+/// which still records it. The build therefore advances on the clock rather than inside the
+/// request that happened to read it, and it does so ONCE: the claim a run holds is resolved by
+/// the task that performs it ([`HeldClaim`]), so however many calls a client abandons, one
+/// build has one run.
 pub async fn settle_due_builds<Eng: Send + Sync + 'static>(
     callback: &EmbeddedEmulator,
-    engine: &Eng,
+    engine: &::std::sync::Arc<Eng>,
     state: &::engine::ServiceState<ComAmazonawsCodebuildCodebuild20161006State>,
     region: &str,
 ) {
@@ -101,20 +148,53 @@ pub async fn settle_due_builds<Eng: Send + Sync + 'static>(
     // ones still running report the phase they are in, and the ones whose queue window ran
     // out end here ([`super::build_queue`]).
     let due = state.lock().due_builds(now_millis());
-    let mut completed = due.completed;
+    // What each build this pass ENDED without a run of its own is metered by — a queue window
+    // that ran out, a run whose window closed — goes into the CloudWatch store of the SAME
+    // engine, with this service's own store no longer held: a client watching build health
+    // over time reads that series rather than the build record ([`super::build_metrics`]).
+    super::build_metrics::publish_completed_builds(&**engine, &due.completed);
     for run in due.runs {
-        let recorded = perform(callback, engine, region, &run).await;
-        completed.extend(state.lock().record_build_run(&run, region, recorded));
+        let performing = ::tokio::spawn({
+            // What the run is performed with, held by the task rather than by the request:
+            // the store, the engine the services it calls live in, the emulator those calls
+            // are dispatched through, and the Region they are made in.
+            let callback = callback.clone();
+            let engine = ::std::sync::Arc::clone(engine);
+            let state = state.clone();
+            let region = region.to_string();
+            async move {
+                // The claim this run holds, given back only if this task dies before
+                // recording what the run answered ([`HeldClaim`]).
+                let mut claim = HeldClaim {
+                    state: &state,
+                    id: &run.id,
+                    recorded: false,
+                };
+                let recorded = perform(&callback, &*engine, &region, &run).await;
+                let completed: Vec<_> = state
+                    .lock()
+                    .record_build_run(&run, &region, recorded)
+                    .into_iter()
+                    .collect();
+                claim.recorded = true;
+                // What the build this run ENDED is metered by, and the state changes it
+                // materialised, are published by the task that performed it — so a build
+                // whose caller went away is metered and published exactly as one whose
+                // caller waited ([`super::build_metrics`], [`super::build_events`]).
+                super::build_metrics::publish_completed_builds(&*engine, &completed);
+                super::build_events::publish_build_state_changes(&callback, &state, &region)
+                    .await;
+            }
+        });
+        // A run this call is still waiting for is waited for here, so the answer this call
+        // gives is the one the build came to. A caller that is no longer waiting drops this
+        // future, and the task above goes on without it.
+        let _ = performing.await;
     }
-    // What each build that ENDED here is metered by goes into the CloudWatch store of the
-    // SAME engine, with this service's own store no longer held: a client watching build
-    // health over time reads that series rather than the build record
-    // ([`super::build_metrics`]).
-    super::build_metrics::publish_completed_builds(engine, &completed);
-    // Every build state change the runs above materialised — and any a concurrent call left
-    // unpublished — goes onto the account's default EventBridge bus, with this service's own
-    // store no longer held: a client that gates on build state reads the events rather than
-    // the build record ([`super::build_events`]).
+    // Every build state change a concurrent call left unpublished goes onto the account's
+    // default EventBridge bus, with this service's own store no longer held: a client that
+    // gates on build state reads the events rather than the build record
+    // ([`super::build_events`]).    // the build record ([`super::build_events`]).
     super::build_events::publish_build_state_changes(callback, state, region).await;
 }
 

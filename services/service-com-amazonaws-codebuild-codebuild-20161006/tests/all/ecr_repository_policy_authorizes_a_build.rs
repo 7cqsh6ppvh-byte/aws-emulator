@@ -76,7 +76,13 @@ const OTHER_REPOSITORY: &str = "other-images";
 /// One emulator carrying IAM, Amazon ECR, CloudWatch Logs and CodeBuild over ONE shared
 /// engine.
 pub(crate) fn emulator() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    emulator_on(Arc::new(engine::InMemoryEngine::new()))
+}
+
+/// As [`emulator`], over an engine the caller already holds — so a suite can read the store
+/// the handlers themselves write (`super::abandoned_settling_call_leaves_the_run_owed` reads
+/// the precondition of each of its rows off it).
+pub(crate) fn emulator_on(engine: Arc<engine::InMemoryEngine>) -> MultiServiceRouter {
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(

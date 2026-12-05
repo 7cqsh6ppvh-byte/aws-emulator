@@ -187,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // where the object store those runs reach can be reached: the record this retry is
         // derived from — and whose outcome decides whether it HAS failed — is the one the
         // clock already owes.
-        crate::state::settle_due_builds(ctx.callback(), &*self.engine, &state, &region).await;
+        crate::state::settle_due_builds(ctx.callback(), &self.engine, &state, &region).await;
         // ONE critical section: reading the batch to retry, allocating the new batch's
         // number and its builds' numbers, publishing its groups and recording the token
         // have to be atomic with respect to each other, and none of the work between them

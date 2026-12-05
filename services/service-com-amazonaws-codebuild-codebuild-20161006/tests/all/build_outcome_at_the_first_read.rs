@@ -238,7 +238,11 @@ const VERIFIED_TAG: &str = "pull-verified";
 
 /// Create the repository `name` and answer the `repositoryUri` Amazon ECR PUBLISHES for it,
 /// which is the address a client points its build at.
-async fn created_repository(router: &MultiServiceRouter, name: &str) -> String {
+///
+/// `pub(crate)` with [`registry_host_of`]: the suite that drives a settling call this service
+/// stops serving (`super::abandoned_settling_call_leaves_the_run_owed`) points its builds at a
+/// repository the same way, so both address the registry through this one harness.
+pub(crate) async fn created_repository(router: &MultiServiceRouter, name: &str) -> String {
     let created = ecr_ok(
         router,
         name,
@@ -255,7 +259,7 @@ async fn created_repository(router: &MultiServiceRouter, name: &str) -> String {
 /// The registry host a `repositoryUri` names: the published address is
 /// `<registry host>/<repositoryName>`, and the login a transfer presents addresses the
 /// registry rather than one repository of it.
-fn registry_host_of(repository_uri: &str) -> &str {
+pub(crate) fn registry_host_of(repository_uri: &str) -> &str {
     repository_uri
         .split_once('/')
         .map_or(repository_uri, |(host, _)| host)

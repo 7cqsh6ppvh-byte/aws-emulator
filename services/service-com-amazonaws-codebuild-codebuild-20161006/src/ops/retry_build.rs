@@ -193,7 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // caller-sized. The runs the clock owes are performed BEFORE it, from here,
         // where the object store those runs reach can be reached, so the record this
         // retry is derived from is the one the clock already owes.
-        crate::state::settle_due_builds(ctx.callback(), &*self.engine, &state, &region).await;
+        crate::state::settle_due_builds(ctx.callback(), &self.engine, &state, &region).await;
         // The whole of the retry is one critical section, taken as a BLOCK so the guard is
         // released at its end — before the publication below, which reaches another
         // service. It answers the build this call minted.

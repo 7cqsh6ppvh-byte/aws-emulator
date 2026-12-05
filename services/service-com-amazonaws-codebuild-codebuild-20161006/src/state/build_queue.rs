@@ -592,6 +592,33 @@ impl ComAmazonawsCodebuildCodebuild20161006State {
         due
     }
 
+    /// Give the claim on `id`'s run BACK, because the call that claimed it never recorded
+    /// what the run answered.
+    ///
+    /// A run is claimed out of the store before it is performed and recorded into it after
+    /// ([`build_run::settle_due_builds`]), so two calls that arrive together run one build
+    /// once. A call that goes away in between records nothing, and a transition the clock
+    /// owes is owed until it has been PERFORMED: the build is in exactly the state it was in
+    /// before the claim — waiting for a machine, holding none — so the next pass over the
+    /// queue owes it its run again. Without giving the claim back, that build would hold a
+    /// claim nobody is honouring and report `IN_PROGRESS` for ever, however often it is read.
+    ///
+    /// A build whose run WAS recorded keeps the claim it holds: it is either running the time
+    /// its own commands state they take ([`StoredBuild::executing`]) or it has already reached
+    /// its outcome, and neither is run a second time.
+    pub fn release_claimed_run(&mut self, id: &str) {
+        let Some(stored) = self.builds.get_mut(id) else {
+            return;
+        };
+        if stored.build.build_complete || stored.executing.is_some() {
+            return;
+        }
+        stored.run_claimed = false;
+        // The machine it was admitted onto is free again, because the build is back in the
+        // queue waiting for one.
+        stored.on_fleet_machine = false;
+    }
+
     /// Record what one claimed run answered ([`StoredBuild::record_run`]), the report runs it
     /// produced ([`build_reports::record_build_reports`]), and the instant the cache it saved
     /// was written at, which is what a later build restores against the project's last cache

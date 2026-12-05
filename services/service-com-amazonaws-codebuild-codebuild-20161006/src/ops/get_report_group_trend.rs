@@ -211,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::build_run::settle_due_builds`).
         crate::state::settle_due_builds(
             ctx.callback(),
-            &*self.engine,
+            &self.engine,
             &state,
             &crate::state::request_region(ctx.parts()),
         )
