@@ -103,15 +103,19 @@
 //! keeps rising past a larger step's bound goes on escalating instead of freezing at whatever
 //! the netted action left behind.
 //!
-//! A breach a WITHHELD STATE of the target keeps from being performed is DROPPED rather than
-//! deferred. The target's `SuspendedState` suspends the direction the movement would be in —
-//! "Set the value to true if you don't want Application Auto Scaling to remove capacity when a
-//! scaling policy is triggered" (`SuspendedState$DynamicScalingInSuspended`) — and a suspension
-//! is not a queue: the invocation the policy was asked to decide is SPENT against it, so nothing
-//! is kept for later and lifting the suspension is not an invocation of anything. The capacity
-//! stays where the suspension left it until the alarm raises its NEXT invocation, and the
-//! decision that one is given is taken afresh: against the metric the alarm then grades and the
-//! capacity and suspension in force then, never against the one the suspension refused.
+//! A breach a WITHHELD STATE of the target keeps from being performed is HELD rather than spent.
+//! The target's `SuspendedState` suspends the direction the movement would be in — "Set the
+//! value to true if you don't want Application Auto Scaling to remove capacity when a scaling
+//! policy is triggered" (`SuspendedState$DynamicScalingInSuspended`) — so what a suspension
+//! withholds is the ACTION and nothing else: the policy is not deleted, its alarms are not
+//! deleted, and both go on being evaluated. So a suspended direction moves no capacity and
+//! records no activity at all while the suspension is in force, and the invocation it was asked
+//! to decide is left UNCONSUMED — exactly as a decision the registered window withholds is — so
+//! the first pass that may perform it still does. That is what makes lifting the suspension
+//! deliver the breach that is still in effect: a policy whose alarm is standing in `ALARM` is
+//! re-evaluated on the next pass against the capacity and the window in force then, with no
+//! fresh transition of that alarm needed, since the breach the suspension withheld will not
+//! repeat itself.
 //!
 //! And of the policies of ONE scalable target triggered together, only ONE is performed:
 //! "Application Auto Scaling gives precedence to the policy that provides the largest capacity
@@ -1117,7 +1121,8 @@ fn apply_breaches(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Disposition {
     /// Not now, and NOT consumed: the breach waits for its target's arbitration window to
-    /// close, or for the policy or target that went missing under it.
+    /// close, for the direction its movement is in to stop being suspended, or for the policy or
+    /// target that went missing under it.
     Hold,
     /// Evaluated and done with: there is no capacity movement in it, so the transition is
     /// remembered and no later pass looks at it again.
@@ -1417,10 +1422,12 @@ fn plan_breach(
     // "DynamicScalingInSuspended […] Whether scale in by a target tracking scaling policy
     // or a step scaling policy is suspended. Set the value to true if you don't want
     // Application Auto Scaling to remove capacity when a scaling policy is triggered" — and the
-    // same for scale out: a suspended direction performs no movement at all. The decision is
-    // DROPPED rather than held: a suspension is not a queue, so the invocation this policy was
-    // asked to decide is spent here and lifting the suspension replays nothing. The alarm's next
-    // invocation is decided afresh, against the capacity and the suspension in force then.
+    // same for scale out: a suspended direction performs no movement at all, and records no
+    // activity for the decision either. What is suspended is the ACTION, not the policy and not
+    // the alarm that invokes it, so the invocation is left UNCONSUMED exactly as one a bound
+    // withheld is: the breach is still in effect, so the first pass that may perform it does.
+    // That is what delivers the movement once the suspension is lifted, without waiting for a
+    // transition the breach the suspension withheld will never repeat.
     let scaling_out = capacity > current;
     let direction_suspended = target.suspended_state.as_ref().is_some_and(|suspended| {
         if scaling_out {
@@ -1430,7 +1437,7 @@ fn plan_breach(
         }
     });
     if direction_suspended {
-        return Disposition::Consume;
+        return Disposition::Hold;
     }
     Disposition::Move(Movement {
         capacity,

@@ -20,20 +20,21 @@
 //! direction.
 //!
 //! A decision a SUSPENDED direction withholds is the other half of the same question, and the
-//! answer is different: `SuspendedState` is a cancellation rather than a deferral — "set the
-//! value to true if you don't want Application Auto Scaling to remove capacity when a scaling
-//! policy is triggered" — so the invocation the alarm's transition raised is spent against the
-//! suspension. Nothing is recorded for it in either view (the model's `NotScaledReason$Code`
-//! names no value for a suspended direction), lifting the suspension moves no capacity at all
-//! while the alarm merely goes on standing where it stood, and the capacity moves only when
-//! that alarm TRANSITIONS afresh — which is what invokes a policy
-//! ([`a_decision_a_suspended_direction_withholds_is_dropped_rather_than_deferred`]).
+//! answer is the same in substance: `SuspendedState` withholds the ACTION without stopping the
+//! policy or the alarm that invokes it — "set the value to true if you don't want Application
+//! Auto Scaling to remove capacity when a scaling policy is triggered" — so while the suspension
+//! is in force nothing is recorded for the decision in either view (the model's
+//! `NotScaledReason$Code` names no value for a suspended direction) and no capacity moves, and
+//! the invocation is left unspent. Lifting the suspension while the alarm is still reporting that
+//! breach therefore DELIVERS the movement it withheld, exactly as widening a bound delivers the
+//! movement that bound withheld
+//! ([`a_decision_a_suspended_direction_withholds_is_delivered_when_the_suspension_is_lifted`]).
 
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 
-use super::emulator::{Emulator, PolicyAlarm};
+use super::emulator::{alarm_triggered_cause, Emulator, PolicyAlarm};
 
 /// How long a case polls for what the clock performs: well past the quarter-second the
 /// in-process clock waits between passes and the fulfilment span a movement takes.
@@ -308,26 +309,27 @@ async fn poll_for_capacity(
 // A decision a SUSPENDED direction withholds
 // ---------------------------------------------------------------------------
 //
-// A suspension does not queue the movement it withholds. What invokes a scaling policy is a
-// CloudWatch alarm's transition into `ALARM` — "the actions to execute when this alarm
-// transitions to the ALARM state from any other state" — so the invocation that transition
-// raised is decided once, and a decision the target's `SuspendedState` withholds is spent
-// there: the target keeps the capacity it holds, nothing is recorded for the decision in
-// either view of the log, and lifting the suspension is not an invocation of anything. An
-// alarm still standing in the state it already held before the resume raises no action, so the
-// capacity only moves when that alarm transitions afresh — and the decision that transition is
-// given is taken against the capacity and the suspension in force then.
+// A suspension withholds the action and nothing else. Suspending a direction neither deletes the
+// scaling policies of the target nor the CloudWatch alarms they are wired to, and both go on
+// being evaluated — so while the suspension is in force the target keeps the capacity it holds
+// and nothing is recorded for the withheld decision in either view of the log, and the
+// invocation the alarm raised is left UNSPENT. Lifting the suspension while that alarm is still
+// reporting the breach delivers the movement it asks for on the next evaluation, with no fresh
+// transition of the alarm needed: the breach that happened under the suspension does not repeat
+// itself. Once delivered, that invocation is spent — the alarm standing on in `ALARM` moves
+// nothing further — and the alarm's NEXT transition is an invocation of its own, decided against
+// the capacity in force then.
 
-/// How long a suspended — and then a resumed — target is WATCHED for a movement that must
-/// never arrive.
+/// How long a suspended target is WATCHED for a movement that must never arrive, and a resumed
+/// one for a SECOND movement of the same breach.
 ///
 /// Generous: the in-process scaling clock wakes up several times a second, so this covers many
 /// passes over the breach the suspension withheld, and nothing in the emulator sleeps for it.
 const SUSPENDED_WATCH: Duration = Duration::from_secs(6);
 
 /// One decision a suspended direction withholds: which direction the policy's one step moves
-/// in, which `SuspendedState` members the registration suspends, and the capacity the FRESH
-/// transition after the resume lands on.
+/// in, which `SuspendedState` members the registration suspends, the capacity lifting the
+/// suspension delivers, and the capacity the alarm's next FRESH transition lands on.
 struct SuspendedRow {
     case: &'static str,
     /// The capacity the ECS service holds, well inside the registered window, so no bound has
@@ -343,9 +345,12 @@ struct SuspendedRow {
     /// The `SuspendedState` members the registration sets to `true`, and that the resume sets
     /// back to `false`.
     suspended: &'static [&'static str],
-    /// The capacity the action raised by the fresh transition after the resume lands on: one
-    /// adjustment from the capacity the target holds THEN.
+    /// The capacity lifting the suspension delivers: one adjustment from the capacity the target
+    /// still holds, since the suspension moved nothing.
     resumed: i64,
+    /// The capacity the action the alarm's next fresh transition raises lands on: one adjustment
+    /// from the capacity the resumed movement left the target at.
+    transitioned: i64,
 }
 
 /// The window every row registers, wide enough that no bound withholds anything.
@@ -364,6 +369,7 @@ const SUSPENDED_ROWS: &[SuspendedRow] = &[
         step_interval_bound: "MetricIntervalUpperBound",
         suspended: &["DynamicScalingInSuspended"],
         resumed: 7,
+        transitioned: 4,
     },
     SuspendedRow {
         case: "a scale-out under DynamicScalingOutSuspended",
@@ -373,6 +379,7 @@ const SUSPENDED_ROWS: &[SuspendedRow] = &[
         step_interval_bound: "MetricIntervalLowerBound",
         suspended: &["DynamicScalingOutSuspended"],
         resumed: 14,
+        transitioned: 18,
     },
     SuspendedRow {
         case: "a scale-in under both dynamic directions suspended",
@@ -382,11 +389,22 @@ const SUSPENDED_ROWS: &[SuspendedRow] = &[
         step_interval_bound: "MetricIntervalUpperBound",
         suspended: &["DynamicScalingInSuspended", "DynamicScalingOutSuspended"],
         resumed: 10,
+        transitioned: 8,
+    },
+    SuspendedRow {
+        case: "a scale-out under both dynamic directions suspended",
+        live: 8,
+        adjustment: 5,
+        comparison_operator: "GreaterThanThreshold",
+        step_interval_bound: "MetricIntervalLowerBound",
+        suspended: &["DynamicScalingInSuspended", "DynamicScalingOutSuspended"],
+        resumed: 13,
+        transitioned: 18,
     },
 ];
 
 #[tokio::test]
-async fn a_decision_a_suspended_direction_withholds_is_dropped_rather_than_deferred() {
+async fn a_decision_a_suspended_direction_withholds_is_delivered_when_the_suspension_is_lifted() {
     for row in SUSPENDED_ROWS {
         let case = row.case;
         let emulator = Emulator::empty();
@@ -454,7 +472,8 @@ async fn a_decision_a_suspended_direction_withholds_is_dropped_rather_than_defer
         }
 
         // The resume, with the alarm left standing in the SAME state it held throughout: no
-        // transition, so no invocation — and so no movement, for the whole watch.
+        // transition is needed, because the breach it is still reporting is the one the
+        // suspension withheld — so the movement it asks for is delivered.
         suspend(&emulator, &target, row.suspended, false, case).await;
         let state = alarm_state(&emulator, alarm_name, case).await;
         assert_eq!(
@@ -462,33 +481,18 @@ async fn a_decision_a_suspended_direction_withholds_is_dropped_rather_than_defer
             "case {case:?}: expected the alarm to be standing in the state it already held, \
              got {state:?}"
         );
-        let watched = readings_while(&emulator, cluster, service, SUSPENDED_WATCH).await;
+        let delivered = poll_for_capacity(&emulator, cluster, service, row.resumed).await;
         assert_eq!(
-            watched,
-            vec![row.live],
-            "case {case:?}: expected resuming to replay no withheld movement, so a \
-             desiredCount still at {}, got {watched:?}",
-            row.live
-        );
-        for include_not_scaled in [false, true] {
-            let listed = activities(&emulator, &target, include_not_scaled).await;
-            assert!(
-                listed.is_empty(),
-                "case {case:?}: expected the resume to record no activity with \
-                 IncludeNotScaledActivities {include_not_scaled}, got {listed:?}"
-            );
-        }
-
-        // And the next TRANSITION of that alarm is the next invocation: it applies the one
-        // adjustment to the capacity the target holds now, as one movement.
-        emulator.set_alarm_state(alarm_name, "OK").await;
-        emulator.set_alarm_state(alarm_name, "ALARM").await;
-        let moved = poll_for_capacity(&emulator, cluster, service, row.resumed).await;
-        assert_eq!(
-            moved, row.resumed,
-            "case {case:?}: expected the fresh transition after the resume to move the \
-             desiredCount from {} to {}, got {moved}",
+            delivered, row.resumed,
+            "case {case:?}: expected lifting the suspension to deliver the withheld movement, \
+             taking the desiredCount from {} to {}, got {delivered}",
             row.live, row.resumed
+        );
+        let state = alarm_state(&emulator, alarm_name, case).await;
+        assert_eq!(
+            state, "ALARM",
+            "case {case:?}: expected the delivery to need no transition of the alarm, which \
+             stood in ALARM throughout, got {state:?}"
         );
         let listed = activities(&emulator, &target, true).await;
         let descriptions: Vec<String> = listed
@@ -503,8 +507,57 @@ async fn a_decision_a_suspended_direction_withholds_is_dropped_rather_than_defer
         assert_eq!(
             descriptions,
             vec![format!("Setting desired count to {}.", row.resumed)],
-            "case {case:?}: expected the one movement of the fresh transition and nothing for \
-             the withheld decision, got {listed:?}"
+            "case {case:?}: expected the delivered movement to be the one activity of the \
+             withheld decision, got {listed:?}"
+        );
+        let cause = listed[0]["Cause"].as_str().unwrap_or_default().to_string();
+        let expected_cause = alarm_triggered_cause(alarm_name, "the-policy");
+        assert_eq!(
+            cause, expected_cause,
+            "case {case:?}: expected the delivered activity to name the alarm and the policy \
+             as {expected_cause:?}, got {cause:?}"
+        );
+
+        // The delivery SPENDS that invocation: the alarm standing on in `ALARM` asks for nothing
+        // further, for the whole watch.
+        let watched = readings_while(&emulator, cluster, service, SUSPENDED_WATCH).await;
+        assert_eq!(
+            watched,
+            vec![row.resumed],
+            "case {case:?}: expected the delivered movement to be performed once, so a \
+             desiredCount still at {}, got {watched:?}",
+            row.resumed
+        );
+
+        // And the next TRANSITION of that alarm is an invocation of its own: it applies the one
+        // adjustment to the capacity the target holds now, as a second movement.
+        emulator.set_alarm_state(alarm_name, "OK").await;
+        emulator.set_alarm_state(alarm_name, "ALARM").await;
+        let moved = poll_for_capacity(&emulator, cluster, service, row.transitioned).await;
+        assert_eq!(
+            moved, row.transitioned,
+            "case {case:?}: expected the fresh transition to move the desiredCount from {} to \
+             {}, got {moved}",
+            row.resumed, row.transitioned
+        );
+        let descriptions: Vec<String> = activities(&emulator, &target, true)
+            .await
+            .iter()
+            .map(|activity| {
+                activity["Description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            descriptions,
+            vec![
+                format!("Setting desired count to {}.", row.transitioned),
+                format!("Setting desired count to {}.", row.resumed),
+            ],
+            "case {case:?}: expected the delivered movement and the fresh transition's own, got \
+             {descriptions:?}"
         );
     }
 }
