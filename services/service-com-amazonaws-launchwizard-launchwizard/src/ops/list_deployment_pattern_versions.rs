@@ -239,12 +239,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .collect()
         };
 
-        // The result set is narrowed by the two required members, and the catalogue names
-        // a version only within the pattern that publishes it — several patterns publish
-        // the same version names — so the cursor a page resumes after names the workload
-        // and the pattern the version belongs to as well, off the reported summary
-        // itself. A token one pattern's page issued then names nothing here and is
-        // refused rather than resuming in the middle of another pattern's versions.
+        // The result set is narrowed by the two required members AND by the filters the
+        // request applies, and the catalogue names a version only within the pattern that
+        // publishes it — several patterns publish the same version names — so the cursor a
+        // page resumes after names the workload, the pattern and the filter scope the
+        // version was selected under as well, off the reported summary itself. A token
+        // another pattern's page, or a page under other filters, issued then names nothing
+        // here and is refused rather than resuming in the middle of a set it was never
+        // issued for.
+        let scope = crate::state::filter_scope(
+            filters
+                .iter()
+                .map(|filter| (filter.name.as_str(), filter.values.as_slice())),
+        );
         let (page, next_token) = crate::state::paginate(
             summaries,
             input.max_results,
@@ -253,6 +260,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::scoped_cursor([
                     summary.workload_name.as_deref().unwrap_or_default(),
                     summary.deployment_pattern_name.as_deref().unwrap_or_default(),
+                    scope.as_str(),
                     summary
                         .deployment_pattern_version_name
                         .as_deref()

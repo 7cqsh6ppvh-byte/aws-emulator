@@ -3955,6 +3955,64 @@ pub fn scoped_cursor<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
         .join(CURSOR_PART_SEPARATOR)
 }
 
+/// What separates a filter's NAME from its values in the rendering [`filter_scope`]
+/// digests, the values of one filter from each other, and one filter from the next.
+///
+/// None of them can occur in a filter a request carries: a filter's name is a member of
+/// a modelled enum (`DeploymentFilterKey`, `DeploymentPatternVersionFilterKey`) and its
+/// values are `DeploymentFilterValue` (`^(([A-Za-z])+([0-9A-Za-z\-\_])+)$`) or
+/// `DeploymentPatternVersionFilterValue` (a dotted number), so no two different filter
+/// sets render alike.
+const FILTER_SCOPE_PAIR_SEPARATOR: &str = "=";
+/// See [`FILTER_SCOPE_PAIR_SEPARATOR`].
+const FILTER_SCOPE_VALUE_SEPARATOR: &str = ",";
+/// See [`FILTER_SCOPE_PAIR_SEPARATOR`].
+const FILTER_SCOPE_FILTER_SEPARATOR: &str = ";";
+
+/// The [`scoped_cursor`] part that names the FILTER SCOPE a page was selected under: a
+/// fixed-width stand-in for the filter set in force, from the workspace's one renderer of
+/// a cursor's sequence identity.
+///
+/// A request's filters narrow a result set exactly as the resources it names do, so two
+/// requests whose filters differ page two DIFFERENT sequences, and a position in one
+/// names no position in the other. A cursor built without the filter scope is matched
+/// against the other sequence all the same: the page it answers resumes in the middle of
+/// a set no page of which ever ended there, every item of that set before the match is
+/// left out, and the response says nothing about them — HTTP 200 and a silently short
+/// listing. Carrying the scope makes such a token name nothing, so it is refused
+/// ([`INVALID_NEXT_TOKEN_MESSAGE`]) the way a token issued for another workload or
+/// pattern already is.
+///
+/// The rendering is canonical over the filter SET, because the set is what selects: a
+/// filter's values are OR-joined and a list of filters is AND-joined, so two requests
+/// differing only in the order of their filters, in the order of one filter's values or
+/// in a value repeated select the same items and keep one scope — a token stays usable
+/// across two spellings of one request.
+///
+/// It is the DIGEST of that rendering rather than the rendering itself: a filter list is
+/// request text the model leaves unbounded, and a cursor carrying it verbatim would grow
+/// a `nextToken` past the `@length` its own member declares, so the page it names could
+/// not be fetched at all. Nothing reads a scope back out of a cursor — a page only
+/// compares the scope its token carries with the scope of the request replaying it — so a
+/// fixed-width stand-in identifies the sequence just as exactly.
+pub fn filter_scope<'a>(filters: impl IntoIterator<Item = (&'a str, &'a [String])>) -> String {
+    let mut rendered: Vec<String> = filters
+        .into_iter()
+        .map(|(name, values)| {
+            let mut values: Vec<&str> = values.iter().map(String::as_str).collect();
+            values.sort_unstable();
+            values.dedup();
+            format!(
+                "{name}{FILTER_SCOPE_PAIR_SEPARATOR}{}",
+                values.join(FILTER_SCOPE_VALUE_SEPARATOR)
+            )
+        })
+        .collect();
+    rendered.sort();
+    rendered.dedup();
+    ::service_common::page_tokens::scope_digest(&rendered.join(FILTER_SCOPE_FILTER_SEPARATOR))
+}
+
 /// Encode an opaque pagination token over the cursor it resumes after.
 ///
 /// The cursor is hex-encoded so a caller cannot read a position out of it or

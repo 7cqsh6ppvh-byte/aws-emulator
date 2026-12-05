@@ -205,11 +205,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|deployment| filters.iter().all(|filter| matches_filter(deployment, filter)))
             .map(crate::state::Deployment::to_summary)
             .collect();
+        // A deployment's id names it across the service, but the SET a page walks is the
+        // one the request's filters select, so the cursor names that filter scope ahead of
+        // the id: a token issued while paging one selection then names nothing in another
+        // and is refused, rather than resuming in the middle of a set no page of which
+        // ended there and leaving out every match before it.
+        let scope = crate::state::filter_scope(filters.iter().map(|filter| {
+            (
+                filter.name.as_deref().unwrap_or_default(),
+                filter.values.as_deref().unwrap_or_default(),
+            )
+        }));
         let (page, next_token) = crate::state::paginate(
             matching,
             input.max_results,
             input.next_token.as_deref(),
-            |summary| summary.id.clone().unwrap_or_default(),
+            |summary| {
+                crate::state::scoped_cursor([
+                    scope.as_str(),
+                    summary.id.as_deref().unwrap_or_default(),
+                ])
+            },
         )
         .map_err(|message| {
             ListDeploymentsErrorModeled::ValidationException(ValidationException {
