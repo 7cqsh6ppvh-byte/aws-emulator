@@ -272,6 +272,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Where this repository sits in the order this registry's repositories were created,
+        // which is the order a listing of them walks: the count of creates this registry has
+        // served, taken before the insert so the first repository is numbered 1 and no two
+        // repositories ever share a number.
+        store.repositories_created += 1;
+        let created_sequence = store.repositories_created;
         let repository = crate::state::StoredRepository {
             name: input.repository_name.clone(),
             arn: store.repository_arn(&input.repository_name),
@@ -283,6 +289,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // is reported with.
             repository_type: crate::state::DEFAULT_REPOSITORY_TYPE.to_string(),
             created_at,
+            created_sequence,
             catalog_data: record.catalog_data,
             tags,
             // A new repository carries no repository policy until `SetRepositoryPolicy`

@@ -39,19 +39,17 @@ pub(crate) const ARN_PREFIX: &str = "arn:aws:ecr-public::000000000000:repository
 pub(crate) const PUBLIC_REGISTRY_LABELS: [&str; 2] =
     service_com_amazonaws_ecrpublic_spencerfrontendservice::state::registry_address::GALLERY_HOST_LABELS;
 
-/// The AUTHORITY every URI this registry publishes carries: the two fixed labels of the ECR
-/// Public universal prefix ([`PUBLIC_REGISTRY_LABELS`]) over the zone of the address this
-/// emulator ANSWERED the call at, port included. No call in this target states an endpoint or
-/// arrives on a socket, so that address is the authority of the base this emulator reports while
-/// it is served on no port (`smithy_server_runtime::UNSERVED_URL_BASE`, a name RFC 6761
-/// reserves), which names a zone of its own and no port.
+/// The AUTHORITY every URI this registry publishes carries: the `host[:port]` this emulator is
+/// SERVED at (`state::registry_address::published_gallery_authority`), which is the one address
+/// a client of it reaches it on. No call in this target arrives on a socket, so that address is
+/// the authority of the base this emulator reports while it is served on no port
+/// (`smithy_server_runtime::UNSERVED_URL_BASE`, a name RFC 6761 reserves so that nothing
+/// resolves it, rather than a name of AWS's own).
 pub(crate) fn published_authority() -> String {
     let base = smithy_server_runtime::UNSERVED_URL_BASE;
-    let [public, ecr] = PUBLIC_REGISTRY_LABELS;
-    let zone = base
-        .split_once("://")
-        .map_or(base, |(_scheme, authority)| authority);
-    format!("{public}.{ecr}.{zone}")
+    base.split_once("://")
+        .map_or(base, |(_scheme, authority)| authority)
+        .to_string()
 }
 
 /// The alias this account's public registry is assigned
@@ -348,7 +346,7 @@ async fn create_repository_inserts_a_repository_every_valid_name_form_can_be_rea
             uri,
             format!("{}{name}", uri_prefix()),
             "case {case:?}: expected the repository URI to be \
-             <public registry name>/alias/name, got {uri:?}"
+             <this emulator's address>/alias/name, got {uri:?}"
         );
         assert_eq!(
             text(&created, &["repository", "registryId"], &case),
@@ -394,7 +392,8 @@ async fn create_repository_inserts_a_repository_every_valid_name_form_can_be_rea
         .await;
     }
 
-    // Every name created above is in the unfiltered listing exactly once.
+    // Every name created above is in the unfiltered listing exactly once, in the order the
+    // creates inserted them — which is the order this registry reports its catalogue in.
     let all = ok(&router, "DescribeRepositories", json!({}), "all").await;
     let listed: Vec<String> = all["repositories"]
         .as_array()
@@ -402,11 +401,10 @@ async fn create_repository_inserts_a_repository_every_valid_name_form_can_be_rea
         .iter()
         .map(|repository| repository["repositoryName"].as_str().unwrap().to_string())
         .collect();
-    let mut expected = valid_repository_names();
-    expected.sort();
+    let expected = valid_repository_names();
     assert_eq!(
         listed, expected,
-        "expected every created repository, in repositoryName order, got {listed:?}"
+        "expected every created repository, in the order they were created, got {listed:?}"
     );
 }
 

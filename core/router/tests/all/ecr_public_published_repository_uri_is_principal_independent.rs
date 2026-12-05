@@ -7,13 +7,11 @@
 //! The rule under test: `Repository$repositoryUri` is "The URI for the repository. You can
 //! use this URI for container image `push` and `pull` operations"
 //! (`smithy_query(query="shape", shape="Repository")`), so it is a value a container client
-//! DIALS to reach a public registry, and it carries the universal prefix every ECR Public
-//! authority leads with. It therefore leads with those two fixed labels over the zone of the
-//! address this emulator answered that very call at — the
-//! `host[:port]` the caller reached, whenever this gallery answers requests addressed there,
-//! and otherwise the address this emulator is served at — then the registry's alias and the
-//! repository's own name. Which PRINCIPAL asked reaches none of it, and neither does the
-//! Region its credential scope names nor the owning account, which is published in
+//! DIALS to reach a public registry. It therefore carries the `host[:port]` THIS emulator is
+//! SERVED at — the address the core bound, which is the one address a client of this emulator
+//! reaches it on — then the registry's alias and the repository's own name. Which PRINCIPAL
+//! asked reaches none of it, and neither does the endpoint that caller claims to have dialled,
+//! the Region its credential scope names, or the owning account, which is published in
 //! `registryId` instead.
 //!
 //! Only a cross-service suite can read that part: who a request speaks for lives in
@@ -26,18 +24,18 @@
 //!
 //! The rows vary what the rule generalises over: the PRINCIPAL (an IAM user allowed to create
 //! repositories, a second IAM user allowed only to read them, and the account's own ambient
-//! credential), the ENDPOINT each one addressed (the host an SDK client sends, which AWS
-//! publishes and this emulator does not answer at, a loopback socket, a bracketed IPv6
-//! literal, the public-registry authority this registry publishes, and no endpoint at
-//! all), the OPERATION publishing the URI (the create, the
+//! credential), the ENDPOINT each one claims to have addressed (the host an SDK client sends,
+//! which AWS publishes and this emulator does not answer at, a loopback socket, a bracketed
+//! IPv6 literal, the public-registry authority AWS's own gallery is served at, and no endpoint
+//! at all), the OPERATION publishing the URI (the create, the
 //! filtered read, the unfiltered page), and the repository-name forms the modelled
 //! `RepositoryName` pattern admits.
 //!
-//! Which address is answered for which endpoint is the other half of the rule, and it has its
-//! home in the ecr-public crate's own `published_gallery_address` suite, which stands up one
-//! emulator per address form this process is served at. It is read here only as the
-//! precondition this suite rests on: the new ground below is that the address does not move
-//! with the caller.
+//! Which address is published for an emulator served at one base or another is the other half
+//! of the rule, and it has its home in the ecr-public crate's own `published_gallery_address`
+//! suite, which stands up one emulator per address form this process is served at. It is read
+//! here only as the precondition this suite rests on: the new ground below is that the address
+//! does not move with the caller.
 
 use std::sync::Arc;
 
@@ -60,23 +58,22 @@ const TARGET_PREFIX: &str = "SpencerFrontendService";
 const ADMIN_KEY: &str = "AKIDECRPUBLICGALLERYADMIN";
 
 /// The fixed labels AWS leads its own public-gallery authority with, spelled out here rather
-/// than taken from the service crate: every URI this emulator publishes leads with them too —
-/// `Registry$registryUri`'s "universal prefix" — written over the zone of the address it
-/// answered the call at rather than over the zone AWS serves its own gallery in.
+/// than taken from the service crate: no URI this emulator publishes is written in that
+/// authority's zone, because the name resolves at the real public registry rather than at this
+/// process, so no push or pull aimed there reaches the gallery that handed the URI out.
 const PUBLIC_REGISTRY_PREFIX: &str = "public.ecr.";
 
 /// The address this suite's emulator is served at.
 const SERVED_URL_BASE: &str = "https://127.0.0.1:9297";
 
-/// The `host[:port]` half of [`SERVED_URL_BASE`]: the socket a call that stated no endpoint this
-/// gallery answers at is answered at.
+/// The `host[:port]` half of [`SERVED_URL_BASE`]: the socket every call below is answered at.
 const SERVED_ENDPOINT: &str = "127.0.0.1:9297";
 
-/// The authority published to a call answered at [`SERVED_ENDPOINT`]: the universal prefix over
-/// the zone that socket names, port included. Spelled out rather than
+/// The authority published to every call this emulator answers while it is served at
+/// [`SERVED_URL_BASE`]: that base's own `host[:port]`. Spelled out rather than
 /// derived, so what is asserted is the value itself and not a recomputation of the
 /// implementation's own reading.
-const PUBLISHED_SERVED_AUTHORITY: &str = "public.ecr.localhost:9297";
+const PUBLISHED_SERVED_AUTHORITY: &str = "127.0.0.1:9297";
 
 /// The grants the creating principal carries: it may create a repository and read one back.
 const AUTHOR_GRANTS: &[&str] = &[
@@ -95,22 +92,21 @@ const READER_GRANTS: &[&str] = &["ecr-public:DescribeRepositories"];
 /// Source: the model, via `smithy_query(query="shape", shape="RepositoryName")`.
 const REPOSITORY_NAMES: [&str; 4] = ["ab", "nginx", "team.app_v1-2", "project-a/nginx-web-app"];
 
-/// One endpoint a caller states it reached this emulator at — the `Host` field, which is
+/// One endpoint a caller CLAIMS it reached this emulator at — the `Host` field, which is
 /// where a client writes the address it dialled, or nothing at all — and the authority every
 /// URI published to such a call is built on.
 struct Addressed {
     case: &'static str,
     host: Option<String>,
-    /// The authority published to a call that stated `host`: that endpoint itself where this
-    /// gallery answers requests addressed there, and the address this emulator is served at
-    /// otherwise.
+    /// The authority published to a call that stated `host`: the address this emulator is
+    /// served at, whatever that claim names, since a claim is no evidence of what this process
+    /// bound.
     published: String,
 }
 
-/// The endpoints the readers address, spanning the forms a client reaches this emulator by.
-/// Each is published an address of this process — the
-/// endpoint it stated where this gallery answers there, and the served address where the stated
-/// endpoint is one AWS answers at, or a name the front door reads as another service's, instead.
+/// The endpoints the readers claim, spanning the forms a client reaches this emulator by.
+/// Each is published the one address of this process: a `Host` field is the caller's own claim
+/// about where it dialled, so none of these rows moves what is published.
 fn addressed() -> Vec<Addressed> {
     vec![
         Addressed {
@@ -124,16 +120,16 @@ fn addressed() -> Vec<Addressed> {
             published: PUBLISHED_SERVED_AUTHORITY.to_string(),
         },
         Addressed {
-            case: "a bracketed IPv6 loopback literal",
+            case: "a bracketed IPv6 loopback literal on a port nothing here bound",
             host: Some("[::1]:38001".to_string()),
-            published: "public.ecr.localhost:38001".to_string(),
+            published: PUBLISHED_SERVED_AUTHORITY.to_string(),
         },
         Addressed {
-            // The authority this registry PUBLISHES, which is what a client that dials what it
-            // was handed arrives on: it is judged by the address written under the universal
-            // prefix, so such a call is answered that very authority again.
-            case: "the public-registry authority this registry publishes",
-            host: Some(PUBLISHED_SERVED_AUTHORITY.to_string()),
+            // The authority AWS serves its own gallery at, which a client holding a reference
+            // written by hand states: it resolves at the real public registry, so it is never
+            // published back.
+            case: "the public-registry authority AWS serves its gallery at",
+            host: Some("public.ecr.aws".to_string()),
             published: PUBLISHED_SERVED_AUTHORITY.to_string(),
         },
         Addressed {
@@ -380,9 +376,9 @@ fn published_uri(case: &str, repository: &Value) -> String {
         .to_string()
 }
 
-/// Assert that `uri` is the address `name` is published at — the universal prefix over the zone
-/// of the address this emulator answered the call at, the registry's `alias`, then the
-/// repository's own name — and that nothing of WHO asked reached it.
+/// Assert that `uri` is the address `name` is published at — the `host[:port]` this emulator
+/// is served at, the registry's `alias`, then the repository's own name — and that nothing of
+/// WHO asked, or of what that caller claimed to have dialled, reached it.
 fn assert_published_uri(
     case: &str,
     uri: &str,
@@ -394,8 +390,8 @@ fn assert_published_uri(
     assert_eq!(
         uri,
         format!("{authority}/{alias}/{name}"),
-        "case {case:?}: expected the published authority of the address this emulator answered \
-         the call at, the registry's alias and the repository's own name, got {uri:?}"
+        "case {case:?}: expected the address this emulator is served at, the registry's alias \
+         and the repository's own name, got {uri:?}"
     );
     let (published, _path) = uri
         .split_once('/')
@@ -405,13 +401,13 @@ fn assert_published_uri(
         !published.is_empty() && !published.contains('@') && !published.contains("//"),
         "case {case:?}: expected a host[:port] a client can dial, got {published:?}"
     );
-    // The universal prefix AWS documents, over a zone of THIS process: the labels are what a
-    // reader tells a public-registry URI by, and the zone under them is what makes the name
-    // lead back to this emulator rather than to the gallery AWS serves.
+    // Never the authority AWS serves its own gallery in, nor a name of this emulator's own
+    // invention written over those labels: both resolve somewhere other than this process, so
+    // a push aimed at either reaches no gallery that holds the repository.
     assert!(
-        published.starts_with(PUBLIC_REGISTRY_PREFIX),
-        "case {case:?}: {published:?} carries no {PUBLIC_REGISTRY_PREFIX:?} universal prefix, so \
-         nothing can tell it from a private registry's address"
+        !published.starts_with(PUBLIC_REGISTRY_PREFIX),
+        "case {case:?}: {published:?} is a public-gallery name rather than the socket this \
+         emulator answers on, so nothing dialling it reaches this registry"
     );
     // And nothing of WHO asked: the Region its credential scope named, the principal it
     // signed as, or the owning account — which is published in `registryId` instead.
@@ -459,9 +455,9 @@ async fn every_principal_is_published_the_same_gallery_address_for_a_repository(
         .await;
 
     for name in REPOSITORY_NAMES {
-        // The creating principal addresses the endpoint an SDK client sends, as a client
-        // using the published endpoint does — a host AWS answers at, so what is published is
-        // the address this emulator is served at.
+        // The creating principal claims the endpoint an SDK client sends, as a client using
+        // the published endpoint does — a host AWS answers at, so what is published is the
+        // address this emulator is served at.
         let case = format!("CreateRepository of {name:?}");
         let created = emulator
             .ecr_public(
@@ -514,8 +510,8 @@ async fn every_principal_is_published_the_same_gallery_address_for_a_repository(
                 let expected = format!("{}/{alias}/{name}", reading.published);
                 assert_eq!(
                     read, expected,
-                    "case {case:?}: expected the address this emulator answered this reader \
-                     at, whoever asked, got {read:?}"
+                    "case {case:?}: expected the address this emulator is served at, whoever \
+                     asked and whatever endpoint was claimed, got {read:?}"
                 );
 
                 let page = emulator
@@ -533,16 +529,13 @@ async fn every_principal_is_published_the_same_gallery_address_for_a_repository(
                     "case {case:?}: expected the page to publish the address the named read \
                      published, got {paged:?}"
                 );
-                // A reader that reached this emulator the way the create's caller did is
-                // published the very value the create did: the address follows the endpoint,
-                // never the principal.
-                if reading.published == PUBLISHED_SERVED_AUTHORITY {
-                    assert_eq!(
-                        read, published,
-                        "case {case:?}: expected the address the create published, got \
-                         {read:?}"
-                    );
-                }
+                // Every reader is published the very value the create was: the address is
+                // this process's own, so it follows neither the principal nor the endpoint
+                // the caller claimed.
+                assert_eq!(
+                    read, published,
+                    "case {case:?}: expected the address the create published, got {read:?}"
+                );
             }
         }
     }

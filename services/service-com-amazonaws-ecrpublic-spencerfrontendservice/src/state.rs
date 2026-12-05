@@ -28,7 +28,10 @@
 //!
 //! Every collection is a `BTreeMap`/`BTreeSet`, so each listing walks one stable,
 //! key-ordered sequence and a pagination token naming the last key of a page resumes
-//! exactly after it.
+//! exactly after it. The one listing whose order is not its map's key is the registry's
+//! repositories: `DescribeRepositories` walks them in the order they were CREATED
+//! ([`ComAmazonawsEcrpublicSpencerfrontendserviceState::repositories_in_creation_order`]),
+//! keyed for paging by that same sequence ([`listing_order_key`]).
 
 /// Who a request speaks for, and whether IAM lets it do what it asks — the gate every
 /// operation of this service consults before it reads or writes anything.
@@ -538,6 +541,16 @@ pub struct StoredRepository {
     /// repository report the same tier and a push never changes it.
     pub repository_type: String,
     pub created_at: SystemTime,
+    /// Where this repository sits in the order the registry's repositories were CREATED: the
+    /// count of creates this registry had served when `CreateRepository` inserted it, so the
+    /// sequence is strictly increasing, unique, and unchanged by anything a later call does to
+    /// the record (a delete frees no number, and this service renames nothing).
+    ///
+    /// `DescribeRepositories` reports "a list of repository objects" in this order
+    /// ([`ComAmazonawsEcrpublicSpencerfrontendserviceState::repositories_in_creation_order`]):
+    /// the model states no ordering for `RepositoryList`, and the catalogue a client reads back
+    /// is the one it built, so the page walks oldest first rather than by name.
+    pub created_sequence: u64,
     pub catalog_data: RepositoryCatalogData,
     /// Resource tags, keyed by tag key.
     pub tags: BTreeMap<String, String>,
@@ -990,9 +1003,18 @@ pub struct ComAmazonawsEcrpublicSpencerfrontendserviceState {
     pub registry_id: String,
     /// The registry's alias, which is the second segment of every `repositoryUri`.
     pub registry_alias: String,
-    /// Repositories keyed by `repositoryName`, so `DescribeRepositories` pages in name
-    /// order.
+    /// Repositories keyed by `repositoryName`, so a repository a request names is resolved in
+    /// one probe. A LISTING walks them in creation order instead
+    /// ([`Self::repositories_in_creation_order`], over
+    /// [`StoredRepository::created_sequence`]).
     pub repositories: BTreeMap<String, StoredRepository>,
+    /// How many repositories this registry has had CREATED, which is what numbers each one in
+    /// the order a listing walks them ([`StoredRepository::created_sequence`]).
+    ///
+    /// It counts creates rather than repositories held, so it never goes backwards: a delete
+    /// leaves the numbers of the repositories that remain alone, and a name created again after
+    /// a delete is a new repository at the end of the order.
+    pub repositories_created: u64,
     /// The registry's catalog display name — one of the three members the ONE
     /// `RegistryCatalogData` of this registry carries, so they live here beside the
     /// registry id rather than per repository. `None` until a `PutRegistryCatalogData` call
@@ -1031,6 +1053,7 @@ impl Default for ComAmazonawsEcrpublicSpencerfrontendserviceState {
             registry_id: ::engine::EMULATOR_ACCOUNT_ID.to_string(),
             registry_alias: default_registry_alias(::engine::EMULATOR_ACCOUNT_ID),
             repositories: BTreeMap::new(),
+            repositories_created: 0,
             registry_display_name: None,
             registry_description: None,
             registry_logo: None,
@@ -1070,6 +1093,25 @@ impl ComAmazonawsEcrpublicSpencerfrontendserviceState {
     /// ([`Self::registry_uri`]), then the repository name.
     pub fn repository_uri(&self, gallery_authority: &str, repository_name: &str) -> String {
         registry_address::repository_uri(&self.registry_uri(gallery_authority), repository_name)
+    }
+
+    /// The repositories this registry holds in the order they were CREATED — oldest first —
+    /// each beside the key a page of them resumes after ([`listing_order_key`] of
+    /// [`StoredRepository::created_sequence`]).
+    ///
+    /// The ONE order `DescribeRepositories` reports "a list of repository objects" in, filtered
+    /// or not: `RepositoryList` carries no ordering of its own in the model, and the catalogue
+    /// a client reads back is the one it built, so a client that created repositories in some
+    /// order and then enumerates them correlates element by element with what it did. The
+    /// sequence numbers are strictly increasing and never reused, so the key naming the last
+    /// entry of a page resumes exactly after it however the registry changes in between.
+    pub fn repositories_in_creation_order(&self) -> Vec<(String, &StoredRepository)> {
+        let mut ordered: Vec<&StoredRepository> = self.repositories.values().collect();
+        ordered.sort_by_key(|repository| repository.created_sequence);
+        ordered
+            .into_iter()
+            .map(|repository| (listing_order_key(repository.created_sequence), repository))
+            .collect()
     }
 
     /// This registry's catalog metadata as the modelled `RegistryCatalogData` shape: what
@@ -1969,6 +2011,16 @@ pub struct Page<T> {
 /// modelled `1..1000` so a caller can neither ask for an unbounded page nor for none.
 pub fn page_size(max_results: Option<i32>) -> usize {
     max_results.unwrap_or(MAX_PAGE_SIZE).clamp(1, MAX_PAGE_SIZE) as usize
+}
+
+/// The pagination key of the entry numbered `sequence` in a listing walked in creation order
+/// ([`ComAmazonawsEcrpublicSpencerfrontendserviceState::repositories_in_creation_order`]).
+///
+/// The number written at a FIXED width, because a page resumes by comparing keys as text
+/// ([`page`]): zero-padded to the twenty digits `u64::MAX` takes, the keys compare digit by
+/// digit, so their text order is their numeric order.
+pub fn listing_order_key(sequence: u64) -> String {
+    format!("{sequence:020}")
 }
 
 /// Page `entries` — already in the listing's stable key order — from `resume_after`

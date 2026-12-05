@@ -2,7 +2,7 @@
 
 //! @op DescribeRepositories
 //!
-//! Reports the repositories held in [`crate::state`], in `repositoryName` order, and
+//! Reports the repositories held in [`crate::state`], in the order they were created, and
 //! writes nothing: it is purely a reporting operation.
 //!
 //! ## Shape of an operation
@@ -215,40 +215,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Absent `repositoryNames` means every repository; present, it means exactly the
-        // named subset, and a name that is not stored is not found. Either way the walk
-        // is in `repositoryName` order, which is what makes the page token resumable.
+        // named subset, and a name that is not stored is not found. Either way the walk is in
+        // the order the repositories were CREATED, which is the order this registry reports a
+        // catalogue in and what makes the page token resumable.
         // Every reported repository is published under the registry URI this emulator serves
         // this caller at: the URI is the push/pull ADDRESS, so a client that
         // enumerates repositories and then pulls from each one reaches this registry.
         let registry_uri = store.registry_uri(&crate::state::published_gallery_authority(ctx));
-        let selected: Vec<(String, Repository)> = match input.repository_names.as_ref() {
-            None => store
-                .repositories
-                .iter()
-                .map(|(name, repository)| (name.clone(), repository.as_repository(&registry_uri)))
-                .collect(),
-            Some(names) => {
-                let mut selected = ::std::collections::BTreeMap::new();
-                for name in names {
-                    let Some(repository) = store.repositories.get(name) else {
-                        return Err(
-                            DescribeRepositoriesErrorModeled::RepositoryNotFoundException(
-                                RepositoryNotFoundException {
-                                    message: Some(format!(
-                                        "The repository with name '{name}' does not exist in \
-                                         the registry with id '{}'",
-                                        store.registry_id
-                                    )),
-                                },
-                            )
-                            .into(),
-                        );
-                    };
-                    selected.insert(name.clone(), repository.as_repository(&registry_uri));
+        if let Some(names) = input.repository_names.as_ref() {
+            // Decided in the order the request named them, so the first name this registry
+            // does not hold is the one reported.
+            for name in names {
+                if !store.repositories.contains_key(name) {
+                    return Err(
+                        DescribeRepositoriesErrorModeled::RepositoryNotFoundException(
+                            RepositoryNotFoundException {
+                                message: Some(store.repository_not_found_message(name)),
+                            },
+                        )
+                        .into(),
+                    );
                 }
-                selected.into_iter().collect()
             }
-        };
+        }
+        let named: Option<::std::collections::BTreeSet<&str>> = input
+            .repository_names
+            .as_ref()
+            .map(|names| names.iter().map(String::as_str).collect());
+        let selected: Vec<(String, Repository)> = store
+            .repositories_in_creation_order()
+            .into_iter()
+            .filter(|(_key, repository)| {
+                named
+                    .as_ref()
+                    .is_none_or(|names| names.contains(repository.name.as_str()))
+            })
+            .map(|(key, repository)| (key, repository.as_repository(&registry_uri)))
+            .collect();
         drop(store);
 
         let page = crate::state::page(selected, resume_after.as_deref(), page_size);
