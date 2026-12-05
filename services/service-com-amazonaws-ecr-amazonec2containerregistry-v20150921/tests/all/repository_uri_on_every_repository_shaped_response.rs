@@ -4,9 +4,9 @@
 //! carry one.
 //!
 //! The rule under test: **every response that carries a `Repository` publishes
-//! `Repository$repositoryUri` as the NAME of the registry holding it — the owning account, the
-//! literal `dkr` and `ecr` labels, the Region, then the zone that registry is served in, with
-//! no port — followed by `/` and the repository's own name; the value is composed in ONE place,
+//! `Repository$repositoryUri` as the ADDRESS this emulator serves the registry holding it at —
+//! the `host:port` of that registry's own socket — followed by `/` and the repository's own
+//! name; the value is composed in ONE place,
 //! so the single-repository bodies, every element of a multi-repository page and the echo a
 //! delete answers with carry one and the same authority.** The member says what the value is
 //! for ("The URI for the repository. You can use this URI for container image `push` and `pull`
@@ -16,16 +16,15 @@
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
 //! ```
 //!
-//! so a container client splits it on the first `/` and reads what is ahead of it as the
-//! REGISTRY — the layout the registry URL format `AuthorizationData$proxyEndpoint` documents,
-//! which is what a consumer recovers the account and the Region from. The zone those labels sit
-//! over is never one AWS publishes its own endpoints in — such a name resolves at genuine
-//! Amazon ECR, nowhere near the machine this emulator runs on — but the zone this emulator
-//! announces its own names in, whose names resolve to the loopback interface the core binds its
-//! listeners on. WHICH registry holds the repository is reported BESIDE the address, by
-//! `Repository$registryId` (the owning account, `^[0-9]{12}$`) and the Region
-//! `Repository$repositoryArn` names, both off the stored record — and the authority is composed
-//! from those same two values.
+//! so a container client splits it on the first `/` and DIALS what is ahead of it as the
+//! REGISTRY, which is why that authority has to be an address a connection opened to it
+//! reaches, port included. It is never a name in a zone AWS publishes its own endpoints in —
+//! such a name resolves at genuine Amazon ECR, nowhere near the machine this emulator runs on —
+//! nor a name in a zone of this emulator's own, which resolves to nothing on the machine a
+//! client runs on. WHICH registry holds the repository is said twice over: each registry has an
+//! address of its own, and `Repository$registryId` (the owning account, `^[0-9]{12}$`) and the
+//! Region `Repository$repositoryArn` names are reported BESIDE the address, both off the stored
+//! record.
 //!
 //! What this suite adds to its siblings — which drive the endpoint a call arrived on
 //! (`crate::published_registry_address`), the address the emulator is served at
@@ -38,18 +37,18 @@
 //! echoed `repository` — each crossed with the address this emulator is served at and with
 //! the repository-name forms `RepositoryName`'s pattern allows.
 //!
-//! Nothing here composes the expected authority from a constant of its own: every row builds it
-//! out of the account the SAME response reports and the zone the address this emulator is
-//! served at announces. The last test then does what the value is FOR: a client holding only a
-//! page's entry splits it, dials the authority with the credential that same registry issued,
-//! and is served the manifest the repository holds.
+//! Nothing here composes the expected authority from a constant of its own: every row reads it
+//! out of the engine's own record of the socket this registry was given, and the identity it
+//! holds that against off the SAME response. The last test then does what the value is FOR: a
+//! client holding only a page's entry splits it, dials the authority with the credential that
+//! same registry issued, and is served the manifest the repository holds.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    at, emulator_served_at, given_layer, ok, published_registry_authority_served_at, registry_get,
-    REGION, REGISTRY_ID,
+    assert_published_registry_authority, at, emulator_served_at, emulator_served_at_with_engine,
+    given_layer, ok, published_registry_authority, registry_get, REGION, REGISTRY_ID,
 };
 
 /// The DNS suffixes AWS publishes its own endpoints under, spelled out here rather than
@@ -70,8 +69,9 @@ const DOCKER_V2_MANIFEST: &str = "application/vnd.docker.distribution.manifest.v
 const DOCKER_CONFIG_MEDIA_TYPE: &str = "application/vnd.docker.container.image.v1+json";
 
 /// The addresses the rows serve this emulator at — a loopback socket, another port on it, an
-/// IPv6 socket and a host an operator serves the process under — because the zone the published
-/// name sits over is the one that address announces and nothing of the rows' own.
+/// IPv6 socket and a host an operator serves the process under — because a repository is
+/// published at the address serving its registry whatever address the emulator's own API is
+/// reached at.
 const SERVED_BASES: [&str; 4] = [
     "https://127.0.0.1:9297",
     "https://127.0.0.1:34567",
@@ -104,7 +104,7 @@ async fn login_token(router: &MultiServiceRouter, case: &str) -> String {
 }
 
 /// Assert that the `Repository` at `pointer` in `body` publishes `name` at `published` — the
-/// name of the registry holding it — with the repository's own name as the path, and the
+/// address serving the registry holding it — with the repository's own name as the path, and the
 /// registry holding it reported beside the address.
 ///
 /// Answers the authority it was published at, so a caller can compare two serialization paths
@@ -127,19 +127,16 @@ fn assert_published(
     );
     assert_eq!(
         authority, published,
-        "case {case:?}: expected {uri:?} to be published under the name of the registry holding \
-         it, {published:?}, got {authority:?}"
+        "case {case:?}: expected {uri:?} to be published at the address serving the registry \
+         holding it, {published:?}, got {authority:?}"
     );
+    assert_published_registry_authority(case, authority);
     assert!(
         !AWS_ENDPOINT_DNS_SUFFIXES
             .iter()
             .any(|suffix| authority.to_ascii_lowercase().ends_with(suffix)),
-        "case {case:?}: expected a name this emulator answers for, got {authority:?}, which \
+        "case {case:?}: expected an address this emulator answers on, got {authority:?}, which \
          AWS publishes its own endpoints in"
-    );
-    assert!(
-        !authority.contains(':'),
-        "case {case:?}: a registry's name carries no port, got {authority:?}"
     );
 
     // The registry that HOLDS the repository, reported beside the address off the same record.
@@ -160,19 +157,20 @@ fn assert_published(
     authority.to_string()
 }
 
-/// RULE: every response shape that carries a `Repository` publishes it under the name of the
-/// registry that holds it — the create, a named read, EVERY element of a page carrying several
-/// repositories, the next page of a paged read, and the delete's echo — all at one authority,
-/// in the zone whatever address the emulator is served at announces.
+/// RULE: every response shape that carries a `Repository` publishes it at the address serving
+/// the registry that holds it — the create, a named read, EVERY element of a page carrying
+/// several repositories, the next page of a paged read, and the delete's echo — all at one
+/// authority, whatever address the emulator's own API is served at.
 #[tokio::test]
 async fn every_repository_shaped_response_publishes_the_registry_holding_it() {
     for served_base in SERVED_BASES {
-        let router = emulator_served_at(served_base);
+        let (router, engine) = emulator_served_at_with_engine(served_base);
         let case = format!("served at {served_base}");
-        let published = published_registry_authority_served_at(served_base, REGION);
 
-        // One repository per name, so the page below carries several of them at once.
-        let mut created_authorities = Vec::new();
+        // One repository per name, so the page below carries several of them at once. The
+        // answers are read back after the walk, because the address the core bound for this
+        // registry exists once the registry has a repository to publish.
+        let mut answered = Vec::new();
         for name in REPOSITORY_NAMES {
             let case = format!("{case}, repository {name}");
             let created = ok(
@@ -182,14 +180,6 @@ async fn every_repository_shaped_response_publishes_the_registry_holding_it() {
                 &json!({"repositoryName": name}),
             )
             .await;
-            created_authorities.push(assert_published(
-                &case,
-                &created,
-                "/repository",
-                name,
-                &published,
-            ));
-
             // The read a client discovers one repository's push target through.
             let named = ok(
                 &router,
@@ -198,7 +188,20 @@ async fn every_repository_shaped_response_publishes_the_registry_holding_it() {
                 &json!({"repositoryNames": [name]}),
             )
             .await;
-            assert_published(&case, &named, "/repositories/0", name, &published);
+            answered.push((name, created, named));
+        }
+        let published = published_registry_authority(&engine, REGION);
+        let mut created_authorities = Vec::new();
+        for (name, created, named) in &answered {
+            let case = format!("{case}, repository {name}");
+            created_authorities.push(assert_published(
+                &case,
+                created,
+                "/repository",
+                name,
+                &published,
+            ));
+            assert_published(&case, named, "/repositories/0", name, &published);
         }
 
         // The page a client enumerating the registry reads: EVERY element carries the

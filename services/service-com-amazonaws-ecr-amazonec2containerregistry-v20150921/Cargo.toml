@@ -19,6 +19,13 @@ aws-smithy-types = { workspace = true }
 tokio = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
+# Speaks HTTP/1.1 on the raw connection the core hands the socket this emulator serves one
+# registry's registry API at — the address every repository of that registry is published at
+# (`src/state/registry_socket.rs`). `hyper-util` carries the tokio IO and timer adapters for
+# it, `http-body-util` the bounded body reader and the one-shot body.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
 serde_json = { workspace = true }
 tracing = { workspace = true }
 # The content digest of an image manifest (`sha256:<hex>`) and its hex rendering.

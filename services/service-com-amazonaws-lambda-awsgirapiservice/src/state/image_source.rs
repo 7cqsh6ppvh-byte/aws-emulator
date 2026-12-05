@@ -30,14 +30,16 @@
 //! [`super::event_source_authorization`] reads IAM's roles through.
 //!
 //! A reference addresses that registry either at one of AWS's own registry hosts
-//! (`<account-id>.dkr.ecr.<region>.<domain>`) or at the address a container client on this
-//! machine DIALS the registry at, which is the endpoint this emulator answers it on:
-//! AWS's own registry host resolves nowhere there, so the registry hands such a client its
-//! own endpoint to log in and push to (`AuthorizationData$proxyEndpoint`, "The registry URL
+//! (`<account-id>.dkr.ecr.<region>.<domain>`) or at an address a container client on this
+//! machine DIALS the registry at: AWS's own registry host resolves nowhere there, so the
+//! registry publishes an address of this emulator for a repository
+//! (`Repository$repositoryUri`, the socket it serves that registry at) and hands a client its
+//! own endpoint to log in at (`AuthorizationData$proxyEndpoint`, "The registry URL
 //! to use for this authorization token in a `docker login` command"), and the reference the
-//! client then holds for the image it pushed carries that address. Such a reference is a
-//! reference to this registry, and is followed exactly like the AWS-hosted spelling
-//! ([`emulator_registry_authorities`]).
+//! client then holds for the image it pushed carries one of those addresses. Such a reference
+//! is a reference to this registry, and is followed exactly like the AWS-hosted spelling
+//! ([`emulator_registry_authorities`], beside the addresses that registry's own store says it
+//! publishes).
 //!
 //! Nothing is refused on evidence this emulator does not have: an engine carrying no ECR
 //! store, and a registry belonging to another account, show nothing about the image and
@@ -195,9 +197,26 @@ pub fn resolve_image_source<Eng: Send + Sync + 'static>(
     region: &str,
     image_uri: &str,
 ) -> ImageResolution {
-    let Some(reference) = EcrImageRef::parse(image_uri, registry_authorities) else {
+    // Beside the endpoints the caller named, the addresses Amazon ECR itself published its
+    // registries at: a reference a client composed on `Repository$repositoryUri` carries one of
+    // them, and that registry's own store is what says which they are.
+    let mut authorities = registry_authorities.to_vec();
+    authorities.extend(
+        ::service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::published_registry_authorities(engine),
+    );
+    let Some(reference) = EcrImageRef::parse(image_uri, &authorities) else {
         return ImageResolution::NotValid;
     };
+    // One of those addresses serves ONE registry, so a reference carrying another Region's
+    // address is no source image for this function — exactly as a URI on the host AWS publishes
+    // for another Region's registry is not (the Region check below).
+    if let Some(addressed) = image_uri.split_once('/').and_then(|(authority, _path)| {
+        ::service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::registry_region_served_at(engine, authority)
+    }) {
+        if addressed != region {
+            return ImageResolution::NotValid;
+        }
+    }
     if let Some(registry) = reference.registry {
         // "the URI of a container image in the Amazon ECR registry" is followed in the
         // function's OWN Region: a registry of another Region holds images this function

@@ -6,16 +6,13 @@
 //!
 //! RULE: `Repository$repositoryUri` ("The URI for the repository. You can use this URI for
 //! container image `push` and `pull` operations") is read by splitting it on the first `/`: what
-//! is ahead of that `/` is the REGISTRY holding the repository, so the authority is that
-//! registry's own NAME in the layout the registry URL format `AuthorizationData$proxyEndpoint`
-//! documents (`aws_account_id.dkr.ecr.region.<zone>`) — the owning account's 12-digit id, the
-//! literal `dkr` and `ecr` labels, the Region, then the zone that registry is served in, and no
-//! port — with the repository's own `repositoryName` as the path. A reader therefore recovers the
-//! account and the Region of the registry from the value itself, and they agree with the
-//! `registryId` and the ARN reported beside it. That reading is a property of the repository's
-//! own record, so the ENDPOINT the read arrived on moves none of it: a caller that dialled this
-//! emulator's bare socket is handed the registry's name, never that socket, out of which neither
-//! an account nor a Region could be recovered.
+//! is ahead of that `/` is the ADDRESS the client DIALS, so it is the `host:port` of the socket
+//! this emulator serves that repository's own registry at — with the repository's own
+//! `repositoryName` as the path. A reader recovers the account and the Region of the registry
+//! holding it from the identity reported BESIDE the address, `registryId` and the ARN, which are
+//! properties of the repository's own record — so the ENDPOINT the read arrived on moves none of
+//! it, and the address handed back is that registry's own socket rather than the socket the read
+//! was made on.
 //!
 //! What this suite adds to the two walk suites beside it — `crate::ecr_access_diagnosis_repository_uri`
 //! and `crate::ecr_access_walk_resolves_the_registry_from_the_repository_uri`, which drive the same
@@ -115,11 +112,16 @@ const AWS_ENDPOINT_DNS_SUFFIXES: [&str; 4] =
 /// bounds it.
 const ACCOUNT_ID_DIGITS: usize = 12;
 
-/// The two fixed labels a registry's name carries between the owning account's id and the
-/// Region, as the registry URL format `AuthorizationData$proxyEndpoint` documents it
-/// (`https://aws_account_id.dkr.ecr.region.amazonaws.com`). Spelled out here rather than imported
-/// so a value that spells or orders them differently fails this suite.
-const REGISTRY_HOST_LABELS: [&str; 2] = ["dkr", "ecr"];
+/// The Region a repository ARN names: its fourth colon-separated field,
+/// `arn:<partition>:ecr:<region>:<account>:repository/<name>` — which is where a consumer reads
+/// the Region of the registry holding the repository, beside the address the URI carries.
+fn arn_region(case: &str, arn: &str) -> String {
+    arn.split(':')
+        .nth(3)
+        .filter(|region| !region.is_empty())
+        .unwrap_or_else(|| panic!("case {case:?}: {arn:?} names no Region"))
+        .to_string()
+}
 
 /// The addresses the rows serve this emulator at, and address every call of the walk to: the
 /// default data port of the core's listener, another port on the same interface, and an IPv6
@@ -348,30 +350,29 @@ fn string(case: &str, body: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-/// What a reader of a reported URI recovers from it.
+/// What a reader of a reported URI recovers about the repository behind it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Resolved {
-    /// The account whose registry holds the repository, the authority's first label.
+    /// The account whose registry holds the repository, as `Repository$registryId` reports it.
     account: String,
-    /// The Region that registry serves.
+    /// The Region that registry serves, as the repository's ARN names it.
     region: String,
-    /// The zone the registry is served in, which is wherever the serving process announces its
-    /// own names — read here only to require that it is a zone at all and not one AWS serves.
-    zone: String,
     /// The repository the URI addresses: the path behind the first `/`.
     repository: String,
+    /// The authority ahead of that `/`: the address a client dials.
+    authority: String,
 }
 
 /// Read `uri` the way a consumer of `Repository$repositoryUri` does — split it on the first `/`,
-/// take the authority ahead of that `/` as the registry's NAME and the path behind it as the
-/// repository — and answer what that recovers, panicking with the case when the value is not a
-/// registry's name at all.
+/// take the authority ahead of that `/` as the ADDRESS to dial and the path behind it as the
+/// repository — beside the identity `account` and `region` the same response reported, and
+/// answer what that recovers, panicking with the case when the value is no such address.
 ///
-/// Every structural requirement of the value is asserted here: the account label, the two fixed
-/// labels of a registry's name and the Region label in that order ([`REGISTRY_HOST_LABELS`]), a
-/// zone behind them, no port anywhere in the authority, and never a name in a zone AWS publishes
-/// its own endpoints in.
-fn resolved(case: &str, uri: &str) -> Resolved {
+/// Every structural requirement of the value is asserted here: a repository name behind the
+/// first `/`, an authority that is an address of the interface this emulator binds its
+/// listeners on carrying the port that socket answers on, and never a name in a zone AWS
+/// publishes its own endpoints in.
+fn resolved(case: &str, uri: &str, account: &str, region: &str) -> Resolved {
     let (authority, path) = uri
         .split_once('/')
         .unwrap_or_else(|| panic!("case {case:?}: expected <authority>/<name>, got {uri:?}"));
@@ -379,49 +380,39 @@ fn resolved(case: &str, uri: &str) -> Resolved {
         !path.is_empty(),
         "case {case:?}: expected a repository name behind the first '/' of {uri:?}"
     );
-    assert!(
-        !authority.contains(':'),
-        "case {case:?}: a registry's name carries no port, got {authority:?} in {uri:?}"
-    );
     let lowered = authority.to_ascii_lowercase();
     assert!(
         !AWS_ENDPOINT_DNS_SUFFIXES
             .iter()
             .any(|suffix| lowered.ends_with(suffix)),
-        "case {case:?}: expected a name this emulator answers for, got {authority:?}, which is \
+        "case {case:?}: expected an address this emulator answers on, got {authority:?}, which is \
          in a zone AWS publishes its own endpoints in"
     );
-
-    let mut labels = authority.splitn(5, '.');
-    let account = labels.next().unwrap_or_default().to_string();
+    let address = authority.parse::<::std::net::SocketAddr>().unwrap_or_else(|error| {
+        panic!(
+            "case {case:?}: expected an address a client can dial in {uri:?}, got \
+             {authority:?}: {error}"
+        )
+    });
+    assert!(
+        address.ip().is_loopback() && address.port() > 0,
+        "case {case:?}: expected an address of the interface this emulator binds its listeners \
+         on, with the port it answers on, got {authority:?} in {uri:?}"
+    );
     assert!(
         account.len() == ACCOUNT_ID_DIGITS && account.chars().all(|digit| digit.is_ascii_digit()),
-        "case {case:?}: expected the authority of {uri:?} to begin with a \
-         {ACCOUNT_ID_DIGITS}-digit account id, got {account:?}"
+        "case {case:?}: expected a {ACCOUNT_ID_DIGITS}-digit account id beside {uri:?}, got \
+         {account:?}"
     );
-    for fixed in REGISTRY_HOST_LABELS {
-        let label = labels.next().unwrap_or_default();
-        assert!(
-            label.eq_ignore_ascii_case(fixed),
-            "case {case:?}: expected the label {fixed:?} of a registry's name in {uri:?}, got \
-             {label:?}"
-        );
-    }
-    let region = labels.next().unwrap_or_default().to_string();
     assert!(
         !region.is_empty(),
-        "case {case:?}: expected the Region of the registry holding the repository in {uri:?}"
-    );
-    let zone = labels.next().unwrap_or_default().to_string();
-    assert!(
-        !zone.is_empty(),
-        "case {case:?}: expected the zone the registry is served in behind the Region of {uri:?}"
+        "case {case:?}: expected the Region holding the repository beside {uri:?}"
     );
     Resolved {
-        account,
-        region,
-        zone,
+        account: account.to_string(),
+        region: region.to_string(),
         repository: path.to_string(),
+        authority: authority.to_string(),
     }
 }
 
@@ -721,8 +712,8 @@ async fn walk(reached: &Reached, row: &Row, seeded: &Deployed, served_base: &str
     );
 
     // What the walk has to resolve out of the value: the repository it addresses, and the account
-    // and the Region of the registry holding it.
-    let read = resolved(case, &reported_uri);
+    // and the Region of the registry holding it, reported beside the address.
+    let read = resolved(case, &reported_uri, &reported_registry, &arn_region(case, &reported_arn));
     assert_eq!(
         read.repository, row.repository,
         "case {case:?}: expected {reported_uri:?} to address the repository {:?}, got {:?}",
@@ -762,23 +753,13 @@ async fn walk(reached: &Reached, row: &Row, seeded: &Deployed, served_base: &str
          repository {names:?} the URI resolves to"
     );
 
-    // And the endpoint the read arrived on moves none of it: the authority is the registry's
-    // name, never the socket this emulator was dialled at, and it is the same value the create
-    // announced and the revision's reference was composed on.
-    let dialled_host = reached
-        .socket
-        .rsplit_once(':')
-        .map_or(reached.socket.as_str(), |(host, _port)| host);
+    // And the endpoint the read arrived on moves none of it: the authority is the registry's own
+    // socket, never the socket this emulator's API was dialled at, and it is the same value the
+    // create announced and the revision's reference was composed on.
     assert_ne!(
-        reported_uri.split('/').next().unwrap_or_default(),
-        reached.socket.as_str(),
-        "case {case:?}: expected the registry's name in {reported_uri:?}, got the socket the \
-         read arrived on"
-    );
-    assert_ne!(
-        read.zone, dialled_host,
-        "case {case:?}: expected a zone behind the Region of {reported_uri:?}, got the host the \
-         read arrived on"
+        read.authority, reached.socket,
+        "case {case:?}: expected the registry's own address in {reported_uri:?}, got the socket \
+         the read arrived on"
     );
     assert_eq!(
         reported_uri, seeded.announced_uri,

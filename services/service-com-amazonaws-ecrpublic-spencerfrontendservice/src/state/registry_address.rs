@@ -28,9 +28,9 @@
 //!   at moves no image bytes, and that zone resolves no further than this process: RFC 6761
 //!   reserves the loopback zone and every name under it for the interface the core binds its
 //!   listeners on, so a name composed in it leads back here. The sibling private registry
-//!   announces its own registry hosts the same way
+//!   publishes an ADDRESS of this emulator instead
 //!   (`service-com-amazonaws-ecr-amazonec2containerregistry-v20150921`'s
-//!   `state::registry_address::published_repository_authority`);
+//!   `state::registry_socket`, the socket it serves each registry at);
 //! * the PORT of that endpoint is kept, because this emulator answers on the port the core
 //!   bound and not on the port a registry client would assume for a bare host.
 //!

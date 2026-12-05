@@ -217,11 +217,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(fault_error)?;
 
         let region = crate::state::request_region(ctx.parts());
-        // Every repository is published at the endpoint this emulator answers THIS caller's
-        // registry requests at (`crate::state::registry_address`), which is the authority its
-        // `repositoryUri` carries — the same endpoint the URL a `docker login` is pointed at
-        // is built on, so the two cannot disagree.
-        let announced_authority = crate::state::announced_registry_endpoint(ctx);
+        // Every repository of a registry is published at the ADDRESS this emulator serves that
+        // registry at (`crate::state::registry_socket`), which is the authority its
+        // `repositoryUri` carries — the same address the create reported, so a read and the
+        // create cannot disagree.
+        let announced_authority =
+            crate::state::published_registry_authority(&*self.engine, &state, ctx, &region).await;
         let store = state.lock();
 
         // A read that ENUMERATES the repositories to report PROJECTS that list onto the

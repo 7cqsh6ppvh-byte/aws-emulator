@@ -18,7 +18,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // The wire harness lives in `tests/all/wire.rs`, shared with every other suite.
 use crate::wire::{
-    at, call, emulator, given_layer, ok, published_repository_uri, REGION, REGISTRY_ID,
+    at, call, emulator, emulator_with_engine, given_layer, ok, published_repository_uri_here,
+    REGION, REGISTRY_ID,
 };
 
 /// The values `ImageTagMutability` accepts, from the model's enum. Spelled out here so a
@@ -150,7 +151,7 @@ async fn a_created_repository_is_described_from_what_was_stored() {
         ),
     ];
 
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let mut created_names = Vec::new();
 
     for (case, request) in cases {
@@ -178,7 +179,7 @@ async fn a_created_repository_is_described_from_what_was_stored() {
         );
         assert_eq!(
             at(&repository, "/repositoryUri"),
-            json!(published_repository_uri(&name)),
+            json!(published_repository_uri_here(&engine, &name)),
             "case {case:?}: expected the URI a client pushes and pulls this repository at, got \
              {:?}",
             at(&repository, "/repositoryUri")

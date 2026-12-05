@@ -383,6 +383,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Judged again under the SAME guard the record is written with: the grants above were
         // taken with no store lock held, so another call may have taken the name in the
         // meantime, and nothing may come between the judgement and the write.
+        //
+        // The ADDRESS this repository's registry is served at is opened before that guard is
+        // taken, because opening a socket is an await and the store's lock is held across
+        // nothing: it is the authority the repository's `repositoryUri` carries
+        // (`crate::state::registry_socket`), and the first socket a registry is given is the
+        // one every later reader of its repositories reports.
+        let published_authority = crate::state::published_registry_authority(
+            &*self.engine,
+            &state,
+            ctx,
+            &region,
+        )
+        .await;
         let written = {
             let mut store = state.lock();
             match available(&store, &region, &name) {
@@ -408,12 +421,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // the last value for it rather than two entries for one key.
                     repo.merge_tags(tags);
 
-                    // Published at the endpoint this emulator answers THIS caller's registry
-                    // requests at (`crate::state::registry_address`), which is the authority
+                    // Published at the ADDRESS this emulator serves this repository's own
+                    // registry at (`crate::state::registry_socket`), which is the authority
                     // the repository's `repositoryUri` carries — the one address the client
                     // that was handed it can open a connection to.
-                    let repository =
-                        repo.to_repository(&crate::state::announced_registry_endpoint(ctx));
+                    let repository = repo.to_repository(&published_authority);
                     store
                         .repositories
                         .insert(crate::state::repository_key(&region, &name), repo);

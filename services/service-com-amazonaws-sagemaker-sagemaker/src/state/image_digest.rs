@@ -71,27 +71,35 @@ pub fn derived_image_digest(image: &str) -> String {
 /// The reference `image` makes INTO THIS REGISTRY, in the AWS-hosted spelling Amazon ECR's
 /// own reading of a pull reference takes.
 ///
-/// A registry is addressed by two spellings on this emulator, and both name the same
-/// registry: AWS's own registry host (`<account>.dkr.ecr.<region>.<domain>`), and the
-/// address this registry ANNOUNCES to a client that pushed an image here —
-/// `Repository$repositoryUri` is "The URI for the repository. You can use this URI for
-/// container image `push` and `pull` operations", and on this emulator that URI is built on
-/// the endpoint the emulator answers at, because AWS's own registry host resolves nowhere on
-/// the machine it runs on. So a path carrying the address a client pushed to is rewritten to
-/// the AWS-hosted spelling and followed exactly like one that carries it already, rather
-/// than parsed a second time here. One endpoint serves every Region, so such a reference
-/// names no Region of its own and is resolved in the one the request was signed for.
+/// A registry is addressed by more than one spelling on this emulator, and each names the same
+/// registry: AWS's own registry host (`<account>.dkr.ecr.<region>.<domain>`), the ADDRESS that
+/// registry publishes for a repository of its own — `Repository$repositoryUri` is "The URI for
+/// the repository. You can use this URI for container image `push` and `pull` operations", and
+/// on this emulator that URI carries the socket Amazon ECR serves that registry at, because
+/// AWS's own registry host resolves nowhere on the machine it runs on — and the endpoint this
+/// emulator answers the caller at. So a path carrying one of those addresses is rewritten to
+/// the AWS-hosted spelling and followed exactly like one that carries it already, rather than
+/// parsed a second time here.
+///
+/// `published_region` is the Region of the registry Amazon ECR serves at the path's own
+/// authority, where it serves one (`ecr_store::registry_region_served_at`): such an address
+/// names ONE registry, so the reference is resolved in THAT Region. `None` is both "no such
+/// address" and the caller that cannot ask (`super::image_pull`, which holds no engine), and
+/// then an address of this emulator's own endpoint — which serves every Region — names no
+/// Region of its own and is resolved in the one the request was signed for.
 pub(super) fn reference_into_this_registry<'image>(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     image: &'image str,
+    published_region: Option<&str>,
 ) -> ::std::borrow::Cow<'image, str> {
     let Some((authority, path)) = image.split_once('/') else {
         return ::std::borrow::Cow::Borrowed(image);
     };
-    if !addresses_this_emulator(ctx, authority) {
-        return ::std::borrow::Cow::Borrowed(image);
-    }
-    let region = super::request_region(ctx);
+    let region = match published_region {
+        Some(region) => region.to_string(),
+        None if addresses_this_emulator(ctx, authority) => super::request_region(ctx),
+        None => return ::std::borrow::Cow::Borrowed(image),
+    };
     ::std::borrow::Cow::Owned(format!(
         "{}.dkr.ecr.{region}.amazonaws.com/{path}",
         ::emulator_server::EMULATOR_ACCOUNT_ID
@@ -145,7 +153,12 @@ pub fn registry_image_digest<Eng: Send + Sync + 'static>(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     image: &str,
 ) -> Option<String> {
-    let addressed = reference_into_this_registry(ctx, image);
+    // The address Amazon ECR published for a repository names ONE registry, so a reference
+    // carrying it is resolved in that registry's own Region ([`reference_into_this_registry`]).
+    let published = image
+        .split_once('/')
+        .and_then(|(authority, _path)| ecr_store::registry_region_served_at(engine, authority));
+    let addressed = reference_into_this_registry(ctx, image, published.as_deref());
     let reference = ecr_store::registry_pull::parse_reference(&addressed)?;
     let registry = ecr_store::service_state(engine)?;
     let held = registry.lock();

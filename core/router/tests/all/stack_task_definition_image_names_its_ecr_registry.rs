@@ -3,18 +3,18 @@
 //! The container image a CloudFormation-deployed Amazon ECS task definition is read back with,
 //! where the declaration derived it from the stack's own Amazon ECR repository.
 //!
-//! The rule under test: **the URI Amazon ECR publishes for a repository names the REGISTRY that
-//! holds it — the owning account's 12-digit id, the literal `dkr` and `ecr` labels and the
-//! Region, then the zone that registry is served in, with no port — and every artifact derived
-//! from it carries that authority unchanged, so a consumer that splits the value on the first
-//! `/` recovers the registry's account and Region from what is ahead of the `/` and reaches
-//! that registry there.** `Repository$repositoryUri` is "The URI for the repository. You can
-//! use this URI for container image `push` and `pull` operations", published in the layout the
-//! registry URL format `AuthorizationData$proxyEndpoint` documents
-//! (`aws_account_id.dkr.ecr.region.amazonaws.com`); the zone those labels sit over is this
-//! emulator's own announced zone rather than one AWS serves, because a name in AWS's zone
-//! resolves at genuine Amazon ECR and would take the next push out of the emulated environment
-//! carrying the credential its `docker login` was issued.
+//! The rule under test: **the URI Amazon ECR publishes for a repository is the ADDRESS this
+//! emulator serves the registry that holds it at — the `host:port` of that registry's own
+//! socket — and every artifact derived from it carries that authority unchanged, so a consumer
+//! that splits the value on the first `/` DIALS what is ahead of the `/` and reaches that
+//! registry there.** `Repository$repositoryUri` is "The URI for the repository. You can
+//! use this URI for container image `push` and `pull` operations", so the authority is an
+//! address a connection reaches rather than a name a client would first have to resolve: the
+//! host AWS publishes for a registry (`aws_account_id.dkr.ecr.region.amazonaws.com`, the
+//! registry URL format `AuthorizationData$proxyEndpoint` documents) resolves at genuine Amazon
+//! ECR and would take the next push out of the emulated environment carrying the credential its
+//! `docker login` was issued, and a name in a zone of this emulator's own resolves to nothing on
+//! the machine a client runs on.
 //!
 //! What this suite reads is the consumer end of that rule, over the three crates a deployment
 //! makes it pass through: CloudFormation creates the repository and resolves its
@@ -24,16 +24,16 @@
 //! derivations a template can write; what is added here is the two properties a client that
 //! HOLDS the described image depends on:
 //!
-//! * the identity it recovers from the image's authority is the registry Amazon ECR reports
-//!   beside the repository — the account `Repository$registryId` names and the Region
-//!   `Repository$repositoryArn` names — so a cross-account or cross-Region decision made on
-//!   the image agrees with the registry's own records;
+//! * the registry the image belongs to is the one Amazon ECR reports beside the repository —
+//!   the account `Repository$registryId` names and the Region `Repository$repositoryArn` names,
+//!   at the very address the repository is published at — so a cross-account or cross-Region
+//!   decision made on the image agrees with the registry's own records;
 //! * that authority is one this registry's Docker Registry v2 plane answers at: the manifest
 //!   pushed to the repository is served at the very address the image names, for the
 //!   credential `GetAuthorizationToken` issued;
-//! * and the value is reproducible: the same template deployed in the same Region on two
-//!   emulators served on two different sockets reports the SAME image, because nothing of the
-//!   per-run serving socket is in it.
+//! * and nothing of the address the emulator's own API is served at is in it: the same template
+//!   deployed in the same Region on two emulators served on two different sockets reports the
+//!   same repository and tag, each behind the address its own registry answers on.
 //!
 //! The rows differ along what the rule generalises over: the Region (and so the partition) the
 //! stack deploys in, whether the template NAMES the repository or leaves the name to
@@ -424,35 +424,30 @@ fn read_image<'image>(case: &str, image: &'image str) -> ReadImage<'image> {
     ReadImage { authority, path }
 }
 
-/// Assert that `authority` is the name of the registry the account `ACCOUNT` owns in `region`:
-/// the account, the two fixed labels and the Region, then a zone of at least one non-empty
-/// label, and no port — the layout a consumer recovers the registry's identity from.
+/// Assert that `authority` is the ADDRESS this emulator serves the registry of `region` at:
+/// an address of the interface the core binds its listeners on, carrying the port that socket
+/// answers on, and never a registry NAME of AWS's layout — the value a consumer DIALS.
 fn assert_names_the_registry(case: &str, authority: &str, region: &str) {
-    let labels: Vec<&str> = authority.split('.').collect();
+    let address = authority.parse::<std::net::SocketAddr>().unwrap_or_else(|error| {
+        panic!(
+            "case {case:?}: expected the registry of {region:?} to be named by an address a \
+             client can dial, got {authority:?}: {error}"
+        )
+    });
+    assert!(
+        address.ip().is_loopback() && address.port() > 0,
+        "case {case:?}: expected an address of the interface this emulator binds its listeners \
+         on, with the port that socket answers on, got {authority:?}"
+    );
     let [dkr, ecr_label] = REGISTRY_LABELS;
-    assert_eq!(
-        labels.first().copied(),
-        Some(ACCOUNT),
-        "case {case:?}: expected the owning account as the first label of {authority:?}"
-    );
-    assert_eq!(
-        labels.get(1..4),
-        Some([dkr, ecr_label, region].as_slice()),
-        "case {case:?}: expected the labels {:?} in {authority:?}",
-        [dkr, ecr_label, region]
-    );
     assert!(
-        labels.len() > 4 && labels[4..].iter().all(|label| !label.is_empty()),
-        "case {case:?}: expected a zone of at least one non-empty label behind the Region in \
-         {authority:?}"
-    );
-    assert!(
-        !authority.contains(':'),
-        "case {case:?}: a registry's name carries no port, got {authority:?}"
+        !authority.contains(&format!(".{dkr}.{ecr_label}.")),
+        "case {case:?}: expected an address this emulator answers on, got the registry host \
+         spelling {authority:?}, which is a name rather than an address"
     );
     assert!(
         !authority.to_ascii_lowercase().ends_with(".amazonaws.com"),
-        "case {case:?}: expected a name this emulator answers for, got {authority:?}, which \
+        "case {case:?}: expected an address this emulator answers on, got {authority:?}, which \
          resolves at genuine Amazon ECR"
     );
 }
@@ -486,7 +481,8 @@ async fn a_stack_derived_task_definition_image_names_the_registry_that_holds_the
         );
 
         // What the image's authority says about the registry is what Amazon ECR reports beside
-        // the repository: the owning account, and the Region its ARN names.
+        // the repository: it is the very address that registry publishes the repository at, and
+        // the owning account and the Region are reported beside it.
         let held = ecr(
             &router,
             case,
@@ -496,15 +492,13 @@ async fn a_stack_derived_task_definition_image_names_the_registry_that_holds_the
         )
         .await;
         let held = &held["repositories"][0];
-        let labels: Vec<&str> = read.authority.split('.').collect();
         let arn = held["repositoryArn"].as_str().unwrap_or_default();
         let arn_region = arn.split(':').nth(3).unwrap_or_default();
         assert_eq!(
-            (labels.first().copied(), labels.get(3).copied()),
-            (held["registryId"].as_str(), Some(arn_region)),
-            "case {case:?}: expected the account and the Region recovered from {:?} to be the \
-             registry Amazon ECR reports beside the repository, got {held}",
-            read.authority
+            (held["registryId"].as_str(), arn_region),
+            (Some(ACCOUNT), row.region),
+            "case {case:?}: expected the owning account and this Region beside the address the \
+             image names, got {held}"
         );
         // And the registry publishes the repository at that very authority, so the artifact the
         // stack derived carries no address of its own.
@@ -591,9 +585,11 @@ async fn a_pull_at_the_described_images_registry_serves_the_repositorys_manifest
     );
 }
 
-/// RULE: nothing of the per-run serving socket is in the published value — so one template
-/// deployed in one Region on two emulators served on two different sockets reports one and the
-/// same image, which is what makes a task definition derived from a repository reproducible.
+/// RULE: nothing of the per-run SERVING socket is in the published value — the address is the
+/// registry's own socket — so one template deployed in one Region on two emulators served on
+/// two different sockets reports one and the same repository and tag behind an address each
+/// emulator answers on, which is what makes a task definition derived from a repository
+/// readable whichever emulator answered.
 #[tokio::test]
 async fn two_emulators_on_different_sockets_report_one_image_for_one_template() {
     let row = &ROWS[0];
@@ -614,14 +610,14 @@ async fn two_emulators_on_different_sockets_report_one_image_for_one_template() 
             format!("{repository}:{}", row.tag),
             "case {case:?}: expected the repository and the declared tag in {image:?}"
         );
-        reported.push((case, image));
+        reported.push((case, read.path.to_string()));
     }
     let (first_case, first) = &reported[0];
-    for (case, image) in &reported[1..] {
+    for (case, path) in &reported[1..] {
         assert_eq!(
-            image, first,
-            "case {case:?}: expected the image {first:?} the deployment served at \
-             {first_case:?} reported, got {image:?}"
+            path, first,
+            "case {case:?}: expected the repository and tag {first:?} the deployment served at \
+             {first_case:?} reported, got {path:?}"
         );
     }
 }

@@ -2,11 +2,11 @@
 
 //! What the address this registry announces is COMPOSED of — nothing of the CALLER's.
 //!
-//! RULE under test: **every address this registry hands a caller leads back to one of the two
-//! endpoints this emulator is really reached at — the endpoint the CALLER arrived on, or the
-//! address this emulator is SERVED at — and nothing of what it carries is taken from the host
-//! that caller happened to address.** Both members are read as addresses, and that is what
-//! each is composed of:
+//! RULE under test: **every address this registry hands a caller leads back to an address this
+//! emulator really answers on — the socket the core opened for the repository's own registry,
+//! or one of the two endpoints the emulator itself is reached at — and nothing of what it
+//! carries is taken from the host that caller happened to address.** Both members are read as
+//! addresses, and that is what each is composed of:
 //!
 //! * `AuthorizationData$proxyEndpoint` ("The registry URL to use for this authorization token
 //!   in a `docker login` command") is a URL a client DIALS as it was handed it, with no name to
@@ -14,8 +14,8 @@
 //!   is composed on top of either.
 //! * `Repository$repositoryUri` ("The URI for the repository. You can use this URI for
 //!   container image `push` and `pull` operations") is split on the first `/` and the authority
-//!   ahead of it DIALLED, so it is that same endpoint, with the repository's own name as the
-//!   path.
+//!   ahead of it DIALLED, so it is the address serving that repository's own registry, with the
+//!   repository's own name as the path.
 //!
 //! What neither may take anything from is the host the caller addressed. A caller that arrives
 //! on another account's registry layout, on another Region's, or on a name in a zone AWS
@@ -42,12 +42,14 @@
 //! and with the repository-name forms `RepositoryName`'s pattern allows, because the Region in
 //! the published name is the RECORD's and the name is the path.
 
+use std::sync::Arc;
+
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    announced_zone_served_at, at, emulator_served_at, given_layer_in_region, registry_get,
-    REGISTRY_ID,
+    assert_published_registry_authority, at, emulator_served_at_with_engine,
+    given_layer_in_region, published_registry_authority, registry_get, REGISTRY_ID,
 };
 
 // The zones AWS publishes its own endpoints in are a sibling suite's list, imported rather
@@ -62,10 +64,9 @@ const DOCKER_CONFIG_MEDIA_TYPE: &str = "application/vnd.docker.container.image.v
 
 /// The label run every Amazon ECR registry host carries between the owning account's id and
 /// the Region, as the registry URL format `AuthorizationData$proxyEndpoint` documents spells it
-/// (`https://aws_account_id.dkr.ecr.region.amazonaws.com`). Every repository address this
-/// registry publishes carries it, over a zone of this emulator's own; the URL a `docker login`
-/// is pointed at carries none, being an endpoint rather than a name. Spelled out here so a
-/// value that lost — or gained — that spelling fails these rows.
+/// (`https://aws_account_id.dkr.ecr.region.amazonaws.com`). No address this emulator publishes
+/// carries it — what it publishes are addresses rather than names — so it is spelled out here
+/// so a value that gained that spelling fails these rows.
 const REGISTRY_LABEL_RUN: &str = ".dkr.ecr.";
 
 /// The tag the image of every row is pushed under.
@@ -225,25 +226,24 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
 }
 
 /// The authority of the URI `uri` the repository `name` of `region`'s registry was published
-/// at, asserted to be that registry's own name in the zone of the endpoint this emulator
-/// answers that caller's registry requests at — and to take nothing from the host the caller
-/// addressed.
+/// at, asserted to be the address this emulator serves THAT registry at — and to take nothing
+/// from the host the caller addressed.
 ///
-/// Four readings, each of them what makes the value usable by whoever was handed it:
+/// Three readings, each of them what makes the value usable by whoever was handed it:
 ///
-/// * it is `<authority>/<name>`, so a client that splits it on the first `/` reads the
-///   authority as the registry and asks it for the repository the path names;
-/// * the authority names the registry the RECORD is held in — the account this registry serves
-///   and the Region the repository is held in — never the account or the Region of the host the
-///   caller happened to address;
-/// * a client on this machine can reach it: the zone those labels sit over is the loopback zone
-///   this emulator's listeners are bound on
-///   (`service_common::data_plane_addressing::names_the_loopback_interface`, the tree's one
-///   reading of that) or the host this emulator is served under;
-/// * it names no zone AWS publishes its own endpoints in, so nothing sends the next push out
-///   of the emulated environment carrying the credential it is holding.
-fn published_registry_authority(
+/// * it is `<authority>/<name>`, so a client that splits it on the first `/` dials the
+///   authority and asks it for the repository the path names;
+/// * the authority is the address serving the registry the RECORD is held in — the socket the
+///   core opened for that Region's registry — never anything taken from the account, the Region
+///   or the zone of the host the caller happened to address;
+/// * a client on this machine can reach it: it is an address of the interface this emulator's
+///   listeners are bound on, port included
+///   (`crate::wire::assert_published_registry_authority`), and names no zone AWS publishes its
+///   own endpoints in, so nothing sends the next push out of the emulated environment carrying
+///   the credential it is holding.
+fn assert_repository_address(
     pairing: &Pairing,
+    engine: &Arc<engine::InMemoryEngine>,
     case: &str,
     uri: &str,
     region: &str,
@@ -257,24 +257,15 @@ fn published_registry_authority(
         "case {case:?}: expected the path of {uri:?} to be the repository name {name:?}, got \
          {path:?}"
     );
-    let zone = announced_zone_served_at(pairing.published);
     assert_eq!(
         authority,
-        format!("{REGISTRY_ID}.dkr.ecr.{region}.{zone}"),
-        "case {case:?}: expected the authority of {uri:?} to name the registry this account \
-         owns in {region:?}, over the zone the endpoint this emulator answers this caller at \
-         announces ({zone:?}) — nothing of the host the caller addressed ({:?}) — got \
+        published_registry_authority(engine, region),
+        "case {case:?}: expected the authority of {uri:?} to be the address serving the registry \
+         this account owns in {region:?} — nothing of the host the caller addressed ({:?}) — got \
          {authority:?}",
         pairing.reached
     );
-    let served = served_authority(pairing.served_base);
-    assert!(
-        ::service_common::data_plane_addressing::names_the_loopback_interface(authority)
-            || served.starts_with(zone.as_str()),
-        "case {case:?}: expected a name a client on this machine resolves to this process — one \
-         under the loopback zone this emulator's listeners are bound on, or under the host it is \
-         served at ({served:?}) — got {authority:?}"
-    );
+    assert_published_registry_authority(case, authority);
     for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
         assert!(
             !authority.to_ascii_lowercase().contains(suffix),
@@ -282,6 +273,11 @@ fn published_registry_authority(
              its own endpoints in, which this emulator does not answer in"
         );
     }
+    assert!(
+        !authority.to_ascii_lowercase().contains(REGISTRY_LABEL_RUN),
+        "case {case:?}: expected an address of this emulator, got the registry host spelling \
+         {authority:?}, which is a name rather than an address"
+    );
     authority.to_string()
 }
 
@@ -308,6 +304,11 @@ fn dialled_endpoint(pairing: &Pairing, case: &str, url: &str) -> String {
          address {served:?} or a name of the loopback interface this emulator's listeners are \
          bound on — got {authority:?}"
     );
+    assert_eq!(
+        authority, pairing.published,
+        "case {case:?}: expected the endpoint this emulator answers this caller's registry \
+         requests at, got {authority:?}"
+    );
     assert!(
         !authority.to_ascii_lowercase().contains(REGISTRY_LABEL_RUN),
         "case {case:?}: expected an endpoint of this emulator, got the registry host spelling \
@@ -324,8 +325,8 @@ fn dialled_endpoint(pairing: &Pairing, case: &str, url: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// RULE: the login URL is one of the two endpoints this emulator is reached at, the repository's
-// own URI is its registry's name over that endpoint's zone, neither takes anything from the
+// RULE: the login URL is the endpoint this emulator answers that caller's registry requests at,
+// the repository's own URI is the address serving its registry, neither takes anything from the
 // host the caller addressed, and a client holding only the published URI is served the
 // repository's own image at it.
 // ---------------------------------------------------------------------------
@@ -334,7 +335,7 @@ fn dialled_endpoint(pairing: &Pairing, case: &str, url: &str) -> String {
 async fn a_published_uri_names_the_registry_and_a_login_url_an_endpoint_answered_on() {
     for pairing in PAIRINGS {
         for region in HOLDING_REGIONS {
-            let router = emulator_served_at(pairing.served_base);
+            let (router, engine) = emulator_served_at_with_engine(pairing.served_base);
             for name in REPOSITORY_NAMES {
                 let case = format!("{}, {region}, repository {name}", pairing.case);
 
@@ -347,8 +348,9 @@ async fn a_published_uri_names_the_registry_and_a_login_url_an_endpoint_answered
                     &json!({"repositoryName": name}),
                 )
                 .await;
-                let announced = published_registry_authority(
+                let announced = assert_repository_address(
                     pairing,
+                    &engine,
                     &case,
                     &text(&case, &created, "/repository/repositoryUri"),
                     region,
@@ -381,8 +383,9 @@ async fn a_published_uri_names_the_registry_and_a_login_url_an_endpoint_answered
                     &json!({"repositoryNames": [name]}),
                 )
                 .await;
-                let read_back = published_registry_authority(
+                let read_back = assert_repository_address(
                     pairing,
+                    &engine,
                     &case,
                     &text(&case, &described, "/repositories/0/repositoryUri"),
                     region,
@@ -475,8 +478,9 @@ async fn a_published_uri_names_the_registry_and_a_login_url_an_endpoint_answered
                     &json!({"repositoryName": name, "force": true}),
                 )
                 .await;
-                let on_delete = published_registry_authority(
+                let on_delete = assert_repository_address(
                     pairing,
+                    &engine,
                     &case,
                     &text(&case, &removed, "/repository/repositoryUri"),
                     region,

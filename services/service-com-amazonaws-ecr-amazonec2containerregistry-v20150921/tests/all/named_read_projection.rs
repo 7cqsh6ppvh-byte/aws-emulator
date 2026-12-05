@@ -25,23 +25,27 @@
 //! the requested list — its length, its order against the store's, and how often one name
 //! appears in it — rather than the names themselves.
 //!
-//! **`Repository$repositoryUri` names the REGISTRY holding the repository — the owning
-//! account, the fixed `dkr` and `ecr` labels and the Region, over the zone that registry is
-//! served in — followed by `/` and the repository's own name.** The member says what the value
-//! is for ("The URI for the repository. You can use this URI for container image `push` and
-//! `pull` operations"), and a client reads it by splitting it on the first `/`, taking what is
-//! ahead of that `/` as the registry. This suite asserts that out of the very response that
-//! carries the value: the authority is composed from the identity reported beside it
-//! (`registryId` is the account its ARN names, and that ARN names the Region), the path is the
+//! **`Repository$repositoryUri` is the ADDRESS this emulator serves the registry holding the
+//! repository at — the `host:port` of that registry's own socket — followed by `/` and the
+//! repository's own name.** The member says what the value is for ("The URI for the repository.
+//! You can use this URI for container image `push` and `pull` operations"), and a client reads
+//! it by splitting it on the first `/` and DIALLING what is ahead of that `/`. This suite
+//! asserts that out of the very response that carries the value: the authority is the address
+//! recorded for the registry of the Region the response's own ARN names, the path is the
 //! repository's own name, and the authority is never a name in a zone AWS publishes its own
 //! endpoints in — a name there resolves at the real Amazon ECR rather than at the machine this
 //! emulator runs on.
+
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::published_registry_address::AWS_ENDPOINT_DNS_SUFFIXES;
-use crate::wire::{call, call_in_region, emulator, ok, ok_in_region, REGION};
+use crate::wire::{
+    assert_published_registry_authority, call, call_in_region, emulator, emulator_with_engine, ok,
+    ok_in_region, published_registry_authority, REGION,
+};
 
 /// The repositories every projection case reads, in the order the store holds them in —
 /// ascending by name, which is what a read enumerating nothing reports.
@@ -98,13 +102,18 @@ fn member(case: &str, repository: &Value, name: &str) -> String {
         .to_string()
 }
 
-/// Assert that `repository` reports the value a client reaches it by: the name of the registry
-/// holding it, followed by the repository's own name.
+/// Assert that `repository` reports the value a client reaches it by: the address serving the
+/// registry holding it, followed by the repository's own name.
 ///
 /// Read exactly as a container client reads the value — split on the first `/` — and the
 /// identity the SAME response reports beside it held against itself, so the assertion is
 /// about the rule rather than about one composed string.
-fn assert_published_uri(case: &str, repository: &Value, name: &str) {
+fn assert_published_uri(
+    case: &str,
+    engine: &Arc<engine::InMemoryEngine>,
+    repository: &Value,
+    name: &str,
+) {
     let uri = member(case, repository, "repositoryUri");
     let registry_id = member(case, repository, "registryId");
     let arn = member(case, repository, "repositoryArn");
@@ -134,15 +143,16 @@ fn assert_published_uri(case: &str, repository: &Value, name: &str) {
         path, name,
         "case {case:?}: expected the path of {uri:?} to be the repository's own name"
     );
-    // The authority is the name of the registry holding the repository: the account and the
-    // Region this very response reports, between the fixed labels and the zone this emulator
-    // announces its own names in.
+    // The authority is the ADDRESS serving the registry that holds the repository: the socket
+    // the core opened for the registry of the Region this very response's ARN names, host and
+    // port, which is what a client dials as it stands.
     assert_eq!(
         authority,
-        crate::wire::published_registry_authority_in(arn_region),
-        "case {case:?}: expected the authority of {uri:?} to name the registry holding it, got \
-         {authority:?}"
+        published_registry_authority(engine, arn_region),
+        "case {case:?}: expected the authority of {uri:?} to be the address serving the \
+         registry holding it, got {authority:?}"
     );
+    assert_published_registry_authority(case, authority);
     // And never a name in a zone AWS publishes its own endpoints in: a name there resolves at
     // the real Amazon ECR rather than at this process.
     assert!(
@@ -156,7 +166,7 @@ fn assert_published_uri(case: &str, repository: &Value, name: &str) {
 
 #[tokio::test]
 async fn a_read_that_names_the_repositories_answers_one_entry_per_requested_name() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     given_stored_repositories(&router, "projection", REGION).await;
 
     // The rows differ along what the rule generalises over: how many elements the request
@@ -224,7 +234,7 @@ async fn a_read_that_names_the_repositories_answers_one_entry_per_requested_name
         );
         for (position, name) in row.reported.iter().enumerate() {
             let repository = &described["repositories"][position];
-            assert_published_uri(row.case, repository, name);
+            assert_published_uri(row.case, &engine, repository, name);
         }
     }
 
@@ -322,7 +332,7 @@ async fn every_reported_repository_uri_names_the_registry_holding_it() {
 
     for region in regions {
         for name in names {
-            let router = emulator();
+            let (router, engine) = emulator_with_engine();
             let case = format!("{region} / {name}");
 
             // Every operation that reports a `Repository` composes the member the same way,
@@ -335,7 +345,7 @@ async fn every_reported_repository_uri_names_the_registry_holding_it() {
                 &json!({"repositoryName": name}),
             )
             .await;
-            assert_published_uri(&case, &created["repository"], name);
+            assert_published_uri(&case, &engine, &created["repository"], name);
 
             let described = ok_in_region(
                 &router,
@@ -345,7 +355,7 @@ async fn every_reported_repository_uri_names_the_registry_holding_it() {
                 &json!({"repositoryNames": [name]}),
             )
             .await;
-            assert_published_uri(&case, &described["repositories"][0], name);
+            assert_published_uri(&case, &engine, &described["repositories"][0], name);
 
             // A repository of ANOTHER Region's registry is not in this one, so a read made
             // against a different Region reports nothing for the name at all.
@@ -373,7 +383,7 @@ async fn every_reported_repository_uri_names_the_registry_holding_it() {
                 &json!({"repositoryName": name}),
             )
             .await;
-            assert_published_uri(&case, &deleted["repository"], name);
+            assert_published_uri(&case, &engine, &deleted["repository"], name);
         }
     }
 }

@@ -89,6 +89,7 @@
 /// [`Service::can_handle`] and served by [`Service::override_routing_error`] the same way
 /// the layer download plane is.
 mod registry_v2;
+pub(crate) use registry_v2::addresses_the_registry_api;
 
 /// This service's request-deserialization layer, in `service/unreadable_body.rs`: a body
 /// whose top level is not a JSON structure never becomes an input, so it is refused with

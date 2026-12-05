@@ -94,7 +94,10 @@ fn unpullable_image(
     request_region: &str,
     image: &str,
 ) -> Option<UnpullableImage> {
-    let addressed = reference_into_this_registry(ctx, image);
+    // Nothing here holds the registry's store, so an address Amazon ECR published for one of
+    // its own registries is not resolved to a Region here ([`reference_into_this_registry`]);
+    // such a path addresses no AWS-hosted registry host, which this decides nothing about.
+    let addressed = reference_into_this_registry(ctx, image, None);
     let (registry_id, reference) =
         ecr_store::registry_pull::parse_registry_reference(&addressed)?;
     let pullable = reference.region == request_region

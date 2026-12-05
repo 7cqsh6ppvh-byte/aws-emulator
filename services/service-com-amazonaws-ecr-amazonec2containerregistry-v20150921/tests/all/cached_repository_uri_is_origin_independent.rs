@@ -4,8 +4,8 @@
 //! across every path such a repository comes to EXIST by.
 //!
 //! The rule under test: **`Repository$repositoryUri` is composed off the repository's own
-//! stored record and the endpoint this emulator answers the caller's registry requests at —
-//! that endpoint, followed by `/` and the repository's name exactly as it was submitted — so
+//! stored record and the address this emulator serves that repository's REGISTRY at — that
+//! address, followed by `/` and the repository's name exactly as it was submitted — so
 //! nothing about how the repository came to exist and nothing about the cache rule covering
 //! its name enters the value.** "The URI for the repository. You can use this URI for
 //! container image `push` and `pull` operations"
@@ -41,11 +41,14 @@
 //! off the SAME response — `registryId` and the Region the `repositoryArn` names — so a value
 //! that took its account, its Region or its path from anywhere else fails these rows.
 
+use std::sync::Arc;
+
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    at, emulator, ok_in_region, published_repository_uri_in, registry_host_in, REGISTRY_ID,
+    assert_published_registry_authority, at, emulator_with_engine, ok_in_region,
+    published_repository_uri, registry_host_in, REGISTRY_ID,
 };
 
 /// The upstream the rules below cache from, and the `UpstreamRegistry` that URL belongs to:
@@ -182,6 +185,7 @@ async fn given_minted_repository(router: &MultiServiceRouter, case: &str, row: &
 /// create reported.
 async fn given_created_repository(
     router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
     case: &str,
     row: &Cached,
 ) -> String {
@@ -193,13 +197,14 @@ async fn given_created_repository(
         &json!({"repositoryName": row.repository()}),
     )
     .await;
-    assert_published_uri(case, &created, "/repository", row)
+    assert_published_uri(case, engine, &created, "/repository", row)
 }
 
 /// Bring the repository into existence the way `origin` says, and answer the authority the
 /// operation that created it published, where there was one to report.
 async fn given_repository(
     router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
     case: &str,
     row: &Cached,
     origin: Origin,
@@ -212,11 +217,13 @@ async fn given_repository(
         }
         Origin::CreatedUnderTheRule => {
             given_rule(router, case, row).await;
-            Some(given_created_repository(router, case, row).await)
+            Some(given_created_repository(router, engine, case, row).await)
         }
-        Origin::CreatedWithNoRule => Some(given_created_repository(router, case, row).await),
+        Origin::CreatedWithNoRule => {
+            Some(given_created_repository(router, engine, case, row).await)
+        }
         Origin::RuleRegisteredAfterwards => {
-            let reported = given_created_repository(router, case, row).await;
+            let reported = given_created_repository(router, engine, case, row).await;
             given_rule(router, case, row).await;
             Some(reported)
         }
@@ -231,13 +238,19 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-/// Assert that the `Repository` at `pointer` in `body` is published at the endpoint this
-/// emulator answers the caller at, and answer the authority it was published at.
+/// Assert that the `Repository` at `pointer` in `body` is published at the address this
+/// emulator serves its registry at, and answer the authority it was published at.
 ///
 /// The identity the value is reported beside is read off the SAME response — `registryId`,
 /// and the Region the `repositoryArn` names — so nothing of it is taken from the reader's own
 /// endpoint or from this test's own idea of where the repository lives.
-fn assert_published_uri(case: &str, body: &Value, pointer: &str, row: &Cached) -> String {
+fn assert_published_uri(
+    case: &str,
+    engine: &Arc<engine::InMemoryEngine>,
+    body: &Value,
+    pointer: &str,
+    row: &Cached,
+) -> String {
     let repository = row.repository();
     let uri = text(case, body, &format!("{pointer}/repositoryUri"));
     let registry_id = text(case, body, &format!("{pointer}/registryId"));
@@ -249,9 +262,9 @@ fn assert_published_uri(case: &str, body: &Value, pointer: &str, row: &Cached) -
         .unwrap_or_else(|| panic!("case {case:?}: {arn:?} names no Region"))
         .to_string();
 
-    // The value, in full: the name of the registry holding the repository, in the zone this
-    // emulator announces its own names in, and the repository's own name as the path.
-    let expected = published_repository_uri_in(&region, &repository);
+    // The value, in full: the address this emulator serves the registry holding the repository
+    // at, and the repository's own name as the path.
+    let expected = published_repository_uri(engine, &region, &repository);
     assert_eq!(
         uri, expected,
         "case {case:?}: expected {expected:?}, got {uri:?}"
@@ -275,6 +288,7 @@ fn assert_published_uri(case: &str, body: &Value, pointer: &str, row: &Cached) -
     );
     // An address this emulator answers on rather than the host AWS serves this registry at,
     // which resolves nowhere near this process.
+    assert_published_registry_authority(case, authority);
     assert_ne!(
         authority,
         registry_host_in(row.region),
@@ -298,29 +312,24 @@ async fn described(router: &MultiServiceRouter, case: &str, row: &Cached) -> Val
     .await
 }
 
-/// RULE: a repository under a pull-through-cache rule's prefix is published at the endpoint
-/// this emulator answers the caller's registry requests at, with its own name as the path —
-/// whichever path brought the repository into existence, and whether or not a rule covers its
-/// name.
+/// RULE: a repository under a pull-through-cache rule's prefix is published at the address this
+/// emulator serves its registry at, with its own name as the path — whichever path brought the
+/// repository into existence, and whether or not a rule covers its name.
 #[tokio::test]
 async fn a_cached_repositorys_uri_names_its_registry_however_the_repository_came_to_exist() {
     for row in CACHED {
-        // The one address every origin in this Region has to publish, taken from the first
-        // origin's own answer rather than composed here, so the rows are compared against each
-        // other as well as against the identity each response reports.
-        let mut published: Option<(Origin, String)> = None;
-
         for origin in Origin::ALL {
             let case = format!("{}, {}", row.case, origin.describe());
             // One emulator per origin: each row is the whole history of a registry, and the
-            // origins differ in exactly that history.
-            let router = emulator();
+            // origins differ in exactly that history. Each publishes the address ITS OWN core
+            // bound for that registry, which is what every assertion below is made against.
+            let (router, engine) = emulator_with_engine();
 
-            let on_create = given_repository(&router, &case, row, origin).await;
+            let on_create = given_repository(&router, &engine, &case, row, origin).await;
 
             // The read a client discovers the push and pull target through.
             let read = described(&router, &case, row).await;
-            let authority = assert_published_uri(&case, &read, "/repositories/0", row);
+            let authority = assert_published_uri(&case, &engine, &read, "/repositories/0", row);
             if let Some(reported) = &on_create {
                 assert_eq!(
                     reported, &authority,
@@ -338,22 +347,11 @@ async fn a_cached_repositorys_uri_names_its_registry_however_the_repository_came
                 &json!({"repositoryName": row.repository(), "force": true}),
             )
             .await;
-            let echoed = assert_published_uri(&case, &deleted, "/repository", row);
+            let echoed = assert_published_uri(&case, &engine, &deleted, "/repository", row);
             assert_eq!(
                 echoed, authority,
                 "case {case:?}: expected the delete to echo {authority:?}, got {echoed:?}"
             );
-
-            match &published {
-                Some((first, expected)) => assert_eq!(
-                    &authority, expected,
-                    "case {case:?}: expected the address published for the repository {:?} \
-                     ({}), got {authority:?}",
-                    expected,
-                    first.describe()
-                ),
-                None => published = Some((origin, authority)),
-            }
         }
     }
 }

@@ -3,15 +3,16 @@
 //! The addresses a repository and a `docker login` are published at where BOTH endpoints move:
 //! the one a caller REACHED this emulator on and the one this emulator is SERVED at.
 //!
-//! The rule under test: **`Repository$repositoryUri` is the name of the registry holding the
-//! repository — the owning account, the literal `dkr` and `ecr` labels and the Region — over
-//! the zone this emulator announces its own names in, read off the endpoint it answers THAT
-//! caller's registry requests at (the endpoint the caller reached, whenever a `/v2` request
-//! addressed there reaches this registry, and otherwise the address this emulator is served
-//! at), followed by `/` and the repository's own name.** The member states what the value is
+//! The rule under test: **`Repository$repositoryUri` is the ADDRESS this emulator serves the
+//! registry holding the repository at — that registry's own socket, host and port — followed
+//! by `/` and the repository's own name, whichever endpoint the caller reached and whatever
+//! address this emulator's own API is served at; the URL a `docker login` is pointed at is the
+//! endpoint this emulator answers THAT caller's registry requests at (the endpoint the caller
+//! reached, whenever a `/v2` request addressed there reaches this registry, and otherwise the
+//! address this emulator is served at).** The member states what the value is
 //! for ("The URI for the repository. You can use this URI for container image `push` and `pull`
-//! operations"), so a container client splits it on the first `/` and reads what is ahead of
-//! that `/` as the registry it asks for the repository.
+//! operations"), so a container client splits it on the first `/` and DIALS what is ahead of
+//! that `/` to ask it for the repository.
 //!
 //! What this suite adds to its siblings is the CROSS of the two axes they hold fixed, each on
 //! its own: `crate::published_registry_address` drives the endpoint a CALL arrived on against
@@ -20,22 +21,24 @@
 //! disagree — a caller that reached an address it can dial while this process is served under
 //! a name of an operator's own, or a caller that reached a host naming another service, or one
 //! registry, while the served address answers for them all. Each row below pairs a served
-//! address with an arrival host and states which of the two the announced ENDPOINT is taken
-//! from, and so which zone the published name sits over, then reads that back through every
+//! address with an arrival host and states which of the two the LOGIN endpoint is taken
+//! from, while the repository's own address is its registry's and moves with neither, then
+//! reads that back through every
 //! operation that serializes a `Repository` — the three the fix this suite guards covers — and
-//! DIALS both the published registry name and that endpoint with the credential
+//! DIALS both the published repository address and that endpoint with the credential
 //! `GetAuthorizationToken` issued that same caller, so each is shown to reach this registry
 //! rather than merely to carry the right shape.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{at, emulator_served_at, registry_get, REGISTRY_ID};
+use crate::wire::{
+    assert_published_registry_authority, at, emulator_served_at_with_engine,
+    published_registry_authority, registry_get, REGISTRY_ID,
+};
 
 /// One pairing of the two endpoints: where this emulator is SERVED, the `Host` a caller
-/// ARRIVED on, the endpoint a `docker login` of that caller is pointed at, and the zone that
-/// endpoint announces — which is the zone every repository reported to that caller is published
-/// under.
+/// ARRIVED on, and the endpoint a `docker login` of that caller is pointed at.
 struct Pairing {
     case: &'static str,
     /// The base URL the router is served at, which is what `OperationContext::endpoint`
@@ -48,9 +51,6 @@ struct Pairing {
     /// address where it does not. Spelled out per row rather than derived, so a value built on
     /// anything else fails these rows.
     published: &'static str,
-    /// The zone that endpoint announces this emulator's own names in: its host's own name, and
-    /// the loopback zone where that host is an ADDRESS, which names no zone of its own.
-    zone: &'static str,
 }
 
 /// The pairings the rows drive. Each states WHY the value is the one it is, in the case text:
@@ -64,42 +64,36 @@ const PAIRINGS: &[Pairing] = &[
         served_base: "https://127.0.0.1:9297",
         reached: "api.ecr.us-west-2.amazonaws.com",
         published: "127.0.0.1:9297",
-        zone: "localhost",
     },
     Pairing {
         case: "a caller on the emulator's own socket, served under a name of an operator's own",
         served_base: "https://registry.emulator.test:8443",
         reached: "127.0.0.1:8443",
         published: "127.0.0.1:8443",
-        zone: "localhost",
     },
     Pairing {
         case: "a caller on the loopback name, served on an IPv6 socket",
         served_base: "https://[::1]:9443",
         reached: "localhost:9443",
         published: "localhost:9443",
-        zone: "localhost",
     },
     Pairing {
         case: "a caller on ANOTHER service's host, served at a host of this service",
         served_base: "https://ecr.localhost:8443",
         reached: "dynamodb.localhost:8443",
         published: "ecr.localhost:8443",
-        zone: "ecr.localhost",
     },
     Pairing {
         case: "a caller on a registry host of one Region, served on a loopback socket",
         served_base: "https://127.0.0.1:9297",
         reached: "000000000000.dkr.ecr.us-west-2.localhost:9297",
         published: "127.0.0.1:9297",
-        zone: "localhost",
     },
     Pairing {
         case: "a caller on the loopback name, served under an operator's name with no port",
         served_base: "https://registry.emulator.test",
         reached: "localhost",
         published: "localhost",
-        zone: "localhost",
     },
 ];
 
@@ -171,22 +165,19 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// RULE: every operation that serializes a Repository publishes it under the name of the
-// registry that holds it, over the zone the endpoint this emulator answers THAT caller's
-// registry requests at announces (the arrival endpoint where a registry request addressed
-// there reaches this registry, the served address otherwise), with the repository's own name
-// as the path — and that name answers this registry's Docker Registry v2 requests.
+// RULE: every operation that serializes a Repository publishes it at the address serving the
+// registry that holds it — that registry's own socket, which neither endpoint above moves —
+// with the repository's own name as the path, and that address answers this registry's Docker
+// Registry v2 requests, as does the endpoint the login URL names.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn the_repository_uri_names_the_registry_in_the_zone_the_login_url_announces() {
+async fn the_repository_uri_is_the_address_serving_its_registry() {
     for pairing in PAIRINGS {
-        let router = emulator_served_at(pairing.served_base);
+        let (router, engine) = emulator_served_at_with_engine(pairing.served_base);
         for region in HOLDING_REGIONS {
             for name in REPOSITORY_NAMES {
                 let case = format!("{}, {region}, repository {name}", pairing.case);
-                let authority = format!("{REGISTRY_ID}.dkr.ecr.{region}.{}", pairing.zone);
-                let expected = format!("{authority}/{name}");
 
                 let created = call_at(
                     &router,
@@ -198,11 +189,14 @@ async fn the_repository_uri_names_the_registry_in_the_zone_the_login_url_announc
                 )
                 .await;
                 let created_uri = text(&case, &created, "/repository/repositoryUri");
+                let authority = published_registry_authority(&engine, region);
+                let expected = format!("{authority}/{name}");
                 assert_eq!(
                     created_uri, expected,
                     "case {case:?}: expected CreateRepository to publish {expected:?}, got \
                      {created_uri:?}"
                 );
+                assert_published_registry_authority(&case, &authority);
 
                 // The registry that HOLDS the repository is what the response reports BESIDE
                 // the address, off the stored record: the owning account and the Region.
@@ -266,7 +260,7 @@ async fn the_repository_uri_names_the_registry_in_the_zone_the_login_url_announc
 
                 // What the addresses are FOR: dialled as they were handed over, with the
                 // credential this call issued, this registry's `/v2` plane answers both at the
-                // name the repository is published under and at the login URL's endpoint.
+                // address the repository is published at and at the login URL's endpoint.
                 let token = text(&case, &issued, "/authorizationData/0/authorizationToken");
                 for dialable in [authority.as_str(), pairing.published] {
                     let (status, answered) =

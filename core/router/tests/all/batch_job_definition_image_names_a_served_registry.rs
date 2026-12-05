@@ -12,10 +12,10 @@
 //! value on the first `/`, dials the authority and asks for the path reaches the very
 //! repository in this emulator.** `Repository$repositoryUri` is "The URI for the repository.
 //! You can use this URI for container image `push` and `pull` operations", so the authority
-//! has to lead back to this process: it names the registry that holds the repository — the
-//! owning account, the fixed `dkr` and `ecr` labels and that registry's Region — over the zone
-//! this emulator announces its own names in, which is the zone of the address it is reached
-//! at, and never a zone AWS publishes its own endpoints in, which resolves at genuine AWS
+//! has to lead back to this process: it is the `host:port` of the socket this emulator serves
+//! that repository's own registry at — an address of the interface the core binds its listeners
+//! on, which is never the address this emulator's own API is reached at and never a name in a
+//! zone AWS publishes its own endpoints in, which resolves at genuine AWS
 //! infrastructure or nowhere near here. A consumer of
 //! `ContainerProperties$image` ("The image used to start a container") PULLS what it reads, so
 //! an address published there that addresses no repository of this registry takes the pull
@@ -315,30 +315,16 @@ fn authorization(service: &str, region: &str) -> String {
     )
 }
 
-/// The zone this emulator announces its own names in while it is served at `served_base`: the
-/// served host's own name, and the loopback zone — which RFC 6761 reserves for the interface
-/// the core binds its listeners on — where that host is an ADDRESS and so names no zone. Read
-/// off the served base itself rather than imported, so a zone taken from anything else fails
-/// these rows.
-fn announced_zone(served_base: &str) -> String {
-    let authority = served_base
+/// The `host[:port]` this emulator is reached at while it is served at `served_base`: the
+/// served base without its scheme. No repository is published at it — each registry has a
+/// socket of its own — which is what [`assert_dialable_authority`] holds a published address
+/// against. Read off the served base itself rather than imported, so an address taken from it
+/// fails these rows.
+fn served_authority(served_base: &str) -> &str {
+    served_base
         .split_once("://")
         .map_or(served_base, |(_scheme, authority)| authority)
-        .trim_end_matches('/');
-    let host = match authority.starts_with('[') {
-        true => authority
-            .split_once("]:")
-            .map_or(authority, |(host, _port)| host)
-            .trim_start_matches('[')
-            .trim_end_matches(']'),
-        false => authority
-            .rsplit_once(':')
-            .map_or(authority, |(host, _port)| host),
-    };
-    match host.is_empty() || host.parse::<std::net::IpAddr>().is_ok() {
-        true => "localhost".to_string(),
-        false => host.to_ascii_lowercase(),
-    }
+        .trim_end_matches('/')
 }
 
 /// The string at `pointer`, or a panic naming the case and the body that carried none.
@@ -358,18 +344,16 @@ fn authority_and_path<'value>(case: &str, value: &'value str) -> (&'value str, &
     })
 }
 
-/// Assert that `address` is published on the authority Amazon ECR assigns a repository of
-/// `region`'s registry while this emulator is served at `served_base` — that registry's own
-/// name (the owning account, the two fixed labels and the Region) over the zone the served
-/// address announces, which is no name AWS publishes its own endpoints in — and answer that
-/// authority.
+/// Assert that `address` is published on an authority a client OPENS A CONNECTION to — the
+/// socket Amazon ECR's registry of `region` answers at, which is an address of the interface
+/// this emulator binds its listeners on and never the address this emulator's own API is served
+/// at (`served_base`) — and answer that authority.
 ///
-/// An address a service hands a client is one the client reads the registry out of and then
-/// reaches; the composition itself is Amazon ECR's own rule and its own suites' subject
-/// (`src/state/registry_address.rs`, `tests/all/repository_uri_registry_layout.rs`). What is
+/// An address a service hands a client is one the client DIALS; the composition itself is
+/// Amazon ECR's own rule and its own suites' subject
+/// (`src/state/registry_socket.rs`, `tests/all/repository_uri_registry_layout.rs`). What is
 /// read here is the half a consumer of the address depends on, which is that following it
-/// arrives at this emulator — which every row then does. Taken off the row's own served
-/// address rather than imported, so an address built on anything else fails these rows.
+/// arrives at this emulator — which every row then does.
 fn assert_dialable_authority(
     case: &str,
     served_base: &str,
@@ -377,16 +361,23 @@ fn assert_dialable_authority(
     address: &str,
 ) -> String {
     let (authority, _path) = authority_and_path(case, address);
-    assert_eq!(
-        authority,
-        format!("{ACCOUNT}.dkr.ecr.{region}.{}", announced_zone(served_base)),
-        "case {case:?}: expected {address:?} to be published under the name of the registry \
-         this account owns in {region:?}, over the zone the address this emulator is reached \
-         at announces, got {authority:?}"
-    );
+    let dialled = authority.parse::<std::net::SocketAddr>().unwrap_or_else(|error| {
+        panic!(
+            "case {case:?}: expected {address:?} to be published on an address a client can \
+             dial, got {authority:?}: {error}"
+        )
+    });
     assert!(
-        !authority.contains(':'),
-        "case {case:?}: a registry's name carries no port, got {authority:?}"
+        dialled.ip().is_loopback() && dialled.port() > 0,
+        "case {case:?}: expected {address:?} to be published on an address of the interface \
+         this emulator binds its listeners on, with the port that socket answers on, got \
+         {authority:?}"
+    );
+    assert_ne!(
+        authority,
+        served_authority(served_base),
+        "case {case:?}: expected the socket serving {region:?}'s registry rather than the \
+         address this emulator's own API is served at, got {authority:?}"
     );
     authority.to_string()
 }

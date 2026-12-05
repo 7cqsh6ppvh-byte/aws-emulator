@@ -3,16 +3,17 @@
 //! The repository address this registry publishes, read across the address the EMULATOR
 //! ITSELF is served at.
 //!
-//! The rule under test: **`Repository$repositoryUri` is the name of the registry holding the
-//! repository — the owning account, the literal `dkr` and `ecr` labels, the Region, then the
-//! zone that registry is served in — followed by `/` and the repository's own name.** The
+//! The rule under test: **`Repository$repositoryUri` is the ADDRESS this emulator serves the
+//! registry holding the repository at — the `host:port` of that registry's own socket —
+//! followed by `/` and the repository's own name.** The
 //! member states what the value is for ("The URI for the repository. You can use this URI for
 //! container image `push` and `pull` operations"), so a container client splits it on the first
-//! `/` and reads what is ahead of that `/` as the REGISTRY: the account and the Region are
-//! recovered from those labels. The zone is never one AWS publishes its own endpoints in — the
+//! `/` and DIALS what is ahead of that `/`: the value is usable only if that authority is an
+//! address a connection reaches, port included. It is never a name in a zone AWS publishes its
+//! own endpoints in — the
 //! registry host AWS serves (`<registryId>.dkr.ecr.<region>.amazonaws.com`) resolves at the
-//! real Amazon ECR, nowhere near this process — but the zone THIS emulator announces its own
-//! names in, which resolves to the loopback interface the core binds its listeners on. The
+//! real Amazon ECR, nowhere near this process — and never a name in a zone of this emulator's
+//! own, which resolves to nothing on the machine a client runs on. The
 //! registry HOLDING the repository is reported BESIDE the address too, by `registryId` and
 //! `repositoryArn`, off the stored record.
 //!
@@ -23,9 +24,9 @@
 //! an IPv6 socket, a host of this service an operator serves it at with and without a port,
 //! and a host of an operator's own — crossed with the Region whose registry holds the
 //! repository (three partitions) and the repository name forms `RepositoryName`'s pattern
-//! allows. Every call arrives on this service's own regional endpoint host, which names a
-//! service and so is an endpoint no registry client can use: the zone such a caller is
-//! published a name in is the one the address this emulator is served at announces.
+//! allows. A repository is published at the address serving its own registry whichever of
+//! those the emulator's own API is reached at, so the rows pin that the two do not move
+//! together.
 //!
 //! Each row then does what the value is FOR: it pushes an image and pulls the manifest at the
 //! very authority the URI named, with the credential `GetAuthorizationToken` issued, so the
@@ -33,12 +34,14 @@
 //! served form included, because a `/v2` request presenting a `docker login` credential is this
 //! registry's whatever host it arrived on (`crate::service`'s registry claim).
 
+use std::sync::Arc;
+
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    at, emulator_served_at, given_layer_in_region, ok_in_region, published_registry_authority_served_at,
-    registry_get, REGISTRY_ID,
+    assert_published_registry_authority, at, emulator_served_at_with_engine,
+    given_layer_in_region, ok_in_region, published_registry_authority, registry_get, REGISTRY_ID,
 };
 
 // The zones AWS publishes its own endpoints in are the sibling suite's list, imported rather
@@ -133,12 +136,12 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-/// Assert `uri` is the value this emulator, served at `base`, publishes the repository `name`
-/// of `region`'s registry at: that registry's own name over the zone this emulator announces,
-/// followed by the repository's own name, and never a name AWS publishes its own endpoints in.
-fn assert_published_under_the_registry_name(
+/// Assert `uri` is the value this emulator publishes the repository `name` of `region`'s
+/// registry at: the address serving that registry, followed by the repository's own name, and
+/// never a name AWS publishes its own endpoints in.
+fn assert_published_at_the_registrys_address(
     case: &str,
-    base: &str,
+    engine: &Arc<engine::InMemoryEngine>,
     region: &str,
     uri: &str,
     name: &str,
@@ -148,19 +151,16 @@ fn assert_published_under_the_registry_name(
         .unwrap_or_else(|| panic!("case {case:?}: {uri:?} names no repository path"));
     assert_eq!(
         authority,
-        published_registry_authority_served_at(base, region),
-        "case {case:?}: expected the authority of {uri:?} to name the registry holding it, got \
-         {authority:?}"
+        published_registry_authority(engine, region),
+        "case {case:?}: expected the authority of {uri:?} to be the address serving the \
+         registry holding it, got {authority:?}"
     );
     assert_eq!(
         path, name,
         "case {case:?}: expected the path of {uri:?} to be the repository name {name:?}, got \
          {path:?}"
     );
-    assert!(
-        !authority.contains(':'),
-        "case {case:?}: a registry's name carries no port, got {authority:?}"
-    );
+    assert_published_registry_authority(case, authority);
     for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
         assert!(
             !authority.to_ascii_lowercase().ends_with(suffix),
@@ -171,16 +171,12 @@ fn assert_published_under_the_registry_name(
 }
 
 #[tokio::test]
-async fn every_operation_publishes_a_repository_under_its_registrys_name() {
+async fn every_operation_publishes_a_repository_at_its_registrys_address() {
     for served in SERVED {
         for region in HOLDING_REGIONS {
-            let router = emulator_served_at(served.base);
+            let (router, engine) = emulator_served_at_with_engine(served.base);
             for name in REPOSITORY_NAMES {
                 let case = format!("{}, {region}, repository {name}", served.case);
-                let expected = format!(
-                    "{}/{name}",
-                    published_registry_authority_served_at(served.base, region)
-                );
 
                 let created = call(
                     &router,
@@ -191,14 +187,17 @@ async fn every_operation_publishes_a_repository_under_its_registrys_name() {
                 )
                 .await;
                 let created_uri = text(&case, &created, "/repository/repositoryUri");
+                // The address the core bound for this Region's registry, which the create has
+                // just opened, followed by the repository's own name.
+                let expected = format!("{}/{name}", published_registry_authority(&engine, region));
                 assert_eq!(
                     created_uri, expected,
                     "case {case:?}: expected CreateRepository to report {expected:?}, got \
                      {created_uri:?}"
                 );
-                assert_published_under_the_registry_name(
+                assert_published_at_the_registrys_address(
                     &case,
-                    served.base,
+                    &engine,
                     region,
                     &created_uri,
                     name,
@@ -238,9 +237,9 @@ async fn every_operation_publishes_a_repository_under_its_registrys_name() {
                         "case {case:?}: expected {operation} to publish {expected:?}, got \
                          {reported:?}"
                     );
-                    assert_published_under_the_registry_name(
+                    assert_published_at_the_registrys_address(
                         &case,
-                        served.base,
+                        &engine,
                         region,
                         &reported,
                         name,
@@ -259,7 +258,7 @@ async fn a_pull_at_the_published_address_reaches_the_image_this_registry_holds()
     // is served, and whichever Region's registry holds the repository.
     for served in SERVED {
         for region in HOLDING_REGIONS {
-            let router = emulator_served_at(served.base);
+            let (router, engine) = emulator_served_at_with_engine(served.base);
             let name = "pulled/at-the-published-address";
             let case = format!("{}, {region}", served.case);
 
@@ -272,7 +271,7 @@ async fn a_pull_at_the_published_address_reaches_the_image_this_registry_holds()
             )
             .await;
             let reported = text(&case, &created, "/repository/repositoryUri");
-            assert_published_under_the_registry_name(&case, served.base, region, &reported, name);
+            assert_published_at_the_registrys_address(&case, &engine, region, &reported, name);
             let (authority, path) = reported
                 .split_once('/')
                 .unwrap_or_else(|| panic!("case {case:?}: {reported:?} names no path"));

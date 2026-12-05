@@ -2322,35 +2322,30 @@ impl Repo {
 
     /// The `Repository` every operation that reports this repository returns.
     ///
-    /// `repositoryUri` is composed here rather than stored on the record, from this record's
-    /// own registry id, Region and name, over the zone this emulator announces its own names
-    /// in — read off `announced_authority`, the endpoint this emulator answers the CALLER's
-    /// registry requests at ([`announced_registry_endpoint`]). The member is the registry's
-    /// own name followed by `/` and the repository's name: a container client splits it on the
-    /// first `/` and takes what is ahead of that `/` as the REGISTRY, so the authority carries
-    /// the owning account, the two fixed labels and the Region, and no port (see
-    /// [`registry_address`](crate::state::registry_address)). The zone is never one AWS serves
-    /// its own registries in, and this registry's `/v2` plane answers a request addressed to
-    /// the published name whatever host it arrived on. It is composed by the one function that
-    /// mints the name this registry is published under
-    /// ([`registry_address::published_repository_authority`]); the URL a `docker login` is
-    /// pointed at is an ADDRESS dialled as given instead
-    /// ([`registry_address::registry_login_url`]), and the credential it was issued with is
-    /// honoured whichever of the two a client addresses. Which registry HOLDS the
-    /// repository is reported BESIDE it by the members that carry that identity, read off this
-    /// same record and moved by no reader: `registryId`, and the ARN, which names the Region —
-    /// so the authority and those members cannot disagree.
-    pub fn to_repository(&self, announced_authority: &str) -> Repository {
-        let published = registry_address::published_repository_authority(
-            announced_authority,
-            &self.registry_id,
-            &self.region,
-        );
+    /// `repositoryUri` is composed here rather than stored on the record, from
+    /// `published_authority` — the address this emulator serves this repository's own REGISTRY
+    /// at ([`registry_socket::published_registry_authority`]) — and this record's name: a
+    /// container client splits the value on the first `/`, DIALS what is ahead of that `/` as
+    /// the registry and asks it for the repository the path names, so the authority is an
+    /// address a connection opened to it reaches, port included, and the path is exactly the
+    /// repository's own name (see
+    /// [`registry_address`](crate::state::registry_address)). It is never a name AWS publishes
+    /// for its own registries, which resolves at genuine Amazon ECR rather than anywhere near
+    /// this process, and never a name this emulator invents in a zone nothing on this machine
+    /// resolves. Each registry has an address of its OWN, so the authority a client splits off
+    /// says which registry holds the repository, and this registry's `/v2` plane answers a
+    /// request that arrives there for that very registry
+    /// ([`ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at`]).
+    ///
+    /// Which registry HOLDS the repository is reported BESIDE it by the members that carry
+    /// that identity, read off this same record and moved by no reader: `registryId`, and the
+    /// ARN, which names the Region — so the authority and those members cannot disagree.
+    pub fn to_repository(&self, published_authority: &str) -> Repository {
         Repository {
             repository_arn: Some(self.arn.clone()),
             registry_id: Some(self.registry_id.clone()),
             repository_name: Some(self.name.clone()),
-            repository_uri: Some(repository_uri(&published, &self.name)),
+            repository_uri: Some(repository_uri(published_authority, &self.name)),
             created_at: Some(reported_instant(self.created_at)),
             image_tag_mutability: Some(self.image_tag_mutability.clone()),
             image_tag_mutability_exclusion_filters: if self
@@ -3075,9 +3070,50 @@ pub struct ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// ([`replication_backfill::BACKFILL_RETENTION`]). See
     /// `state/replication_backfill.rs`.
     pub replication_backfills: BTreeMap<String, replication_backfill::ReplicationBackfill>,
+    /// The socket this emulator serves each of this account's registries at, by the Region
+    /// whose registry it answers for — the address every repository of that registry is
+    /// PUBLISHED at (`state/registry_socket.rs`).
+    ///
+    /// A registry of this emulator belongs to one account ([`registry_id`]) and serves one
+    /// Region, so the Region identifies one. An entry is added the first time a registry has
+    /// an address to publish and never replaced, so a URI a client is holding keeps naming the
+    /// address that serves it; dropping the store closes those ports. A Region absent from here
+    /// has no socket of its own yet, and a repository of it is published at the endpoint the
+    /// caller reached this emulator on instead
+    /// ([`registry_socket::published_registry_authority`]).
+    pub registry_sockets: BTreeMap<String, registry_socket::RegistrySocket>,
 }
 
 impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
+    /// The `host:port` this emulator serves the registry of `region` at — the authority every
+    /// repository of that registry is published at — or `None` for a registry that has no
+    /// socket of its own.
+    ///
+    /// The ONE reading of the record (`state/registry_socket.rs` writes it), so what a
+    /// repository is published at and what a request arriving at such an address addresses are
+    /// read off the same entry.
+    pub fn registry_authority(&self, region: &str) -> Option<&str> {
+        self.registry_sockets
+            .get(region)
+            .map(registry_socket::RegistrySocket::authority)
+    }
+
+    /// The Region of the registry a request that arrived at `authority` ADDRESSES: the Region
+    /// whose registry this emulator serves at that address, and `None` for an address serving
+    /// no one registry — the emulator's own front door, which answers for every registry this
+    /// emulator holds.
+    ///
+    /// A registry's own address is what AWS's own registry DNS name is here: a request that
+    /// arrived there addresses that registry, exactly as a request addressed to
+    /// `<account>.dkr.ecr.<region>.<zone>` addresses the registry that name names
+    /// ([`dialled_registry_region`]). The comparison is case-insensitive, as a host is.
+    pub fn region_served_at(&self, authority: &str) -> Option<String> {
+        self.registry_sockets
+            .iter()
+            .find(|(_region, socket)| socket.authority().eq_ignore_ascii_case(authority.trim()))
+            .map(|(region, _socket)| region.clone())
+    }
+
     /// The repository `name` of the registry in `region`, or [`Fault::RepositoryNotFound`].
     ///
     /// The name is judged before it is resolved, and only against the bounds a name this
@@ -4676,6 +4712,12 @@ pub use repository_name::*;
 /// of this store.
 mod registry_address;
 pub use registry_address::*;
+/// The ADDRESS this emulator serves one registry at — the socket the core opens for it, which
+/// is the authority every repository of that registry is published at — in
+/// `state/registry_socket.rs`. Declared and re-exported here, so a handler reaches it as
+/// `crate::state::…` like every other part of this store.
+mod registry_socket;
+pub use registry_socket::*;
 /// The `docker login` credentials this registry has issued, and the pull bookkeeping a
 /// registry pull leaves behind, in `state/registry_v2.rs`.
 mod registry_v2;

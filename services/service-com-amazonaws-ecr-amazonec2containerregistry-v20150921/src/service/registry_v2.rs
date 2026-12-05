@@ -176,6 +176,17 @@ pub(super) fn claims_registry_v2(parts: &::http::request::Parts) -> bool {
             || presents_a_registry_client_credential(parts))
 }
 
+/// Whether `path` addresses an endpoint of the registry API at all — the one question a
+/// socket this emulator opened FOR a registry has to answer about a request before forwarding
+/// it (`crate::state::registry_socket`): such an address serves that plane and nothing else,
+/// and the control plane is reached at the emulator's own endpoint.
+///
+/// The same reading the front door claims the plane by ([`registry_v2_target`]), so the two
+/// addresses of one plane cannot disagree about which paths belong to it.
+pub(crate) fn addresses_the_registry_api(path: &str) -> bool {
+    registry_v2_target(path).is_some()
+}
+
 /// Whether `parts` is a request a REGISTRY client made at an address this emulator may be
 /// reached at: an `Authorization` header in the BASIC scheme — the scheme a `docker login`
 /// credential travels in, and one no AWS SDK client uses — at a host that is not an endpoint
@@ -278,11 +289,14 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             return registry_error(500, "UNKNOWN", "the ecr repository store is unavailable");
         };
         let now = ::std::time::SystemTime::now();
-        // Which registry the client addressed: the Region of the endpoint it DIALLED, and
-        // for an endpoint naming none (this emulator's own socket) the Region the
-        // credential it presents was issued for — a `docker login` credential is obtained
-        // per registry.
-        let dialled = crate::state::dialled_registry_region(request_authority(req));
+        // Which registry the client addressed, read off the address it DIALLED: the registry
+        // whose own socket answers there (`crate::state::registry_socket`, the address every
+        // repository of that registry is published at), or the Region a registry host AWS
+        // publishes names. For an address serving no one registry — this emulator's own front
+        // door — it is the Region the credential presented was issued for, since a `docker
+        // login` credential is obtained per registry.
+        let addressed = request_authority(req).to_string();
+        let dialled = crate::state::dialled_registry_region(&addressed);
 
         // The credential this registry minted, or the challenge a client answers by
         // fetching one. The expiries the clock has already made due are written down
@@ -294,6 +308,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         let (principal_arn, region) = {
             let mut store = state.lock();
             store.reclaim_expired_registry_credentials(now);
+            let dialled = dialled.or_else(|| store.region_served_at(&addressed));
             match store.honoured_registry_credential(&password, now) {
                 Some(honoured) => (
                     honoured.principal_arn.clone(),
