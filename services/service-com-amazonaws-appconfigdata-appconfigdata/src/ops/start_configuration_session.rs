@@ -313,7 +313,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refused before the session is minted — the schema walk for a value outside a
         // bound, `crate::service`'s own precheck for an absent required member — and
         // both are worded as the modelled `BadRequestException`, as is an identifier
-        // whose FORM the members do not accept (above).
+        // whose FORM the members do not accept (above). Neither of those refusals reaches
+        // this body, so neither reaches the gate above: `crate::service`'s precheck takes
+        // the SAME gate first for a refusal the schema decides, which is what keeps the
+        // order above true of every input rather than only of the ones this body reads.
         //
         // The three identifiers are resolved against the AppConfig CONTROL PLANE
         // before anything is minted: each is "the ID or the name" of its level, and a

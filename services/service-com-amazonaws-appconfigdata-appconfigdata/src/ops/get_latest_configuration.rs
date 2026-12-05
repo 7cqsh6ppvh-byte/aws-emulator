@@ -201,7 +201,8 @@ const CONFIGURATION_TOKEN_MEMBER: &str = "ConfigurationToken";
 ///
 /// Read by [`crate::service`] too, for the request that omits the parameter altogether —
 /// which never reaches this handler, because the member is `@required` — so both ways of
-/// supplying no token are answered in one wording.
+/// supplying no token are answered in one wording, and (since that check takes the same
+/// identity-authorization gate first) in one class.
 pub(crate) const CONFIGURATION_TOKEN_REQUIRED_MESSAGE: &str = "ConfigurationToken must be provided. \
      Use the StartConfigurationSession API to obtain an InitialConfigurationToken";
 

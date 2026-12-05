@@ -1308,3 +1308,247 @@ async fn authorization_is_decided_before_each_handler_reads_its_own_request() {
         );
     }
 }
+
+/// An identifier one character past `Identifier`'s modelled `@length` upper bound of 128
+/// (`smithy_query query="shape" shape="Identifier"`), so the modelled input SCHEMA — not
+/// either handler — is what refuses the request carrying it.
+fn past_the_length_bound() -> String {
+    "a".repeat(129)
+}
+
+/// One request the modelled input SCHEMA refuses, which is therefore answered without the
+/// operation's `handle` body — and so without the gate that body opens with — running at all.
+struct SchemaRefusal {
+    case: String,
+    /// The operation the request is addressed to, whose action a denial must name.
+    operation: &'static str,
+    /// The request as it travels.
+    call: Call,
+    /// The resource the gate must decide the call against: the configuration the request's
+    /// own identifiers address, or every resource (`*`) for a request this service can read
+    /// no identifiers out of.
+    resource: String,
+    /// What the caller the gate ALLOWS must be told instead — today's answer, which must not
+    /// change.
+    past_the_gate: PastTheGate,
+}
+
+/// How one of those requests travels on the wire.
+enum Call {
+    /// `POST /configurationsessions` carrying this JSON body.
+    Session(String),
+    /// `GET /configuration` with this query string, which may name no parameter at all.
+    Poll(String),
+}
+
+/// What this service tells a caller PAST the gate about such a request: the modelled
+/// `BadRequestException` either way, worded by the framework's validation envelope or by this
+/// service's own sentence for the one member bound to the query string.
+enum PastTheGate {
+    /// The validation envelope, which names the member the schema refused — at the member
+    /// PATH that envelope spells, whose leading character is lowercase.
+    EnvelopeNaming(&'static str),
+    /// This service's own fixed sentence, stated in full.
+    Sentence(&'static str),
+}
+
+/// Every class of request the modelled input schema decides, built over one deployed triple.
+///
+/// The rows differ along what the rule generalises over: which modelled constraint refused the
+/// request (a `@length` upper bound, the same bound's lower end, a numeric `range` below and
+/// above its ends, an absent `@required` member), which member carried it, whether the value
+/// is a string or a number, whether the service can still read the identifiers the request
+/// addressed, and which of the two operations was asked for.
+fn schema_refusals(deployed: &Deployed) -> Vec<SchemaRefusal> {
+    let too_long = past_the_length_bound();
+    let application = deployed.application.as_str();
+    let environment = deployed.environment.as_str();
+    let profile = deployed.profile.as_str();
+    let session = |application: &str, environment: &str, profile: &str, interval: Value| {
+        let mut body = json!({
+            "ApplicationIdentifier": application,
+            "EnvironmentIdentifier": environment,
+            "ConfigurationProfileIdentifier": profile,
+        });
+        if !interval.is_null() {
+            body["RequiredMinimumPollIntervalInSeconds"] = interval;
+        }
+        Call::Session(body.to_string())
+    };
+    vec![
+        SchemaRefusal {
+            case: "an ApplicationIdentifier one past the modelled length bound".to_string(),
+            operation: START_SESSION,
+            call: session(&too_long, environment, profile, Value::Null),
+            resource: configuration_arn(&too_long, environment, profile),
+            past_the_gate: PastTheGate::EnvelopeNaming("applicationIdentifier"),
+        },
+        SchemaRefusal {
+            case: "an EnvironmentIdentifier below the modelled length bound".to_string(),
+            operation: START_SESSION,
+            call: session(application, "", profile, Value::Null),
+            resource: configuration_arn(application, "", profile),
+            past_the_gate: PastTheGate::EnvelopeNaming("environmentIdentifier"),
+        },
+        SchemaRefusal {
+            case: "a ConfigurationProfileIdentifier one past the modelled length bound"
+                .to_string(),
+            operation: START_SESSION,
+            call: session(application, environment, &too_long, Value::Null),
+            resource: configuration_arn(application, environment, &too_long),
+            past_the_gate: PastTheGate::EnvelopeNaming("configurationProfileIdentifier"),
+        },
+        SchemaRefusal {
+            case: "a poll interval one below the modelled range".to_string(),
+            operation: START_SESSION,
+            call: session(application, environment, profile, json!(14)),
+            resource: deployed.arn(),
+            past_the_gate: PastTheGate::EnvelopeNaming("requiredMinimumPollIntervalInSeconds"),
+        },
+        SchemaRefusal {
+            case: "a poll interval one past the modelled range".to_string(),
+            operation: START_SESSION,
+            call: session(application, environment, profile, json!(86_401)),
+            resource: deployed.arn(),
+            past_the_gate: PastTheGate::EnvelopeNaming("requiredMinimumPollIntervalInSeconds"),
+        },
+        SchemaRefusal {
+            case: "a body omitting a required identifier altogether".to_string(),
+            operation: START_SESSION,
+            call: Call::Session(
+                json!({
+                    "EnvironmentIdentifier": environment,
+                    "ConfigurationProfileIdentifier": profile,
+                })
+                .to_string(),
+            ),
+            // Nothing built an input from this body, so the request names no configuration
+            // this service can read: the action alone is decided, against every resource.
+            resource: EVERY_RESOURCE.to_string(),
+            past_the_gate: PastTheGate::EnvelopeNaming("applicationIdentifier"),
+        },
+        SchemaRefusal {
+            case: "a poll naming no configuration_token parameter at all".to_string(),
+            operation: GET_CONFIGURATION,
+            call: Call::Poll(String::new()),
+            // A poll's own input names only its token, and this one presented none, so it
+            // resolves to no session and addresses no configuration either.
+            resource: EVERY_RESOURCE.to_string(),
+            past_the_gate: PastTheGate::Sentence(TOKEN_REQUIRED_MESSAGE),
+        },
+    ]
+}
+
+/// The resource a call this service can name no configuration for is decided against, spelled
+/// with IAM's own wildcard.
+const EVERY_RESOURCE: &str = "*";
+
+/// RULE: authorization is decided at the IAM layer AHEAD of the service's own reading of the
+/// request's input, so the ordering holds for a refusal the MODELLED INPUT SCHEMA decides
+/// exactly as it holds for one a handler decides: an unauthorized caller is answered
+/// `AccessDeniedException` (403) with IAM's own sentence whether its request broke a modelled
+/// `@length`, broke a modelled numeric `range`, omitted a `@required` member or omitted the
+/// `@required` parameter a poll carries its token in — and only a caller PAST that gate is
+/// told its request was malformed (`BadRequestException`, 400). Either answer mints nothing.
+#[tokio::test]
+async fn authorization_is_decided_before_the_input_schema_refuses_the_request() {
+    let aws = Emulator::new();
+    let deployed = deploy(&aws).await;
+    let arn = deployed.arn();
+
+    for (index, row) in GATE_PRECEDENCE_ROWS.iter().enumerate() {
+        let caller = assumed_role(
+            &aws,
+            &format!("appconfig-schema-precedence-{index}"),
+            &(row.policies)(&arn),
+        )
+        .await;
+
+        for refused_by_the_schema in schema_refusals(&deployed) {
+            let case = format!("{}, sending {}", row.case, refused_by_the_schema.case);
+            let minted_before = aws.sessions();
+            let (status, _bytes, parsed, error_type) = match &refused_by_the_schema.call {
+                Call::Session(body) => {
+                    aws.call_as(
+                        &caller.access_key_id,
+                        "appconfig",
+                        "POST",
+                        "/configurationsessions",
+                        "application/json",
+                        body.as_bytes(),
+                    )
+                    .await
+                }
+                Call::Poll(query) => {
+                    let path = if query.is_empty() {
+                        "/configuration".to_string()
+                    } else {
+                        format!("/configuration?{query}")
+                    };
+                    aws.call_as(
+                        &caller.access_key_id,
+                        "appconfig",
+                        "GET",
+                        &path,
+                        "application/json",
+                        &[],
+                    )
+                    .await
+                }
+            };
+            match row.refused {
+                Some(explicit_deny) => {
+                    refusal(
+                        status,
+                        &parsed,
+                        &error_type,
+                        &case,
+                        ACCESS_DENIED,
+                        ACCESS_DENIED_STATUS,
+                    );
+                    assert_eq!(
+                        parsed["Message"].as_str(),
+                        Some(
+                            denial(
+                                &caller.arn,
+                                refused_by_the_schema.operation,
+                                &refused_by_the_schema.resource,
+                                explicit_deny
+                            )
+                            .as_str()
+                        ),
+                        "case {case:?}: expected IAM's own sentence naming {}, got {parsed}",
+                        refused_by_the_schema.resource
+                    );
+                }
+                None => {
+                    refusal(
+                        status,
+                        &parsed,
+                        &error_type,
+                        &case,
+                        BAD_REQUEST,
+                        BAD_REQUEST_STATUS,
+                    );
+                    let message = parsed["Message"].as_str().unwrap_or_default();
+                    match refused_by_the_schema.past_the_gate {
+                        PastTheGate::EnvelopeNaming(member) => assert!(
+                            message.contains(member),
+                            "case {case:?}: expected the validation envelope to name \
+                             {member}, got {parsed}"
+                        ),
+                        PastTheGate::Sentence(sentence) => assert_eq!(
+                            message, sentence,
+                            "case {case:?}: expected this service's own sentence, got {parsed}"
+                        ),
+                    }
+                }
+            }
+            assert_eq!(
+                aws.sessions(),
+                minted_before,
+                "case {case:?}: a refused request must mint nothing"
+            );
+        }
+    }
+}

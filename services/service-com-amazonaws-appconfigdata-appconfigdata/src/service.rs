@@ -23,8 +23,10 @@
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly. This service uses it: each of its two routes is pre-checked against
 //!   that operation's own input schema, so an input refusal is answered in the
-//!   operation's modelled error shape and a poll carrying no `configuration_token`
-//!   reaches the operation at all rather than matching no route.
+//!   operation's modelled error shape — behind the same identity-authorization gate the
+//!   handlers open with, since such a refusal is answered without the handler running —
+//!   and a poll carrying no `configuration_token` reaches the operation at all rather
+//!   than matching no route.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -131,6 +133,38 @@ fn effective_protocol(svc: &dyn Service) -> &dyn ServerHttpProtocol {
         .unwrap_or_else(|| svc.definition().protocol())
 }
 
+/// The configuration ARN the request `req` addresses, read from the input members it
+/// carried — `None` for a request this service can name no configuration from.
+///
+/// Read through the SAME deserializer the violations come from
+/// (`service_common::validation::submitted_request_leaves`), at the member paths the
+/// validating walk reports a violation on, so the configuration named here is the one the
+/// operation's own handler would have named for that very request. A request the codec could
+/// build no input from at all — one omitting a `@required` member — carries no leaves and
+/// therefore names none, and neither does an operation whose input names no configuration
+/// (a poll carries only its token). Such a call is decided on the ACTION alone, against
+/// every resource, which is `crate::state::identity_authorization`'s `ANY_RESOURCE` leg.
+fn addressed_configuration<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &aws_smithy_runtime_api::http::Request,
+    parts: &http::request::Parts,
+) -> Option<String> {
+    let leaves = service_common::validation::submitted_request_leaves::<O>(protocol, req);
+    let carried = |member: &str| {
+        let wanted = path::member(member);
+        leaves
+            .iter()
+            .find(|(leaf, _)| *leaf == wanted)
+            .map(|(_, value)| value.clone())
+    };
+    Some(crate::state::identity_authorization::configuration_addressed(
+        parts,
+        &carried(crate::state::APPLICATION_IDENTIFIER_MEMBER)?,
+        &carried(crate::state::ENVIRONMENT_IDENTIFIER_MEMBER)?,
+        &carried(crate::state::CONFIGURATION_PROFILE_IDENTIFIER_MEMBER)?,
+    ))
+}
+
 /// Claims one operation's route so the request reaches that operation at all, and words
 /// every refusal of its input in the operation's modelled error shape — then hands the
 /// framework's own answer back untouched.
@@ -161,22 +195,43 @@ fn effective_protocol(svc: &dyn Service) -> &dyn ServerHttpProtocol {
 /// POLLING data plane the difference is not incidental: the `Token` shape's `@pattern` is
 /// the dearest check in the walk, every poll carries a token, and a client watching a
 /// deployment roll out makes one poll per session it samples.
-struct ModeledInputCheck<O> {
+///
+/// ## The identity-authorization gate
+///
+/// A refusal the modelled input schema decides is answered without `handle` — the last step
+/// of the framework walk — ever running, and each operation's identity-authorization gate is
+/// the first statement of its `handle` body. AWS decides a signed call against the caller's
+/// own identity-based policies BEFORE the service reads the request's input, so this check
+/// takes that same gate ([`crate::state::identity_authorization::refusal`]) ahead of stating
+/// anything about the input it refused: a caller granted none of this service's actions is
+/// told it is not authorized whatever it supplied, and only a caller PAST the gate is told
+/// its request was malformed. The engine is held here for that one reason.
+///
+/// It is asked ONLY of a refusal this check itself words — one the input schema decided, so
+/// the handler never ran. A failure that is not that, including one the handler answered
+/// itself, keeps the answer it was given: the handler's own gate has already decided such a
+/// request, against the configuration the handler resolved, and re-deciding it here would
+/// restate its verdict against a resource the handler never used.
+struct ModeledInputCheck<Eng, O> {
+    /// The shared engine, read only by the gate above — the IAM and STS stores the caller's
+    /// policies are held in are reached through it, exactly as the handlers reach them.
+    engine: Arc<Eng>,
     /// The operation whose schema is checked; its `INPUT_SCHEMA`, `Input` type and
     /// `NAME` are all that is used, so no instance of it is held — the generated
     /// routing table owns the one instance built from the shared engine.
     operation: PhantomData<fn() -> O>,
 }
 
-impl<O> ModeledInputCheck<O> {
-    const fn new() -> Self {
+impl<Eng, O> ModeledInputCheck<Eng, O> {
+    fn new(engine: Arc<Eng>) -> Self {
         Self {
+            engine,
             operation: PhantomData,
         }
     }
 }
 
-impl<O: Operation> ErasedOperation for ModeledInputCheck<O> {
+impl<Eng: Send + Sync + 'static, O: Operation> ErasedOperation for ModeledInputCheck<Eng, O> {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -211,6 +266,47 @@ impl<O: Operation> ErasedOperation for ModeledInputCheck<O> {
                 let violations =
                     service_common::validation::refusing_violations::<O>(protocol, req);
                 refusal_message(&violations).map(|message| {
+                    // THE GATE, ahead of anything this refusal states about the input. The
+                    // framework walk answered this request without reaching `handle`, so
+                    // the gate the handler takes as its first statement never ran: it is
+                    // taken here instead, because AWS decides a signed call against the
+                    // caller's identity-based policies before the service reads the
+                    // request's own input. A caller granted none of this service's actions
+                    // is therefore told it is not authorized whatever it supplied, and the
+                    // modelled refusal below is only ever what a caller PAST the gate is
+                    // told. The refusal persists nothing and discloses nothing: the
+                    // configuration it is decided against is built from the identifiers the
+                    // request carried rather than from a record.
+                    if let Some(denial) = crate::state::identity_authorization::refusal(
+                        &*self.engine,
+                        ctx,
+                        O::NAME,
+                        addressed_configuration::<O>(protocol, req, ctx.parts())
+                            .as_deref()
+                            .unwrap_or(crate::state::identity_authorization::ANY_RESOURCE),
+                    ) {
+                        tracing::debug!(
+                            operation = O::NAME,
+                            outcome = crate::scaffolded::ACCESS_DENIED_CODE,
+                            "refused a request the caller's identity policies do not allow"
+                        );
+                        let refused = crate::scaffolded::UnmodeledRefusal::access_denied(denial);
+                        return protocol
+                            .serialize_error(
+                                &refused,
+                                &crate::scaffolded::UNMODELED_REFUSAL_SCHEMA,
+                                refused.code,
+                                refused.status,
+                            )
+                            .unwrap_or_else(|error| {
+                                svc.definition().framework_error_response(error, req)
+                            });
+                    }
+                    tracing::debug!(
+                        operation = O::NAME,
+                        outcome = BAD_REQUEST_EXCEPTION,
+                        "refused an input the model does not allow"
+                    );
                     let error = crate::ops::types::BadRequestException {
                         message: Some(message),
                         // `Reason` and `Details` describe a parameter the service could
@@ -234,14 +330,7 @@ impl<O: Operation> ErasedOperation for ModeledInputCheck<O> {
                 })
             };
             match reworded {
-                Some(response) => {
-                    tracing::debug!(
-                        operation = O::NAME,
-                        outcome = BAD_REQUEST_EXCEPTION,
-                        "refused an input the model does not allow"
-                    );
-                    response
-                }
+                Some(response) => response,
                 None => answered,
             }
         })
@@ -295,11 +384,15 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// Checks `StartConfigurationSession`'s input against its own schema before the
     /// handler runs; see [`ModeledInputCheck`]. Held on the service because
     /// [`Service::override_operation`] hands back a borrow of `&self`.
-    start_configuration_session_check:
-        ModeledInputCheck<crate::ops::start_configuration_session::StartConfigurationSession<Eng>>,
+    start_configuration_session_check: ModeledInputCheck<
+        Eng,
+        crate::ops::start_configuration_session::StartConfigurationSession<Eng>,
+    >,
     /// The same check for `GetLatestConfiguration`.
-    get_latest_configuration_check:
-        ModeledInputCheck<crate::ops::get_latest_configuration::GetLatestConfiguration<Eng>>,
+    get_latest_configuration_check: ModeledInputCheck<
+        Eng,
+        crate::ops::get_latest_configuration::GetLatestConfiguration<Eng>,
+    >,
     /// The model's `restJson1` with the error body this service is recorded answering; see
     /// [`rest_json_error_body`]. Built once, here, because [`Service::override_protocol`]
     /// hands back a borrow of it.
@@ -312,9 +405,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
-            start_configuration_session_check: ModeledInputCheck::new(),
-            get_latest_configuration_check: ModeledInputCheck::new(),
+            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            start_configuration_session_check: ModeledInputCheck::new(Arc::clone(&engine)),
+            get_latest_configuration_check: ModeledInputCheck::new(engine),
             protocol: rest_json_error_body::AppConfigDataRestJson::new(),
         }
     }
