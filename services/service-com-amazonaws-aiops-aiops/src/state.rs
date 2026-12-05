@@ -1862,10 +1862,12 @@ pub const CANNOT_CREATE_ANOTHER_GROUP: &str = "Cannot create another investigati
 ///
 /// One modelled pattern segment decides it: the last segment of
 /// `InvestigationGroupArn` is `[A-Za-z0-9]{16}`
-/// (`smithy_query(query="shape",shape="InvestigationGroupArn")`). Everything that has
-/// to judge whether some text could name a stored group — the ARN resolver below and
-/// the opaque page token a regional reader hands back — judges it here, so the rule is
-/// read off that pattern in exactly one place.
+/// (`smithy_query(query="shape",shape="InvestigationGroupArn")`). The ARN resolver
+/// below ([`group_id_from_arn`]) is this rule's one judge, so the ARN form of every
+/// identifier this service resolves reads that pattern in exactly one place.
+///
+/// A page token is not judged here: a resume position is resolved against the store
+/// ([`ComAmazonawsAiopsAiopsState::holds_group_in_region`]), not by this shape rule.
 pub fn is_group_id(text: &str) -> bool {
     text.len() == GROUP_ID_LEN && text.bytes().all(|b| b.is_ascii_alphanumeric())
 }
