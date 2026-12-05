@@ -43,7 +43,9 @@
 //! # What an unanswered question means
 //!
 //! Three outcomes, not two ([`Retrieved`]). A resource is ABSENT only when the service
-//! that owns it says it holds none — that is the answer WAF refuses on. A hop that is
+//! that owns it says it holds none — that is the answer WAF refuses on, however that
+//! service words it: a modelled not-found error, a report that comes back without the
+//! resource, or a refusal of the read carrying that service's own not-found error code. A hop that is
 //! not answered AT ALL says nothing about the resource: an emulator in which the owning
 //! service is not mounted has no one to ask, and a form whose owning service this
 //! emulator has no read to ask with is the same case, so WAF cannot report a resource
@@ -51,6 +53,7 @@
 //! Nothing is invented either way: the only claim this module makes is one an owning
 //! service made.
 
+use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use ::service_common::arn::region_label;
 /// What the service that owns a protected resource answered about it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -291,7 +294,12 @@ async fn app_runner_service(
 /// Whether Amazon EC2 holds the Verified Access instance `instance_id`.
 ///
 /// `DescribeVerifiedAccessInstances` reports the instances of a selection, so an empty
-/// answer is the ABSENT one: the account holds no instance of that identifier.
+/// answer is the ABSENT one: the account holds no instance of that identifier. Amazon EC2
+/// also says it holds none by REFUSING a report that names an identifier it holds nothing
+/// for, with the not-found error code for that resource family
+/// ([`EC2_VERIFIED_ACCESS_INSTANCE_NOT_FOUND`]) — a refusal that is still the owning
+/// service's answer about the resource, so it is read as ABSENT rather than as a hop that
+/// said nothing.
 async fn verified_access_instance(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -305,9 +313,21 @@ async fn verified_access_instance(
         .await
     {
         Ok(described) => reported(!described.verified_access_instances().is_empty()),
-        Err(error) => unanswered(&error),
+        Err(error) => match error.code() {
+            Some(EC2_VERIFIED_ACCESS_INSTANCE_NOT_FOUND) => Retrieved::Absent,
+            _ => unanswered(&error),
+        },
     }
 }
+
+/// The error code Amazon EC2 refuses a request naming a Verified Access instance identifier
+/// it holds no instance for with: `Invalid<resource>Id.NotFound`, the code form EC2 reports
+/// an identifier of a resource it does not hold by.
+///
+/// Read off the ERROR rather than off a modelled exception variant because an ec2Query
+/// refusal carries its code and no modelled error shape, which is why the SDK surfaces it
+/// here as an error code.
+const EC2_VERIFIED_ACCESS_INSTANCE_NOT_FOUND: &str = "InvalidVerifiedAccessInstanceId.NotFound";
 
 /// Whether Amplify holds the application `app_id`. `GetApp` answers `NotFoundException`
 /// for one it holds none of.
