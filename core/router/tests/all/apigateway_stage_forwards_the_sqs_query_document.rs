@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What a client reads when a deployed method whose integration is of type `AWS` names a
-//! QUEUE action and Amazon SQS REFUSES the call: the document that service's own protocol
+//! QUEUE action and Amazon SQS REFUSES the call: the document that service's own api
 //! answered, forwarded by the stage.
 //!
 //! RULE: an `AWS` integration's method response is the INTEGRATED SERVICE'S OWN ANSWER —
 //! "for all other HTTP and AWS back ends, the HTTP status code is matched"
 //! (`IntegrationResponse$selectionPattern`), and with no response template the backend's own
 //! bytes and media type are what the caller gets. The call this stage places against Amazon
-//! SQS is placed on that api's AWS QUERY protocol (an `application/x-www-form-urlencoded`
+//! SQS is placed in that api's legacy QUERY form (an `application/x-www-form-urlencoded`
 //! body whose `Action` field names the operation — which is why an integration to a queue
-//! carries a request template that renders that form), and that protocol answers in XML:
-//! `<{Action}Response><{Action}Result>…` for a call it served, and
-//! `<ErrorResponse><Error><Type>…</Type><Code>…</Code><Message>…</Message></Error>` for one
-//! it refused, under `text/xml`. So the triple a client extracts with an XML parser — the
-//! fault side, the legacy query code and the sentence — is the queue service's own, whatever
-//! the class of the refusal, and a refused call leaves the queue holding nothing.
+//! carries a request template that renders that form), and that api is served as JSON, so
+//! the answer is the query ENVELOPE carried as a JSON document:
+//! `{"{Action}Response":{"{Action}Result":…,"ResponseMetadata":{"RequestId":…}}}` for a call
+//! it served, and `{"Error":{"Type":…,"Code":…,"Message":…},"RequestId":…}` for one it
+//! refused. So the triple a client extracts with a JSON parser — the fault side, the legacy
+//! query code and the sentence — is the queue service's own, whatever the class of the
+//! refusal, and a refused call leaves the queue holding nothing.
 //!
 //! Only a cross-service suite can pin this: the queues, the classes of refusal and their
 //! sentences are Amazon SQS's, the role that lets the call be made is IAM's, and the api,
@@ -38,14 +39,14 @@ use service_com_amazonaws_sqs_amazonsqs::state::QUEUE_DOES_NOT_EXIST_IN_THIS_VER
 use crate::events_rest_api_stage_target::{
     apigw, emulator, policy, queue, resource, role, sqs, APIGATEWAY_TRUST, JSON, REGION, STAGE,
 };
-use crate::query_wire::opt_element;
 
-/// The `Type` an `awsQuery` error document carries for a refusal the CALLER caused, which
-/// every row below is.
+/// The `Type` the error document carries for a refusal the CALLER caused, which every row
+/// below is.
 const SENDER_FAULT: &str = "Sender";
 
-/// The media type that protocol answers in, which is what the stage forwards with the body.
-const XML_CONTENT_TYPE: &str = "text/xml";
+/// The media type the queue api's documents are carried under, which is what the stage
+/// forwards with the body.
+const JSON_CONTENT_TYPE: &str = "application/json";
 
 /// The legacy query code Amazon SQS's model binds to the class of a queue that does not
 /// exist: `smithy_query(query="shape", shape="QueueDoesNotExist",
@@ -401,40 +402,34 @@ async fn a_stage_forwards_the_queue_services_own_query_document() {
         let text = &answered.text;
         assert_eq!(
             (answered.status, answered.content_type.as_deref()),
-            (row.status, Some(XML_CONTENT_TYPE)),
-            "case {:?}: expected HTTP {} and the media type that protocol answers in, got {} \
-             with {:?} and {text:?}",
+            (row.status, Some(JSON_CONTENT_TYPE)),
+            "case {:?}: expected HTTP {} and the media type that api's documents are carried \
+             under, got {} with {:?} and {text:?}",
             row.case,
             row.status,
             answered.status,
             answered.content_type
         );
-        assert!(
-            text.contains("<ErrorResponse"),
-            "case {:?}: expected the ErrorResponse document that protocol refuses a call in, \
-             got {text:?}",
-            row.case
-        );
+        let document = crate::sqs_query_documents::document(row.case, text);
+        let (fault, code, sentence) = crate::sqs_query_documents::refusal(row.case, text);
         assert_eq!(
-            (
-                opt_element(text, "Type"),
-                opt_element(text, "Code"),
-                opt_element(text, "Message").is_some_and(|sentence| !sentence.is_empty()),
-            ),
-            (
-                Some(SENDER_FAULT.to_string()),
-                Some(row.code.clone()),
-                true
-            ),
+            (fault.as_str(), code.as_str(), !sentence.is_empty()),
+            (SENDER_FAULT, row.code.as_str(), true),
             "case {:?}: expected the fault {SENDER_FAULT:?}, the code {:?} and a sentence, \
              got {text:?}",
             row.case,
             row.code
         );
-        if let Some(sentence) = &row.sentence {
+        assert!(
+            document["RequestId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty()),
+            "case {:?}: expected the document to name the request, got {text:?}",
+            row.case
+        );
+        if let Some(owed) = &row.sentence {
             assert_eq!(
-                opt_element(text, "Message").as_deref(),
-                Some(sentence.as_str()),
+                &sentence, owed,
                 "case {:?}: expected the sentence that class is worded with, got {text:?}",
                 row.case
             );
@@ -465,23 +460,30 @@ async fn a_stage_forwards_the_queue_services_own_query_document() {
         let text = &answered.text;
         assert_eq!(
             (answered.status, answered.content_type.as_deref()),
-            (row.status, Some(XML_CONTENT_TYPE)),
-            "case {:?}: expected HTTP {} and the media type that protocol answers in, got {} \
-             with {:?} and {text:?}",
+            (row.status, Some(JSON_CONTENT_TYPE)),
+            "case {:?}: expected HTTP {} and the media type that api's documents are carried \
+             under, got {} with {:?} and {text:?}",
             row.case,
             row.status,
             answered.status,
             answered.content_type
         );
+        let document = crate::sqs_query_documents::document(row.case, text);
+        let result = &document["SendMessageResponse"]["SendMessageResult"];
         assert!(
-            text.contains("<SendMessageResponse") && text.contains("<SendMessageResult>"),
-            "case {:?}: expected the SendMessageResponse envelope that protocol serves a send \
-             with, got {text:?}",
+            result["MessageId"].as_str().is_some_and(|id| !id.is_empty())
+                && result["MD5OfMessageBody"]
+                    .as_str()
+                    .is_some_and(|digest| !digest.is_empty()),
+            "case {:?}: expected the id the queue minted and the digest of the body, under the \
+             operation's own envelope, got {text:?}",
             row.case
         );
         assert!(
-            opt_element(text, "MessageId").is_some_and(|id| !id.is_empty()),
-            "case {:?}: expected the MessageId the queue minted, got {text:?}",
+            document["SendMessageResponse"]["ResponseMetadata"]["RequestId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty()),
+            "case {:?}: expected the envelope to name the request, got {text:?}",
             row.case
         );
     }

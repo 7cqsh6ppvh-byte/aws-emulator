@@ -35,9 +35,9 @@
 //!
 //! What the method response carries is what Amazon SQS answered in process — its status, its
 //! media type and its bytes, refusals included — for the integration response to map. So
-//! neither the document of a served call (`<{Action}Response><{Action}Result>…`) nor the
-//! envelope of a refused one (`<ErrorResponse><Error><Type>…<Code>…<Message>…`) is written
-//! here, and a client reading the stage's answer with the parser that protocol owes reads
+//! neither the document of a served call (`{"{Action}Response":{"{Action}Result":…`) nor the
+//! one of a refused call (`{"Error":{"Type":…,"Code":…,"Message":…}…`) is written here, and a
+//! client reading the stage's answer with the parser that api's documents owe reads
 //! the same document it would have read from the service itself.
 //!
 //! Which ACTIONS are performed is therefore not a list this module keeps: an action the
@@ -60,9 +60,8 @@ use crate::ops::types::GetIntegrationOutput;
 use super::super::{MethodRequest, UnservedIntegration};
 use super::query_form;
 use super::{
-    named_service, query_error_answer, substituted, unanswered, Answered, ACCESS_DENIED_CODE,
+    named_service, query_json_error_answer, substituted, unanswered, Answered, ACCESS_DENIED_CODE,
     ACCESS_DENIED_STATUS, ACTION_FORM_PREFIX, APIGATEWAY_VENDOR, PATH_FORM_PREFIX,
-    QUERY_XML_CONTENT_TYPE, SENDER_FAULT,
 };
 
 /// The subdomain field that names Amazon SQS, from the form `Integration$uri` documents.
@@ -85,6 +84,17 @@ const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
 /// The media-type header as the execution log states it: a header name is case-insensitive on
 /// the wire, and the log reports the spelling the header is published under.
 const CONTENT_TYPE_HEADER_NAME: &str = "Content-Type";
+
+/// The media type an integration request ASKS to be answered in, and the header it asks in.
+///
+/// `application/json` is what API Gateway assumes for an integration request a mapping names
+/// no media type for, and it is what the integrated api then answers its documents in where
+/// it serves more than one serialization — which the queue api does, because its model
+/// migrated off the AWS Query protocol (`awsQueryCompatible`) while still serving that
+/// protocol's request form. So the document a stage forwards is the JSON one its caller reads
+/// with a JSON parser, rather than the XML an old SDK of that api reads.
+const ACCEPT_HEADER_NAME: &str = "Accept";
+const JSON_CONTENT_TYPE: &str = "application/json";
 
 /// The namespace Amazon SQS publishes its actions under: `sqs:<ApiName>`, which is its
 /// `arnNamespace` and the one spelling this tree holds for them.
@@ -168,30 +178,34 @@ impl QueueCall {
     }
 
     /// The headers that request carries that this plane sets: the media type a query api's
-    /// requests travel under, which is the one header [`answered`] puts on it beside the host.
-    /// The credential it is signed with is not among them — a log carries no credential.
+    /// requests travel under and the one this plane ASKS to be answered in, which are the two
+    /// headers [`answered`] puts on it beside the host. The credential it is signed with is
+    /// not among them — a log carries no credential.
     pub(super) fn sent_headers(&self) -> Vec<(String, String)> {
-        vec![(
-            CONTENT_TYPE_HEADER_NAME.to_string(),
-            FORM_CONTENT_TYPE.to_string(),
-        )]
+        vec![
+            (
+                CONTENT_TYPE_HEADER_NAME.to_string(),
+                FORM_CONTENT_TYPE.to_string(),
+            ),
+            (
+                ACCEPT_HEADER_NAME.to_string(),
+                JSON_CONTENT_TYPE.to_string(),
+            ),
+        ]
     }
 }
 
 /// The refusal Amazon SQS answers a call the caller may not make with: HTTP 403 with the
 /// `AccessDenied` code and the sentence that api words it with, which names the queue the
-/// call addressed — in the `ErrorResponse` envelope its query protocol answers a failure in,
-/// because that is the protocol the call was placed on.
+/// call addressed — in the error DOCUMENT that api answers a failure in, because that is the
+/// api the call was placed against.
 pub(super) fn access_denied(queue: &QueueCall) -> Answered {
     let url = queue.queue_url();
-    // The envelope itself is this plane's one writer for that protocol
-    // ([`super::query_error_answer`]); what is this module's own is the class, the sentence,
-    // and that this api's model declares no `xmlNamespace` — so the envelope carries no
-    // `xmlns` attribute, exactly as the service's own renderer writes it.
-    query_error_answer(
+    // The document itself is this plane's one writer for that api's query-compatible surface
+    // ([`super::query_json_error_answer`]); what is this module's own is the class and the
+    // sentence.
+    query_json_error_answer(
         ACCESS_DENIED_STATUS,
-        None,
-        SENDER_FAULT,
         ACCESS_DENIED_CODE,
         &format!("Access to the resource {url} is denied."),
     )
@@ -361,6 +375,9 @@ pub(super) async fn answered(
         .uri(format!("https://{host}/"))
         .header(::http::header::HOST, &host)
         .header(::http::header::CONTENT_TYPE, FORM_CONTENT_TYPE)
+        // The serialization this plane reads the answer in, which is the media type an
+        // integration request assumes ([`JSON_CONTENT_TYPE`]).
+        .header(::http::header::ACCEPT, JSON_CONTENT_TYPE)
         .body(query_form::form_body(&fields));
     let request = built.map_err(|error| {
         ::tracing::warn!(%error, "the integration's Amazon SQS call does not render an HTTP \
@@ -375,7 +392,7 @@ pub(super) async fn answered(
         SQS_SUBDOMAIN,
         &queue.region,
         SQS_SERVICE_NAME,
-        Some(QUERY_XML_CONTENT_TYPE),
+        Some(JSON_CONTENT_TYPE),
     )
     .await
 }
@@ -386,6 +403,10 @@ mod tests {
     //! one part of this module that needs neither a backend nor a role to decide.
 
     use super::*;
+
+    // The fault side an error document states for a refusal the CALLER caused, which the
+    // plane above states once for every api of this kind.
+    use super::super::SENDER_FAULT;
 
     use crate::service::mapping_template::TemplateInputs;
 
@@ -656,31 +677,33 @@ mod tests {
         let document = String::from_utf8(denied.body.clone()).expect("the document is text");
         assert_eq!(
             (denied.status, denied.content_type.as_deref()),
-            (ACCESS_DENIED_STATUS, Some(QUERY_XML_CONTENT_TYPE)),
+            (ACCESS_DENIED_STATUS, Some(JSON_CONTENT_TYPE)),
             "case {:?}: expected the status and media type the api refuses an unauthorized \
              call with, got {} with {:?}",
             "a withheld call",
             denied.status,
             denied.content_type
         );
-        for owed in [
-            format!("<Type>{SENDER_FAULT}</Type>"),
-            format!("<Code>{ACCESS_DENIED_CODE}</Code>"),
-            format!(
-                "<Message>Access to the resource {} is denied.</Message>",
-                queue.queue_url()
+        let parsed: ::serde_json::Value =
+            ::serde_json::from_str(&document).expect("the document is JSON");
+        assert_eq!(
+            (
+                parsed["Error"]["Type"].as_str(),
+                parsed["Error"]["Code"].as_str(),
+                parsed["Error"]["Message"].as_str(),
             ),
-        ] {
-            assert!(
-                document.contains(&owed),
-                "case {:?}: expected the error document to carry {owed:?}, got {document}",
-                "a withheld call"
-            );
-        }
+            (
+                Some(SENDER_FAULT),
+                Some(ACCESS_DENIED_CODE),
+                Some(format!("Access to the resource {} is denied.", queue.queue_url()).as_str()),
+            ),
+            "case {:?}: expected the fault, the class and the sentence that api refuses such a \
+             call with, got {document}",
+            "a withheld call"
+        );
         assert!(
-            document.starts_with("<ErrorResponse>") && document.ends_with("</ErrorResponse>"),
-            "case {:?}: expected the envelope this protocol answers a failure in, got \
-             {document}",
+            parsed["RequestId"].as_str().is_some_and(|id| !id.is_empty()),
+            "case {:?}: expected the document to name the request, got {document}",
             "a withheld call"
         );
         assert_eq!(

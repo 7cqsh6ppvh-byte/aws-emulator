@@ -37,18 +37,17 @@
 //! framework names that framework's own shape id instead, because the class belongs to that
 //! layer and not to this service's model.
 //!
-//! # The other wire protocol the same API is served over
+//! # The other request form the same API is served over
 //!
-//! Amazon SQS publishes ONE API over TWO wire protocols, so the suite also pins what the
-//! OTHER one answers. A client that sends the AWS Query protocol — a `POST` of a
-//! form-encoded body naming the operation in its `Action` field — is answered with an XML
-//! document: `<{Operation}Response><{Operation}Result>…</…><ResponseMetadata><RequestId>`
-//! for a call that was served, `<ErrorResponse><Error><Type>…<Code>…<Message>` for one that
-//! was refused, `text/xml` either way, with the refusal named by the LEGACY query code its
-//! class is known by. Both protocols reach the same queues, because they are two spellings
-//! of one API. A JSON request this endpoint cannot resolve an operation for is refused with
-//! the class an AWS endpoint answers for an unresolvable target
-//! (`UnknownOperationException`), and a request declaring a media type neither protocol
+//! Amazon SQS publishes ONE API, and a request for it arrives in one of two forms, so the
+//! suite also pins that both reach the same queues: a client that sends the legacy AWS
+//! QUERY form — a `POST` of a form-encoded body naming the operation in its `Action` field
+//! — configures the queue a JSON client reports and is handed the message a JSON client
+//! sent, because the two are two spellings of one API. WHAT such a request is answered with
+//! — the query envelope carried as a JSON document — is
+//! [`super::query_compatible_json_documents`]'s. A JSON request this endpoint cannot resolve
+//! an operation for is refused with the class an AWS endpoint answers for an unresolvable
+//! target (`UnknownOperationException`), and a request declaring a media type neither form
 //! reads a document in is not read at all.
 
 use serde_json::{json, Value};
@@ -58,15 +57,17 @@ use service_com_amazonaws_sqs_amazonsqs::scaffolded::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-// The AWS Query request builder, the answer a client reads off the wire and that surface's
-// media types and API version are the shared harness's
-// ([`super::support::query_call`]): this suite and the absence suite drive the same
-// surface, so they drive it through one builder rather than two.
+// The AWS Query request builder, the answer a client reads off the wire and the readers of
+// the documents that surface answers in are the shared harness's
+// ([`super::support::query_call`], [`super::support::query_document`]): this suite and the
+// document suite drive the same surface, so they drive it through one builder rather than
+// two.
 use super::support::{
     authorization_in, call, call_with_query_mode, create_ok, dispatched as answered, emulator,
-    error_shape, expected_url, messages, ok, query_call as query, request_with, QueryField,
+    error_shape, expected_url, messages, ok, query_call as query, query_document,
+    query_envelope_name, query_member, query_members, request_with, QueryField,
     WireAnswer as Answered, FORM_CONTENT_TYPE, HOST, QUERY_API_VERSION, QUERY_ERROR_HEADER,
-    QUERY_MODE_ON, REGION, XML_CONTENT_TYPE,
+    QUERY_JSON_CONTENT_TYPE, QUERY_MODE_ON, REGION,
 };
 
 /// The legacy query code the model states for a queue that does not exist, and for a purge
@@ -378,10 +379,10 @@ const TARGET_PREFIX: &str = "AmazonSQS";
 const UNKNOWN_OPERATION: &str = "com.amazon.coral.service#UnknownOperationException";
 const UNKNOWN_OPERATION_STATUS: u16 = 400;
 
-/// The sentence the AWS Query protocol words a queue that does not exist with — the
+/// The sentence the query-compatible surface words a queue that does not exist with — the
 /// WSDL-versioned surface's own, which is NOT the sentence the `awsJson1_0` surface answers
-/// (`state::QUEUE_DOES_NOT_EXIST_MESSAGE`): one API, two protocols, two sentences for the
-/// one class, and the same code and status on both.
+/// (`state::QUEUE_DOES_NOT_EXIST_MESSAGE`): one API, two request forms, two sentences for
+/// the one class, and the same code and status on both.
 const QUEUE_DOES_NOT_EXIST_IN_THIS_VERSION: &str =
     "The specified queue does not exist for this wsdl version.";
 
@@ -393,12 +394,12 @@ const UNKNOWN_OPERATION_DOCUMENT: &str = "<UnknownOperationException/>\n";
 /// that builder takes.
 type Param = QueryField;
 
-/// One row of the SERVED table: the case, the action, its parameters, and the elements the
-/// answer owes as `(element, expected text)`.
+/// One row of the SERVED table: the case, the action, its parameters, and the members the
+/// answer owes as `(member, expected text)`.
 type ServedRow<'a> = (&'a str, &'a str, Vec<Param>, Vec<(&'a str, String)>);
 
 /// One row of the REFUSED table: the case, the action, its parameters, the status and the
-/// code the answer owes, and the sentence this protocol words the class with when it words
+/// code the answer owes, and the sentence this surface words the class with when it words
 /// one of its own.
 type RefusedRow<'a> = (&'a str, &'a str, Vec<Param>, u16, &'a str, Option<&'a str>);
 
@@ -408,54 +409,39 @@ fn param(name: &'static str, value: &str) -> Param {
     (name, value.to_string())
 }
 
-/// The XML document an answer carries, which must parse: this is the step a client's own
-/// parser takes, and the one a JSON body served to a query client fails at.
-fn document<'a>(answer: &'a Answered, case: &str) -> roxmltree::Document<'a> {
-    assert_eq!(
-        answer.content_type.as_deref(),
-        Some(XML_CONTENT_TYPE),
-        "case {case}: expected {XML_CONTENT_TYPE}, got {:?} with {}",
-        answer.content_type,
-        answer.body
-    );
-    roxmltree::Document::parse(&answer.body)
-        .unwrap_or_else(|why| panic!("case {case}: the answer must be XML ({why}): {}", answer.body))
+/// The document an answer carries, which must parse as JSON: this is the step a client's
+/// own parser takes, and the one an XML body served to a query-compatible client fails at.
+/// Read through the shared harness, so this suite and the document suite read one answer
+/// the same way.
+fn document(answer: &Answered, case: &str) -> Value {
+    query_document(answer, case)
 }
 
-/// The text of the first element called `name` in `document`, read through the parser.
-fn element(document: &roxmltree::Document<'_>, name: &str) -> Option<String> {
-    document
-        .descendants()
-        .find(|node| node.has_tag_name(name))
-        .map(|node| node.text().unwrap_or_default().to_string())
+/// The text of the first member called `name` anywhere in `document`.
+fn element(document: &Value, name: &str) -> Option<String> {
+    query_member(document, name)
 }
 
-/// Every element called `name`, in document order.
-fn elements(document: &roxmltree::Document<'_>, name: &str) -> Vec<String> {
-    document
-        .descendants()
-        .filter(|node| node.has_tag_name(name))
-        .map(|node| node.text().unwrap_or_default().to_string())
-        .collect()
+/// Every such member's text, in document order.
+fn elements(document: &Value, name: &str) -> Vec<String> {
+    query_members(document, name)
 }
 
-/// A call the AWS Query protocol SERVES is answered with that protocol's XML envelope:
-/// `<{Action}Response>` wrapping `<{Action}Result>` and a `<ResponseMetadata><RequestId>`,
-/// as `text/xml`, with each member of the answer under the name this API's own model gives
-/// it on that wire.
+/// A call the query-compatible surface SERVES is answered with the query envelope as a
+/// JSON document: `{Action}Response` wrapping `{Action}Result` and a
+/// `ResponseMetadata.RequestId`, with each member of the answer under the name this API's
+/// own model gives it.
 ///
-/// The rows span the kinds of answer the envelope has to carry: a scalar member, a
-/// flattened MAP (`<Attribute><Name>…<Value>…`), a flattened LIST of scalars
-/// (`<QueueUrl>…`), a flattened list of STRUCTURES (`<Message><Body>…`) and an answer with
-/// no member at all.
+/// The rows span the kinds of answer the envelope has to carry: a scalar member, a MAP of
+/// attributes, a LIST of scalars, a list of STRUCTURES and an answer with no member at all.
 #[tokio::test]
-async fn the_query_protocol_answers_the_xml_envelope_for_a_call_it_serves() {
+async fn the_query_form_answers_the_json_envelope_for_a_call_it_serves() {
     let router = emulator();
     let name = "query-served";
     let url = expected_url(name);
 
-    // Created through the query protocol itself, with an attribute supplied in the
-    // `Attribute.N.Name` / `Attribute.N.Value` form that protocol carries a map in.
+    // Created through the query form itself, with an attribute supplied in the
+    // `Attribute.N.Name` / `Attribute.N.Value` form that form carries a map in.
     let created = query(
         &router,
         "CreateQueue",
@@ -475,9 +461,9 @@ async fn the_query_protocol_answers_the_xml_envelope_for_a_call_it_serves() {
         created.body
     );
     assert_eq!(
-        created_document.root_element().tag_name().name(),
-        "CreateQueueResponse",
-        "case a create: expected the operation's own response element, got {}",
+        query_envelope_name(&created_document).as_deref(),
+        Some("CreateQueueResponse"),
+        "case a create: expected the operation's own response member, got {}",
         created.body
     );
 
@@ -496,7 +482,7 @@ async fn the_query_protocol_answers_the_xml_envelope_for_a_call_it_serves() {
         sent.body
     );
 
-    // (case, action, parameters, the elements the answer owes as (name, expected text))
+    // (case, action, parameters, the members the answer owes as (name, expected text))
     let rows: Vec<ServedRow<'_>> = vec![
         (
             "a url looked up by name",
@@ -511,6 +497,10 @@ async fn the_query_protocol_answers_the_xml_envelope_for_a_call_it_serves() {
                 param("QueueUrl", &url),
                 param("AttributeName.1", "VisibilityTimeout"),
             ],
+            // The document is the one the answer carries, so a MAP is the
+            // `Attribute`/`Name`/`Value` form this api's shapes declare on this wire
+            // (`CreateQueueRequest$Attributes` is `@xmlName("Attribute") @xmlFlattened`,
+            // whose key and value are `@xmlName("Name")`/`@xmlName("Value")`).
             vec![
                 ("Name", "VisibilityTimeout".to_string()),
                 ("Value", "45".to_string()),
@@ -544,41 +534,40 @@ async fn the_query_protocol_answers_the_xml_envelope_for_a_call_it_serves() {
         let answer = query(&router, action, params).await;
         let parsed = document(&answer, case);
         assert_eq!(
-            (answer.status, parsed.root_element().tag_name().name()),
-            (200, format!("{action}Response").as_str()),
-            "case {case}: expected HTTP 200 in a <{action}Response>, got {} with {}",
+            (answer.status, query_envelope_name(&parsed)),
+            (200, Some(format!("{action}Response"))),
+            "case {case}: expected HTTP 200 under {action}Response, got {} with {}",
             answer.status,
             answer.body
         );
-        // Every answer of this protocol names the request it answered.
+        // Every answer of this surface names the request it answered.
         let request_id = element(&parsed, "RequestId").unwrap_or_default();
         assert!(
             !request_id.is_empty(),
             "case {case}: expected a ResponseMetadata RequestId, got {}",
             answer.body
         );
-        for (owed_element, expected) in owed {
-            assert_eq!(
-                element(&parsed, owed_element).as_deref(),
-                Some(expected.as_str()),
-                "case {case}: expected <{owed_element}>{expected}</{owed_element}>, got {}",
+        for (owed_member, expected) in owed {
+            assert!(
+                elements(&parsed, owed_member).contains(expected),
+                "case {case}: expected {owed_member} to carry {expected:?}, got {}",
                 answer.body
             );
         }
     }
 }
 
-/// A call the AWS Query protocol REFUSES is answered with that protocol's error document —
-/// `<ErrorResponse><Error><Type>…</Type><Code>…</Code><Message>…</Message></Error>`, as
-/// `text/xml` — with the class named by the LEGACY query code it is known by and the status
-/// its class carries.
+/// A call the query-compatible surface REFUSES is answered with the error document that
+/// surface words a failure in — an `Error` carrying `Type`, `Code` and `Message`, beside
+/// the `RequestId` that names the request — with the class named by the LEGACY query code
+/// it is known by and the status its class carries.
 ///
 /// The rows span the layer the refusal comes from (a handler's modelled error, a refusal
-/// this service words for a value it will not take, and the protocol's own routing
+/// this service words for a value it will not take, and the surface's own routing
 /// failure), the source of the code (stated by the model's `awsQueryError`, defaulted to
 /// the shape's name, and not modelled at all) and the status (400 and 403).
 #[tokio::test]
-async fn the_query_protocol_answers_the_xml_error_document_for_a_refusal() {
+async fn the_query_form_answers_the_json_error_document_for_a_refusal() {
     let router = emulator();
     let url = create_ok(&router, "query-refused", &json!({})).await;
     let purged = create_ok(&router, "query-refused-purged", &json!({})).await;
@@ -667,14 +656,25 @@ async fn the_query_protocol_answers_the_xml_error_document_for_a_refusal() {
         assert_eq!(
             (
                 answer.status,
-                parsed.root_element().tag_name().name(),
-                element(&parsed, "Code").as_deref(),
-                element(&parsed, "Type").as_deref(),
+                query_envelope_name(&parsed),
+                element(&parsed, "Code"),
+                element(&parsed, "Type"),
             ),
-            (*status, "ErrorResponse", Some(*code), Some(fault)),
-            "case {case}: expected HTTP {status} <Code>{code}</Code> <Type>{fault}</Type>, \
-             got {} with {}",
+            (
+                *status,
+                Some("Error".to_string()),
+                Some(code.to_string()),
+                Some(fault.to_string())
+            ),
+            "case {case}: expected HTTP {status} under an Error stating Code {code:?} and Type \
+             {fault:?}, got {} with {}",
             answer.status,
+            answer.body
+        );
+        // The document names the request it answered beside its Error.
+        assert!(
+            element(&parsed, "RequestId").is_some_and(|id| !id.is_empty()),
+            "case {case}: expected the document to name the request, got {}",
             answer.body
         );
         let message = element(&parsed, "Message").unwrap_or_default();
@@ -687,14 +687,14 @@ async fn the_query_protocol_answers_the_xml_error_document_for_a_refusal() {
         if let Some(expected) = worded {
             assert_eq!(
                 message, *expected,
-                "case {case}: expected the sentence this protocol words the class with, got {}",
+                "case {case}: expected the sentence this surface words the class with, got {}",
                 answer.body
             );
         }
     }
 
-    // A request that supplied no action at all names the other class this protocol has for
-    // a request that named no operation.
+    // A request that supplied no action at all names the other class this surface has for
+    // a request that named no operation. It asks for JSON as every other call here does.
     let authorization = authorization_in(REGION);
     let no_action = answered(
         &router,
@@ -702,6 +702,7 @@ async fn the_query_protocol_answers_the_xml_error_document_for_a_refusal() {
             &[
                 ("host", HOST),
                 ("content-type", FORM_CONTENT_TYPE),
+                ("accept", QUERY_JSON_CONTENT_TYPE),
                 ("authorization", authorization.as_str()),
             ],
             format!("Version={QUERY_API_VERSION}").into_bytes(),
@@ -720,16 +721,16 @@ async fn the_query_protocol_answers_the_xml_error_document_for_a_refusal() {
             Some("MissingAction"),
             Some("No action was supplied with this request.")
         ),
-        "case a request that named no action: expected the class this protocol answers for \
+        "case a request that named no action: expected the class this surface answers for \
          one, got {} with {}",
         no_action.status,
         no_action.body
     );
 }
 
-/// The two wire protocols reach ONE queue: what a query client sends, a JSON client
+/// The two request forms reach ONE queue: what a query client sends, a JSON client
 /// receives, and what a JSON client configures, a query client reports — in both
-/// directions, because the protocols are two spellings of one API.
+/// directions, because the forms are two spellings of one API.
 #[tokio::test]
 async fn a_query_client_and_a_json_client_share_one_queue() {
     let router = emulator();

@@ -15,24 +15,13 @@
 //! both the success body and the error body have to be readable that way, or the caller sees
 //! a parse failure where the service stated its identity or refused its signature.
 //!
-//! # What the JSON document is
-//!
-//! The DOCUMENT is the one the XML carries, so no value is invented, defaulted or re-derived
-//! here: an element with children is the object of those children, a repeated name is the
-//! array of what each of them holds, and an element's text is its value
-//! ([`::service_common::xml_document::as_value`], the tree's one reading of an XML document as
-//! the document it carries). Every value is therefore the TEXT the document states it in,
-//! which is what the recorded JSON answer of this service carries — its members are all
-//! strings. An operation whose members are not all strings is reported the same way, as their
-//! text; typing them from the modelled shape instead would need a recorded JSON answer of such
-//! an operation to say what that wire carries, which this change does not have, so nothing
-//! here coerces a value to a type the document does not state. A SUCCESS is named by its own response element, the member every
-//! answer of a query api states its result under —
-//! `{"{Operation}Response":{"{Operation}Result":{…},"ResponseMetadata":{"RequestId":"…"}}}` —
-//! and a FAILURE is the members of the error envelope,
-//! `{"Error":{"Type":"…","Code":"…","Message":"…"},"RequestId":"…"}`, because
-//! `<ErrorResponse>` is the protocol's XML framing of a failure rather than a member of it:
-//! what a client reads a refusal off is the `Error` and the `RequestId` that envelope carries.
+//! WHAT that negotiation is — which requests ask for it, what the JSON document of each of
+//! the protocol's two documents is, and that nothing but the body and the media type is
+//! touched — is the tree's ONE statement of it
+//! ([`::service_common::negotiated_json_document`]), because another front door of this tree
+//! owes the same negotiation: the queue service, whose model migrated off this protocol and
+//! which still serves its request form. This module is where that negotiation is APPLIED to
+//! this service.
 //!
 //! # Where it is applied
 //!
@@ -46,112 +35,14 @@
 //! * the operation wrapper in the parent module covers a success a handler returned, a
 //!   modelled error it raised, and a refusal raised while an operation was being served, by
 //!   passing its response through [`as_negotiated`].
-//!
-//! Nothing but the body and the media type is touched: the status, every other header and the
-//! document's own elements stay with whatever rendered them, and a response that is not an
-//! XML document (a body the renderer streamed, bytes that are no document) is handed back
-//! exactly as it came.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
-use aws_smithy_types::body::SdkBody;
 use smithy_server_runtime::{
     ErasedServiceDefinition, OperationRoutingTable, ServerHttpProtocol, ServiceIdentity,
 };
 
-/// The media type a caller asks for to be answered JSON, and the one such an answer
-/// announces.
-const JSON_MEDIA_TYPE: &str = "application/json";
-
-/// The header a request states the serializations it can read in.
-const ACCEPT: &str = "accept";
-
-/// The media types this service's own renderers announce an XML document under
-/// (`vendor/smithy-schema-server/src/query.rs` stamps `text/xml` on a serialized body and on
-/// an error envelope), plus the other spelling of the same document, so a response carrying
-/// one of them is the document this module re-serializes and anything else is left alone.
-const XML_MEDIA_TYPES: &[&str] = &["text/xml", "application/xml"];
-
-/// The root element of the `awsQuery` ERROR document, which is the protocol's XML FRAMING of
-/// a failure rather than a member of it: the failure itself is the `<Error>` beside the
-/// `<RequestId>` inside it.
-const ERROR_ENVELOPE: &str = "ErrorResponse";
-
-/// Whether `request` asked to be answered `application/json`.
-///
-/// Only an EXPLICIT ask counts: a request that sends no `Accept`, or one that accepts
-/// anything (`*/*`, which is what an SDK and a command-line client send), has asked for no
-/// serialization in particular and is answered this protocol's own. The header is a list of
-/// media ranges with parameters, and a client may send it as several field lines, so every
-/// value is read and each entry is matched without its parameters and case-insensitively, as
-/// HTTP compares a media type.
-fn asks_for_json(request: &RtRequest) -> bool {
-    request
-        .headers()
-        .get_all(ACCEPT)
-        .flat_map(|accepted| accepted.split(','))
-        .any(is_json_media_range)
-}
-
-/// Whether one entry of an `Accept` list names JSON itself.
-fn is_json_media_range(range: &str) -> bool {
-    range
-        .split(';')
-        .next()
-        .map(str::trim)
-        .is_some_and(|media_type| media_type.eq_ignore_ascii_case(JSON_MEDIA_TYPE))
-}
-
-/// `resp` as the serialization `request` asked for: the same document as JSON when it asked
-/// for JSON, and `resp` itself otherwise.
-///
-/// Idempotent and total — a response that is already JSON, one whose body is not an XML
-/// document, and one this service's renderers announced under no XML media type are all
-/// handed back untouched — so every response can be passed through without the caller having
-/// to know which ones carry a document.
-pub(crate) fn as_negotiated(request: &RtRequest, mut resp: RtResponse) -> RtResponse {
-    if !asks_for_json(request) {
-        return resp;
-    }
-    let Some(document) = json_document(&resp) else {
-        return resp;
-    };
-    let length = document.len();
-    *resp.body_mut() = SdkBody::from(document);
-    resp.headers_mut().insert("content-type", JSON_MEDIA_TYPE);
-    // Only a response that already states its length gets the new one: a renderer that left
-    // the framing to the transport keeps doing so.
-    if resp.headers().get("content-length").is_some() {
-        resp.headers_mut()
-            .insert("content-length", length.to_string());
-    }
-    resp
-}
-
-/// The JSON serialization of the document `resp` carries, or `None` when it carries none to
-/// re-serialize: a response announced under no XML media type, a body the renderer streamed,
-/// and bytes that are no XML document.
-fn json_document(resp: &RtResponse) -> Option<String> {
-    let announced = resp.headers().get("content-type")?;
-    let announced = announced.split(';').next().map(str::trim)?;
-    if !XML_MEDIA_TYPES
-        .iter()
-        .any(|media_type| announced.eq_ignore_ascii_case(media_type))
-    {
-        return None;
-    }
-    let root = ::service_common::xml_document::read(resp.body().bytes()?).ok()?;
-    let value = ::service_common::xml_document::as_value(&root);
-    // A FAILURE's document is the members of the error envelope — the `Error` and the
-    // `RequestId` — because that envelope element is the protocol's XML framing and not a
-    // member of what it carries; a SUCCESS is named by its own response element, which is
-    // the member every answer of a query api states its result under.
-    if root.name == ERROR_ENVELOPE {
-        return Some(value.to_string());
-    }
-    let mut document = ::serde_json::Map::new();
-    document.insert(root.name.clone(), value);
-    Some(::serde_json::Value::Object(document).to_string())
-}
+/// The negotiation itself, which this tree states once for the two front doors that owe it.
+pub(crate) use ::service_common::negotiated_json_document::as_negotiated;
 
 /// A service's model-derived half with the three responses the router renders OUTSIDE the
 /// dispatch path answered in the serialization the request asked for (see the module docs).
@@ -212,7 +103,8 @@ impl<D: ErasedServiceDefinition> ErasedServiceDefinition for NegotiatedJsonDefin
 
 #[cfg(test)]
 mod tests {
-    use super::{as_negotiated, JSON_MEDIA_TYPE};
+    use super::as_negotiated;
+    use ::service_common::negotiated_json_document::JSON_MEDIA_TYPE;
     use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
     use aws_smithy_types::body::SdkBody;
 

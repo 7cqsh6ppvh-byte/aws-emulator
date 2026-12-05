@@ -983,6 +983,15 @@ pub mod query_boolean_values;
 /// empty.
 pub mod query_collection_element_names;
 pub mod query_error_envelope;
+/// The error DOCUMENT an api that migrated off the AWS Query protocol answers a refused call
+/// in the legacy query form with: that envelope's error half, carried as JSON — written once
+/// for the service that answers it and for the data plane that words such a refusal in its
+/// voice.
+pub mod query_json_document;
+/// The SERIALIZATION a front door of an AWS Query api answers in when the caller ASKED for
+/// another one: the same document as JSON for a request whose `Accept` names it, and the
+/// protocol's own XML for one that asked for nothing in particular.
+pub mod negotiated_json_document;
 /// WHERE a Query response declares the service's XML namespace: on the response element,
 /// once — where the framework's XML writer repeats the declaration on the first STRUCTURE
 /// element it opens, an attribute AWS never sends.

@@ -259,6 +259,34 @@ fn query_error_answer(
     }
 }
 
+/// The media type a JSON document is answered under, which is the one an answer of an api
+/// that serves JSON documents and declared none is reported with ([`sqs`]).
+const QUERY_JSON_CONTENT_TYPE: &str = "application/json";
+
+/// The error DOCUMENT an api that serves the query envelope as JSON answers a refusal with:
+/// the `Error` member carrying the FAULT side, the code and the sentence, beside the
+/// `RequestId` that names the request — under the status the service refuses the call with.
+///
+/// The document itself is the ONE writer this tree holds for that envelope
+/// ([`::service_common::query_json_document`]), which the service that answers such a refusal
+/// itself writes it through too: a refusal this plane words in that api's voice and one the
+/// api words for itself are then the same document, member for member. What is this plane's
+/// own is only that the answer carries no header beside its media type.
+fn query_json_error_answer(status: u16, code: &str, message: &str) -> Answered {
+    let request_id = ::service_common::query_error_envelope::new_request_id();
+    Answered {
+        status,
+        content_type: Some(QUERY_JSON_CONTENT_TYPE.to_string()),
+        body: ::service_common::query_json_document::error_document(
+            status, code, message, &request_id,
+        )
+        .into_bytes(),
+        // The document this module words carries nothing beside its media type, so there is
+        // no backend header for a `responseParameters` mapping to name.
+        ..Answered::default()
+    }
+}
+
 /// The headers Amazon S3's REST API binds the members of an object answer to, each from that
 /// member's own `httpHeader` trait
 /// (`smithy_query(query="operation",operation="GetObject,HeadObject,PutObject")`): an SDK

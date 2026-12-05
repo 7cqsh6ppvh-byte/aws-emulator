@@ -48,8 +48,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::support::{
     account, call, call_in_query_mode, call_with_headers, create_ok, dead_letter_queue, emulator,
-    error_code, fifo_attributes, messages, ok, query_call, send_all, xml_element, QueryField, HOST,
-    OTHER_ACCOUNT, QUERY_ERROR_HEADER, XML_CONTENT_TYPE,
+    error_code, fifo_attributes, messages, ok, query_call, query_document, query_member, send_all,
+    QueryField, HOST, OTHER_ACCOUNT, QUERY_ERROR_HEADER, QUERY_JSON_CONTENT_TYPE,
 };
 
 /// AWS's own sentence for a queue the account does not hold, written out here rather than
@@ -892,26 +892,28 @@ async fn the_wire_surface_decides_the_sentence_and_the_operation_decides_nothing
 
         for (operation, fields) in &query_rows {
             let answer = query_call(&router, operation, fields).await;
-            let code = xml_element(&answer.body, "Code");
-            let message = xml_element(&answer.body, "Message");
+            let document = query_document(
+                &answer,
+                &format!("{operation} on {case} over the query-compatible surface"),
+            );
+            let code = query_member(&document, "Code");
+            let message = query_member(&document, "Message");
             assert_eq!(
                 (
                     answer.status,
-                    answer.content_type.as_deref(),
                     code.as_deref(),
                     message.as_deref(),
-                    xml_element(&answer.body, "Type").as_deref(),
+                    query_member(&document, "Type").as_deref(),
                 ),
                 (
                     400,
-                    Some(XML_CONTENT_TYPE),
                     Some(NON_EXISTENT_QUEUE_CODE),
                     Some(QUERY_SURFACE_SENTENCE),
                     Some(SENDER_FAULT),
                 ),
-                "case {operation} on {case} over the AWS Query surface: expected a 400 \
+                "case {operation} on {case} over the query-compatible surface: expected a 400 \
                  {NON_EXISTENT_QUEUE_CODE} reading {QUERY_SURFACE_SENTENCE:?} as \
-                 {XML_CONTENT_TYPE}, got {} with {:?} and {}",
+                 {QUERY_JSON_CONTENT_TYPE}, got {} with {:?} and {}",
                 answer.status,
                 answer.content_type,
                 answer.body

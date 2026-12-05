@@ -49,7 +49,11 @@
 /// queue-level call it serves, and the routing table those calls are served through.
 pub mod management_events;
 
-/// The AWS Query protocol this endpoint serves the same API over, beside `awsJson1_0`.
+/// The documents this endpoint answers a query-form request in: that form's own XML, and the
+/// same documents as JSON for a caller that asked for them.
+pub mod query_json;
+
+/// The AWS Query request form this endpoint serves the same API over, beside `awsJson1_0`.
 pub mod query_protocol;
 
 /// The answer to a request body this endpoint's JSON wire could not read at all.

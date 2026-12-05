@@ -37,9 +37,9 @@
 //! body, text outside ASCII, a long body), and WHICH role the integration names (one that may
 //! send, one whose grant allows no send, one this service cannot assume, and no role at all).
 //!
-//! What a client reads is the document that api answers a QUERY request with, forwarded as
-//! the service sent it: the XML `<{Action}Response><{Action}Result>…` envelope for a call it
-//! served, and `<ErrorResponse><Error><Type>…<Code>…<Message>…` for one it refused.
+//! What a client reads is the document that api answers a QUERY-FORM request with,
+//! forwarded as the service sent it: the `{"{Action}Response":{"{Action}Result":…}}` envelope
+//! for a call it served, and `{"Error":{"Type":…,"Code":…,"Message":…}…}` for one it refused.
 
 use std::sync::Arc;
 
@@ -653,19 +653,21 @@ async fn a_deployed_method_integrating_a_queue_action_makes_that_call() {
             "case {:?}: expected the queue's own 200, got {} with {text:?}",
             row.case, answered.status
         );
-        // The answer is the document the queue's own query protocol wrote, forwarded: the
+        // The answer is the document the queue's own api wrote, forwarded: the
         // `{Action}Response` envelope with the action's result under it.
+        let document = crate::sqs_query_documents::document(row.case, &text);
+        let result = &document["SendMessageResponse"]["SendMessageResult"];
+        let digest = result["MD5OfMessageBody"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: expected an MD5OfMessageBody, got {text:?}",
+                    row.case
+                )
+            })
+            .to_string();
         assert!(
-            text.contains("<SendMessageResponse") && text.contains("<SendMessageResult>"),
-            "case {:?}: expected the SendMessageResponse envelope that protocol answers, got \
-             {text:?}",
-            row.case
-        );
-        let digest = xml_element(&text, "MD5OfMessageBody").unwrap_or_else(|| {
-            panic!("case {:?}: expected an MD5OfMessageBody, got {text:?}", row.case)
-        });
-        assert!(
-            xml_element(&text, "MessageId").is_some_and(|id| !id.is_empty()),
+            result["MessageId"].as_str().is_some_and(|id| !id.is_empty()),
             "case {:?}: expected a MessageId the queue minted, got {text:?}",
             row.case
         );
@@ -737,24 +739,23 @@ async fn a_deployed_method_integrating_a_queue_action_makes_that_call() {
         "case {:?}: expected the queue's own 200, got {} with {text:?}",
         "a receive through the stage", answered.status
     );
-    assert!(
-        text.contains("<ReceiveMessageResponse") && text.contains("<Message>"),
-        "case {:?}: expected the one message the queue holds, in the envelope that protocol \
-         answers, got {text:?}",
-        "a receive through the stage"
-    );
+    let handed = crate::sqs_query_documents::document("a receive through the stage", &text);
+    let delivered = &handed["ReceiveMessageResponse"]["ReceiveMessageResult"]["Message"];
     assert_eq!(
-        xml_element(&text, "Body").as_deref(),
+        delivered["Body"].as_str(),
         Some(polled),
         "case {:?}: expected the body the queue holds, got {text:?}",
         "a receive through the stage"
     );
-    let handle = xml_element(&text, "ReceiptHandle").unwrap_or_else(|| {
-        panic!(
-            "case {:?}: expected a ReceiptHandle, got {text:?}",
-            "a receive through the stage"
-        )
-    });
+    let handle = delivered["ReceiptHandle"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {:?}: expected a ReceiptHandle, got {text:?}",
+                "a receive through the stage"
+            )
+        })
+        .to_string();
     let removed = invoke(&router, &api, "POST", "/remove", &handle).await;
     assert_eq!(
         removed.status,
@@ -784,13 +785,25 @@ async fn a_deployed_method_integrating_a_queue_action_makes_that_call() {
         "case {:?}: expected the queue's own 200, got {} with {text:?}",
         "the attribute read", read.status
     );
+    let reported = crate::sqs_query_documents::document("the attribute read", &text);
+    // The answer carries the attributes in the `Attribute`/`Name`/`Value` form this api's
+    // shapes declare for a map on this wire, one entry per attribute the read reported.
+    let stated: Vec<(&str, &str)> = reported["GetQueueAttributesResponse"]
+        ["GetQueueAttributesResult"]["Attribute"]
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    Some((entry["Name"].as_str()?, entry["Value"].as_str()?))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     assert!(
-        text.contains("<GetQueueAttributesResponse")
-            && text.contains(&format!(
-                "<Attribute><Name>QueueArn</Name><Value>{queue_arn}</Value></Attribute>"
-            )),
-        "case {:?}: expected the queue's own ARN among the attributes that protocol answers, \
-         got {text:?}",
+        stated.contains(&("QueueArn", queue_arn.as_str())),
+        "case {:?}: expected the queue's own ARN among the attributes that api answers, got \
+         {text:?}",
         "the attribute read"
     );
 }
@@ -905,33 +918,28 @@ async fn the_integration_role_decides_whether_the_queue_call_is_made() {
             answered.status
         );
         match (*expected, *delivered) {
-            (200, _) => assert!(
-                text.contains("<SendMessageResponse")
-                    && xml_element(&text, "MessageId").is_some_and(|id| !id.is_empty()),
-                "case {case:?}: expected the queue's own MessageId, got {text:?}"
-            ),
+            (200, _) => {
+                let document = crate::sqs_query_documents::document(case, &text);
+                assert!(
+                    document["SendMessageResponse"]["SendMessageResult"]["MessageId"]
+                        .as_str()
+                        .is_some_and(|id| !id.is_empty()),
+                    "case {case:?}: expected the queue's own MessageId, got {text:?}"
+                );
+            }
             (403, _) => {
                 // A refusal is the error form of the same envelope, forwarded as the
                 // service wrote it.
-                assert!(
-                    text.contains("<ErrorResponse"),
-                    "case {case:?}: expected the ErrorResponse envelope that protocol \
-                     refuses a call in, got {text:?}"
-                );
+                let (fault, code, sentence) = crate::sqs_query_documents::refusal(case, &text);
                 assert_eq!(
-                    xml_element(&text, "Code").as_deref(),
-                    Some("AccessDenied"),
-                    "case {case:?}: expected the service's own AccessDenied, got {text:?}"
-                );
-                assert_eq!(
-                    xml_element(&text, "Type").as_deref(),
-                    Some("Sender"),
-                    "case {case:?}: expected the fault to be the caller's, got {text:?}"
-                );
-                assert_eq!(
-                    xml_element(&text, "Message").as_deref(),
-                    Some(format!("Access to the resource {queue_url} is denied.").as_str()),
-                    "case {case:?}: expected the sentence naming the queue, got {text:?}"
+                    (code.as_str(), fault.as_str(), sentence.as_str()),
+                    (
+                        "AccessDenied",
+                        "Sender",
+                        format!("Access to the resource {queue_url} is denied.").as_str(),
+                    ),
+                    "case {case:?}: expected the service's own AccessDenied, the caller's \
+                     fault and the sentence naming the queue, got {text:?}"
                 );
             }
             _ => assert_eq!(

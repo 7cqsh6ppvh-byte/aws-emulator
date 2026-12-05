@@ -1,28 +1,39 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The AWS Query API this endpoint serves beside its `awsJson1_0` surface.
+//! The QUERY request form this endpoint serves beside its `awsJson1_0` one.
 //!
-//! # Two wire protocols, one API
+//! # One API, two request forms
 //!
-//! Amazon SQS publishes ONE API over TWO wire protocols. A modern SDK sends
-//! `awsJson1_0` (`X-Amz-Target: AmazonSQS.<Operation>`, a JSON body, a JSON answer); an
-//! older SDK, a hand-rolled signer or a language runtime that was never migrated sends
-//! the AWS Query protocol — a `POST` of an `application/x-www-form-urlencoded` body whose
-//! `Action` field names the operation — and is answered with an XML document
-//! (`<{Operation}Response><{Operation}Result>…`, `<ErrorResponse><Error><Code>…` for a
-//! refusal, `content-type: text/xml`). Both reach the same queues, because they are two
-//! spellings of one API and not two services.
+//! Amazon SQS publishes ONE API, and a request for it arrives in one of two forms. A modern
+//! SDK sends `awsJson1_0` (`X-Amz-Target: AmazonSQS.<Operation>`, a JSON body); an older
+//! SDK, a hand-rolled signer, a language runtime that was never migrated and an API Gateway
+//! `AWS` integration to a queue send the AWS QUERY form — a `POST` of an
+//! `application/x-www-form-urlencoded` body whose `Action` field names the operation. Both
+//! reach the same queues, because they are two spellings of one API and not two services.
 //!
-//! The model carries both spellings. Its protocol trait is `awsJson1_0`
-//! (`smithy_query(query="service_info")`), so the generated entry declares that one codec
-//! and every request — form-encoded or not — is deserialized and answered as JSON; and its
-//! shapes carry the query protocol's own wire names beside it (`CreateQueueRequest$Attributes`
-//! is `@xmlName("Attribute") @xmlFlattened`, so the map arrives as `Attribute.N.Name` /
-//! `Attribute.N.Value`, and `ReceiveMessageResult$Messages` is `@xmlName("Message")
-//! @xmlFlattened`, so the answer carries one `<Message>` element per message). The framework
-//! holds the codec that reads and writes exactly those forms off the model
-//! ([`QueryServerProtocol`]), so what this module adds is the SELECTION of that codec for a
-//! request that arrives in the query protocol — not a second serializer.
+//! The model carries both spellings. Its protocol trait is `awsJson1_0` with the modifier
+//! `awsQueryCompatible` (`smithy_query(query="service_info")`), which is what an api that
+//! MIGRATED off the AWS Query protocol carries, and its shapes carry the query form's own
+//! wire names beside the JSON ones (`CreateQueueRequest$Attributes` is `@xmlName("Attribute")
+//! @xmlFlattened`, so the map arrives as `Attribute.N.Name` / `Attribute.N.Value`, and
+//! `ReceiveMessageResult$Messages` is `@xmlName("Message") @xmlFlattened`, so the answer
+//! carries one `<Message>` element per message). The framework holds the codec that reads and
+//! writes exactly those forms off the model ([`QueryServerProtocol`]), so what this module
+//! adds is the SELECTION of that codec for a request that arrives in the query form — not a
+//! second serializer.
+//!
+//! # WHICH serialization such a request is answered in
+//!
+//! That form's own is XML, and an old SDK — the only kind that still sends it without being
+//! asked to — reads it with an XML parser. A caller that ASKS for `application/json` is
+//! answered the same document serialized as JSON instead, which is what this api's migration
+//! off the query protocol leaves for a caller with no XML parser: an API Gateway `AWS`
+//! integration placing a queue call for a client assumes that media type, so a stage fronting
+//! a queue reads `$.{Action}Response.{Action}Result` and `$.Error.Code` out of the answer.
+//! The negotiation is the tree's ONE statement of it
+//! ([`::service_common::negotiated_json_document`]), shared with the other front door of an
+//! AWS Query api that owes it, and it is applied to EVERY layer that can answer such a
+//! request below, so one caller cannot be answered XML by one layer and JSON by another.
 //!
 //! # What is selected, and where
 //!
@@ -56,9 +67,14 @@ use smithy_server_runtime::{
     WireProtocolKind,
 };
 
-/// The envelope every framework-level failure of a query-protocol request renders in: the
+/// The serialization a request that ASKED for one is answered in, applied to every answer of
+/// this surface ([`super::query_json`], the one way out of it).
+use super::query_json::answered_as_asked;
+
+/// The envelope every framework-level failure of a query-form request renders in: the
 /// `awsQuery` one (`<ErrorResponse><Error><Type>…</Type><Code>…</Code>…`), which is the
-/// value the generator emits for a model whose protocol is `awsQuery`.
+/// value the generator emits for a model whose protocol is `awsQuery` and what names a
+/// modelled error by the LEGACY query code the model binds to its class.
 pub const QUERY_ENVELOPE: PreDispatchProtocol<'static> = PreDispatchProtocol::Query { ec2: false };
 
 /// The framework's `awsQuery` codec, built once per process.
@@ -127,7 +143,7 @@ const NO_SUCH_ACTION_STATUS: u16 = 400;
 /// protocol's own error document — the one the framework renders for every other
 /// framework-level failure of such a request
 /// ([`::aws_smithy_schema_server::query_error_body`]), with the class and the sentence this
-/// API answers.
+/// API answers, and named by the request it answers as every answer of this surface is.
 ///
 /// A query request names the API it is for by its `Action`, and every AWS Query API words
 /// an action it does not have the same way: the action named, and the statement that it is
@@ -154,7 +170,7 @@ pub fn no_such_action_response(req: &RtRequest) -> RtResponse {
         aws_smithy_types::body::SdkBody::from(body),
     );
     let _ = resp.headers_mut().try_insert("content-type", "text/xml");
-    service_common::query_error_envelope::with_request_id_header(resp)
+    answered_as_asked(req, resp)
 }
 
 /// This service's model-derived half, served in the protocol each request ARRIVES in.
@@ -199,14 +215,14 @@ impl<D: ErasedServiceDefinition> ErasedServiceDefinition for QueryServedDefiniti
 
     fn routing_error_response(&self, req: &RtRequest) -> RtResponse {
         if addresses_the_query_api(req) {
-            return self.wire_protocol(req).routing_error_response(req);
+            return answered_as_asked(req, self.wire_protocol(req).routing_error_response(req));
         }
         self.inner.routing_error_response(req)
     }
 
     fn framework_error_response(&self, error: ProtocolError, req: &RtRequest) -> RtResponse {
         if addresses_the_query_api(req) {
-            return self.wire_protocol(req).framework_error_response(error);
+            return answered_as_asked(req, self.wire_protocol(req).framework_error_response(error));
         }
         self.inner.framework_error_response(error, req)
     }
@@ -218,7 +234,10 @@ impl<D: ErasedServiceDefinition> ErasedServiceDefinition for QueryServedDefiniti
         req: &RtRequest,
     ) -> RtResponse {
         if addresses_the_query_api(req) {
-            return self.wire_protocol(req).refusal_response(error, chosen);
+            return answered_as_asked(
+                req,
+                self.wire_protocol(req).refusal_response(error, chosen),
+            );
         }
         self.inner.refusal_response(error, chosen, req)
     }
@@ -231,13 +250,14 @@ impl<D: ErasedServiceDefinition> ErasedServiceDefinition for QueryServedDefiniti
     }
 }
 
-/// The AWS Query API as the one [`ErasedOperation`] this service holds for it.
+/// The query-compatible surface as the one [`ErasedOperation`] this service holds for it.
 ///
 /// It serves the operation the request's `Action` names out of a table of its own: the same
 /// audited operations the JSON path serves, built with the QUERY error envelope, so a
+/// modelled refusal is named by the legacy query code the model binds to its class and a
 /// request that never reaches a handler (an absent required parameter, a value outside a
-/// modelled bound) is refused in the XML envelope too and a modelled refusal is named by
-/// the legacy query code the model binds to its class.
+/// modelled bound) is refused with that envelope's class and sentence too — restated in
+/// this surface's own serialization on the way out ([`super::query_json`]).
 ///
 /// It makes no routing decision of its own: the key is the `Action` field the query codec
 /// resolves, the operation is the one this service's own table names for it, and a key the
@@ -291,8 +311,9 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for QueryServedApi<Eng> {
                 None => svc.definition().routing_error_response(req),
             };
             // Every response of this service names the request it answered, exactly as the
-            // JSON path's does.
-            let answered = service_common::query_error_envelope::with_request_id_header(answered);
+            // JSON path's does — in the error envelope as well as in the header, which is the
+            // `awsQuery` report — and is then serialized the way the request asked for it.
+            let answered = answered_as_asked(req, answered);
             // What the request left the queues holding, published off the answer with no
             // store lock held — the same reading every other request of this service owes.
             crate::state::publish_queue_metrics(&*self.engine);

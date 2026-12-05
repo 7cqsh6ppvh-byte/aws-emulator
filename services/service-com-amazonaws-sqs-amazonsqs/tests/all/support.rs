@@ -396,8 +396,98 @@ pub const REQUEST_ENTITY_TOO_LARGE: u16 = 413;
 /// is the one thing that says a request arrived on that surface rather than on the JSON one.
 pub const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
 
-/// The media type that surface answers in.
+/// The media type that surface answers in when the caller ASKS for it: its documents carried
+/// as JSON, which is what a caller with no XML parser — an API Gateway integration placing
+/// the call for a client — reads them in.
+pub const QUERY_JSON_CONTENT_TYPE: &str = "application/json";
+
+/// The media type that surface answers in when the caller asked for nothing in particular,
+/// which is the query protocol's own and what an old SDK of this api reads.
 pub const XML_CONTENT_TYPE: &str = "text/xml";
+
+/// The document one answer of the query-compatible surface carries, parsed — the step a
+/// client's own JSON parser takes, and the one a document of another media type fails at.
+pub fn query_document(answer: &WireAnswer, case: &str) -> Value {
+    assert_eq!(
+        answer.content_type.as_deref(),
+        Some(QUERY_JSON_CONTENT_TYPE),
+        "case {case}: expected {QUERY_JSON_CONTENT_TYPE}, got {:?} with {}",
+        answer.content_type,
+        answer.body
+    );
+    serde_json::from_str(&answer.body).unwrap_or_else(|why| {
+        panic!(
+            "case {case}: the answer must be a JSON document ({why}): {}",
+            answer.body
+        )
+    })
+}
+
+/// The text of the FIRST member called `name` anywhere in `document`, however deeply the
+/// envelope nests it — the reader a suite asserting one member of an answer shares.
+pub fn query_member(document: &Value, name: &str) -> Option<String> {
+    query_members(document, name).into_iter().next()
+}
+
+/// Every such member's text, in document order: one entry per member called `name` holding
+/// a scalar, and one per ENTRY of a member called `name` that holds a list of them (the
+/// form a list member of an answer takes).
+pub fn query_members(document: &Value, name: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    collect_members(document, name, &mut found);
+    found
+}
+
+/// Walk `value`, collecting the text of every member called `name`.
+fn collect_members(value: &Value, name: &str, found: &mut Vec<String>) {
+    match value {
+        Value::Object(members) => {
+            for (member, held) in members {
+                if member == name {
+                    if let Some(text) = scalar_text(held) {
+                        found.push(text);
+                        continue;
+                    }
+                    if let Some(entries) = held.as_array() {
+                        let texts: Vec<String> =
+                            entries.iter().filter_map(scalar_text).collect();
+                        if texts.len() == entries.len() && !texts.is_empty() {
+                            found.extend(texts);
+                            continue;
+                        }
+                    }
+                }
+                collect_members(held, name, found);
+            }
+        }
+        Value::Array(entries) => {
+            for entry in entries {
+                collect_members(entry, name, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// One scalar as its text, and `None` for a value that is no scalar.
+fn scalar_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(held) => Some(held.to_string()),
+        _ => None,
+    }
+}
+
+/// The key a document of this surface carries the answer under, which says which envelope
+/// it is: `{Action}Response` for a call it served, `Error` for one it refused. The member
+/// naming the request is not that key, so it is skipped.
+pub fn query_envelope_name(document: &Value) -> Option<String> {
+    document
+        .as_object()
+        .and_then(|members| members.keys().find(|key| *key != "RequestId"))
+        .cloned()
+}
 
 /// The API version an AWS Query client of this endpoint names in every request
 /// (`smithy_query(query="service_info",
@@ -448,10 +538,24 @@ pub async fn dispatched(router: &MultiServiceRouter, request: http::Request<Byte
 }
 
 /// One AWS Query request: a form-encoded `POST /` naming `action` and this API's version,
-/// carrying `fields` percent-encoded, signed the way every other call here is.
+/// carrying `fields` percent-encoded, signed the way every other call here is — ASKING to be
+/// answered `application/json`, which is what a caller of this surface with no XML parser
+/// sends (and what an API Gateway integration placing such a call assumes).
 ///
-/// The ONE builder of a request on that surface, so no suite re-derives the form.
+/// The ONE builder of a request on that surface, so no suite re-derives the form. A suite
+/// driving what the surface answers a caller that asked for something ELSE — or for nothing
+/// in particular, which is an old SDK — builds it through [`query_request_accepting`].
 pub fn query_request(action: &str, fields: &[QueryField]) -> http::Request<Bytes> {
+    query_request_accepting(Some(QUERY_JSON_CONTENT_TYPE), action, fields)
+}
+
+/// The same request, asking for `accepted` — `None` for a client that sends no `Accept` at
+/// all, which asks for no serialization in particular.
+pub fn query_request_accepting(
+    accepted: Option<&str>,
+    action: &str,
+    fields: &[QueryField],
+) -> http::Request<Bytes> {
     let mut body = format!("Action={action}&Version={QUERY_API_VERSION}");
     for (name, value) in fields {
         body.push('&');
@@ -460,14 +564,26 @@ pub fn query_request(action: &str, fields: &[QueryField]) -> http::Request<Bytes
         body.push_str(&form_encode(value));
     }
     let authorization = authorization_in(REGION);
-    request_with(
-        &[
-            ("host", HOST),
-            ("content-type", FORM_CONTENT_TYPE),
-            ("authorization", authorization.as_str()),
-        ],
-        body.into_bytes(),
-    )
+    let mut headers: Vec<(&str, &str)> = vec![
+        ("host", HOST),
+        ("content-type", FORM_CONTENT_TYPE),
+        ("authorization", authorization.as_str()),
+    ];
+    if let Some(accepted) = accepted {
+        headers.push(("accept", accepted));
+    }
+    request_with(&headers, body.into_bytes())
+}
+
+/// One AWS Query call asking for `accepted`: the seam a suite drives the serialization the
+/// surface answers in through.
+pub async fn query_call_accepting(
+    router: &MultiServiceRouter,
+    accepted: Option<&str>,
+    action: &str,
+    fields: &[QueryField],
+) -> WireAnswer {
+    dispatched(router, query_request_accepting(accepted, action, fields)).await
 }
 
 /// One AWS Query call.
