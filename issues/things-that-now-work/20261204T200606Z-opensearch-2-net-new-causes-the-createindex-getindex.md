@@ -80,3 +80,62 @@ Cause 2 of 2:
 6. Re-read both settings and re-attempt the blocked write repeatedly across a sustained window: neither block is ever removed and the write stays 403.
 7. PUT the setting back to false on each index: the identical write must then answer 200/201 and GET the document 200 with found=true.
 8. Re-replay opensearch.managed-domain-strips-index-blocks-write-but-honours-read-only.
+
+## Resolution
+
+Both flows are SERVED, call for call, by the emulator this issue was filed against; neither
+cause is a divergence in what it answers, and no handler needed changing.
+
+Cause 1: a domain that reports `Processing=false` with an `Endpoint` serves every
+index-management call on the next call a client issues — `CreateIndex` answers `CREATED`,
+`GetIndex` echoes the analyzer on the settings and on the field under the index's own name,
+a mappings-only `UpdateIndex` answers `UPDATED`, the schema whose analyzer name carries a
+character outside ASCII is refused `424 DependencyFailureException` with the whole fixed
+sentence on every attempt and stores nothing, `GetIndex` for it answers
+`ResourceNotFoundException` with the index the request named, `DeleteIndex` answers
+`DELETED`, the deleted name answers that same not-found sentence and is then reusable by a
+create answering `CREATED`. That whole sequence is driven over the wire, over three engine
+releases, by `tests/all/ready_domain_serves_the_next_call.rs`; the refusal itself is driven
+over every kind of analysis component, five scripts and both spellings of the settings
+section by `tests/all/index_management_rules.rs`; and that a domain reporting itself ready
+never answers the dependency sentence is pinned by `tests/all/index_cluster_dependency.rs`.
+
+Cause 2: the address a managed domain publishes admits the principal its own
+`AccessPolicies` document allows on the FIRST signed request after the domain reports an
+endpoint, `PUT /<idx>/_settings` with `index.blocks.write` or `index.blocks.read_only`
+answers `200 {"acknowledged": true}`, the flat settings read-back reports `"true"`, a
+document write into either index is refused `403` `cluster_block_exception` with the block's
+own distinct reason naming the index, neither setting is ever removed, and clearing it lets
+the identical write through. `tests/all/index_block_enforcement.rs` pins the per-block
+levels, the distinct reasons and the lift; `tests/all/refused_writes_leave_the_index_unchanged.rs`
+(added with this resolution) pins the leg that was not covered anywhere: a refused write
+STORES NOTHING — the document it addressed reads back `404 found:false`, the documents the
+index already held are untouched, the setting still reads in force afterwards, and the
+identical write lands and reads back once the setting is cleared — over every block of the
+engine's registry that covers a write, in both forms a client writes one document in (the
+document route and a bulk item), driven at the published address.
+
+Why the two checks still report "Check timed out after 60.0s": each mandates an
+unconditional sampling window longer than the harness's per-check cap, so it reaches no
+verdict against any target. `opensearch.index-settings-unicode-analyzer-rejected` calls
+`_sustained_error_code(attempts=15, interval_s=20.0)` — 300 s of sampling after its control
+arm — and the replay key places its timeout inside that loop
+(`_sustained_error_code#19 time.sleep(interval_s)`).
+`opensearch.managed-domain-strips-index-blocks-write-but-honours-read-only` asserts a 240 s
+persistence window, and its key (`run#29 time.sleep(_POLL_INTERVAL_S)`) is a LATER line than
+the `run#12` (settings read-back) and `run#16` (the 403) assertions earlier replays of the
+same check reported, so the flow now passes those and is cut off in the persistence window.
+The same arithmetic is already recorded in this repository: see
+`issues/things-that-now-work/20261201T041707Z-logs-opensearch-the-cloudformation-deployed-fgac-opensearch-domain-f0ac0e.md`
+(the 300 s floor) and
+`issues/things-that-do-not-work/20261204T164739Z-opensearch-a-started-domain-maintenance-action-never-reaches.md`,
+which excluded both checks as not attributable for exactly this reason.
+
+The one poll interval a waiting client spends on the creation window is not that cause: a
+`CreateDomain` answers a domain that is still being created, with no address published, and
+the window the clock owes that provisioning is the service's own non-zero span — required by
+AWS's semantics (domain creation takes 15-30 minutes there) and by the recorded checks that
+assert a just-created domain is still creating, which
+`issues/things-that-now-work/20261130T090955Z-opensearch-2-net-new-causes-createdomain-s-provisioning.md`
+restored it for. Collapsing it would regress those and would still leave both windows above
+unmet.
