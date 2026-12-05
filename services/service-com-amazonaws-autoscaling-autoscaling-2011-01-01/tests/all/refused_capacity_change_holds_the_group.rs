@@ -67,18 +67,13 @@ enum Refusal {
 
 impl Refusal {
     /// The whole `Message` the refusal carries, for a group bounded by `min_size`/`max_size`
-    /// and a request asking for `asked`.
+    /// and a request asking for `asked` — from the one formatter this crate's tests state each
+    /// of these sentences in ([`crate::support`]), parameterised by this row's own numbers.
     fn message(self, asked: i32, min_size: i32, max_size: i32) -> String {
         match self {
-            Self::BelowMinimum => format!(
-                "New SetDesiredCapacity value {asked} is below min value {min_size} for the \
-                 AutoScalingGroup."
-            ),
-            Self::AboveMaximum => format!(
-                "New SetDesiredCapacity value {asked} is above max value {max_size} for the \
-                 AutoScalingGroup."
-            ),
-            Self::Negative => format!("New SetDesiredCapacity value {asked} is negative."),
+            Self::BelowMinimum => crate::support::capacity_below_min_message(asked, min_size),
+            Self::AboveMaximum => crate::support::capacity_above_max_message(asked, max_size),
+            Self::Negative => crate::support::negative_capacity_message(asked),
         }
     }
 }

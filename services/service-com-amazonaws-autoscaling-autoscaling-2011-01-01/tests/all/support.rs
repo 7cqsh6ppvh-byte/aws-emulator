@@ -713,6 +713,54 @@ pub fn negative_min_size_message(min_size: impl ::std::fmt::Display) -> String {
     format!("Min bound, {min_size}, must be non-negative")
 }
 
+/// The whole message `SetDesiredCapacity` refuses a capacity BELOW the group's own minimum
+/// with: fixed text apart from the capacity the request asked for and the bound of the stored
+/// group it is below, and the sentence ends after `AutoScalingGroup`.
+///
+/// THE ONE COPY for this crate's tests, for the same reason [`max_below_min_message`] is one:
+/// written out here rather than taken from the service's own builder, and parameterised so
+/// each row states its own numbers.
+pub fn capacity_below_min_message(
+    asked: impl ::std::fmt::Display,
+    min_size: impl ::std::fmt::Display,
+) -> String {
+    format!(
+        "New SetDesiredCapacity value {asked} is below min value {min_size} for the \
+         AutoScalingGroup."
+    )
+}
+
+/// The same sentence for a capacity ABOVE the group's own maximum.
+pub fn capacity_above_max_message(
+    asked: impl ::std::fmt::Display,
+    max_size: impl ::std::fmt::Display,
+) -> String {
+    format!(
+        "New SetDesiredCapacity value {asked} is above max value {max_size} for the \
+         AutoScalingGroup."
+    )
+}
+
+/// The whole message a capacity that is no count of instances at all is refused with: it names
+/// no bound, because no bound of the group is what such a request missed.
+pub fn negative_capacity_message(asked: impl ::std::fmt::Display) -> String {
+    format!("New SetDesiredCapacity value {asked} is negative.")
+}
+
+/// The whole message an operation that sets a group's THREE sizes together refuses an
+/// out-of-bounds desired capacity with: the capacity it was handed, between the two bounds the
+/// request leaves the group with.
+pub fn desired_capacity_between_bounds_message(
+    asked: impl ::std::fmt::Display,
+    min_size: impl ::std::fmt::Display,
+    max_size: impl ::std::fmt::Display,
+) -> String {
+    format!(
+        "Desired capacity:{asked} must be between the specified min size:{min_size} and max \
+         size:{max_size}"
+    )
+}
+
 /// The text of the first `<tag>…</tag>`, or `""` when the member is absent.
 pub fn tag_value(xml: &str, tag: &str) -> String {
     tag_values(xml, tag).first().cloned().unwrap_or_default()
