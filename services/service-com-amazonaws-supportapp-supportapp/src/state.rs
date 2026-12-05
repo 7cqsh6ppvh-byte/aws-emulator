@@ -744,7 +744,7 @@ fn declared_pattern_violation(
 ///
 /// This is the one composition every declared constraint this module applies by hand is
 /// worded by — whichever member drew the clause and whichever kind of constraint it broke
-/// ([`declared_pattern_violation`], [`channel_role_arn_length_violation`]) — so the rule
+/// ([`declared_pattern_violation`], [`DeclaredLength::violation`]) — so the rule
 /// lives in one place instead of once per member and two handler-raised refusals of this
 /// service cannot word the same class of clause differently:
 ///
@@ -785,6 +785,20 @@ struct DeclaredLength {
 }
 
 impl DeclaredLength {
+    /// The declared MAXIMUM alone, as bounds no value's length can be under — for a member
+    /// whose declared minimum this module draws no clause from because another rule of the
+    /// same request judges a value under it (`channelRoleArn`, whose form the pass-role
+    /// attempt judges: see [`CHANNEL_ROLE_ARN_LENGTH`] and
+    /// [`channel_role_account_refusal`]).
+    ///
+    /// Stating a lone maximum as bounds is what keeps it on the one composition
+    /// ([`Self::violation`]): the length under test is still the CHARACTER count, the bound
+    /// is still narrowed by [`as_bound`], and the clause is still the `MaxLength` one, so a
+    /// member applying its maximum alone cannot drift from one applying both bounds.
+    const fn up_to(max: usize) -> Self {
+        Self { min: 0, max }
+    }
+
     /// The clause `value` draws from these bounds, or `None` when its length is within them.
     ///
     /// Composed exactly as the framework's own constraint walk composes it, so a bound this
@@ -991,6 +1005,18 @@ pub const MAX_CHANNEL_ROLE_ARN_LEN: usize = 2048;
 /// validation envelope states a member with.
 const CHANNEL_ROLE_ARN_PATH: &str = "channelRoleArn";
 
+/// The declared `@length` bounds this path draws `channelRoleArn`'s clause from: the
+/// member's declared MAXIMUM ([`MAX_CHANNEL_ROLE_ARN_LEN`]) alone
+/// ([`DeclaredLength::up_to`]), stated so the maximum goes through the same
+/// [`DeclaredLength`] every sibling member of a channel write states its bounds through.
+///
+/// The member also declares a `@length` MINIMUM (`roleArn`, `@length min 31 max 2048`,
+/// `smithy_query(query="shape",shape="roleArn")`) which this path deliberately draws no
+/// clause from: a value under it is a value outside the member's FORM, and the pass-role
+/// attempt is what judges that ([`channel_role_account_refusal`]), in the modelled
+/// `AccessDeniedException` rather than a request-validation clause.
+const CHANNEL_ROLE_ARN_LENGTH: DeclaredLength = DeclaredLength::up_to(MAX_CHANNEL_ROLE_ARN_LEN);
+
 /// Why the `channelRoleArn` a write carried is too long to hold, as the clause the refusal
 /// names it in, or `None` when it fits.
 ///
@@ -1015,25 +1041,19 @@ const CHANNEL_ROLE_ARN_PATH: &str = "channelRoleArn";
 /// clause every other member of this service is refused with (`accountAlias`'s length clause
 /// among them) instead of in the prose envelope this service reserves for a rule the model
 /// cannot express. Only the bound is this rule's: the clause itself is composed by
-/// [`declared_constraint_violation`], the one composition every declared constraint this
-/// module applies by hand is worded by, so the value is quoted under the shared echo ceiling
-/// and no message is sized by the request.
+/// [`DeclaredLength::violation`] — the one composition of a declared `@length` clause this
+/// module holds, which the sibling members of the same write go through too — so the length
+/// is counted in characters, the bound is narrowed by [`as_bound`], the kind is the
+/// `MaxLength` one, and the value is quoted through [`declared_constraint_violation`]'s
+/// shared echo ceiling with no message sized by the request. Which bound this member draws
+/// a clause from is [`CHANNEL_ROLE_ARN_LENGTH`]'s.
 /// Like every other constraint this module applies by hand it yields the CLAUSE and not a
 /// whole refusal, so the clauses one request draws travel in one envelope
 /// ([`channel_write_refusal`]).
 fn channel_role_arn_length_violation(
     role_arn: &str,
 ) -> Option<::aws_smithy_schema_server::constraints::Violation> {
-    if role_arn.chars().count() <= MAX_CHANNEL_ROLE_ARN_LEN {
-        return None;
-    }
-    Some(declared_constraint_violation(
-        CHANNEL_ROLE_ARN_PATH,
-        ::aws_smithy_schema_server::constraints::ViolationKind::MaxLength(
-            i64::try_from(MAX_CHANNEL_ROLE_ARN_LEN).unwrap_or(i64::MAX),
-        ),
-        role_arn,
-    ))
+    CHANNEL_ROLE_ARN_LENGTH.violation(CHANNEL_ROLE_ARN_PATH, role_arn)
 }
 
 /// Which refusal a `channelRoleArn` draws, as the modelled error class it is answered in
