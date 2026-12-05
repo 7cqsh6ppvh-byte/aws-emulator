@@ -19,21 +19,32 @@
 //! is the harness default by accident — and, inside each Region, over every Environment
 //! its own catalog offers.
 //!
-//! The last suite here pins the other half of that rule: the three operations whose
+//! One suite here pins the other half of that rule: the three operations whose
 //! SUBJECT is an Environment (the per-id read, the attach-point listing and the create)
 //! resolve an id through ONE judgement, so they answer an unresolvable one with ONE
 //! answer — the same status, the same code and the same sentence, compared against each
 //! other rather than each against a constant — and serve a resolvable one.
+//!
+//! The last suite pins what the Region a request is served in may do to the id that
+//! catalog PUBLISHES: a Region is read off the request's SigV4 credential scope, which
+//! the framework bounds by nothing but "non-empty and carrying no `/`", while the
+//! `environmentId` the catalog publishes travels on a member the model bounds — so the
+//! id is derived from a Region LABEL rather than assembled out of that text, and what a
+//! Region's listing offers is addressable through that Region's own endpoint whatever
+//! was signed for. Its rows are the forms a credential scope's region field can take
+//! ([`crate::arn_region_segment_is_not_a_scope::signing_regions`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 
-use service_com_amazonaws_interconnect_interconnect::state::environment_not_found_message;
+use service_com_amazonaws_interconnect_interconnect::state::{
+    environment_catalog, environment_in_region, environment_not_found_message, DEFAULT_REGION,
+};
 
 use crate::emulator::{
-    available_bandwidths, code, creatable_environments, message, text, Emulator,
-    DEFAULT_SIGNING_REGION,
+    available_bandwidths, carries_connections, code, creatable_environments, create_request,
+    message, text, Emulator, DEFAULT_SIGNING_REGION,
 };
 
 /// The account id every ARN this emulator mints carries.
@@ -585,5 +596,197 @@ async fn the_filters_and_cursors_stay_inside_the_called_regions_catalog() {
             &walked, catalog,
             "case {region:?}: expected the paged walk to equal the unpaged catalog, got {walked:?}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The id the catalog PUBLISHES, against the member it travels on
+// ---------------------------------------------------------------------------
+
+/// The rows of the suite below: the forms a request's SigV4 credential scope can carry
+/// in its region field, and the Region the service then serves that request in.
+///
+/// The forms themselves are the shared table
+/// ([`crate::arn_region_segment_is_not_a_scope::signing_regions`]) — one statement of
+/// what that text can be, whichever derived identifier a suite is about — plus the two
+/// widths this member's own ceiling makes interesting: region text as wide as the
+/// longest `EnvironmentId` the model admits, and one character wider. Text outside the
+/// Region-label grammar names no Region an endpoint has, so the service's own
+/// [`DEFAULT_REGION`] serves those requests.
+fn published_id_rows() -> Vec<crate::arn_region_segment_is_not_a_scope::SigningRegion> {
+    let mut rows = crate::arn_region_segment_is_not_a_scope::signing_regions();
+    let (_, max) = ENVIRONMENT_ID_LENGTH;
+    rows.push((
+        "region text as wide as the longest EnvironmentId the model admits",
+        "a".repeat(max),
+        DEFAULT_REGION.to_string(),
+    ));
+    rows.push((
+        "region text one character wider than that",
+        "a".repeat(max + 1),
+        DEFAULT_REGION.to_string(),
+    ));
+    rows
+}
+
+/// RULE: the `environmentId` a Region's catalog publishes is DERIVED from the Region
+/// label a request is served in, never assembled out of the credential-scope region
+/// text the framework leaves unbounded — so every published id satisfies the
+/// `@length(min: 1, max: 64)` the model gives `EnvironmentId`
+/// (`smithy_query(query="shape",shape="EnvironmentId")`) and is addressable, through
+/// the same endpoint, by every operation whose input member carries that same
+/// constraint: the per-id read, the attach-point listing and the create.
+#[tokio::test]
+async fn a_published_environment_id_fits_its_member_and_is_addressable_whatever_was_signed_for() {
+    let emulator = Emulator::new();
+    let (min, max) = ENVIRONMENT_ID_LENGTH;
+
+    for (seed, (case, signed, served)) in published_id_rows().into_iter().enumerate() {
+        let catalog = emulator.environments_in(&signed).await;
+        assert!(
+            !catalog.is_empty(),
+            "case {case:?}: expected the endpoint to offer a catalog, got {catalog:?}"
+        );
+        // The catalog is the catalog of the Region the request is SERVED in, so no part
+        // of it grows with — or varies by — text that names no Region at all.
+        let served_catalog = emulator.environments_in(&served).await;
+        assert_eq!(
+            catalog, served_catalog,
+            "case {case:?}: expected the catalog of {served:?}, got {catalog:?}"
+        );
+
+        for environment in &catalog {
+            let id = text(environment, "environmentId");
+            let length = id.chars().count();
+            assert!(
+                (min..=max).contains(&length),
+                "case {case:?}: EnvironmentId is @length{ENVIRONMENT_ID_LENGTH:?}, got {length} characters in {id:?}"
+            );
+
+            // The per-id read takes the id the listing just published and answers the
+            // very entry it published.
+            let (status, body) = emulator
+                .ic_in(&signed, "GetEnvironment", json!({ "id": id }))
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}/{id:?}: expected GetEnvironment to accept the published id, got {status} with {body:?}"
+            );
+            assert_eq!(
+                &body["environment"], environment,
+                "case {case:?}/{id:?}: expected GetEnvironment to report the listed record, got {:?}",
+                body["environment"]
+            );
+
+            // So does the attach-point listing for that Environment.
+            let (status, body) = emulator
+                .ic_in(&signed, "ListAttachPoints", json!({ "environmentId": id }))
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}/{id:?}: expected ListAttachPoints to accept the published id, got {status} with {body:?}"
+            );
+            assert!(
+                body["attachPoints"].is_array(),
+                "case {case:?}/{id:?}: expected a served attach-point page, got {body:?}"
+            );
+
+            // And a create places a connection on it, which carries the same id on
+            // `Connection$environmentId` — the member with the identical constraint.
+            if !carries_connections(environment) {
+                continue;
+            }
+            let bandwidth = available_bandwidths(environment)
+                .into_iter()
+                .next()
+                .expect("an Environment that carries connections offers a bandwidth");
+            let placement = (id.clone(), bandwidth);
+            let request =
+                create_request(&emulator, &signed, &placement, 7_000 + seed, None, None).await;
+            let (status, body) = emulator.ic_in(&signed, "CreateConnection", request).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}/{id:?}: expected CreateConnection to accept the published id, got {status} with {body:?}"
+            );
+            let placed = text(&body["connection"], "environmentId");
+            assert_eq!(
+                placed, id,
+                "case {case:?}/{id:?}: expected the connection to carry the published environmentId, got {placed:?}"
+            );
+        }
+    }
+}
+
+/// RULE at the MINT itself: the catalog derives its `environmentId` from a Region LABEL
+/// whatever text it is handed, so no request can take a published id outside the member
+/// it travels on, and the id the catalog publishes is the id that catalog RESOLVES.
+/// Swept over every region width a credential scope could carry — the one dimension
+/// that would decide whether a verbatim id still fits — and over text the label charset
+/// rejects at any width.
+#[test]
+fn the_catalog_bounds_the_published_id_for_every_region_text() {
+    let (min, max) = ENVIRONMENT_ID_LENGTH;
+    let widths = (1..=200).map(|length| {
+        (
+            format!("a region field of {length} characters"),
+            crate::arn_region_segment_is_not_a_scope::label_of_length(length),
+        )
+    });
+    // Text the label charset rejects, whatever its width: the forms a credential scope
+    // can carry that name no Region an endpoint has.
+    let charsets = [
+        "us:east",
+        "US-EAST-1",
+        "us_east_1",
+        "us-east-1.example.test",
+        "us east 1",
+        "us-east-1/",
+        "eu-wést-1",
+        "",
+    ]
+    .into_iter()
+    .map(|candidate| {
+        (
+            format!("the region field {candidate:?}"),
+            candidate.to_string(),
+        )
+    });
+
+    for (case, candidate) in widths.chain(charsets) {
+        // The catalog the service serves that text is the catalog of a Region LABEL:
+        // the text itself when it is one, the service's own Region otherwise.
+        let served = service_common::arn::region_label(&candidate).unwrap_or(DEFAULT_REGION);
+        let catalog = environment_catalog(&candidate);
+        // `Environment` carries no equality of its own, so the two catalogs are compared
+        // by their whole rendering — every member of every entry, not just the ids.
+        assert_eq!(
+            format!("{catalog:?}"),
+            format!("{:?}", environment_catalog(served)),
+            "case {case:?}: expected the catalog of {served:?}, got {catalog:?}"
+        );
+        assert!(
+            !catalog.is_empty(),
+            "case {case:?}: expected a published catalog, got {catalog:?}"
+        );
+
+        for (key, environment) in &catalog {
+            let length = environment.environment_id.chars().count();
+            assert!(
+                (min..=max).contains(&length),
+                "case {case:?}: EnvironmentId is @length{ENVIRONMENT_ID_LENGTH:?}, got {length} characters in {:?}",
+                environment.environment_id
+            );
+            assert_eq!(
+                key, &environment.environment_id,
+                "case {case:?}: expected the catalog to be keyed by the id it publishes, got {key:?}"
+            );
+            // The id a catalog publishes is the id that catalog resolves, which is what
+            // every operation whose subject is an Environment reads it through.
+            let resolved = environment_in_region(&candidate, key);
+            assert!(
+                resolved.is_some(),
+                "case {case:?}: expected the published id {key:?} to resolve in the catalog that published it"
+            );
+        }
     }
 }

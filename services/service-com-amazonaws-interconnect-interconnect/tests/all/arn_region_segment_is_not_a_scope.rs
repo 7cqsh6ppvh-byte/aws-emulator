@@ -446,7 +446,10 @@ const CONNECTION_ID_PREFIXES: [&str; 2] = ["mcc", "lmcc"];
 const CONNECTION_ID_SUFFIX_WIDTH: usize = 8;
 
 /// A Region label of exactly `length` characters, inside the `[a-z0-9-]` charset.
-fn label_of_length(length: usize) -> String {
+///
+/// Shared with the suites whose rows sweep the WIDTH of a request's region text, so one
+/// statement of the charset serves them all.
+pub(crate) fn label_of_length(length: usize) -> String {
     let mut label = String::from("us-");
     while label.chars().count() < length {
         label.push('a');
@@ -457,7 +460,7 @@ fn label_of_length(length: usize) -> String {
 
 /// One row: the case, the text the request's SigV4 credential scope carries in its
 /// region field, and the Region the service must then serve that request in.
-type SigningRegion = (&'static str, String, String);
+pub(crate) type SigningRegion = (&'static str, String, String);
 
 /// The rows: what a request can be signed for, and the Region it is served in.
 ///
@@ -466,7 +469,11 @@ type SigningRegion = (&'static str, String, String);
 /// are the forms it can take. Text inside the label grammar IS the Region the request
 /// addresses; anything else names no Region an endpoint has, so the service's own
 /// [`DEFAULT_REGION`] serves the request instead.
-fn signing_regions() -> Vec<SigningRegion> {
+///
+/// Shared with every suite whose rule is about a value DERIVED from that text, so the
+/// forms a credential scope can carry are stated once rather than once per identifier
+/// they travel in.
+pub(crate) fn signing_regions() -> Vec<SigningRegion> {
     let default = DEFAULT_REGION.to_string();
     vec![
         (

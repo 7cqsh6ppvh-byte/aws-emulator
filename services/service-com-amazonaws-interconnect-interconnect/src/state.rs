@@ -657,6 +657,9 @@ pub fn request_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> Stri
 /// [`request_region`] already reads a request's Region as a label, so this is what keeps
 /// the MINT itself inside the member's bounds whatever text reaches it — the one rule
 /// in one place, applied where the value is built rather than trusted to its caller.
+/// Every server-owned identifier this service derives from a Region reduces it here:
+/// the ARN a create mints ([`connection_arn`]) and the `environmentId` a catalog
+/// publishes ([`environment_id_in`]) alike.
 pub fn arn_region(candidate: &str) -> &str {
     ::service_common::arn::region_label(candidate).unwrap_or(DEFAULT_REGION)
 }
@@ -2509,12 +2512,19 @@ fn region_facility_code(region: &str) -> &str {
 /// The facility — and so the Region — is part of the identifier because an Environment
 /// belongs to one: the same partner offering reached through two regional endpoints is
 /// two Environments, each producing connections that land in its own Region, so no
-/// single id can name both. `region` is a Region LABEL — the only Region a request is
-/// served in ([`request_region`]) — so the id is `mce-aws-` plus the partner token plus
-/// a hyphen and at most twenty characters, well inside the `@length(min: 1, max: 64)`
-/// the model gives `EnvironmentId`.
+/// single id can name both. The Region is read as a LABEL here, at the MINT, exactly as
+/// the Region segment of a connection ARN is ([`arn_region`]): the id travels on
+/// `EnvironmentId`, `@length(min: 1, max: 64)`, and on the identically bounded
+/// `Connection$environmentId`, while the text a request's credential scope carries is
+/// bounded by nothing — so the id is `mce-aws-` plus the partner token plus a hyphen and
+/// at most [`::service_common::arn::MAX_REGION_LENGTH`] characters, inside the member
+/// whatever reached this function, and addressable by every operation whose input member
+/// carries the same bound.
 fn environment_id_in(partner: &str, region: &str) -> String {
-    format!("mce-aws-{partner}-{}", region_facility_code(region))
+    format!(
+        "mce-aws-{partner}-{}",
+        region_facility_code(arn_region(region))
+    )
 }
 
 /// The partner the service publishes its cloud-service-provider offering with, spelled
