@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The capability elements the shared `rds` Query front door publishes on a record of its
-//! engine-version and orderable-option catalogs that no view's model declares.
+//! The elements the shared `rds` Query front door publishes on a record it answers with —
+//! one of its engine-version and orderable-option catalogs, or one DB instance — that no
+//! view's model declares a member for.
 //!
 //! # The gap this closes
 //!
@@ -19,6 +20,19 @@
 //! finds in NONE of the three models. A client that branches on one of them reads absence
 //! where the door answers an explicit value, and cannot tell "this engine does not offer
 //! it" from "the service did not answer".
+//!
+//! The same gap is open on the door's DB INSTANCE record, which the recorded wire renders
+//! `HttpEndpointEnabled` on — a name
+//! `smithy_query(query="shape",shape="DBInstance")` finds in none of the three models
+//! either. It reports the RDS Data API HTTP endpoint, and that endpoint is a DB CLUSTER's:
+//! `DBCluster` carries the only modelled member for the flag, `CreateDBCluster` and
+//! `ModifyDBCluster` carry the only `EnableHttpEndpoint` input, and `EnableHttpEndpoint` /
+//! `DisableHttpEndpoint` address a cluster by `ResourceArn` ("The Amazon Resource Name (ARN)
+//! of the DB cluster"). No input or operation of a DB instance enables one, so an instance
+//! has no HTTP endpoint of its own and the element the door publishes on an instance record
+//! reports it off ([`INSTANCE_HTTP_ENDPOINT_ENABLED`]) — a definite value, where absence
+//! leaves a client that gates a Data API call on the flag unable to tell "not enabled" from
+//! "not answered".
 //!
 //! For an engine whose own control plane publishes a capability catalog, every one of those
 //! elements is an engine-fixed fact that catalog already holds
@@ -39,7 +53,8 @@
 //! `smithy-model/` are the vendored contract, so this closes the gap at the typed
 //! [`Operation`] seam instead — exactly as [`crate::query_decimal_floats`] closes the
 //! floating-point rendering gap, and in the same shape: the wrapped operation's output is
-//! serialized with each catalog record carrying the elements above, and nothing else about
+//! serialized with each record above carrying the elements this door publishes on it, and
+//! nothing else about
 //! the walk changes. Every modelled element keeps its name, its order and its schema, and a
 //! record of an engine whose control plane publishes no such catalog is untouched.
 //!
@@ -68,7 +83,7 @@
 //! the elements the wire renders on the UPGRADE TARGETS of an engine this door answers from
 //! its own tables are not written: no recorded answer for them has been read back for those
 //! engines yet, and the report that carries them is the one that owns the question. The seam
-//! for them is this one, keyed on their own record ([`CatalogRecord::UpgradeTarget`]).
+//! for them is this one, keyed on their own record ([`DoorRecord::UpgradeTarget`]).
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
@@ -206,27 +221,50 @@ element_schema!(
     2
 );
 
-/// A record of one of this door's published catalogs, as the shapes of every view name it.
+// One DB instance.
+element_schema!(
+    INSTANCE_HTTP_ENDPOINT,
+    "DBInstance",
+    "HttpEndpointEnabled",
+    ShapeType::Boolean,
+    0
+);
+
+/// What the Data API HTTP endpoint element reports on a DB INSTANCE record: off, for every
+/// instance of every engine.
+///
+/// The endpoint is a DB CLUSTER's — see this module's header for the members, the inputs and
+/// the two toggles that are the whole published scope of it — so no DB instance has one to
+/// enable and none can report it on. It is published as the flag's own scope rather than read
+/// off the instance, exactly as the capability elements of a catalog record are: there is no
+/// per-instance state behind it to read, because no operation of this door writes one.
+const INSTANCE_HTTP_ENDPOINT_ENABLED: bool = false;
+
+/// A record this front door publishes elements of its own on: one of its published catalogs,
+/// or one DB instance.
 ///
 /// Matched by SHAPE NAME: the three models of this one door declare these records under the
 /// same names in their own namespaces, so one rule serves whichever view answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CatalogRecord {
+enum DoorRecord {
     /// `DBEngineVersion` — one published engine version.
     EngineVersion,
     /// `UpgradeTarget` — one version an engine version can be upgraded to.
     UpgradeTarget,
     /// `OrderableDBInstanceOption` — one orderable (version, class, storage type).
     OrderableOption,
+    /// `DBInstance` — one DB instance, whatever operation answers with it.
+    DbInstance,
 }
 
-impl CatalogRecord {
+impl DoorRecord {
     /// The record `schema` names, or `None` for every other structure.
     fn of(schema: &Schema) -> Option<Self> {
         match schema.shape_id().shape_name() {
             "DBEngineVersion" => Some(Self::EngineVersion),
             "UpgradeTarget" => Some(Self::UpgradeTarget),
             "OrderableDBInstanceOption" => Some(Self::OrderableOption),
+            "DBInstance" => Some(Self::DbInstance),
             _ => None,
         }
     }
@@ -245,7 +283,18 @@ impl CatalogRecord {
     /// one record are published together or not at all, so a client reading the record cannot
     /// find half a projection. The same holds for a record of a published catalog that names
     /// a RELEASE that catalog has no row for.
+    ///
+    /// A DB INSTANCE record is answered first and from neither source: its one element is the
+    /// published scope of the Data API HTTP endpoint itself
+    /// ([`INSTANCE_HTTP_ENDPOINT_ENABLED`]), which no member of the record narrows, so every
+    /// instance of every engine carries it.
     fn published_elements(self, identity: &RecordIdentity) -> Vec<PublishedElement> {
+        if self == Self::DbInstance {
+            return vec![PublishedElement::Flag(
+                &INSTANCE_HTTP_ENDPOINT,
+                INSTANCE_HTTP_ENDPOINT_ENABLED,
+            )];
+        }
         let (Some(engine), Some(version)) = (
             identity.engine.as_deref(),
             identity.engine_version.as_deref(),
@@ -266,6 +315,8 @@ impl CatalogRecord {
                     version,
                     identity.db_instance_class.as_deref(),
                 ),
+                // Answered above, where a DB instance record leaves this function.
+                Self::DbInstance => Vec::new(),
             };
         };
         match self {
@@ -306,6 +357,8 @@ impl CatalogRecord {
                     catalog.options.requires_custom_processor_features,
                 ),
             ],
+            // Answered above, where a DB instance record leaves this function.
+            Self::DbInstance => Vec::new(),
         }
     }
 }
@@ -679,8 +732,8 @@ impl RecordIdentity {
     }
 }
 
-/// One output shape, serialized with every catalog record carrying the elements this door
-/// publishes on it — the output's OWN shape included, when the operation answers with one
+/// One output shape, serialized with every record this door publishes elements on carrying
+/// them — the output's OWN shape included, when the operation answers with one
 /// record rather than with a report holding them (the three custom engine version operations
 /// answer with a `DBEngineVersion`).
 ///
@@ -689,14 +742,14 @@ pub struct CatalogElements<T> {
     /// The output as the handler built it.
     output: T,
     /// The schema of that output's own shape, which is what says whether the output IS one of
-    /// this door's catalog records.
+    /// the records this door publishes elements on.
     schema: &'static Schema,
 }
 
 impl<T: SerializableStruct> SerializableStruct for CatalogElements<T> {
     fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
-        match CatalogRecord::of(self.schema) {
-            Some(record) => PublishedCatalogRecord {
+        match DoorRecord::of(self.schema) {
+            Some(record) => PublishedDoorRecord {
                 record,
                 inner: &self.output,
             }
@@ -727,19 +780,19 @@ impl SerializableStruct for CatalogElementsRef<'_> {
     }
 }
 
-/// One catalog record, serialized as the front door publishes it: its own modelled members
-/// first, then the elements of [`CatalogRecord::published_elements`].
+/// One record this door publishes elements on, serialized as it publishes it: the record's
+/// own modelled members first, then the elements of [`DoorRecord::published_elements`].
 ///
 /// The record's `Engine` and `EngineVersion` are read as the record writes them, so the
 /// added elements are a function of the record itself.
-struct PublishedCatalogRecord<'a> {
-    /// Which catalog record this is.
-    record: CatalogRecord,
+struct PublishedDoorRecord<'a> {
+    /// Which record this is.
+    record: DoorRecord,
     /// The record as the handler built it.
     inner: &'a dyn SerializableStruct,
 }
 
-impl SerializableStruct for PublishedCatalogRecord<'_> {
+impl SerializableStruct for PublishedDoorRecord<'_> {
     fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
         let mut identity = RecordIdentity::default();
         {
@@ -772,10 +825,10 @@ impl ShapeSerializer for CatalogSerializer<'_, '_> {
         schema: &Schema,
         value: &dyn SerializableStruct,
     ) -> Result<(), SerdeError> {
-        match CatalogRecord::of(schema) {
+        match DoorRecord::of(schema) {
             Some(record) => self
                 .inner
-                .write_struct(schema, &PublishedCatalogRecord { record, inner: value }),
+                .write_struct(schema, &PublishedDoorRecord { record, inner: value }),
             None => self.inner.write_struct(schema, &CatalogElementsRef(value)),
         }
     }

@@ -222,9 +222,10 @@ const fn mutates() -> CallKind {
 ///   fractional part that the framework's writer drops for a whole value (see
 ///   [`service_common::query_decimal_floats`]);
 /// * and a record of this door's published engine-version and orderable-option catalogs
-///   carries capability elements no view's model declares (see
+///   carries capability elements no view's model declares, as does its DB INSTANCE record —
+///   the Data API HTTP endpoint flag (see
 ///   [`service_common::rds_front_door_catalog_elements`]). It is applied to EVERY operation
-///   rather than to the two reports that answer those catalogs today, because what carries
+///   rather than to the reports that answer those records today, because what carries
 ///   the elements is the RECORD, not the call that reports it.
 macro_rules! audited {
     (

@@ -18,6 +18,12 @@
 //! a record of the engine whose own control plane publishes the capability catalog they are
 //! read from. A name no projection publishes at all stays absent everywhere.
 //!
+//! The DB INSTANCE record is the one projection of a stored resource the door publishes such
+//! an element on: the Data API HTTP endpoint flag, which no model of the door declares on the
+//! instance shape and the recorded wire renders on every instance envelope. It is asserted
+//! here as present; what it reports is pinned by
+//! `db_instance_data_api_endpoint_element.rs`.
+//!
 //! The table spans what that rule generalises over: the six shapes whose declared member
 //! set this service projects from its own state or from its reference catalogue
 //! (`DBEngineVersion` and the `UpgradeTarget` nested in it, `OrderableDBInstanceOption`,
@@ -78,6 +84,12 @@ const FRONT_DOOR_OPTION_ELEMENTS: &[&str] = &[
     "SupportsOptimizedWrites",
     "RequiresCustomProcessorFeatures",
 ];
+
+/// The same, on a DB INSTANCE record: the Data API HTTP endpoint flag, which the door
+/// publishes on an instance record of every engine. What it REPORTS — the endpoint off, for
+/// every instance, because the endpoint is a DB cluster's — is pinned by
+/// `db_instance_data_api_endpoint_element.rs`.
+const FRONT_DOOR_INSTANCE_ELEMENTS: &[&str] = &["HttpEndpointEnabled"];
 
 /// `DBEngineVersion`: the identity and family of a version, and the capability flags a
 /// client gates on. The undeclared names are the ones no projection of this service
@@ -173,8 +185,12 @@ const DB_CLUSTER: MemberSet = MemberSet {
 };
 
 /// `DBInstance`: the instance envelope every operation that answers with an instance
-/// carries. The Data API HTTP endpoint is a DB CLUSTER's, and the shape declares no member
-/// for it on an instance.
+/// carries. The Data API HTTP endpoint is a DB CLUSTER's and the shape declares no member for
+/// it on an instance, so the flag the recorded wire renders on an instance record is one the
+/// front door itself publishes ([`FRONT_DOOR_INSTANCE_ELEMENTS`]) rather than a declared
+/// member — and the undeclared names below are ones neither the model nor the door carries on
+/// this shape: the capability flag an orderable option declares and the input a cluster's
+/// create takes.
 ///
 /// Source: `smithy_query(query="shape", shape="DBInstance")`.
 const DB_INSTANCE: MemberSet = MemberSet {
@@ -186,7 +202,7 @@ const DB_INSTANCE: MemberSet = MemberSet {
         "DBInstanceClass",
         "VPCNetworkingEnabled",
     ],
-    undeclared: &["HttpEndpointEnabled"],
+    undeclared: &["SupportsHttpEndpoint", "EnableHttpEndpoint"],
 };
 
 /// `DBClusterSnapshot`: the snapshot envelope every operation that answers with a cluster
@@ -416,6 +432,12 @@ async fn a_cluster_an_instance_and_a_snapshot_name_only_the_members_the_model_de
     assert_member_set(
         &format!("{instance_case} (create)"),
         &DB_INSTANCE,
+        &created,
+    );
+    assert_front_door_elements(
+        &format!("{instance_case} (create)"),
+        FRONT_DOOR_INSTANCE_ELEMENTS,
+        true,
         &created,
     );
 
