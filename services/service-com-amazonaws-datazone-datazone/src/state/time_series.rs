@@ -48,6 +48,27 @@ pub const MAX_TIME_SERIES_FORMS_PER_ENTITY: usize = 50;
 /// reason and refused the same way as [`MAX_TIME_SERIES_FORMS_PER_ENTITY`].
 pub const MAX_TIME_SERIES_DATA_POINTS_PER_FORM: usize = 500;
 
+/// How many forms ONE post may list (`TimeSeriesDataPointFormInputList` carries no modelled
+/// length).
+///
+/// AWS publishes no quota for this either, so it is a CHOSEN bound, and it is read BEFORE
+/// the request's forms are resolved: resolving one form reads the form type's stored model
+/// and parses the form's content, so this is what keeps the work one request can ask for
+/// bounded, whatever the list it sends. Refused with the same quota error as the bounds
+/// above.
+pub const MAX_TIME_SERIES_FORMS_PER_POST: usize = 100;
+
+/// The `ServiceQuotaExceededException` message a post listing more forms than
+/// [`MAX_TIME_SERIES_FORMS_PER_POST`] is refused with: the emulator's own bound and the
+/// number the request asked for, so the caller can see by how much.
+#[must_use]
+pub fn too_many_posted_forms_message(asked: usize) -> String {
+    format!(
+        "this emulator imports at most {MAX_TIME_SERIES_FORMS_PER_POST} time series data \
+         points in one call, and this request lists {asked}"
+    )
+}
+
 /// The key one data point is filed under inside its form's series: the instant the point
 /// carries, then the point's own id.
 ///
@@ -391,6 +412,11 @@ pub fn time_series_entity_mut<'a>(domain: &'a mut Domain, entity_id: &str) -> Op
 /// takes that stored revision, or the first revision of a type in the service's namespace
 /// that no store holds, which carries no stored revision to read.
 ///
+/// A form's `content` is an INSTANCE of that revision of the form type, so it is checked
+/// against the schema that revision's model declares: a document carrying a member the
+/// form type does not declare is refused ([`super::content_schema_refusal`]) rather than
+/// imported.
+///
 /// Shared by the post that imports a point and by the replay check that decides whether a
 /// repeated `clientToken` is the same request, so the two cannot read one form
 /// differently.
@@ -411,7 +437,7 @@ pub fn resolved_data_point(
                 .latest_revision()
                 .map(super::FormTypeRevision::revision_string)
                 .unwrap_or_else(|| super::FIRST_REVISION.to_string());
-            match form.type_revision.as_deref() {
+            let type_revision = match form.type_revision.as_deref() {
                 Some(pinned) => {
                     if form_type.revision(pinned).is_none() {
                         return Err(format!(
@@ -422,7 +448,23 @@ pub fn resolved_data_point(
                     pinned.to_string()
                 }
                 None => stored_revision,
+            };
+            // The form's content is an INSTANCE of that revision of the form type, so the
+            // model that revision declares is the schema it is checked against: a content
+            // document carrying a member the type does not declare is refused here, before
+            // the point is imported ([`super::content_schema_refusal`]).
+            if let (Some(content), Some(revision)) =
+                (form.content.as_deref(), form_type.revision(&type_revision))
+            {
+                if let Some(refusal) = super::content_schema_refusal(
+                    &form_type.name,
+                    &revision.model_smithy,
+                    content,
+                ) {
+                    return Err(refusal);
+                }
             }
+            type_revision
         }
         // A form type in the service's namespace that no store holds is registered all
         // the same, so there is no stored revision to check a pin against or to fall back

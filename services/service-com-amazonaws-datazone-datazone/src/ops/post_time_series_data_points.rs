@@ -169,9 +169,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             entity_type_scope_message, now_ms, resolved_data_point, time_series_entity,
-            time_series_entity_mut, PostedDataPoint, TimeSeriesCursor, TimeSeriesDataPoint,
-            ENTITY_TYPE_ASSET, MAX_TIME_SERIES_DATA_POINTS_PER_FORM,
-            MAX_TIME_SERIES_FORMS_PER_ENTITY, NOT_FULLY_IDENTICAL_REQUEST_MESSAGE,
+            time_series_entity_mut, too_many_posted_forms_message, PostedDataPoint,
+            TimeSeriesCursor, TimeSeriesDataPoint, ENTITY_TYPE_ASSET,
+            MAX_TIME_SERIES_DATA_POINTS_PER_FORM, MAX_TIME_SERIES_FORMS_PER_ENTITY,
+            MAX_TIME_SERIES_FORMS_PER_POST, NOT_FULLY_IDENTICAL_REQUEST_MESSAGE,
             TIME_SERIES_ENTITY_NOT_FOUND_MESSAGE,
         };
         use std::collections::BTreeMap;
@@ -234,7 +235,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Every form in the request, read by the rule `crate::state::resolved_data_point`
         // states — including the refusal of a form type the domain holds no form type
-        // for, and of a `typeRevision` that names no revision of it.
+        // for, of a `typeRevision` that names no revision of it, and of a content document
+        // carrying a member that form type does not declare.
+        //
+        // Resolving one form reads the form type's stored model and parses the form's
+        // content, so how many forms one call may list is bounded BEFORE that work is
+        // done: the request cannot ask for more of it than this emulator's own bound.
+        if input.forms.len() > MAX_TIME_SERIES_FORMS_PER_POST {
+            return Err(
+                PostTimeSeriesDataPointsErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: too_many_posted_forms_message(input.forms.len()),
+                    },
+                )
+                .into(),
+            );
+        }
         let posted = input
             .forms
             .iter()

@@ -81,6 +81,14 @@ pub use time_series::*;
 mod managed_form_types;
 pub use managed_form_types::*;
 
+/// The SCHEMA of a metadata form type: the members its stored model declares, and the
+/// refusal a form instance whose content carries a member the type does not declare is due.
+/// A concern of its own, so it lives in its own module beside this one; everything it
+/// declares is re-exported here, so a handler reaches it as `crate::state::…` like the rest
+/// of the store.
+mod form_type_schema;
+pub use form_type_schema::*;
+
 /// Metadata generation runs: the record a run of business-metadata generation over one
 /// asset keeps, and the statuses the clock owes it. A concern of its own, so it lives in
 /// its own module beside this one; everything it declares is re-exported here, so a
@@ -3830,6 +3838,7 @@ impl ResourceKind {
             Self::Asset => ASSET_NOT_FOUND_MESSAGE.to_string(),
             Self::Glossary => GLOSSARY_NOT_FOUND_MESSAGE.to_string(),
             Self::GlossaryTerm => GLOSSARY_TERM_NOT_FOUND_MESSAGE.to_string(),
+            Self::MetadataGenerationRun => METADATA_GENERATION_RUN_NOT_FOUND_MESSAGE.to_string(),
             _ => format!("{} not found", self.as_str()),
         }
     }
@@ -3867,6 +3876,21 @@ pub const GLOSSARY_NOT_FOUND_MESSAGE: &str =
 /// answers it.
 pub const GLOSSARY_TERM_NOT_FOUND_MESSAGE: &str =
     "The given GlossaryTerm doesn't exist. Try creating GlossaryTerm before accessing it.";
+
+/// The `ResourceNotFoundException` message DataZone answers for a metadata generation run
+/// it cannot find — [`ResourceKind::MetadataGenerationRun`]'s not-found text, recorded
+/// from the service.
+///
+/// Fixed text with no variable part: nothing the caller sent and nothing from the store
+/// appears in it, so every miss of a run in every domain is answered with exactly this
+/// sentence. The run is named the way DataZone words its metadata-generation surface for a
+/// caller — a PREDICTION, as in `AcceptPredictions`/`RejectPredictions` — and the sentence
+/// is worded the way a missing time series entity's is
+/// ([`TIME_SERIES_ENTITY_NOT_FOUND_MESSAGE`]). Every handler that resolves a run by its
+/// identifier (`GetMetadataGenerationRun`, `CancelMetadataGenerationRun`) answers this one
+/// text, so the two cannot drift.
+pub const METADATA_GENERATION_RUN_NOT_FOUND_MESSAGE: &str =
+    "Requested prediction cannot be found in domain";
 
 impl std::fmt::Display for ResourceKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
