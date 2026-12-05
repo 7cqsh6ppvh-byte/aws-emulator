@@ -16,11 +16,12 @@
 //!
 //! The rows span the WHOLE catalogue rather than the one entry a report cites: the
 //! applications Launch Wizard deploys itself and the AWS Solutions Library solutions it
-//! deploys for their owners, which differ in who publishes them, where they are
-//! documented, how many patterns they offer (two, three, four, six and eight), the form
+//! deploys for their owners, which differ in who publishes them (one entry publishes no
+//! owner at all), where they are documented, how many patterns they offer (two, three,
+//! four, six and eight), the form
 //! their pattern names take (`SapHanaHA`, `adAwsManagedNewVpc`, `SQLHAFCIONTAP`,
-//! `ecs-deployment`, `ALB-ECS`) and the version line they are published at (`1.0.0`,
-//! `1.0.27`, `1.0.30`, `8.1.1`, `4.3.0`).
+//! `ecs-deployment`, `ALB-ECS`, `RDGWNewVpc`) and the version line they are published at
+//! (`1.0.0`, `1.0.27`, `1.0.30`, `1.1.0`, `8.1.1`, `4.3.0`).
 
 use std::collections::BTreeSet;
 
@@ -52,13 +53,14 @@ const ACTIVE: &str = "ACTIVE";
 
 /// One entry of the published catalogue: its `workloadName`, the display name it is
 /// published under, what it deploys, the document published for it, the team that
-/// publishes it, and the version its deployment patterns are published at.
+/// publishes it (`None` for an entry the catalogue publishes no owner for), and the
+/// version its deployment patterns are published at.
 pub(crate) struct PublishedEntry {
     pub(crate) workload: &'static str,
     pub(crate) display_name: &'static str,
     pub(crate) description: &'static str,
     pub(crate) documentation_url: &'static str,
-    pub(crate) owner_display_name: &'static str,
+    pub(crate) owner_display_name: Option<&'static str>,
     pub(crate) version: &'static str,
     /// One row per deployment pattern the entry publishes: its `deploymentPatternName`,
     /// its display name and its description.
@@ -86,7 +88,7 @@ pub(crate) const PUBLISHED_CATALOGUE: &[PublishedEntry] = &[
                       workloads on EC2.",
         documentation_url: "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
                             launch-wizard-active-directory-landing.html",
-        owner_display_name: "AWS Launch Wizard",
+        owner_display_name: Some("AWS Launch Wizard"),
         version: "1.0.0",
         patterns: &[
             (
@@ -98,64 +100,79 @@ pub(crate) const PUBLISHED_CATALOGUE: &[PublishedEntry] = &[
             (
                 "adAwsManagedNewVpc",
                 "AWS Managed Microsoft AD - new VPC",
-                "Deploys AD DS with AWS Directory Service into new AWS infrastructure.",
+                // Verbatim published text, AWS's own double space before "AD DS"
+                // included: the catalogue's prose is data, so the whitespace in it is too.
+                "Builds a new AWS environment (VPC and other components), deploys  AD DS \
+                 with AWS Directory Service into this new VPC.",
             ),
             (
                 "adOnPremiseExistingVpc",
-                "On-premise AD - existing VPC",
-                "Extends an on-premises AD DS into existing AWS infrastructure.",
+                "Extend on-premises AD - existing VPC",
+                "Deploys two Windows EC2 instances into existing AWS infrastructure.",
             ),
             (
                 "adOnPremiseNewVpc",
-                "On-premise AD - new VPC",
-                "Extends an on-premises AD DS into new AWS infrastructure.",
+                "Extend on-premises AD - new VPC",
+                "Builds a new AWS environment (VPC and other components), deploys two \
+                 Windows EC2 instances into this new VPC.",
             ),
+            // UNVERIFIED, pending a recording of these two rows (see the rows' comments in
+            // `state::CATALOGUE`): the recorded listing quotes the four rows above but
+            // neither self-managed one, so these two are here so the whole entry is
+            // asserted, not because the sentences are recorded ones.
             (
                 "adSelfManagedExistingVpc",
                 "Self-managed AD - existing VPC",
-                "Deploys self-managed AD DS on EC2 into existing AWS infrastructure.",
+                "Deploys AD DS on two Windows EC2 instances into existing AWS \
+                 infrastructure.",
             ),
             (
                 "adSelfManagedNewVpc",
                 "Self-managed AD - new VPC",
-                "Deploys self-managed AD DS on EC2 into new AWS infrastructure.",
+                "Builds a new AWS environment (VPC and other components), deploys AD DS \
+                 on two Windows EC2 instances into this new VPC.",
             ),
         ],
     },
     PublishedEntry {
         workload: "SO0023",
         display_name: "Dynamic Image Transformation for Amazon CloudFront",
-        description: "Deploy the Dynamic Image Transformation for Amazon CloudFront \
-                      solution, which serves images stored in Amazon S3 through Amazon \
-                      CloudFront, transformed as each request asks for them.",
+        description: "Dynamic Image Transformation for Amazon CloudFront is a solution to \
+                      provide dynamic image handling to help you maintain high-quality \
+                      images on your websites.",
         documentation_url: "https://docs.aws.amazon.com/solutions/latest/\
                             dynamic-image-transformation-for-amazon-cloudfront/\
                             solution-overview.html",
-        owner_display_name: "AWS Specialist Engineering",
+        owner_display_name: Some("AWS Specialist Engineering"),
         version: "8.1.1",
         patterns: &[
+            // UNVERIFIED, pending a recording of this entry's pattern listing.
             (
                 "ecs-deployment",
                 "ECS architecture deployment",
-                "ECS Architecture deployment for Dynamic Image Transformation for Amazon \
-                 CloudFront.",
+                "Deploys the solution's image handler as a service on Amazon ECS behind \
+                 Amazon CloudFront, so transformations are served from containers.",
             ),
             (
                 "lambda-deployment",
                 "Lambda architecture deployment",
-                "Lambda Architecture deployment for Dynamic Image Transformation for \
-                 Amazon CloudFront.",
+                "Deploys the solution's image handler as an AWS Lambda function behind \
+                 Amazon CloudFront, so transformations are served without compute to \
+                 size.",
             ),
         ],
     },
     PublishedEntry {
         workload: "SAP",
         display_name: "SAP",
-        description: "AWS Launch Wizard for SAP guides you through sizing, configuration, \
-                      and deployment of SAP applications on EC2.",
+        description: "AWS Launch Wizard for SAP is a service that guides you through the \
+                      sizing, configuration, and deployment of SAP applications on AWS.",
         documentation_url: "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
                             launch-wizard-sap.html",
-        owner_display_name: "AWS Launch Wizard",
+        // This entry publishes no owner at all: the member is per-entry catalogue
+        // metadata, so an entry the catalogue names no owner for reports it by leaving it
+        // out.
+        owner_display_name: None,
         version: "1.0.27",
         patterns: &[
             (
@@ -175,34 +192,37 @@ pub(crate) const PUBLISHED_CATALOGUE: &[PublishedEntry] = &[
                 "Deploy SAP HANA in a single-node, scale-up architecture.",
             ),
             (
-                "SapNWOnAseHA",
-                "SAP NetWeaver on SAP ASE database cross AZ high availability deployment",
-                "Deploy SAP NetWeaver on an SAP ASE database with high availability \
-                 configured across two Availability Zones.",
+                "SapNWOnAseMulti",
+                "SAP Netweaver on SAP ASE database multiple instances deployment",
+                "Deploy an SAP NetWeaver system in a distributed deployment model, which \
+                 includes an ASCS/PAS server, single/multiple SAP ASE servers running \
+                 SAP ASE databases, and multiple application servers.",
             ),
             (
                 "SapNWOnAseSingle",
                 "SAP NetWeaver on SAP ASE database single instance deployment",
-                "Deploy SAP NetWeaver on an SAP ASE database in a single-node, scale-up \
-                 architecture.",
+                "Deploy an SAP application on the same Amazon EC2 instance as your SAP \
+                 ASE Database.",
             ),
             (
                 "SapNWOnHanaHA",
                 "SAP NetWeaver on SAP HANA database cross AZ high availability deployment",
-                "Deploy SAP NetWeaver on an SAP HANA database with high availability \
-                 configured across two Availability Zones.",
+                "Deploy an SAP NetWeaver system in a high availability deployment model, \
+                 which includes an ASCS/ERS cluster, an SAP HANA database cluster, and \
+                 multiple application servers, across two Availability Zones.",
             ),
             (
                 "SapNWOnHanaMulti",
                 "SAP NetWeaver on SAP HANA database multiple instances deployment",
-                "Deploy SAP NetWeaver on an SAP HANA database in a multi-node, scale-out \
-                 architecture.",
+                "Deploy an SAP NetWeaver system in a distributed deployment model, which \
+                 includes an ASCS/PAS server, single/multiple SAP HANA servers running \
+                 SAP HANA databases, and multiple application servers.",
             ),
             (
                 "SapNWOnHanaSingle",
                 "SAP NetWeaver on SAP HANA database single instance deployment",
-                "Deploy SAP NetWeaver on an SAP HANA database in a single-node, scale-up \
-                 architecture.",
+                "Deploy an SAP application on the same Amazon EC2 instance as your SAP \
+                 HANA Database.",
             ),
         ],
     },
@@ -212,68 +232,105 @@ pub(crate) const PUBLISHED_CATALOGUE: &[PublishedEntry] = &[
         description: "AWS Launch Wizard for SQL Server guides you through sizing, \
                       configuration, and deployment of Microsoft SQL Server workloads on \
                       EC2.",
-        // UNVERIFIED, pending a recording of this entry's published metadata: a page name
-        // of the Launch Wizard user guide for this application, which no recording has
-        // confirmed (see the row's comment in `state::CATALOGUE`). The row is here so the
-        // whole catalogue is asserted, not because this address is a recorded one.
         documentation_url: "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
-                            launch-wizard-sql-server-landing.html",
-        owner_display_name: "AWS Launch Wizard",
+                            launch-wizard-sql.html",
+        owner_display_name: Some("AWS Launch Wizard"),
         version: "1.0.30",
         patterns: &[
             (
                 "SQLHAAlwaysOn",
                 "SQL Server - Always On (AG) - Windows",
-                "Deploy Microsoft SQL Server on Windows with an Always On availability \
-                 group across two Availability Zones.",
+                "Builds a new AWS environment including VPC and other infrastructure \
+                 components (optional), and then deploys SQL Server Always On \
+                 Availability Groups (AG) across multiple Availability Zones on Windows \
+                 instances.",
             ),
             (
                 "SQLHAFCIONTAP",
-                "SQL Server - FCI with Amazon FSx for NetApp ONTAP - Windows",
-                "Deploy Microsoft SQL Server on Windows as a failover cluster instance on \
-                 shared Amazon FSx for NetApp ONTAP storage.",
+                "SQL Server - FCI - FSx ONTAP",
+                "Builds a new AWS environment including VPC and other infrastructure \
+                 components (optional), and then deploys SQL Server using Windows Server \
+                 Failover Clustering (WSFC) with FSx ONTAP storage options.",
             ),
+            // UNVERIFIED, pending a recording of these two rows: the recorded listing
+            // quotes the two Windows rows above.
             (
                 "SQLHALinux",
                 "SQL Server - Always On (AG) - SUSE Linux",
-                "Deploy Microsoft SQL Server on SUSE Linux Enterprise Server with an \
-                 availability group across two Availability Zones.",
+                "Builds a new AWS environment including VPC and other infrastructure \
+                 components (optional), and then deploys SQL Server Always On \
+                 Availability Groups (AG) across multiple Availability Zones on SUSE \
+                 Linux Enterprise Server instances.",
             ),
             (
                 "SQLHALinuxRhel",
                 "SQL Server - Always On (AG) - Red Hat Linux",
-                "Deploy Microsoft SQL Server on Red Hat Enterprise Linux with an \
-                 availability group across two Availability Zones.",
+                "Builds a new AWS environment including VPC and other infrastructure \
+                 components (optional), and then deploys SQL Server Always On \
+                 Availability Groups (AG) across multiple Availability Zones on Red Hat \
+                 Enterprise Linux instances.",
             ),
         ],
     },
     PublishedEntry {
         workload: "SO0062",
         display_name: "Distributed Load Testing on AWS",
-        description: "Deploy the Distributed Load Testing on AWS solution, which generates \
-                      load against an endpoint you name from containers running on AWS \
-                      Fargate.",
+        description: "Distributed Load Testing on AWS is a solution to automate software \
+                      applications testing at scale and at load to help you identify \
+                      bottlenecks before you release your application.",
         documentation_url: "https://docs.aws.amazon.com/solutions/latest/\
                             distributed-load-testing-on-aws/solution-overview.html",
-        owner_display_name: "AWS Specialist Engineering",
+        owner_display_name: Some("AWS Specialist Engineering"),
         version: "4.3.0",
         patterns: &[
             (
                 "ALB-ECS",
                 "Distributed Load Testing - ALB Deployed Web Console (ECS)",
-                "ALB deployed web console (ECS) deployment for Distributed Load Testing \
-                 on AWS.",
+                "Deploys the load testing infrastructure behind an Application Load \
+                 Balancer with ECS-hosted web console, suitable for environments \
+                 requiring private network access without CloudFront.",
             ),
             (
                 "Default",
                 "Distributed Load Testing - CloudFront Deployed Web Console",
-                "CloudFront deployed web console deployment for Distributed Load Testing \
-                 on AWS.",
+                "Deploys a fully serverless load testing infrastructure using Fargate \
+                 containers for JMeter, K6, and Locust test frameworks and executes \
+                 tests across AWS regions to simulate millions of users.",
             ),
+            // UNVERIFIED, pending a recording of this row.
             (
                 "Headless",
                 "Distributed Load Testing - Headless",
-                "Headless deployment for Distributed Load Testing on AWS.",
+                "Deploys the load testing infrastructure without a web console, for test \
+                 runs driven entirely through the solution's API.",
+            ),
+        ],
+    },
+    PublishedEntry {
+        workload: "RDGW",
+        display_name: "Remote Desktop Gateway",
+        description: "AWS Launch Wizard for Remote Desktop Gateway guides you through \
+                      sizing, configuration, and deployment of Remote Desktop Gateway \
+                      workloads on EC2.",
+        // UNVERIFIED, pending a recording of this entry's published metadata: a page name
+        // of the Launch Wizard user guide for this application, which no recording has
+        // confirmed (see the row's comment in `state::CATALOGUE`). The row is here so the
+        // whole catalogue is asserted, not because this address is a recorded one.
+        documentation_url: "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
+                            launch-wizard-rdgw.html",
+        owner_display_name: Some("AWS Launch Wizard"),
+        version: "1.1.0",
+        patterns: &[
+            // The patterns of this entry differ only in the network they deploy into, so
+            // each is published under the display name of that network — and the
+            // existing-network one carries the blank description the catalogue publishes
+            // for it rather than prose restating its display name.
+            ("RDGWExistingVpc", "Existing VPC", " "),
+            (
+                "RDGWNewVpc",
+                "New VPC",
+                "Builds a new AWS environment (VPC and other components), and deploys \
+                 Remote Desktop Gateway.",
             ),
         ],
     },
@@ -335,7 +392,6 @@ async fn the_listing_reports_every_published_entry_with_the_metadata_the_catalog
             ("displayName", entry.display_name),
             ("description", entry.description),
             ("documentationUrl", entry.documentation_url),
-            ("workloadOwnerDisplayName", entry.owner_display_name),
             ("status", ACTIVE),
         ] {
             let got = text(case, summary, member);
@@ -344,6 +400,16 @@ async fn the_listing_reports_every_published_entry_with_the_metadata_the_catalog
                 "case {case:?}: expected {member} {published:?}, got {got:?}"
             );
         }
+        // The owner is published per entry, and the catalogue names one for some entries
+        // only: an entry it names no owner for reports the member by leaving it out,
+        // rather than standing in the name of the team that publishes the entries that do
+        // carry one.
+        let reported_owner = summary.get("workloadOwnerDisplayName").and_then(Value::as_str);
+        assert_eq!(
+            reported_owner, entry.owner_display_name,
+            "case {case:?}: expected workloadOwnerDisplayName {:?}, got {reported_owner:?}",
+            entry.owner_display_name
+        );
         // `accountConstraints`' list admits zero elements, so an entry no constraint
         // applies to reports it as the empty list rather than by leaving it out.
         assert_eq!(

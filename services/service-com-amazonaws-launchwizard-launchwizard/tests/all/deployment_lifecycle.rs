@@ -440,6 +440,7 @@ pub(crate) fn first_pattern(workload: &str) -> &'static str {
         "MicrosoftActiveDirectory" => "adAwsManagedExistingVpc",
         "SO0023" => "ecs-deployment",
         "SO0062" => "Default",
+        "RDGW" => "RDGWExistingVpc",
         other => panic!("the test table does not know the patterns of workload {other:?}"),
     }
 }

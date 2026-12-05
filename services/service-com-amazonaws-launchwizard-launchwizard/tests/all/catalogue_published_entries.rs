@@ -251,6 +251,11 @@ const RECORDED_WORKLOAD_MEMBERS: [&str; 3] = [
     "workloadOwnerDisplayName",
 ];
 
+/// The one member of [`RECORDED_WORKLOAD_MEMBERS`] the catalogue publishes PER ENTRY and
+/// names for some entries only, so an entry it names no owner for reports it by leaving it
+/// out — like `statusMessage`, and unlike every other member below.
+const OPTIONAL_WORKLOAD_MEMBER: &str = "workloadOwnerDisplayName";
+
 #[tokio::test]
 async fn every_catalogue_summary_carries_the_members_its_projection_models() {
     let harness = Harness::new();
@@ -279,12 +284,22 @@ async fn every_catalogue_summary_carries_the_members_its_projection_models() {
 
     for summary in &workloads {
         let case = summary["workloadName"].as_str().unwrap_or_default().to_string();
-        assert_eq!(
-            reported_members(&case, summary),
-            workload_members
-                .difference(&status_message)
-                .cloned()
-                .collect::<BTreeSet<String>>(),
+        // Every member of the projection is carried, except the two reported by being
+        // left out when the entry has nothing to put in them: `statusMessage` for an
+        // entry in a steady status, and the owner for an entry the catalogue publishes
+        // none for.
+        let reported = reported_members(&case, summary);
+        let declared: BTreeSet<String> = workload_members
+            .difference(&status_message)
+            .cloned()
+            .collect();
+        let required: BTreeSet<String> = declared
+            .iter()
+            .filter(|member| member.as_str() != OPTIONAL_WORKLOAD_MEMBER)
+            .cloned()
+            .collect();
+        assert!(
+            reported.is_superset(&required) && reported.is_subset(&declared),
             "case {case:?}: a workload summary must carry every member \
              WorkloadDataSummary models, and the catalogue metadata the service reports \
              beyond it, and nothing else, got {summary}"

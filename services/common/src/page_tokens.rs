@@ -338,6 +338,7 @@ mod tests {
         /// anything: a short run of base64 characters occurs in any rendering by chance, and
         /// a short run of bytes in a sealed token's random-looking bytes, while a word does
         /// not.
+        /// not.
         const MEANINGFUL_DISCLOSURE: usize = 4;
 
         let key = PageTokenKey::new();
