@@ -958,12 +958,10 @@ async fn a_reimport_is_refused_where_it_does_not_apply() {
     );
 }
 
-/// RULE: a PEM-encoded chain that continues the imported certificate's own path — it
-/// begins with the certificate of the authority that issued it, and each certificate
-/// above that one is the issuer of the one below — is accepted beside the certificate,
-/// and the certificate stored is still the leaf the request named. A body that is not
-/// that path is refused: a chain of trust a client could not build a path from is not a
-/// chain of this certificate at all.
+/// RULE: a PEM-encoded chain is accepted beside the certificate and the certificate
+/// stored is still the leaf the request named, whether or not the chain is that leaf's own
+/// path — what the body carries is the material the certificate is served with, and the
+/// path it describes is no bound on the import.
 #[tokio::test]
 async fn a_chain_is_accepted_beside_the_certificate() {
     let router = router();
@@ -1023,55 +1021,38 @@ async fn a_chain_is_accepted_beside_the_certificate() {
         );
     }
 
-    // One row per way a body can fail to be that path, with the position the chain stops
-    // being it at: a stranger where the issuer belongs, the path in the wrong order, the
-    // immediate issuer skipped, and the leaf's own certificate below its issuer.
-    let broken: &[(&str, String, usize)] = &[
-        ("an authority that issued nothing here", stranger.pem.clone(), 0),
-        ("the leaf's own certificate", leaf.certificate.clone(), 0),
+    // One row per shape a body that is NOT the leaf's own path can take: a stranger where
+    // the issuer belongs, the path in the wrong order, the immediate issuer skipped, and the
+    // leaf's own certificate below its issuer. Each is accepted beside the leaf, which is
+    // still the certificate the record is stored for.
+    let not_the_path: &[(&str, String)] = &[
+        ("an authority that issued nothing here", stranger.pem.clone()),
+        ("the leaf's own certificate", leaf.certificate.clone()),
         (
             "the path in the wrong order",
             format!("{}{}", root.pem, intermediate.pem),
-            0,
         ),
-        ("the immediate issuer skipped", root.pem.clone(), 0),
+        ("the immediate issuer skipped", root.pem.clone()),
         (
             "a stranger above the issuer",
             format!("{}{}", intermediate.pem, stranger.pem),
-            1,
         ),
     ];
-    for (case, chain, index) in broken {
+    for (case, chain) in not_the_path {
         let mut body = import_body(&leaf);
         body["CertificateChain"] = blob(chain);
-        let (status, response) = call(&router, "ImportCertificate", &body).await;
+        let arn = import(&router, case, &body).await;
+        let detail = describe(&router, case, &arn).await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: expected the import refused with 400, got {status} {response}"
+            detail["Serial"].as_str(),
+            Some(leaf.serial.as_str()),
+            "case {case:?}: the stored certificate must be the leaf, got {detail}"
         );
         assert_eq!(
-            error_code(&response),
-            "ValidationException",
-            "case {case:?}: expected ValidationException, got {response}"
-        );
-        let expected = chain_not_the_path_message(*index);
-        assert_eq!(
-            error_message(&response),
-            expected,
-            "case {case:?}: expected the message {expected:?}, got {}",
-            error_message(&response)
+            detail["DomainName"].as_str(),
+            Some("leaf.example.com"),
+            "case {case:?}: the stored certificate must be the leaf, got {detail}"
         );
     }
 }
 
-/// The sentence ACM answers for a `CertificateChain` that is not the imported
-/// certificate's own path, naming the position in the body the chain stopped being it at.
-/// Written out here rather than imported from the service, so no assertion is made
-/// against the template it is asserting.
-pub(crate) fn chain_not_the_path_message(index: usize) -> String {
-    format!(
-        "Unable to validate certificate chain. The certificate chain must start with the \
-         immediate signing certificate, followed by any intermediaries in order. The index \
-         within the chain of the invalid certificate is: {index}"
-    )
-}

@@ -1,23 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! That the ANSWER an import gets is a property of the MATERIAL it carries and of nothing else,
-//! driven end to end over the wire.
+//! That the ANSWER an import gets follows the MATERIAL it carries read against the documented
+//! validity bound, and nothing else about the call, driven end to end over the wire.
 //!
 //! RULE under test: `ImportCertificate` judges the bodies the request carries — their encoding,
-//! the key pair they state, the names and the facts the certificate's own DER asserts — so the
-//! same bodies get the same answer whenever they are submitted. How much real time has passed
-//! since a certificate was produced is no property of the request, so the validity window its
-//! DER carries is a fact the record REPORTS (`NotBefore`, `NotAfter`, read out of that DER)
-//! rather than a bound the import is held to, and the same holds for every member of the chain
-//! offered with it.
+//! the key pair they state, the names and the facts the certificate's own DER asserts, and
+//! whether the instant the call is served at falls inside the validity window that DER carries
+//! ("the current time must be between the `Not Before` and `Not After` certificate fields") — so
+//! two calls carrying the same bodies get the same answer: material inside its window is
+//! admitted both times and reports the window its DER carries, and material outside it is
+//! refused both times with `ValidationException` (HTTP 400) under the sentence naming the side
+//! it fell on, storing nothing either time. The same bound is read over every member of the
+//! chain offered with a certificate.
 //!
 //! What this suite pins, beside the window tables of
-//! [`crate::imported_certificate_validity_window`] and
-//! [`crate::import_material_window_against_the_clock`], is the INVARIANT itself: one body is
-//! submitted TWICE, and the two answers — the status, and the window the record reports — are
-//! required to agree, over material whose window closed long ago, closed recently, is open and
-//! has not opened yet. A reading that consulted the clock would have to answer one of those
-//! pairs differently from the other, since only the clock moves between the two calls.
+//! [`crate::imported_certificate_validity_window`],
+//! [`crate::import_material_window_against_the_clock`] and
+//! [`crate::import_certificate_validity_period`], is that the ANSWER is a function of the
+//! material alone: one body is submitted TWICE and the two answers — the status, and the window
+//! an admitted record reports — are required to agree, so neither the first call nor anything
+//! the store learned from it changes what the second one earns.
 //!
 //! The rows span what the rule generalises over: where the window sits relative to the instant
 //! the suite runs at (closed decades ago, closed recently, open, not yet open), how long the
@@ -29,23 +31,54 @@
 //! every call goes through the same router the emulator serves production traffic on, with each
 //! import read back through `DescribeCertificate` and `GetCertificate`.
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::certificate_import::{blob, generate, import, import_body, Authority, Blueprint};
-use crate::certificate_lifecycle::{call, describe, router};
+use crate::certificate_lifecycle::{call, describe, error_code, error_message, router};
 
-/// One row: what it exercises and the `(not_before, not_after)` years to generate the
-/// certificate with. The years are absolute, so each row keeps the same relation to the clock
-/// whenever the suite runs.
-type Row<'a> = (&'a str, (i32, i32));
+/// The sentence for a certificate being imported whose own window has CLOSED. Written out
+/// here rather than reached from the service, so no assertion is made against the text it is
+/// asserting.
+const CERTIFICATE_EXPIRED: &str =
+    "The certificate is expired. You can Import a certificate only during its validity period.";
+
+/// The sentence for a certificate being imported whose own window has NOT OPENED yet.
+const CERTIFICATE_NOT_YET_VALID: &str = "The certificate is not valid yet. You can Import a \
+                                         certificate only during its validity period.";
+
+/// The sentence for a certificate the `CertificateChain` frames whose window has CLOSED.
+const CHAIN_CERTIFICATE_EXPIRED: &str = "A certificate in the chain is expired. You can Import \
+                                         a certificate only during its validity period.";
+
+/// One row: what it exercises, the `(not_before, not_after)` years to generate the certificate
+/// with, and the sentence both calls must be refused under — `None` for a window the serving
+/// instant falls inside. The years are absolute, so each row keeps the same relation to the
+/// clock whenever the suite runs.
+type Row<'a> = (&'a str, (i32, i32), Option<&'static str>);
 
 /// The rows, over where the window sits relative to any instant this suite can run at.
 fn rows() -> Vec<Row<'static>> {
     vec![
-        ("a window that closed decades ago", (1998, 1999)),
-        ("a window that closed recently", (2015, 2016)),
-        ("a window open across any instant this runs at", (2020, 2100)),
-        ("a window that has not opened yet", (2990, 2999)),
+        (
+            "a window that closed decades ago",
+            (1998, 1999),
+            Some(CERTIFICATE_EXPIRED),
+        ),
+        (
+            "a window that closed recently",
+            (2015, 2016),
+            Some(CERTIFICATE_EXPIRED),
+        ),
+        (
+            "a window open across any instant this runs at",
+            (2020, 2100),
+            None,
+        ),
+        (
+            "a window that has not opened yet",
+            (2990, 2999),
+            Some(CERTIFICATE_NOT_YET_VALID),
+        ),
     ]
 }
 
@@ -62,13 +95,43 @@ async fn reported_window(
     )
 }
 
-/// RULE: one body, submitted twice, is answered the same way both times — admitted, and reporting
-/// the window its own DER carries — wherever that window sits relative to the clock.
+/// Require that `body` is refused with HTTP 400, `ValidationException` and exactly `message`,
+/// minting no ARN.
+async fn refused(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    case: &str,
+    body: &Value,
+    message: &str,
+) {
+    let (status, response) = call(router, "ImportCertificate", body).await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected the import refused with 400, got {status} {response}"
+    );
+    let code = error_code(&response);
+    assert_eq!(
+        code, "ValidationException",
+        "case {case:?}: expected ValidationException, got {code:?} in {response}"
+    );
+    let actual = error_message(&response);
+    assert_eq!(
+        actual, message,
+        "case {case:?}: expected the message {message:?}, got {actual:?}"
+    );
+    assert!(
+        response.get("CertificateArn").is_none(),
+        "case {case:?}: a refusal mints no ARN, got {response}"
+    );
+}
+
+/// RULE: one body, submitted twice, is answered the same way both times — admitted and reporting
+/// the window its own DER carries while the serving instant falls inside that window, refused
+/// under the same sentence both times while it does not.
 #[tokio::test]
-async fn one_body_gets_one_answer_whatever_the_clock_says() {
+async fn one_body_gets_one_answer_both_times() {
     let router = router();
 
-    for (index, (case, validity)) in rows().into_iter().enumerate() {
+    for (index, (case, validity, refusal)) in rows().into_iter().enumerate() {
         let common_name = format!("row-{index}.material.import.example.com");
         let generated = generate(&Blueprint {
             common_name: Some(common_name.as_str()),
@@ -76,6 +139,14 @@ async fn one_body_gets_one_answer_whatever_the_clock_says() {
             ..Blueprint::default()
         });
         let body = import_body(&generated);
+
+        if let Some(message) = refusal {
+            // The same bodies earn the same refusal however often they are submitted: the
+            // answer is a property of the material, not of what the store has seen.
+            refused(&router, case, &body, message).await;
+            refused(&router, &format!("{case}, submitted again"), &body, message).await;
+            continue;
+        }
 
         // The first call: the material is admitted and the record reports the window the
         // certificate's own DER carries.
@@ -90,7 +161,7 @@ async fn one_body_gets_one_answer_whatever_the_clock_says() {
         );
 
         // The same body again, as a fresh import: the same answer, so nothing about the first
-        // call or the clock between them changed what the material earns.
+        // call changed what the material earns.
         let second = import(&router, &format!("{case}, submitted again"), &body).await;
         assert_eq!(
             reported_window(&router, &second).await,
@@ -114,7 +185,7 @@ async fn one_body_gets_one_answer_whatever_the_clock_says() {
             "case {case:?}: the replaced record must still report the material's own window"
         );
 
-        // The material itself is served back byte for byte, whatever its window.
+        // The material itself is served back byte for byte.
         let (status, served) = call(
             &router,
             "GetCertificate",
@@ -133,11 +204,12 @@ async fn one_body_gets_one_answer_whatever_the_clock_says() {
     }
 }
 
-/// RULE: the chain offered with a certificate is held to being that certificate's path and to its
-/// encoding — never to its members' windows — so an authority whose own window closed decades ago
-/// still carries the leaf it issued into the store, and the chain is served back as it was sent.
+/// RULE: the chain offered with a certificate is held to being that certificate's path, to its
+/// encoding AND to its members' own windows, so an authority whose window closed decades ago
+/// cannot carry the leaf it issued into the store — however often the call is repeated, and
+/// whichever position in the path that authority holds.
 #[tokio::test]
-async fn a_closed_authority_still_carries_its_leaf_into_the_store() {
+async fn a_closed_authority_cannot_carry_its_leaf_into_the_store() {
     let router = router();
 
     let closed_root = Authority::root("closed.material.import.example.com", (1998, 1999));
@@ -157,43 +229,21 @@ async fn a_closed_authority_still_carries_its_leaf_into_the_store() {
     ] {
         let leaf = issuer.issues(&Blueprint {
             common_name: Some("leaf.material.import.example.com"),
-            // A leaf whose own window has closed as well, so no member of the path is one the
-            // clock could admit.
-            validity: (2015, 2016),
+            // A leaf whose own window is open, so the row is about the chain alone.
+            validity: (2020, 2100),
             ..Blueprint::default()
         });
         let chain: String = path.iter().map(|authority| authority.pem.as_str()).collect();
         let mut body = import_body(&leaf);
         body["CertificateChain"] = blob(&chain);
 
-        let arn = import(&router, case, &body).await;
-        let detail = describe(&router, &arn).await;
-        assert_eq!(
-            detail["Issuer"].as_str(),
-            Some(issuer.common_name.as_str()),
-            "case {case:?}: expected the Issuer read from the leaf's own DER, got {detail}"
-        );
-        assert_eq!(
-            detail["NotAfter"].as_f64(),
-            Some(leaf.not_after),
-            "case {case:?}: expected the LEAF's own NotAfter {}, got {detail}",
-            leaf.not_after
-        );
-
-        let (status, served) = call(
+        refused(&router, case, &body, CHAIN_CERTIFICATE_EXPIRED).await;
+        refused(
             &router,
-            "GetCertificate",
-            &json!({ "CertificateArn": arn }),
+            &format!("{case}, submitted again"),
+            &body,
+            CHAIN_CERTIFICATE_EXPIRED,
         )
         .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: GetCertificate must answer 200, got {status} {served}"
-        );
-        assert_eq!(
-            served["CertificateChain"].as_str(),
-            Some(chain.as_str()),
-            "case {case:?}: expected the chain back as sent, got {served}"
-        );
     }
 }

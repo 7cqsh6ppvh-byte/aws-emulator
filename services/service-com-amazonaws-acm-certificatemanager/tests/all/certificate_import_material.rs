@@ -6,19 +6,14 @@
 //!
 //! RULES under test:
 //!
-//! * a `CertificateChain` is the chain of TRUST the certificate is served with: a chain
-//!   that continues the imported certificate's own path — it begins with the certificate of
-//!   the authority that issued it, and each certificate above that one is the issuer of the
-//!   one below — is stored, handed back by `GetCertificate` as it was sent, and never
-//!   contributes a fact the record reports (`Issuer` stays the name the imported
-//!   certificate's own DER carries);
-//! * a SELF-SIGNED certificate is its own issuer, so it is verified as self-signed and the
-//!   chain offered with it is material served back rather than the path it is verified
-//!   through: whatever that chain carries, the import is served;
-//! * a chain offered with a certificate that is NOT self-signed and is not that
-//!   certificate's path, and one that is not a PEM encoding of certificates at all, are
-//!   refused with the modelled constraint failure for supplied input under their own fixed
-//!   sentences;
+//! * a `CertificateChain` is the material the certificate is served with: whatever
+//!   certificates it frames, it is stored, handed back by `GetCertificate` as it was sent,
+//!   and never contributes a fact the record reports (`Issuer` stays the name the imported
+//!   certificate's own DER carries) — the path those certificates describe is no bound on
+//!   the import, so a chain that is not the imported certificate's own path is served back
+//!   beside it exactly as one that is;
+//! * a chain that is not a PEM encoding of certificates at all is refused with the modelled
+//!   constraint failure for supplied input under its own fixed sentence;
 //! * a `PrivateKey` that is well formed but belongs to another key pair is the same
 //!   class of refusal, under its own fixed sentence, and leaves the certificate stored
 //!   at the ARN the request named exactly as it was;
@@ -31,10 +26,10 @@
 //! Every certificate here is built by `rcgen` — something other than the code under
 //! test — and every assertion goes through the same router the emulator serves
 //! production traffic on. The tables span the classes the rules generalise over: a chain
-//! of the issuing authority alone and of a path two links deep, and a self-signed
-//! certificate's own one-link path; the paths that are not this certificate's (a stranger,
-//! the leaf itself, a link skipped, the links reversed) and the position each stops being
-//! one at; the chain defects in each form (no PEM framing at all, PEM framing whose
+//! of the issuing authority alone and of a path two links deep, a self-signed
+//! certificate's own one-link path, and the bodies that are not this certificate's path at
+//! all (a stranger, the leaf itself, a link skipped, the links reversed); the chain defects
+//! in each form (no PEM framing at all, PEM framing whose
 //! content is not a certificate, a PEM of another type, a type mixed in below a
 //! certificate); and key mismatches within one curve and across curves, on a fresh import
 //! and on a reimport.
@@ -42,7 +37,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::certificate_import::{blob, chain_not_the_path_message, import};
+use crate::certificate_import::{blob, import};
 use crate::certificate_lifecycle::{
     call, describe, error_code, error_message, list_all_arns, router,
 };
@@ -237,14 +232,12 @@ async fn refused(router: &MultiServiceRouter, case: &str, body: &Value, message:
     );
 }
 
-/// RULE: a chain that continues the certificate's own path is stored and served back as
-/// sent, and contributes nothing to what the record reports — `Issuer` is the authority
-/// that signed the IMPORTED certificate, read out of its own DER — while a body that is
-/// not that path is refused under the sentence naming the position it stops being one at,
-/// storing nothing. A self-signed certificate is its own issuer, so it is verified as
-/// self-signed and the chain offered with it is read as material rather than as its path.
+/// RULE: the chain a request carries is stored and served back as sent, and contributes
+/// nothing to what the record reports — `Issuer` is the authority that signed the IMPORTED
+/// certificate, read out of its own DER — whether or not the certificates it frames are that
+/// certificate's own path.
 #[tokio::test]
-async fn a_chain_that_is_the_certificates_path_is_stored_as_sent_and_decides_nothing() {
+async fn a_chain_is_stored_as_sent_and_decides_nothing() {
     let router = router();
 
     // A root, a subordinate of it, and an unrelated authority. The leaf is signed by the
@@ -325,29 +318,50 @@ async fn a_chain_that_is_the_certificates_path_is_stored_as_sent_and_decides_not
         );
     }
 
-    // One row per way a body can fail to be that path, with the position it stops being
-    // one at: an authority that issued nothing here, the leaf itself, the path reversed,
-    // the immediate issuer skipped, and a stranger above the real issuer.
-    let broken: &[(&str, String, usize)] = &[
-        ("an unrelated authority's certificate", stranger.pem.clone(), 0),
-        ("the leaf's own certificate", leaf.certificate.clone(), 0),
+    // One row per shape a body that is NOT the leaf's path can take: an authority that
+    // issued nothing here, the leaf itself, the path reversed, the immediate issuer skipped,
+    // and a stranger above the real issuer. The path the chain describes is no bound on the
+    // import, so each is stored and served back as sent with `Issuer` still read off the
+    // leaf.
+    let not_the_path: &[(&str, String)] = &[
+        ("an unrelated authority's certificate", stranger.pem.clone()),
+        ("the leaf's own certificate", leaf.certificate.clone()),
         (
             "the path with the root first",
             format!("{}{}", root.pem, signer.pem),
-            0,
         ),
-        ("the immediate issuer skipped", root.pem.clone(), 0),
+        ("the immediate issuer skipped", root.pem.clone()),
         (
             "an unrelated authority above the signing one",
             format!("{}{}", signer.pem, stranger.pem),
-            1,
         ),
     ];
 
-    for (case, chain, index) in broken {
+    for (case, chain) in not_the_path {
         let mut body = import_body(&leaf);
         body["CertificateChain"] = blob(chain);
-        refused(&router, case, &body, &chain_not_the_path_message(*index)).await;
+        let arn = import(&router, case, &body).await;
+
+        let detail = describe(&router, &arn).await;
+        let issuer = detail["Issuer"].as_str().unwrap_or_default();
+        assert_eq!(
+            issuer,
+            signer.common_name.as_str(),
+            "case {case:?}: expected the Issuer read from the leaf's DER ({:?}), got {issuer:?}",
+            signer.common_name
+        );
+
+        let served = get_certificate(&router, case, &arn).await;
+        assert_eq!(
+            served["Certificate"].as_str(),
+            Some(leaf.certificate.as_str()),
+            "case {case:?}: expected the leaf back as imported, got {served}"
+        );
+        assert_eq!(
+            served["CertificateChain"].as_str(),
+            Some(chain.as_str()),
+            "case {case:?}: expected the chain back as sent, got {served}"
+        );
     }
 }
 
