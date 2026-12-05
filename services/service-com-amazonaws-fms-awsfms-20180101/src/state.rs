@@ -20,6 +20,13 @@ use std::time::{Duration, SystemTime};
 mod management_account;
 pub use management_account::*;
 
+/// The accounts AWS Organizations records as belonging to the caller's
+/// organization, and the refusal of a request member that names an account
+/// outside them: one concern of this store's own, in its own file, re-exported
+/// so a handler reaches it as `crate::state::…` like everything else here.
+mod organization_roster;
+pub use organization_roster::*;
+
 use crate::ops::types::{
     AccountScope, AdminAccountSummary, AdminScope, AppsListData, AppsListDataSummary,
     ComplianceViolator,
@@ -1881,13 +1888,17 @@ impl ComAmazonawsFmsAwsfms20180101State {
     /// The accounts of the administrator's organization this store records, in
     /// ascending account-id order.
     ///
-    /// Firewall Manager learns its organization's accounts from Organizations,
-    /// which this emulator does not stand in for; what it DOES hold is every
-    /// account id its own control plane was told about:
+    /// Which accounts the organization holds is Organizations' own state
+    /// ([`caller_organization_accounts`], which is where the administrator
+    /// association is resolved before it is written); what THIS store holds is
+    /// every account id its own control plane was told about:
     ///
     /// * the associated administrator account — `AssociateAdminAccount`
     ///   documents that it "must be a member account of the organization in
-    ///   Organizations whose resources you want to protect";
+    ///   Organizations whose resources you want to protect", which that
+    ///   operation resolves against Organizations before it writes the
+    ///   association, so this account is one the organization holds whenever
+    ///   Organizations records an organization for the caller;
     /// * every account id a stored policy names under the
     ///   [`SCOPE_ID_TYPE_ACCOUNT`] key of its `IncludeMap` or `ExcludeMap` —
     ///   `CustomerPolicyScopeMap`'s accounts are the organization's accounts the

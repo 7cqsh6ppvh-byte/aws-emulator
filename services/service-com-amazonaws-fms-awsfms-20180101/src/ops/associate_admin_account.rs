@@ -9,6 +9,29 @@
 //! `InvalidOperationException`; re-associating the same account is idempotent
 //! and leaves the existing association (and its timestamp) untouched.
 //!
+//! ### The account must belong to the organization
+//!
+//! `AdminAccount` is documented as an account that "must be a member account of
+//! the organization in Organizations whose resources you want to protect", and
+//! the operation's own documentation repeats it. Membership is Organizations'
+//! state, so the account the request names is resolved against the accounts that
+//! service records for the caller's organization
+//! ([`crate::state::non_member_account_refusal`]) and an account the
+//! organization does not hold is refused with the modelled
+//! `InvalidInputException` — the refusal this service already makes for the same
+//! documented requirement on `ListDiscoveredResources$MemberAccountIds`.
+//!
+//! The admission is not cosmetic: the record this handler writes is the
+//! authorization gate every organization-scoped operation takes
+//! ([`crate::state::require_administrator_at`]), the account the administrator
+//! reads report, and a seed of the organization roster
+//! ([`crate::state::ComAmazonawsFmsAwsfms20180101State::member_accounts`]) that
+//! decides which accounts a policy applies to — so the account it admits is one
+//! the organization really holds. A caller Organizations records no organization
+//! for has no roster to be weighed against, and is answered from this service's
+//! own state as before.
+
+//!
 //! ### Why the same account is a 200 and a different one is the error
 //!
 //! `InvalidOperationException`'s documentation (reproduced under `## Errors`
@@ -231,6 +254,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // "This account must be a member account of the organization in
+        // Organizations whose resources you want to protect" — `AdminAccount`'s
+        // own documentation, and the operation's. Who belongs to the
+        // organization is Organizations' state, so the account is resolved there
+        // ([`crate::state::non_member_account_refusal`]) and one that
+        // organization does not hold is refused as a bad parameter instead of
+        // becoming this service's administrator — and so the organization roster
+        // this service derives from the association, and the authorization gate
+        // the association IS, rest on an account the organization really holds.
+        //
+        // Read BEFORE this store's guard is taken: it takes the Organizations
+        // store's lock, and this service holds no lock of its own while it does.
+        if let Some(refusal) = crate::state::non_member_account_refusal(
+            &*self.engine,
+            "AdminAccount",
+            &input.admin_account,
+        ) {
+            return Err(AssociateAdminAccountErrorModeled::InvalidInputException(refusal).into());
+        }
 
         // ONE reading of the clock for the whole request: this handler resolves
         // the association, decides from it and then writes it, and `SystemTime`

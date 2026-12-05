@@ -50,6 +50,27 @@
 //! The control is the same calls with an administration associated: each is then
 //! answered from its own lookup instead, and what a refused call tried to write
 //! is not in the store.
+//!
+//! ## The administrator account must belong to the caller's organization
+//!
+//! The same per-account membership state decides a SECOND admission this suite
+//! asserts, at the bottom of the file: an account a request member is documented
+//! to take from the caller's organization in AWS Organizations
+//! (`AssociateAdminAccountRequest$AdminAccount` — "This account must be a member
+//! account of the organization in Organizations whose resources you want to
+//! protect") is refused with the modelled `InvalidInputException` when
+//! Organizations does not record it as belonging to that organization, and
+//! nothing is written for it.
+//!
+//! Those tests range over: WHICH organization the caller belongs to (one it
+//! manages, whose whole roster Organizations holds; one another account manages,
+//! of which Organizations records the caller and that organization's management
+//! account; and none at all, where there is no roster to resolve an account
+//! against and the association is answered from this service's own state); the
+//! FORM of the account id, spanning the modelled `AWSAccountId` (`^[0-9]+$`,
+//! length 1..1024) from one digit to the longest value it admits; and the
+//! administrator slot's own state, so the resolution is shown to precede the
+//! occupancy decision.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -643,3 +664,317 @@ async fn the_organizations_management_account_is_served_the_same_calls() {
         "the enumeration must report every administrator the organization holds, got {reported:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The administrator account must belong to the caller's organization
+//
+// `AssociateAdminAccountRequest$AdminAccount` is documented as an account that
+// "must be a member account of the organization in Organizations whose
+// resources you want to protect". Membership is AWS Organizations' own
+// per-account state, so these tests seed it in THAT service's store on the
+// shared engine — the way this service's handlers read it — and assert the
+// association against it.
+// ---------------------------------------------------------------------------
+
+/// Two more 12-digit account ids, recorded as member accounts of the
+/// organization the caller manages: accounts the organization HOLDS but that are
+/// neither the caller nor its management account, so the roster the rule is
+/// decided from is more than the one account every other test in this file
+/// drives.
+const ROSTER_MEMBERS: &[&str] = &["222222222222", "333333333333"];
+
+/// The membership states the caller can be in, named for the assertion messages
+/// and seeded by [`seed_membership`].
+const MEMBERSHIPS: &[&str] = &[
+    "an organization the caller manages",
+    "an organization another account manages",
+];
+
+/// Well-formed `AWSAccountId` values (the model's
+/// `com.amazonaws.fms#AWSAccountId`: `^[0-9]+$`, length 1..1024) that no seeded
+/// organization holds, spanning the form the rule generalizes over: the
+/// shortest value the constraint admits, a 12-digit id, one longer than an AWS
+/// account id, and the longest value the constraint admits.
+fn non_member_accounts() -> Vec<String> {
+    vec![
+        SHORTEST_ACCOUNT.to_string(),
+        "000000000001".to_string(),
+        "123456789012345678901234567890".to_string(),
+        "9".repeat(1024),
+    ]
+}
+
+/// The refusal this service words for a request member documented to name an
+/// account of the caller's organization that names an account the organization
+/// does not hold. The fixed text is the requirement; the member the account was
+/// sent in and the account id itself come from the request.
+fn non_member_account_refusal(member: &str, account: &str) -> String {
+    format!("{member} names account {account}, which is not a member of your organization")
+}
+
+/// Record `account` as a member account of the organization the caller manages,
+/// the way AWS Organizations holds its roster: who belongs to the organization
+/// is that service's state, so a test puts an account in the organization there.
+fn record_member_account(engine: &Arc<engine::InMemoryEngine>, account: &str) {
+    with_organization(engine, |store| {
+        let organization = store
+            .organization
+            .as_ref()
+            .expect("the caller manages an organization")
+            .id
+            .clone();
+        store.accounts.insert(
+            account.to_string(),
+            organizations::AccountRecord {
+                id: account.to_string(),
+                arn: format!("arn:aws:organizations::{ACCOUNT}:account/{organization}/{account}"),
+                email: format!("{account}@example.com"),
+                name: format!("Member {account}"),
+                status: organizations::ACCOUNT_STATUS_ACTIVE.to_string(),
+                joined_method: organizations::ACCOUNT_JOINED_METHOD_CREATED.to_string(),
+                joined_timestamp: ::aws_smithy_types::DateTime::from(SystemTime::now()),
+            },
+        );
+    });
+}
+
+/// Seed the membership `case` names in the AWS Organizations store on the shared
+/// engine, and report the accounts Organizations then records as belonging to
+/// the organization the caller belongs to — `None` when it belongs to none,
+/// where there is no roster for an account to be resolved against.
+fn seed_membership(engine: &Arc<engine::InMemoryEngine>, case: &str) -> Option<Vec<String>> {
+    match case {
+        // An organization the caller CREATED, and so manages: Organizations
+        // holds its whole account roster, which is the management account it was
+        // created from plus every member account recorded in it.
+        "an organization the caller manages" => {
+            with_organization(engine, |store| {
+                store.clear_membership();
+                store.create_organization(organizations::DEFAULT_FEATURE_SET);
+            });
+            let mut roster = vec![ACCOUNT.to_string()];
+            for account in ROSTER_MEMBERS {
+                record_member_account(engine, account);
+                roster.push((*account).to_string());
+            }
+            Some(roster)
+        }
+        // An organization ANOTHER account manages: its roster is not state a
+        // member account can read, so the accounts Organizations records as
+        // belonging to it are the calling account and its management account.
+        "an organization another account manages" => {
+            let management = join_an_organization_managed_by_another_account(engine);
+            Some(vec![ACCOUNT.to_string(), management])
+        }
+        // No organization at all.
+        "no organization at all" => {
+            with_organization(engine, |store| store.clear_membership());
+            None
+        }
+        other => panic!("no membership is defined for {other}"),
+    }
+}
+
+/// How many accounts the organization of the membership `case` holds, read from
+/// a throwaway emulator so a row below can re-seed a FRESH one and take the
+/// account at one position of the roster it reports.
+fn roster_size(case: &str) -> usize {
+    let (_router, engine) = emulator_with_engine();
+    seed_membership(&engine, case)
+        .unwrap_or_else(|| panic!("case {case:?}: the caller belongs to an organization"))
+        .len()
+}
+
+/// An account AWS Organizations does not record as belonging to the caller's
+/// organization is refused the administrator association with the modelled
+/// `InvalidInputException`, whichever way the caller belongs to its
+/// organization, whatever the form of the account id and whichever Region the
+/// request is signed for — and nothing is written for it: the administrator slot
+/// is still empty afterwards and the gate every organization-scoped call takes
+/// is still closed.
+#[tokio::test]
+async fn an_account_outside_the_organization_is_refused_the_administrator_association() {
+    for membership in MEMBERSHIPS {
+        for account in non_member_accounts() {
+            for region in [REGION, OTHER_REGION] {
+                let (router, engine) = emulator_with_engine();
+                let roster = seed_membership(&engine, membership)
+                    .unwrap_or_else(|| panic!("case {membership:?}: an organization is recorded"));
+                assert!(
+                    !roster.contains(&account),
+                    "case {membership:?} / {account}: the case is only about anything while the \
+                     organization does not hold the account, but its roster is {roster:?}"
+                );
+
+                let (status, body) = call_in(
+                    &router,
+                    "AssociateAdminAccount",
+                    &json!({ "AdminAccount": account }),
+                    region,
+                )
+                .await;
+                let code = error_code(&body);
+                assert_eq!(
+                    (status, code.as_str()),
+                    (400, "InvalidInputException"),
+                    "case {membership:?} / {account} in {region}: expected the modelled \
+                     InvalidInputException, got {status} / {code:?} with {body}"
+                );
+                let message = error_message(&body);
+                assert_eq!(
+                    message,
+                    non_member_account_refusal("AdminAccount", &account),
+                    "case {membership:?} / {account} in {region}: expected the refusal to name \
+                     the member and the account, got {message:?}"
+                );
+
+                // Nothing was written: the slot holds no association, so the
+                // administrator read is its own not-found and the gate is closed.
+                let (status, body) = call_in(&router, "GetAdminAccount", &json!({}), region).await;
+                let code = error_code(&body);
+                assert_eq!(
+                    (status, code.as_str()),
+                    (400, "ResourceNotFoundException"),
+                    "case {membership:?} / {account} in {region}: a refused association must \
+                     leave the slot empty, but GetAdminAccount answers {status} / {code:?} with \
+                     {body}"
+                );
+                let (status, body) = call_in(&router, "ListPolicies", &json!({}), region).await;
+                let code = error_code(&body);
+                assert_eq!(
+                    (status, code.as_str()),
+                    (400, "AccessDeniedException"),
+                    "case {membership:?} / {account} in {region}: a refused association must \
+                     leave the administrator gate closed, but ListPolicies answers {status} / \
+                     {code:?} with {body}"
+                );
+            }
+        }
+    }
+}
+
+/// The other side of the same rule: every account AWS Organizations DOES record
+/// as belonging to the caller's organization is associated, and read back
+/// through `GetAdminAccount` as the default administrator with its role ready.
+#[tokio::test]
+async fn an_account_the_organization_holds_is_associated_and_read_back() {
+    for membership in MEMBERSHIPS {
+        for index in 0..roster_size(membership) {
+            let (router, engine) = emulator_with_engine();
+            let roster = seed_membership(&engine, membership)
+                .unwrap_or_else(|| panic!("case {membership:?}: an organization is recorded"));
+            let account = roster[index].clone();
+
+            let (status, body) = call_in(
+                &router,
+                "AssociateAdminAccount",
+                &json!({ "AdminAccount": account }),
+                REGION,
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {membership:?} / {account}: an account the organization holds must be \
+                 associated, got {status} with {body}"
+            );
+
+            let (status, body) = call_in(&router, "GetAdminAccount", &json!({}), REGION).await;
+            assert_eq!(
+                status, 200,
+                "case {membership:?} / {account}: the association must be reported back, got \
+                 {status} with {body}"
+            );
+            assert_eq!(
+                body["AdminAccount"].as_str(),
+                Some(account.as_str()),
+                "case {membership:?} / {account}: expected the associated account, got {body}"
+            );
+            assert_eq!(
+                body["RoleStatus"].as_str(),
+                Some(state::ROLE_STATUS_READY),
+                "case {membership:?} / {account}: expected the ready role status, got {body}"
+            );
+        }
+    }
+}
+
+/// The control on the third membership state: while AWS Organizations records no
+/// organization for the caller there is no roster to resolve an account against,
+/// so the association is answered from this service's own state — the state
+/// every other test in this test target drives.
+#[tokio::test]
+async fn with_no_organization_recorded_the_association_is_answered_from_firewall_manager_state() {
+    for account in non_member_accounts() {
+        let (router, engine) = emulator_with_engine();
+        assert!(
+            seed_membership(&engine, "no organization at all").is_none(),
+            "case {account}: the caller must belong to no organization for this control"
+        );
+
+        let (status, body) = call_in(
+            &router,
+            "AssociateAdminAccount",
+            &json!({ "AdminAccount": account }),
+            REGION,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {account}: with no organization recorded the association must be answered, got \
+             {status} with {body}"
+        );
+
+        let (status, body) = call_in(&router, "GetAdminAccount", &json!({}), REGION).await;
+        assert_eq!(
+            (status, body["AdminAccount"].as_str()),
+            (200, Some(account.as_str())),
+            "case {account}: the association must be reported back, got {status} with {body}"
+        );
+    }
+}
+
+/// The account is resolved against the organization BEFORE the administrator
+/// slot is decided: a request naming an account the organization does not hold
+/// is invalid whatever the slot holds, so it is this refusal and not the
+/// occupied-slot `InvalidOperationException` — and the association the slot
+/// already holds is untouched.
+#[tokio::test]
+async fn the_account_is_resolved_before_the_administrator_slot_is_decided() {
+    for membership in MEMBERSHIPS {
+        let (router, engine) = emulator_with_engine();
+        seed_membership(&engine, membership)
+            .unwrap_or_else(|| panic!("case {membership:?}: an organization is recorded"));
+        associate_admin(&router).await;
+
+        for account in non_member_accounts() {
+            let (status, body) = call_in(
+                &router,
+                "AssociateAdminAccount",
+                &json!({ "AdminAccount": account }),
+                REGION,
+            )
+            .await;
+            let code = error_code(&body);
+            assert_eq!(
+                (status, code.as_str()),
+                (400, "InvalidInputException"),
+                "case {membership:?} / {account}: an account outside the organization is refused \
+                 as a bad parameter whatever the slot holds, got {status} / {code:?} with {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                non_member_account_refusal("AdminAccount", &account),
+                "case {membership:?} / {account}: expected the membership refusal, got {body}"
+            );
+        }
+
+        let (status, body) = call_in(&router, "GetAdminAccount", &json!({}), REGION).await;
+        assert_eq!(
+            (status, body["AdminAccount"].as_str()),
+            (200, Some(ACCOUNT)),
+            "case {membership:?}: the association already held must be untouched, got {status} \
+             with {body}"
+        );
+    }
+}
+

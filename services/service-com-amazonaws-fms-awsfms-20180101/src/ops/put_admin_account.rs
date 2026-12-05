@@ -43,11 +43,17 @@
 //!   absent optional member of a `Put` payload — treats an absent `AdminScope`
 //!   as "unchanged", so a repeated call is idempotent.
 //!
-//! Whether the account really is a member of the organization is
-//! Organizations' fact, which this emulator does not stand in for (see
-//! [`crate::state::ComAmazonawsFmsAwsfms20180101State::member_accounts`]), so
-//! it is not checked here; the onboarded account IS recorded as one of the
-//! organization's member accounts from then on.
+//! The account this operation onboards is documented as "a member of the
+//! organization that was onboarded to Firewall Manager by
+//! `AssociateAdminAccount`" — which is a fact about THAT organization, and this
+//! service records no identity for it, so this call does not resolve the account
+//! against an organization roster; what it does enforce is that the
+//! organization IS onboarded (below), and the account the onboarding itself
+//! named is resolved where it is written
+//! ([`crate::state::non_member_account_refusal`], taken by
+//! `AssociateAdminAccount`). The onboarded account IS recorded as one of the
+//! organization's member accounts from then on
+//! ([`crate::state::ComAmazonawsFmsAwsfms20180101State::member_accounts`]).
 //!
 //! "Only the organization's management account can create an Firewall Manager
 //! administrator account", so a caller that is not the management account of the

@@ -252,15 +252,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // against — so an account the organization does not hold is refused here
         // with the modelled `InvalidInputException` rather than answered with an
         // empty page, which a caller cannot tell apart from "this member account
-        // owns nothing of that type".
+        // owns nothing of that type". The refusal is worded where this service
+        // words every refusal of a member documented to name an account of the
+        // caller's organization ([`crate::state::not_an_organization_member`]),
+        // so this one and `AssociateAdminAccount`'s cannot drift apart.
         if !accounts.contains(account) {
             return Err(ListDiscoveredResourcesErrorModeled::InvalidInputException(
-                InvalidInputException {
-                    message: Some(format!(
-                        "MemberAccountIds names account {account}, which is not a member of your \
-                         organization"
-                    )),
-                },
+                crate::state::not_an_organization_member("MemberAccountIds", account),
             )
             .into());
         }
