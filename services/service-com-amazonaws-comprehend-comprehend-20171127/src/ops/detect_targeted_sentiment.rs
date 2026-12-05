@@ -37,8 +37,9 @@
 //! See [`group_mentions`]; a mention's `GroupScore` is the confidence of the link that
 //! placed it in its group, and the mention that OPENED a group others joined — the one
 //! no link placed — carries the confidence of the group's own claim, which is the
-//! weakest of those links. A group of one claims nothing and is reported as a
-//! certainty.
+//! weakest of those links. A group of ONE claims that the document mentions its entity
+//! nowhere else, which is a reading of the document like any other and is reported
+//! strictly below a certainty ([`unlinked_group_confidence`]).
 //!
 //! What is not placed at all: a noun phrase that REFERS to nothing. The predicate a
 //! copula states of its subject ascribes a category to it rather than naming a further
@@ -251,19 +252,44 @@ const ANTECEDENT_DISTANCE_DECAY: f64 = 0.5;
 /// grouping of two mentions is reported as certain.
 const READING_DIFFERENT_ENTITIES: f64 = 0.04;
 
-/// The `GroupScore` of a mention whose group claims NOTHING.
+/// The weight of the reading in which a group of ONE is INCOMPLETE: the document
+/// mentions its entity again somewhere the grouping did not reach.
+///
+/// It is open for every such group, so no grouping claim is reported as a certainty, and
+/// it weighs BELOW [`READING_DIFFERENT_ENTITIES`]: a claim that rests on no link cannot
+/// be undone by a link being wrong, only by one having been missed, so a group of one is
+/// reported above a group the same characters' agreement holds together.
+const READING_GROUP_INCOMPLETE: f64 = 0.01;
+
+/// The `GroupScore` of a mention whose group holds it ALONE.
 ///
 /// `GroupScore` is "the confidence that all the entities mentioned in the group relate
-/// to the same entity". A group of one relates its mention to nothing else, so no
-/// grouping claim is made that could be wrong and the confidence is a certainty.
+/// to the same entity", which for a group of one is the claim that this mention's entity
+/// is mentioned NOWHERE else in the document — the grouping found no link into it. That
+/// claim is a reading of the document and not an analytic truth: the model's own rules
+/// are what found no link, and the reading in which another mention of the document names
+/// the same entity after all ([`READING_GROUP_INCOMPLETE`]) is one no rule closes off. So
+/// the value follows the mention — the more of itself the document spells out, the less
+/// room another mention of it leaves — and stays strictly below 1, as every other
+/// confidence this service reports does: a saturated 1 would assert a grouping no model
+/// can be certain of and would hide the doubt a caller gates on.
 ///
-/// A mention that opened a group others JOINED is not that case: the group then does
-/// claim that several mentions name one entity, and the mention that opened it is
-/// reported with the confidence of that claim rather than with this certainty — see
-/// [`group_mentions`], which is where the claim is weighed. So a reported `GroupScore`
-/// of 1 says there is no coreference link behind the mention, and every mention of a
-/// group that rests on one is reported with what that link's own evidence leaves.
-const GROUP_CLAIMS_NOTHING: f32 = 1.0;
+/// A mention that opened a group others JOINED is weighed differently: the group then
+/// claims that several mentions name one entity, and the opening mention carries the
+/// confidence of that claim — see [`group_mentions`].
+///
+/// `document` is the character distribution the mention's own characters are counted in,
+/// as every other reading of this service is counted ([`Reading::over_in`]).
+fn unlinked_group_confidence(document: &Characters, mention: &str) -> f32 {
+    Reading::over_in(
+        document,
+        mention,
+        EVIDENCE_PER_SHARED_FORM_CHAR,
+        0.0,
+        READING_GROUP_INCOMPLETE,
+    )
+    .confidence()
+}
 
 // The confidences below are tallied with the service's ONE reading tally
 // (`crate::ops::detect_entities::Reading`): a confidence is the supported reading's
@@ -1349,16 +1375,20 @@ fn most_recent(groups: &[Group], accept: impl Fn(&Group) -> bool) -> Option<usiz
 /// characters two forms share, the words they differ on, the sentences between a
 /// pronoun and its antecedent.
 ///
-/// A mention that opened a group joined by no other is reported with
-/// [`GROUP_CLAIMS_NOTHING`]; one that opened a group others DID join is reported with
-/// the confidence of the group's own claim, which is the weakest of the links holding
-/// it together (below).
+/// A mention that opened a group joined by no other is reported with the confidence of
+/// the group's claim that nothing else in the document mentions its entity
+/// ([`unlinked_group_confidence`]); one that opened a group others DID join is reported
+/// with the confidence of the group's own claim, which is the weakest of the links
+/// holding it together (below).
 ///
 /// `document` is the character distribution of the text the mentions were read in,
 /// which is what the characters two forms share are counted against.
 fn group_mentions(document: &Characters, mentions: &[Mention]) -> (Vec<Group>, Vec<f32>) {
     let mut groups: Vec<Group> = Vec::new();
-    let mut group_scores = vec![GROUP_CLAIMS_NOTHING; mentions.len()];
+    let mut group_scores: Vec<f32> = mentions
+        .iter()
+        .map(|mention| unlinked_group_confidence(document, &mention.text))
+        .collect();
 
     for (order, mention) in mentions.iter().enumerate() {
         let canonical = normalise(&mention.text);

@@ -356,12 +356,14 @@ const SYNTAX_READINGS: &[SyntaxRow] = &[
         ],
     ),
     (
-        "an ordinary word opening a sentence in front of a name",
+        "a command opening a sentence in front of a name",
         "Contact John Smith at the Seattle office.",
         &[
-            // The capital is the orthography's, and no predicate follows the run, so
-            // the word is not read as part of the name behind it.
-            ("Contact", "NOUN"),
+            // The clause carries no verb and nothing in a subject's position, which is
+            // what an English imperative is, so the word standing where the subject
+            // would be is the command's predicate — and the capital on it is the
+            // orthography's, so it is no part of the name behind it.
+            ("Contact", "VERB"),
             ("John", "PROPN"),
             ("Smith", "PROPN"),
             ("Seattle", "PROPN"),

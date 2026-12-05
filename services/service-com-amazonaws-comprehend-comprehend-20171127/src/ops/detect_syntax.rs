@@ -186,6 +186,27 @@ const CUE_MORPHOLOGY: f64 = 0.3;
 /// The open-class default: a word no other cue speaks for is a common noun.
 const CUE_OPEN_CLASS: f64 = 0.2;
 
+/// A word English's own COMMON-NOUN class holds ([`COMMON_NOUNS`]).
+///
+/// What this says that the open-class default does not: the word names a KIND of thing
+/// wherever it stands, which is the Universal Dependencies definition of `NOUN`, so the
+/// reading rests on the word rather than on there being nothing else to say about it.
+/// Its weight places it in the one order the other cues already form: ABOVE a capital
+/// ([`CUE_CAPITALISATION`]) — a capital is evidence about the use of a word and a
+/// document that capitalises a common noun (a title, a heading, a list entry) says
+/// nothing about its class — and BELOW both an inflection of a lexicon verb
+/// ([`CUE_INFLECTION`]), so a verb form the lexicon derives keeps the verb reading its
+/// own morphology gives it, and a name lexicon ([`CUE_NAME_LEXICON`]), which says the
+/// word NAMES one particular thing. A word class the closed-class or the verb lexicon
+/// claims outright is stronger still, so a word those hold keeps exactly the readings
+/// they give it.
+///
+/// It leaves the capital's reading live rather than ruling it out, because a common noun
+/// really can be part of a name (`Example Corp`, `the Hudson River`): a capitalised
+/// common noun is reported as the noun it is with the confidence two live readings leave
+/// it, which is the "the tagger was unsure here" signal a caller filters on.
+const CUE_COMMON_NOUN: f64 = 0.42;
+
 /// A syntactic-context rule — the position the token stands in (after an article,
 /// between a modifier and its head noun, predicative after a copula, accompanying a
 /// main verb). Context outweighs any single lexicon reading, which is what lets it
@@ -339,17 +360,6 @@ fn is_participle_form(word: &str) -> bool {
         |ending: &str| word.chars().count() > ending.chars().count() + 1 && word.ends_with(ending);
     PARTICIPLE_ENDINGS.iter().any(|ending| formed_with(ending)) || formed_with(GERUND_ENDING)
 }
-
-/// The words English opens a RELATIVE clause with that the lexicon also claims as a
-/// determiner.
-///
-/// Universal Dependencies v2 — the tag set this service reports — reads such a word
-/// as a relative PRONOUN when it stands for the noun its clause modifies (`the
-/// service that uses machine learning`) and as a DET only when it determines a noun
-/// of its own (`that service`). Both readings are in the lexicon, so the reading is
-/// decided by the position, which is what [`resolve_relative_pronouns`] does. `who`,
-/// `whom` and `whoever` need no rule: the lexicon claims them as pronouns alone.
-const RELATIVIZERS: &[&str] = &["that", "which"];
 
 /// The tags a clause's own predicate carries: a finite verb (`that uses`, `Amazon
 /// Comprehend is`) or an auxiliary heading a verb group (`that is used`).
@@ -506,7 +516,7 @@ const ADVERBS: &[&str] = &[
     "hence", "how", "why", "likewise", "meanwhile", "moreover", "nevertheless", "nonetheless",
     "otherwise", "overall", "abroad", "ahead", "everywhere", "somewhere", "anywhere", "nowhere",
     "afterwards", "beforehand", "sometime", "altogether", "hardly", "barely", "merely", "upward",
-    "downward", "enough", "yes", "no",
+    "downward", "enough", "yes", "no", "worldwide", "overnight", "nationwide",
 ];
 
 /// Interjections.
@@ -542,7 +552,8 @@ const ADJECTIVES: &[&str] = &[
     "safe", "sick", "tired", "busy", "ready", "famous", "modern", "ancient", "foreign", "native",
     "legal", "correct", "simple", "complex", "difficult", "serious", "funny", "strange", "usual",
     "normal", "perfect", "certain", "likely", "aware", "afraid", "alone", "next", "last",
-    "previous", "current", "recent", "upcoming", "due", "available",
+    "previous", "current", "recent", "upcoming", "due", "available", "multiple", "various",
+    "annual",
 ];
 
 /// Frequent verbs: the base form plus the irregular inflections the morphological
@@ -583,6 +594,143 @@ const VERBS: &[&str] = &[
     "support", "suppose", "surprise", "survive", "tend", "test", "thank", "touch",
     "train", "travel", "treat", "trust", "update", "upload", "vote", "wake", "woke",
     "wash", "waste", "wonder", "worry", "wrap", "yield",
+    // The frequent verbs of business and technical English the list above lacks, in the
+    // base form the inflectional rules derive `-s`, `-ed` and `-ing` from. Every one of
+    // them is a word English's VERB class holds and no other class claims, so reading it
+    // from the lexicon is what keeps a clause that carries one from being left with no
+    // predicate at all.
+    "accept", "admit", "adjust", "agree", "announce", "appreciate", "approve", "arrange",
+    "assess", "assign", "assist", "assume", "attach", "attend", "attract", "avoid",
+    "borrow", "cancel", "collect", "combine", "compare", "compete", "complain", "comply",
+    "conclude", "confirm", "connect", "consult", "contribute", "convert", "define",
+    "delete", "deny", "depart", "deploy", "deserve", "detect", "disable", "disagree",
+    "dismiss", "distribute", "divide", "earn", "edit", "enable", "enforce", "engage",
+    "enhance", "ensure", "exceed", "exclude", "expand", "explore", "extend", "fail",
+    "fetch", "forward", "grant", "greet", "hire", "ignore", "insert", "inspect",
+    "install", "instruct", "intend", "invest", "invite", "involve", "lend", "maintain",
+    "obey", "observe", "oppose", "overcome", "perceive", "permit", "persuade", "postpone",
+    "predict", "preserve", "proceed", "prohibit", "promote", "propose", "publish",
+    "punish", "pursue", "receive", "recommend", "recruit", "refuse", "reject", "rely",
+    "remind", "renew", "repay", "resolve", "respond", "restore", "restrict", "resume",
+    "retain", "retire", "retrieve", "revise", "submit", "subscribe", "succeed",
+    "supervise", "suspend", "sustain", "tolerate", "trace", "transform", "transmit",
+    "unlock", "upgrade", "urge", "warn", "weigh", "withdraw",
+];
+
+/// Frequent English COMMON NOUNS: the open class a word of this list belongs to
+/// wherever it stands, whatever case the document writes it in.
+///
+/// Why the tagger needs one at all: a capital is the only other cue a word no closed
+/// class and no verb claims carries, so without this list every capitalised word of a
+/// title, a heading or a product listing is read as a name and every lowercase one as
+/// the open-class default — the class is then decided by the orthography rather than by
+/// the word. With it the two are told apart: a word English's noun class holds is the
+/// noun it is wherever it is capitalised ([`CUE_COMMON_NOUN`] weighs above
+/// [`CUE_CAPITALISATION`]), while a word only a NAME lexicon or the run of a name speaks
+/// for stays a name.
+///
+/// Source: the frequent common nouns of general and business English, in the singular
+/// and the plural forms running text writes. The list is a SUBSET and holds no word that
+/// heads the name of a body or of a place (`street`, `bank`, `university`, `group`,
+/// `times`) and no surname-like noun (`smith`, `stone`, `cross`), since in those the
+/// capital really is the name's; a noun it does not carry falls through to the cues
+/// below exactly as before. A word a class of [`LEXICON`] already claims is dropped
+/// when the tagger is built ([`Tagger::build`]), so this list can never overturn one.
+const COMMON_NOUNS: &[&str] = &[
+    "ability", "account", "action", "activity", "address", "advice", "age", "agreement", "aim",
+    "amount", "analysis", "answer", "answers", "application", "appointment", "approach",
+    "argument", "arrival", "article", "aspect", "assessment", "asset", "assistance", "attempt",
+    "attention", "attitude", "audience", "authority", "availability", "average", "background",
+    "balance", "basis", "behaviour", "behavior", "belief", "benefit", "bill", "body", "book",
+    "border", "bottom", "boy", "budget", "calendar", "candidate", "capacity", "card", "care",
+    "career", "case", "cash", "cause", "cell", "centre", "center", "certificate", "chain",
+    "chance", "channel", "chapter", "charge", "chart", "child", "children", "choice", "circle",
+    "class", "client", "clients", "climate", "clock", "code", "coffee", "colleague", "colleagues",
+    "collection", "colour", "color", "column", "comment", "comments", "commerce",
+    "communication", "community", "comparison", "competition", "complaint", "complaints",
+    "component", "computer", "concept", "concern", "conclusion", "condition", "confidence",
+    "conflict", "connection", "consequence", "consumer", "contact", "content", "context",
+    "contract", "contrast", "control", "conversation", "copy", "count", "counter", "country",
+    "couple", "course", "credit", "crisis", "criteria", "culture", "currency", "customer",
+    "customers", "cycle", "damage", "danger", "data", "database", "date", "deal", "debate",
+    "debt", "decision", "definition", "degree", "delay", "delivery", "demand", "dependency",
+    "deposit", "description", "design", "desk", "detail", "details", "development", "device",
+    "diagram", "difference", "difficulty", "direction", "director", "discount", "discussion",
+    "disease", "display", "distance", "distribution", "division", "document", "dollar", "doubt",
+    "draft", "driver", "duty", "economy", "edge", "edition", "editor", "education", "effect",
+    "effort", "element", "email", "emphasis", "employee", "employees", "employer", "employment",
+    "engine", "engineer", "engineers", "entry", "environment", "episode", "equipment", "error",
+    "errors", "estimate", "evaluation", "evening", "event", "evidence", "example", "exception",
+    "exchange", "exercise", "existence", "expense", "experience", "experiment", "expert",
+    "explanation", "export", "expression", "extension", "fact", "factor", "failure", "family",
+    "fashion", "fault", "feature", "features", "fee", "feedback", "figure", "file", "film",
+    "finance", "finding", "firm", "flight", "floor", "flow", "focus", "food", "form", "format",
+    "forum", "framework", "frequency", "friend", "friends", "fuel", "function", "future", "gain",
+    "gap", "gas", "gate", "gender", "generation", "girl", "goal", "government", "grade", "graph",
+    "growth", "guarantee", "guest", "guide", "habit", "half", "hand", "head", "header", "health",
+    "heart", "height", "history", "hobby", "hope", "hour", "house", "housing", "idea",
+    "identity", "image", "impact", "implementation", "import", "importance", "impression",
+    "improvement", "incident", "income", "index", "indication", "industry",
+    "influence", "information", "infrastructure", "initiative", "injury", "input", "inquiry",
+    "inspection",
+    "insight", "insights", "instance", "instruction", "instrument", "integration", "intention",
+    "interest", "interface", "internet", "interval", "interview", "introduction", "invoice",
+    "issue", "issues", "item", "items", "job", "jobs", "journey", "justice", "key", "keyboard",
+    "kind", "kitchen", "knowledge", "label", "labour", "labor", "lack", "land", "language",
+    "laptop", "launch", "law", "layer", "leader", "leadership", "lease", "lecture", "length",
+    "lesson", "letter", "level", "licence", "license", "life", "light", "limit", "line", "link",
+    "list", "literature", "loan", "location", "log", "logic", "loss", "luck", "machine",
+    "magazine", "mail", "maintenance", "majority", "management", "manager", "managers", "manner",
+    "manual", "manufacturer", "map", "margin", "marketing", "material", "matter", "maximum",
+    "meal", "meaning", "measure", "mechanism", "medicine", "member", "members", "membership",
+    "memory", "message", "method", "middle", "milk", "minimum", "minute", "mission", "mistake",
+    "model", "module", "moment", "money", "monitor", "month", "morning", "mortgage",
+    "motion", "mouse", "movement", "movie", "music", "name", "nation", "nature", "need",
+    "network", "newspaper", "night", "noise", "note", "notification", "number", "object",
+    "objective", "obligation", "observation", "occasion", "offer", "office", "officer",
+    "operation", "opinion", "opportunity", "option", "order", "orders", "organisation",
+    "organization", "origin", "outcome", "output", "owner", "package", "page", "pain", "paper",
+    "papers", "paragraph", "parameter", "parent", "part", "participant", "partner", "party",
+    "passenger", "password", "path", "patient", "patients", "pattern", "payment", "people",
+    "percentage", "performance", "period", "permission", "person", "perspective", "phase",
+    "phone", "photo", "phrase", "picture", "piece", "place", "plan", "plant", "platform",
+    "player", "point", "police", "policy", "population", "portion", "position", "possibility",
+    "power", "practice", "preference", "premium", "presence", "pressure", "price",
+    "prices", "principle", "print", "priority", "privacy", "problem", "procedure", "process",
+    "product", "production", "profession", "professor", "profile", "profit", "program",
+    "programme", "progress", "project", "promotion", "property", "proposal", "protection",
+    "provider", "publication", "purchase", "purpose", "quality", "quantity", "quarter",
+    "question", "questions", "queue", "quote", "race", "radio", "rail", "range", "rank", "rate",
+    "ratio", "reaction", "reality", "reason", "receipt", "recipe", "recommendation", "record",
+    "recovery", "reduction", "reference", "reform", "refund", "register", "registration",
+    "regulation", "relation", "relationship", "relationships", "relief", "remainder", "reminder",
+    "rent", "repair", "replacement", "report", "reports", "representative", "reputation",
+    "request", "requests", "requirement", "requirements", "research", "reservation", "resident",
+    "resolution", "resource", "resources", "respect", "response", "responsibility", "result",
+    "results", "retail", "revenue", "reward", "rhythm", "ring", "risk", "role", "room", "root",
+    "route", "routine", "row", "rule", "safety", "salary", "sale", "sales", "sample",
+    "satisfaction", "scale", "scene", "schedule", "scheme", "science", "scope", "score",
+    "screen", "script", "season", "seat", "section", "sector", "security", "segment",
+    "selection", "seminar", "sender", "sense", "sentence", "sequence", "server", "service",
+    "session", "setting", "sheet", "shift", "shipment", "side", "signal", "signature",
+    "silence", "site", "situation", "size", "skill", "skills", "sky", "slide", "slot",
+    "solution", "song", "sort", "sound", "source", "speaker", "specification", "speech",
+    "speed", "spirit", "sport", "spot", "staff", "stage", "stake", "standard", "statement",
+    "statistics", "status", "step", "storage", "story", "strategy", "strength", "stress",
+    "structure", "student", "students", "stuff", "style", "subject", "submission",
+    "subscription", "substance", "success", "suggestion", "summary", "supplier", "supply",
+    "surface", "survey", "symbol", "system", "table", "tag", "talent", "target", "task",
+    "tasks", "tax", "taxi", "teacher", "teachers", "technique", "telephone",
+    "temperature", "term", "terms", "text", "theme", "theory", "thing", "things", "thought",
+    "threat", "ticket", "time", "times", "title", "tool", "tools", "top", "topic",
+    "tour", "tourist", "track", "trade", "traffic", "transaction", "transfer",
+    "transition", "translation", "transport", "treatment", "trend", "trial", "trip", "trouble",
+    "truck", "truth", "tune", "type", "understanding", "unit", "usage", "user", "users",
+    "validation", "value", "variable", "variety", "vehicle", "vendor", "version", "video",
+    "view", "voice", "volume", "wage", "wall", "warning", "waste", "water", "way", "weather",
+    "website", "week", "weekend", "weight", "welcome", "wife", "wind", "window", "wine",
+    "winner", "woman", "women", "word", "words", "worker", "workflow", "world", "worth",
+    "writer", "year", "youth", "zone",
 ];
 
 /// The word lists in the order a word more than one of them claims is resolved. The
@@ -655,9 +803,10 @@ const SUFFIX_RULES: &[(&str, &str)] = &[
 struct Readings {
     readings: Vec<(&'static str, f64)>,
     /// Whether the only reading the token's own evidence left is the open-class
-    /// default: no word class claims the word, no inflection and no suffix speaks for
-    /// it, so it is read as a common noun. The contextual rules read this, because
-    /// such a word is the one a context can say the most about.
+    /// default: no word class claims the word, English's own common-noun class does not
+    /// hold it, and no inflection and no suffix speaks for it, so it is read as a common
+    /// noun for want of anything else. The contextual rules read this, because such a
+    /// word is the one a context can say the most about.
     open_class_default: bool,
     /// Whether a word CLASS claims the token: the closed-class lexicon, the stem of a
     /// clitic it carries, an inflection of a lexicon verb, or the Unicode categories
@@ -665,6 +814,11 @@ struct Readings {
     /// unbroken). A token no class claims is read from its morphology and from the
     /// position it stands in alone, which is what [`resolve_clause_predicates`] reads:
     /// such a word is the one a clause can say the most about.
+    ///
+    /// The COMMON-NOUN lexicon is deliberately not one of them: `NOUN` is an OPEN
+    /// class, so holding a word says what the word names and not that it cannot be
+    /// read as its clause's predicate — which is the one reading a clause carrying no
+    /// verb at all leaves open for it (`agents answer questions`, `insights matter`).
     claimed: bool,
 }
 
@@ -818,6 +972,9 @@ struct Tagger {
     lexicon: HashMap<&'static str, Vec<&'static str>>,
     /// The verb stems of [`VERBS`], for recognising regular inflections.
     verb_stems: HashSet<&'static str>,
+    /// The common nouns of [`COMMON_NOUNS`] no class of [`LEXICON`] claims, so this
+    /// list adds a reading only where the word had none from a word class at all.
+    common_nouns: HashSet<&'static str>,
 }
 
 /// The shared tagger. Built once: indexing the lexicon is far more expensive than
@@ -841,6 +998,11 @@ impl Tagger {
             }
         }
         Self {
+            common_nouns: COMMON_NOUNS
+                .iter()
+                .copied()
+                .filter(|word| !lexicon.contains_key(word))
+                .collect(),
             lexicon,
             verb_stems: VERBS.iter().copied().collect(),
         }
@@ -913,6 +1075,13 @@ impl Tagger {
         if self.is_inflected_verb(&lower) {
             readings.support("VERB", CUE_INFLECTION);
             readings.claimed = true;
+        }
+        // English's own COMMON-NOUN class: it holds the word wherever the word stands
+        // and in whatever case the document writes it, so the reading is the word's own
+        // rather than the position's or the orthography's. A capital cannot overturn it
+        // and a NAME lexicon can.
+        if self.common_nouns.contains(lower.as_str()) {
+            readings.support("NOUN", CUE_COMMON_NOUN);
         }
         // Capitalisation away from the start of a sentence, and all-capital acronyms,
         // are evidence of a proper noun.
@@ -1224,10 +1393,23 @@ impl AnalysedToken<'_> {
 ///    verb.
 /// 2b. The predicate of a clause that has none. A clause the document punctuates as a
 ///    sentence has a predicate, so where no word in it reads as a verb or an
-///    auxiliary, the word standing after the subject's head and carrying the
-///    inflection a predicate carries is that predicate, whatever the lexicon holds
-///    for it (`the service monitors the queue`, `prices climbed sharply`) — a word
-///    English's own classes claim is read as that class and needs no such rule.
+///    auxiliary, the first word from the subject's head forward that CAN be one is that
+///    predicate: a word English's verb class holds a reading for, whatever a nominal
+///    context did to that reading, or a word no class claims at all standing where the
+///    subject's noun phrase has ended or carrying the inflection a predicate carries
+///    (`the service monitors the queue`, `prices climbed sharply`, `agents answer
+///    questions`) — a word English's own classes claim as something else is read as that
+///    class and needs no such rule.
+/// 2c. The subject of such a clause. A capitalised word opening a clause whose predicate
+///    directly follows it, that no word class claims and that is not written as a
+///    plural, is a NAME: English puts no bare singular common noun in subject position
+///    (`Globex announced results`), while a bare plural it does put there keeps its
+///    common-noun reading (`insights matter`).
+/// 2d. The predicate of a clause carrying neither a verb nor a subject. English's
+///    imperative has no subject, so the word opening such a clause, where the material
+///    behind it is that word's own object, is the command's predicate (`Contact John
+///    Smith at 123 Main Street`, `Please process the refund`), read past the politeness
+///    marker or sentence adverb in front of it.
 /// 3. An auxiliary. An auxiliary or modal is AUX when it ACCOMPANIES a main verb, as
 ///    the modelled tag's own documentation says — which a participle in the predicate
 ///    of a form of `be` is, so the copula of a passive or a progressive is read as its
@@ -1308,6 +1490,7 @@ pub(crate) fn analyse(text: &str) -> Vec<AnalysedToken<'_>> {
     resolve_determiner_phrases(&mut tokens);
     resolve_noun_phrases(&mut tokens);
     resolve_clause_predicates(&mut tokens);
+    resolve_subject_names(&mut tokens);
     resolve_auxiliaries(&mut tokens);
     tokens
 }
@@ -1361,8 +1544,12 @@ fn resolve_proper_names(tokens: &mut [AnalysedToken<'_>]) {
             }
             if opens_a_sentence[position] {
                 // The capital says nothing here, so what reads the word as a name is
-                // the run it opens standing in subject position.
-                if tokens[position].readings.open_class_default
+                // the run it opens standing in subject position. A word English's own
+                // common-noun class holds is read that way too, since what speaks for
+                // the name is the RUN and not this word's own class (`Example Corp
+                // shipped the parcel`); a word a CLOSED class or the verb lexicon
+                // claims keeps that class.
+                if !tokens[position].readings.claimed
                     && names_the_subject(tokens, &capitalised, position)
                 {
                     tokens[position].readings.settle("PROPN", CUE_CONTEXT);
@@ -1416,24 +1603,41 @@ fn names_the_subject(
             .is_some_and(|candidate| PREDICATE_TAGS.contains(&candidate.tag()))
 }
 
-/// Rule 0b of [`analyse`]: a relativizer standing for the noun its clause modifies is
-/// a relative PRONOUN rather than a determiner.
+/// Rule 0b of [`analyse`]: a word the lexicon claims BOTH as a determiner and as a
+/// pronoun stands FOR a noun phrase where it stands in one's place with the clause's
+/// predicate behind it, and determines one otherwise.
 ///
-/// The position is what tells the two readings apart: a determiner determines the noun
-/// phrase behind it (`that service`), while a relative pronoun stands between the noun
-/// its clause modifies and that clause's own predicate (`the service that uses machine
-/// learning`, `the insights that are reported`). So the rule asks for exactly that
-/// position — a noun-phrase head in front, a predicate behind — which also leaves the
-/// complementiser alone, since that one follows a VERB (`said that it works`) rather
-/// than a noun.
+/// The position is what tells the two readings apart. A determiner determines the noun
+/// phrase behind it (`that service`, `reviewing that report`), while the pronoun reading
+/// is the word standing where a noun phrase itself stands with the predicate behind it —
+/// as the relative pronoun between the noun its clause modifies and that clause's
+/// predicate (`the service that uses machine learning`, `the insights that are
+/// reported`), and as the SUBJECT of a clause it OPENS, which is where a demonstrative
+/// stands for a phrase rather than determining one (`that works for me`, `this includes
+/// the fee`). Universal Dependencies v2 — the tag set this service reports — reads both
+/// as `PRON`.
+///
+/// So the rule asks for one of the two positions a noun phrase of its own fills — a
+/// noun-phrase head in front of it, or the opening of a clause (the start of the
+/// document, a mark, or a conjunction) — together with the predicate behind it. A word
+/// standing anywhere else is the determiner of the phrase behind it, which leaves the
+/// complementiser (`said that it works`) and a demonstrative inside a verb's object
+/// alone, and a word only ONE of the two classes claims keeps that class.
 fn resolve_relative_pronouns(tokens: &mut [AnalysedToken<'_>]) {
+    let tagger = tagger();
     for position in 0..tokens.len() {
-        if !RELATIVIZERS.contains(&tokens[position].lowercase.as_str()) {
+        let word = tokens[position].lowercase.clone();
+        if !tagger.claims(&word, "DET") || !tagger.claims(&word, "PRON") {
             continue;
         }
-        let modifies_a_noun = position.checked_sub(1).is_some_and(|before| {
-            NOUN_PHRASE_HEAD_TAGS.contains(&tokens[before].tag()) || tokens[before].tag() == "PRON"
-        });
+        let before = position.checked_sub(1).map(|before| tokens[before].tag());
+        let modifies_a_noun = before
+            .is_some_and(|tag| NOUN_PHRASE_HEAD_TAGS.contains(&tag) || tag == "PRON");
+        // Whether the word OPENS a clause, where a noun phrase of its own is what
+        // stands: at the start of the document, after the mark that ended the sentence
+        // or the clause before it, or after a conjunction joining one.
+        let opens_a_clause =
+            before.is_none_or(|tag| matches!(tag, "PUNCT" | "CCONJ" | "SCONJ"));
         // The clause's predicate, past the adverbs standing in front of it.
         let mut behind = position + 1;
         while behind < tokens.len() && AUXILIARY_SKIPPABLE_TAGS.contains(&tokens[behind].tag()) {
@@ -1442,10 +1646,9 @@ fn resolve_relative_pronouns(tokens: &mut [AnalysedToken<'_>]) {
         let heads_a_clause = tokens
             .get(behind)
             .is_some_and(|candidate| PREDICATE_TAGS.contains(&candidate.tag()));
-        if modifies_a_noun && heads_a_clause {
-            // The position admits the relative reading and excludes the others: a
-            // relativizer standing for the noun its clause modifies determines
-            // nothing and subordinates nothing.
+        if (modifies_a_noun || opens_a_clause) && heads_a_clause {
+            // The position admits the pronoun reading and excludes the others: a word
+            // standing for a noun phrase determines nothing and subordinates nothing.
             tokens[position].readings.settle("PRON", CUE_CONTEXT);
         }
     }
@@ -1682,16 +1885,18 @@ fn resolve_noun_phrases(tokens: &mut [AnalysedToken<'_>]) {
 /// is the predicate the reading missed — the clause says so — and which word that is
 /// follows from the evidence rather than from a position: the predicate stands where
 /// the subject's noun phrase ends, so it is the first word from the subject's head
-/// forward that NO word class claims — neither the closed-class lexicon, nor an
-/// inflection of a lexicon verb, nor the Unicode categories of its own characters — and
-/// that carries the inflection a PREDICATE carries ([`FINITE_VERB_ENDINGS`]), looked for
-/// no further than that noun phrase's own material reaches ([`SUBJECT_RUN_TAGS`]). So a
-/// verb the lexicon does not hold is still read as the verb it is (`the service monitors
-/// the queue`, `prices climbed sharply`, `customer feedback matters`, `Globex announced
-/// results`), while a word English's own classes claim and an inflection of a lexicon
-/// verb keep the reading their own evidence gives them, and a clause whose subject
-/// phrase is followed by something else — a preposition, a conjunction — is left as its
-/// words read.
+/// forward that can BE a predicate — one English's verb class holds a reading for, which
+/// a nominal context may have demoted, or one NO word class claims — neither the
+/// closed-class lexicon, nor an inflection of a lexicon verb, nor the Unicode categories
+/// of its own characters — standing where that noun phrase has already ended
+/// ([`closes_a_noun_phrase`]) or carrying the inflection a PREDICATE carries
+/// ([`FINITE_VERB_ENDINGS`]), looked for no further than that noun phrase's own material
+/// reaches ([`SUBJECT_RUN_TAGS`]). So a verb the lexicon does not hold is still read as
+/// the verb it is (`the service monitors the queue`, `prices climbed sharply`, `customer
+/// feedback matters`, `agents answer questions`, `Globex announced results`), while a
+/// word English's own classes claim as something else keeps the reading their own
+/// evidence gives it, and a clause whose subject phrase is followed by something else —
+/// a preposition, a conjunction — is left as its words read.
 ///
 /// A run the document does NOT punctuate as a sentence is a fragment rather than a
 /// clause — a heading, a list entry, a label — and a fragment need not predicate
@@ -1722,31 +1927,137 @@ fn resolve_clause_predicate(tokens: &mut [AnalysedToken<'_>], from: usize, to: u
     {
         return;
     }
-    // The head of the clause's subject: the first noun, name or pronoun in it. A
-    // clause with no subject in front of the candidate predicates nothing.
-    let Some(subject) = clause
+    // The head of the clause's subject: the first noun, name or pronoun in it. A clause
+    // with nothing in a subject's position in front of the material is read as a
+    // command below.
+    let subject = clause
         .iter()
-        .position(|token| SUBJECT_HEAD_TAGS.contains(&token.tag()))
-    else {
-        return;
-    };
+        .position(|token| SUBJECT_HEAD_TAGS.contains(&token.tag()));
     // The predicate stands where the subject's noun phrase ends, so it is looked for
-    // from the subject's head forward, past that phrase's own material alone: the
-    // first word no class claims and that carries the inflection a predicate carries.
-    let mut position = from + subject + 1;
-    while position < to {
-        let token = &tokens[position];
-        if !token.readings.claimed && carries_finite_inflection(&token.lowercase) {
-            // The position admits the predicate reading and excludes the nominal one:
-            // the clause has a predicate and this is the word standing in it.
-            tokens[position].readings.settle("VERB", CUE_CONTEXT);
-            return;
+    // from the subject's head forward, past that phrase's own material alone: the first
+    // word that can BE the predicate — one English's verb class holds a reading for,
+    // whatever a nominal context did to that reading, or one no word class claims at all
+    // standing where the phrase has already ended ([`closes_a_noun_phrase`]) or carrying
+    // the inflection a predicate carries.
+    if let Some(subject) = subject {
+        let closed = closes_a_noun_phrase(&tokens[from + subject]);
+        let mut position = from + subject + 1;
+        while position < to {
+            let token = &tokens[position];
+            let verbal = token.readings.has("VERB");
+            if verbal
+                || (!token.readings.claimed
+                    && (closed || carries_finite_inflection(&token.lowercase)))
+            {
+                // The position admits the predicate reading and excludes the nominal
+                // one: the clause has a predicate and this is the word standing in it.
+                tokens[position].readings.settle("VERB", CUE_CONTEXT);
+                return;
+            }
+            if !SUBJECT_RUN_TAGS.contains(&token.tag()) {
+                break;
+            }
+            position += 1;
         }
-        if !SUBJECT_RUN_TAGS.contains(&token.tag()) {
-            return;
-        }
+    }
+    // No subject, or one whose phrase is followed by no predicate at all: what English
+    // writes with no subject is a COMMAND, and the word opening the clause is that
+    // command's predicate where the material behind it is its object
+    // ([`resolve_imperative`]).
+    resolve_imperative(tokens, from, to);
+}
+
+/// The tags of the words English puts in FRONT of a command without any of them being
+/// its predicate: the politeness marker and the interjections (`please`, `kindly`), the
+/// sentence adverbs that open one (`now`, `first`), and the punctuation between them and
+/// the verb.
+const IMPERATIVE_PREFACE_TAGS: &[&str] = &["INTJ", "ADV", "PUNCT"];
+
+/// The tags a command's OBJECT opens with: the words an English noun phrase begins
+/// with. A command says what to do with SOMETHING, so its predicate is followed by the
+/// phrase that names it — which is what tells a command from a noun phrase carrying a
+/// modifier of its own, where the word behind the head opens a prepositional phrase
+/// (`Prices in Paris.`) rather than an object.
+const OBJECT_OPENING_TAGS: &[&str] = &["DET", "PRON", "NUM", "ADJ", "NOUN", "PROPN"];
+
+/// The tags of a CLOSED-class word opening that object, which only a phrase of its own
+/// begins with: a determiner or a pronoun behind the candidate is itself enough to say
+/// the word in front of it is a predicate.
+const CLOSED_OBJECT_OPENING_TAGS: &[&str] = &["DET", "PRON"];
+
+/// The least material a command carries behind its predicate, in words, where no
+/// closed-class word opens its object: two, so a run of two nominals the document
+/// punctuates on its own (`Spring Catalog.`) stays the label it is.
+const IMPERATIVE_COMPLEMENT_WORDS: usize = 2;
+
+/// Rule 2d of [`analyse`]: the predicate of a clause that carries no verb and nothing
+/// standing as a subject.
+///
+/// English's IMPERATIVE has no subject — the addressee is left unsaid — so a clause the
+/// document punctuates as a sentence in which no word reads as a verb and the material
+/// behind the opening word is that word's OBJECT rather than a phrase of its own is a
+/// command, and the word opening it is its predicate (`Contact John Smith at 123 Main
+/// Street`, `Please process the refund`). The look-back past a politeness marker, an
+/// interjection or a sentence adverb ([`IMPERATIVE_PREFACE_TAGS`]) is what reaches the
+/// verb of a command written politely.
+///
+/// What it leaves alone: a word a word CLASS claims, which keeps that class; a word read
+/// as anything but the open-class noun, so a name or a figure is not turned into a verb;
+/// and a run whose material is no object of it, since a command says what to do with
+/// something — a nominal run the document merely punctuates (`Spring Catalog.`) and a
+/// noun phrase a prepositional modifier follows (`Prices in Paris.`) are labels and
+/// predicate nothing.
+fn resolve_imperative(tokens: &mut [AnalysedToken<'_>], from: usize, to: usize) {
+    let mut position = from;
+    while position < to && IMPERATIVE_PREFACE_TAGS.contains(&tokens[position].tag()) {
         position += 1;
     }
+    let Some(token) = tokens.get(position) else {
+        return;
+    };
+    if token.readings.claimed || token.tag() != "NOUN" {
+        return;
+    }
+    // The object the command takes: a phrase opening where the candidate ends, named
+    // either by a closed-class word that opens nothing else or by more material than a
+    // label carries.
+    let object = tokens.get(position + 1).is_some_and(|next| {
+        OBJECT_OPENING_TAGS.contains(&next.tag())
+            && (CLOSED_OBJECT_OPENING_TAGS.contains(&next.tag())
+                || to.saturating_sub(position + 1) >= IMPERATIVE_COMPLEMENT_WORDS)
+    });
+    if !object {
+        return;
+    }
+    // The position admits the predicate reading and excludes the nominal one: the clause
+    // is a command and this is the word standing in its predicate.
+    tokens[position].readings.settle("VERB", CUE_CONTEXT);
+}
+
+/// Whether `head` CLOSES the noun phrase it heads, so a word behind it is no further
+/// word of that phrase.
+///
+/// English puts the modifiers of a nominal in FRONT of its head, and the words that can
+/// modify one there are singular: a pronoun stands for a whole phrase and takes no
+/// modifier at all, a name is complete as written, and a PLURAL noun is a phrase of its
+/// own rather than the modifier of a noun behind it (`customer feedback`, never
+/// `customers feedback`). So the word behind one of those is not inside the subject's
+/// phrase, which is what tells the predicate of `agents answer questions` — the word
+/// standing where the phrase has ended — from the further noun of `customer feedback
+/// matters`, where the phrase runs on and the predicate is the word carrying a
+/// predicate's own inflection.
+fn closes_a_noun_phrase(head: &AnalysedToken<'_>) -> bool {
+    head.tag() == "PRON" || head.tag() == "PROPN" || reads_as_plural(&head.lowercase)
+}
+
+/// Whether `word` is written as an English PLURAL: the `-s` of a plural noun, which the
+/// endings a singular word happens to carry (`-ss`, `-us`, `-is`) are not.
+fn reads_as_plural(word: &str) -> bool {
+    word.chars().count() > 2
+        && word.ends_with('s')
+        && !["ss", "us", "is"]
+            .iter()
+            .any(|ending| word.ends_with(ending))
 }
 
 /// Whether `word` carries one of the inflections an English finite verb form does,
@@ -1756,6 +2067,61 @@ fn carries_finite_inflection(word: &str) -> bool {
     FINITE_VERB_ENDINGS.iter().any(|ending| {
         word.chars().count() > ending.chars().count() + 1 && word.ends_with(ending)
     })
+}
+
+/// Rule 2c of [`analyse`]: a bare SINGULAR word opening a clause whose predicate
+/// follows it is a NAME rather than a common noun.
+///
+/// A capital at the start of a sentence is the orthography's and says nothing about the
+/// word ([`resolve_proper_names`]), so what reads such a word as a name is the position
+/// it stands in: English does not put a singular COMMON noun in subject position with
+/// no determiner in front of it (`the report arrived`, never `report arrived`), while a
+/// name needs none, because it already names one thing (`Globex announced results`,
+/// `Comprehend detects entities`). So a capitalised word that opens a clause, that no
+/// word class claims — not the closed-class lexicon, not the verb lexicon, not English's
+/// common-noun class, and no derivational suffix — and that is directly followed by that
+/// clause's own predicate is the name it is written as.
+///
+/// Three positions it leaves alone: a bare PLURAL, which English does put in subject
+/// position with no determiner (`insights matter`, `prices climbed`); a word followed by
+/// anything other than the predicate, so a longer subject phrase is read by
+/// [`names_the_subject`] instead (`Contact John Smith at …`); and a word a class claims,
+/// which keeps that class.
+///
+/// Runs AFTER [`resolve_clause_predicates`], because the word behind the subject is only
+/// known to be the clause's predicate once that rule has read it.
+fn resolve_subject_names(tokens: &mut [AnalysedToken<'_>]) {
+    let mut opens = Some(0usize);
+    for position in 0..tokens.len() {
+        let sentence_initial = opens == Some(position);
+        if tokens[position]
+            .text
+            .chars()
+            .all(|character| SENTENCE_FINAL.contains(&character))
+        {
+            opens = Some(position + 1);
+        } else if sentence_initial {
+            opens = None;
+        }
+        if !sentence_initial {
+            continue;
+        }
+        if !starts_uppercase(tokens[position].text)
+            || tokens[position].tag() == "PROPN"
+            || !tokens[position].readings.open_class_default
+            || reads_as_plural(&tokens[position].lowercase)
+        {
+            continue;
+        }
+        let predicate_follows = tokens
+            .get(position + 1)
+            .is_some_and(|next| PREDICATE_TAGS.contains(&next.tag()));
+        if predicate_follows {
+            // The position admits the name reading and excludes the common-noun one:
+            // nothing but a name stands there with no determiner in front of it.
+            tokens[position].readings.settle("PROPN", CUE_CONTEXT);
+        }
+    }
 }
 
 /// Rule 3 of [`analyse`]: an auxiliary accompanies the verb of its verb group, or it

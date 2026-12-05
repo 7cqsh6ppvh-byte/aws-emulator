@@ -298,7 +298,7 @@ const TOKENS: &[(&str, &str)] = &[
     ("in", "ADP"),
     ("text", "NOUN"),
     (".", "PUNCT"),
-    ("Contact", "NOUN"),
+    ("Contact", "VERB"),
     ("John", "PROPN"),
     ("Smith", "PROPN"),
     ("at", "ADP"),

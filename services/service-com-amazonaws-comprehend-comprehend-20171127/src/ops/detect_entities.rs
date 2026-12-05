@@ -803,6 +803,25 @@ const AFFILIATION_CUES: &[&str] = &[
 /// agent of a passive and is read by the person rules.
 const AFFILIATION_MARKERS: &[&str] = &["at", "for", "of"];
 
+/// The verbs whose COMPLEMENT is a body rather than a person or a thing: what one
+/// joins, founds or acquires is an organization, so a name standing straight after one
+/// of them names one.
+///
+/// Source: the English verbs of entering, establishing and taking over a body, written
+/// out in the inflections running text uses. `found` is deliberately absent — it is also
+/// the past of `find`, so it says nothing about the name behind it — and so is every verb
+/// an organization and a person fill alike (`met`, `visited`, `sued`), which is no
+/// evidence about what the name names.
+///
+/// They are read in two places: a name standing straight after one of them is the body
+/// ([`organization_bearing_position`]), and that same position is NOT the human
+/// participant the person rules read ([`person_bearing_position`]), because one does not
+/// join or acquire a person.
+const ORGANIZATION_OBJECT_VERBS: &[&str] = &[
+    "join", "joins", "joined", "joining", "rejoin", "rejoins", "rejoined", "rejoining",
+    "founded", "cofounded", "co-founded", "acquire", "acquires", "acquired", "acquiring",
+];
+
 /// How far in front of an affiliation preposition the word of work or of office it
 /// belongs to is looked for: past the determiner and the one modifier English puts
 /// between them (`an engineer at`, `the regional director of`). Bounded, so a cue
@@ -1337,6 +1356,11 @@ fn affiliation_cues() -> &'static HashSet<&'static str> {
 fn affiliation_markers() -> &'static HashSet<&'static str> {
     static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
     SET.get_or_init(|| lexicon(AFFILIATION_MARKERS))
+}
+
+fn organization_object_verbs() -> &'static HashSet<&'static str> {
+    static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    SET.get_or_init(|| lexicon(ORGANIZATION_OBJECT_VERBS))
 }
 
 fn name_connectors() -> &'static HashSet<&'static str> {
@@ -2059,8 +2083,13 @@ fn person_bearing_position(text: &str, tokens: &[Token], phrase: Range<usize>) -
     if !adjacent(before, phrase.start) {
         return false;
     }
-    // The verb in front of the span: `hired Jane Doe`.
-    if person_predicates().contains(tokens[before].lower.as_str()) {
+    // The verb in front of the span: `hired Jane Doe`. A verb whose complement is a
+    // BODY rather than a person is not one of them ([`ORGANIZATION_OBJECT_VERBS`]):
+    // one joins or acquires an organization, never a person, so that position is read
+    // by [`organization_bearing_position`] instead.
+    if person_predicates().contains(tokens[before].lower.as_str())
+        && !organization_object_verbs().contains(tokens[before].lower.as_str())
+    {
         return true;
     }
     // The role the verb's preposition marks: `founded by Jeff Bezos`.
@@ -2076,7 +2105,9 @@ fn person_bearing_position(text: &str, tokens: &[Token], phrase: Range<usize>) -
 /// Whether the span stands where English puts a BODY rather than anything else: as
 /// the complement of the affiliation phrase a word of work or of office opens
 /// ([`AFFILIATION_CUES`], [`AFFILIATION_MARKERS`]) — `works at …`, `an engineer at …`,
-/// `a spokesperson for …`, `the director of …`.
+/// `a spokesperson for …`, `the director of …` — or as the complement of a verb whose
+/// complement is itself a body ([`ORGANIZATION_OBJECT_VERBS`]) — `joined …`,
+/// `acquired …`.
 ///
 /// Only a token the span is adjacent to inside one sentence counts — the characters
 /// between the span, the preposition and the cue in front of it must be whitespace —
@@ -2090,9 +2121,15 @@ fn organization_bearing_position(text: &str, tokens: &[Token], phrase: Range<usi
     let Some(marker) = phrase.start.checked_sub(1) else {
         return false;
     };
-    if !adjacent(marker, phrase.start)
-        || !affiliation_markers().contains(tokens[marker].lower.as_str())
-    {
+    if !adjacent(marker, phrase.start) {
+        return false;
+    }
+    // The verb the span is the complement of: what one joins, founds or acquires is a
+    // body, so the name standing there names one.
+    if organization_object_verbs().contains(tokens[marker].lower.as_str()) {
+        return true;
+    }
+    if !affiliation_markers().contains(tokens[marker].lower.as_str()) {
         return false;
     }
     // The word of work or of office the preposition belongs to, found past the

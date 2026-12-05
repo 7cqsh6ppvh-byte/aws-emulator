@@ -106,10 +106,12 @@ const PREDICATE_ROWS: &[TagRow] = &[
     ),
     (
         // A preposition ends the subject's noun phrase, so no word behind it is read as
-        // the clause's predicate however it is inflected.
-        "a subject phrase a preposition follows",
+        // the clause's predicate however it is inflected. The clause carries no verb
+        // and nothing in a subject's position in front of its material, which is what
+        // an English imperative is, so the word opening it is the command's predicate.
+        "a command whose complement a preposition continues",
         "Contact John Smith at 123 Main Street for more details.",
-        &[("Contact", "NOUN"), ("details", "NOUN"), ("Street", "PROPN")],
+        &[("Contact", "VERB"), ("details", "NOUN"), ("Street", "PROPN")],
     ),
     (
         // Not punctuated as a sentence, so it is a fragment and predicates nothing.
@@ -150,10 +152,12 @@ const NAME_ROWS: &[TagRow] = &[
     ),
     (
         // The capital is the orthography's and no name lexicon carries the word, so it
-        // is the common noun it is.
+        // is the common noun it is — a bare PLURAL, which English does put in subject
+        // position with no determiner, while the word behind it is the predicate the
+        // clause has to have.
         "a capitalised common noun opening a sentence",
         "Insights matter.",
-        &[("Insights", "NOUN"), ("matter", "NOUN")],
+        &[("Insights", "NOUN"), ("matter", "VERB")],
     ),
     (
         // A name list carries `mark`, and English's verb class claims the word: the
@@ -165,7 +169,10 @@ const NAME_ROWS: &[TagRow] = &[
 ];
 
 /// The `(Text, Tag)` of every token of `output`, in document order.
-fn tags_of(case: &str, output: &Value) -> Vec<(String, String)> {
+///
+/// `pub(crate)` so the suite that asserts the same rules over its own tables
+/// (`annotation_reads_the_submitted_text.rs`) reads a token's reading the one way.
+pub(crate) fn tags_of(case: &str, output: &Value) -> Vec<(String, String)> {
     output["SyntaxTokens"]
         .as_array()
         .unwrap_or_else(|| panic!("case {case:?}: expected a SyntaxTokens array, got {output}"))
@@ -184,7 +191,7 @@ fn tags_of(case: &str, output: &Value) -> Vec<(String, String)> {
 
 /// Every expected `(token, tag)` pair must be the reading of every token the document
 /// writes that way.
-fn assert_tags(case: &str, read: &[(String, String)], expected: &[(&str, &str)]) {
+pub(crate) fn assert_tags(case: &str, read: &[(String, String)], expected: &[(&str, &str)]) {
     for (word, tag) in expected {
         let readings: Vec<&str> = read
             .iter()

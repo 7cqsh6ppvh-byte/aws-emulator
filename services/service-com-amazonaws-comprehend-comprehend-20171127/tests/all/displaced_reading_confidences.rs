@@ -335,12 +335,14 @@ async fn a_mentions_group_confidence_is_the_claim_its_links_hold() {
         );
 
         if *size == 1 {
-            // A group of one relates its mention to nothing else, so there is no
-            // grouping claim that could be wrong.
-            assert_eq!(
-                mention.group_score, 1.0,
-                "case {case:?}: a group of one claims nothing, so expected a GroupScore \
-                 of 1, got {}",
+            // A group of one claims that nothing else in the document mentions its
+            // entity, which is a reading of the document and not an analytic truth —
+            // the grouping's own rules are what found no link — so it is reported
+            // below a certainty like every other confidence of this service.
+            assert!(
+                mention.group_score > 0.0 && mention.group_score < 1.0,
+                "case {case:?}: a group of one claims that the document mentions its \
+                 entity nowhere else, so expected a GroupScore inside (0, 1), got {}",
                 mention.group_score
             );
             opened.push((case, *size, mention.group_score));
