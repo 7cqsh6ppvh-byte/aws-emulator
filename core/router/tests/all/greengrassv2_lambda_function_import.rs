@@ -208,6 +208,11 @@ async fn create_function(
     runtime: &str,
     package: &[u8],
 ) {
+    // The function RUNS AS the role the create names, and this suite mounts IAM beside
+    // Lambda — so that role has to be one this account's IAM holds, as it is in an account
+    // where the client provisioned it (see
+    // `crate::lambda_execution_role_trust::given_execution_role`).
+    crate::lambda_execution_role_trust::given_execution_role(router, name, ROLE).await;
     let (status, created) = lambda(
         router,
         "POST",

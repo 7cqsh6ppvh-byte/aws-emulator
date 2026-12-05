@@ -539,6 +539,12 @@ async fn a_target_role_grants_the_delivery_its_own_policy_withholds() {
         // The target: a function, or a queue, each carrying its own document only where the
         // row says its own document grants the delivery.
         let function_name = format!("role-governed-{index}");
+        // A function RUNS AS the role its create names, resolved against this account's IAM
+        // before anything is stored, and this suite mounts IAM beside Lambda — so the
+        // execution role is provisioned there first
+        // (`crate::lambda_execution_role_trust::given_execution_role`).
+        crate::lambda_execution_role_trust::given_execution_role(&router, case, EXECUTION_ROLE)
+            .await;
         let (status, created) = lambda(
             &router,
             "POST",

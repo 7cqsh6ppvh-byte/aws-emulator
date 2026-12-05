@@ -255,6 +255,11 @@ async fn given_assumed_role(router: &MultiServiceRouter) -> String {
 
 /// Create the function `name` with the account's own credential, which this gate serves.
 async fn given_function(router: &MultiServiceRouter, name: &str) {
+    // The create resolves the execution role against this account's IAM before it stores
+    // anything, and IAM is mounted here, so the role is provisioned through its own
+    // `CreateRole` first
+    // (`crate::event_source_mapping_role_access::given_execution_role`).
+    crate::event_source_mapping_role_access::given_execution_role(router, name, ROLE).await;
     let created = create_function(
         router,
         &json!({

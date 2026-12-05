@@ -237,9 +237,14 @@ struct Row {
 const ROLE: &str = "db-auth-token-exec";
 const OTHER_ROLE: &str = "db-auth-token-other-exec";
 
-/// The role no record is held for, which is what a function whose execution role was
-/// provisioned outside this emulator looks like here.
+/// The role of ANOTHER account the last row runs as: this emulator's IAM is not the one that
+/// holds it, so nothing is known about it — which is what a function whose execution role
+/// lives outside this account looks like here, and the one case the create is still served
+/// for.
 const UNHELD_ROLE: &str = "db-auth-token-unheld-exec";
+
+/// The account that role belongs to, which is not the one this emulator serves.
+const ANOTHER_ACCOUNT: &str = "123456789012";
 
 const ROWS: &[Row] = &[
     Row {
@@ -275,7 +280,7 @@ const ROWS: &[Row] = &[
     Row {
         // Nothing is known about the role, so no session is minted and the run is given no
         // credential: the default chain resolves none rather than an empty one.
-        case: "a function whose execution role this account's IAM holds no record of",
+        case: "a function whose execution role lives in another account",
         function: "db-auth-token-unheld",
         role: UNHELD_ROLE,
         role_is_held: false,
@@ -311,7 +316,15 @@ async fn a_handler_signs_a_database_token_with_its_own_execution_role_session() 
     execution_role(&router, ROLE, &database_connect_policy()).await;
     execution_role(&router, OTHER_ROLE, &database_connect_policy()).await;
     for row in ROWS {
-        create_function(&router, row.case, row.function, &role_arn(row.role)).await;
+        // A role this account's IAM holds is named by its own ARN; the row that means
+        // "nothing is known about this role" names one of ANOTHER account, which this
+        // emulator's IAM is not the one to answer about.
+        let arn = if row.role_is_held {
+            role_arn(row.role)
+        } else {
+            format!("arn:aws:iam::{ANOTHER_ACCOUNT}:role/{}", row.role)
+        };
+        create_function(&router, row.case, row.function, &arn).await;
     }
 
     for row in ROWS {

@@ -219,10 +219,11 @@ enum Stage {
     /// own assume — so a row whose document does is staged the way a client that edits a
     /// trust policy stages it, with `UpdateAssumeRolePolicy` after the function exists.
     Role(String),
-    /// A function running as a role ARN this account's IAM holds no record of, and a
-    /// published version: the ordinary way an execution role exists, which is evidence about
-    /// this emulator's IAM rather than about the association.
-    RoleNotHeld,
+    /// A function running as a role ARN of ANOTHER account, and a published version: this
+    /// emulator's IAM is not the one that holds such a role, so nothing is known about it —
+    /// which is evidence about this emulator's IAM rather than about the association, and the
+    /// one execution role Lambda's own create still stores without resolving it.
+    RoleOfAnotherAccount,
     /// Nothing at all: the ARN names a published version of a function Lambda holds nothing
     /// under.
     Nothing,
@@ -306,10 +307,10 @@ fn cases() -> Vec<Case> {
             accepted: false,
         },
         Case {
-            // Nothing is known about a role this account's IAM holds no record of, so
-            // nothing is refused.
-            case: "execution-role-not-held-by-iam",
-            stage: Stage::RoleNotHeld,
+            // Nothing is known about a role of another account, whose IAM this emulator is
+            // not, so nothing is refused.
+            case: "execution-role-of-another-account",
+            stage: Stage::RoleOfAnotherAccount,
             arn: "arn:aws:lambda:us-east-1:000000000000:function:edge-unheld-role:1",
             accepted: true,
         },
@@ -374,8 +375,14 @@ async fn stage(emulator: &Emulator, case: &Case) -> Option<String> {
             emulator.update_trust(case.case, &role_name, trust).await;
             Some(role_arn)
         }
-        Stage::RoleNotHeld => {
-            let role_arn = format!("arn:aws:iam::{ACCOUNT_ID}:role/{}", role_name_of(case.arn));
+        Stage::RoleOfAnotherAccount => {
+            // Another account's role: this emulator's IAM is not the one to answer about it,
+            // so Lambda's own create stores the function and the edge association is judged
+            // on a role nothing is known about.
+            let role_arn = format!(
+                "arn:aws:iam::123456789012:role/{}",
+                role_name_of(case.arn)
+            );
             let version_arn = emulator.publish_function(case.case, name, &role_arn).await;
             assert_eq!(
                 version_arn, case.arn,

@@ -200,9 +200,9 @@ pub const OPERATOR_ROLE_INVALID_MESSAGE: &str =
 /// cross-service suite `core/router/tests/all/lambda_capacity_provider_operator_role.rs`
 /// pins over its table of operator roles: the role a provider manages compute as is part of
 /// what the client provisions in this account, so "this account's IAM holds no role under
-/// that name" IS an answer about the role the request named. That separates it from a
-/// function's EXECUTION role ([`super::execution_role_is_unassumable`]), which is routinely
-/// provisioned out of band and so serves such a create. Neither reading restates which role
+/// that name" IS an answer about the role the request named — as it is for a function's
+/// EXECUTION role ([`super::execution_role_is_unassumable`]), which reads it the same way
+/// and differs only in the sentence it refuses with. Neither reading restates which role
 /// of this account an ARN names, how IAM is asked, or how a trust document is read.
 ///
 /// `false` — do not refuse — for every other case, wherever nothing is KNOWN: a value that
@@ -213,14 +213,13 @@ pub const OPERATOR_ROLE_INVALID_MESSAGE: &str =
 /// one a function's execution role admits ([`super::EXECUTION_ROLE_PRINCIPAL`]): this
 /// service is what assumes both.
 ///
-/// It therefore takes the STRONGER of the two shared readings
-/// (`service_common::iam_role::role_is_unassumable`, which refuses a role this account's IAM
-/// reports ABSENT) rather than the one a function's EXECUTION role takes
-/// (`held_role_is_unassumable`, which serves it): an execution role is routinely provisioned
-/// out of band, while the role a provider manages compute as is part of what the client
-/// provisions in this account, and THIS operation is recorded refusing an operator role that
-/// does not exist. The difference between the two surfaces is deliberate; the cross-service
-/// suite `core/router/tests/all/lambda_capacity_provider_operator_role.rs` pins it, so a
+/// It therefore takes the reading that refuses a role this account's IAM reports ABSENT
+/// (`service_common::iam_role::role_is_unassumable`), which is the reading a function's
+/// EXECUTION role takes as well ([`super::execution_role_is_unassumable`]): a role this
+/// account's IAM holds nothing under is a role nothing can be assumed of, whichever surface
+/// was handed it, and THIS operation is recorded refusing an operator role that does not
+/// exist. Only the SENTENCE differs between the two surfaces. The cross-service suite
+/// `core/router/tests/all/lambda_capacity_provider_operator_role.rs` pins this one, so a
 /// change that makes that suite fail is the change to fix.
 pub async fn operator_role_is_unassumable(
     ctx: &smithy_server_runtime::OperationContext<'_>,

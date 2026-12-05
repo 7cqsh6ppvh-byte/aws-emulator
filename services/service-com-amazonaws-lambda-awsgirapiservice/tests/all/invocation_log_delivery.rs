@@ -429,6 +429,17 @@ pub(crate) async fn create_function_logging(
         (None, Some(group)) => body["LoggingConfig"] = json!({ "LogGroup": group }),
         (None, None) => {}
     }
+    // The function RUNS AS the role the create names, and this harness mounts IAM beside
+    // Lambda — so the role has to be one this account's IAM holds, exactly as it is in an
+    // account where the client provisioned it. It is created through IAM's own `CreateRole`
+    // (`crate::event_source_mapping_role_access::given_execution_role`), once per role
+    // however many functions a suite creates under it.
+    crate::event_source_mapping_role_access::given_execution_role(
+        router,
+        function.case,
+        function.role,
+    )
+    .await;
     let created = call(router, "POST", FUNCTIONS_URI, &body).await;
     assert_eq!(
         created.status,

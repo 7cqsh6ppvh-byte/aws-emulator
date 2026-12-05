@@ -56,7 +56,7 @@ use crate::test_invoke_authorizer_invoke_role::{
 /// The function every authorizer of the api below names, the execution role a created function
 /// carries, and the handler its package declares.
 const FUNCTION: &str = "role-admitted-authorizer";
-const EXECUTION_ROLE: &str = "arn:aws:iam::000000000000:role/lambda-exec";
+const EXECUTION_ROLE: &str = "arn:aws:iam::123456789012:role/lambda-exec";
 const HANDLER: &str = "lambda_function.lambda_handler";
 
 /// The header every authorizer below declares as its identity source.

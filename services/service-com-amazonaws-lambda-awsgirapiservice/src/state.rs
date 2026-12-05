@@ -1266,41 +1266,42 @@ pub const ROLE_NOT_ASSUMABLE_MESSAGE: &str =
     "The role defined for the function cannot be assumed by Lambda.";
 
 /// Whether IAM ANSWERED that `role_arn` is an execution role this service could not
-/// assume: this account's IAM HOLDS a role under the name the ARN carries, and the trust
-/// policy that stored role carries does not let [`EXECUTION_ROLE_PRINCIPAL`] assume it.
+/// assume: this account's IAM holds NO role under the name the ARN carries, or the role it
+/// does hold carries a trust policy that does not let [`EXECUTION_ROLE_PRINCIPAL`] assume
+/// it.
 ///
 /// A function RUNS AS the role the caller names, so every operation that STORES a
 /// function's execution role resolves it before it writes, and a request naming one this
-/// service cannot assume is refused with the operation's modelled 400 with nothing
-/// persisted. IAM is reached the way any emulated service reaches another: through the
-/// in-process callback ([`smithy_server_runtime::OperationContext::callback`]), so this
-/// crate names no other service crate.
+/// service cannot assume is refused with the operation's modelled 400
+/// ([`ROLE_NOT_ASSUMABLE_MESSAGE`]) with nothing persisted. IAM is reached the way any
+/// emulated service reaches another: through the in-process callback
+/// ([`smithy_server_runtime::OperationContext::callback`]), so this crate names no other
+/// service crate.
+///
+/// A role this account's IAM holds NOTHING under is one of the two answers that refuse: a
+/// role that does not exist is a role nothing can be assumed of, and IAM is the authority on
+/// which roles this account has. It is the same reading the operator role a capacity
+/// provider manages compute as takes
+/// ([`capacity_provider::operator_role_is_unassumable`]), so this service answers "can I
+/// assume that role" one way wherever a caller hands it one.
 ///
 /// `false` — do not refuse — for every case where nothing is KNOWN about the role: a value
 /// that names no IAM role of this account (another account's IAM is not this emulator's to
-/// ask), an emulator with no IAM mounted to ask at all, and a name this account's IAM holds
-/// no role under. That last case is what a function CREATED WITH A ROLE PROVISIONED
-/// ELSEWHERE looks like here: an execution role is normally created outside the client that
-/// creates the function, so this emulator's IAM holding no record of it says nothing about
-/// the role itself, and the create is served. A refusal has to be grounded in a trust
-/// document IAM answered with, never assumed from an absent record.
+/// ask), an emulator with no IAM mounted to ask at all, and an answer this emulator could
+/// not read. A refusal has to be grounded in what IAM answered, never in a hop that failed.
+///
 /// The whole question — which role of this account the value names, what IAM answers
 /// about it, and whether the trust policy it carries admits a service principal — is
 /// the ONE reading every service that resolves a caller-supplied execution role shares
 /// (`service_common::iam_role`), so this crate states only WHICH principal has to be
-/// admitted, WHICH operations ask, and that a role no record is held for is served.
+/// admitted and WHICH operations ask.
 pub async fn execution_role_is_unassumable(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     role_arn: &str,
 ) -> bool {
-    ::service_common::iam_role::held_role_is_unassumable(
-        ctx,
-        region,
-        role_arn,
-        EXECUTION_ROLE_PRINCIPAL,
-    )
-    .await
+    ::service_common::iam_role::role_is_unassumable(ctx, region, role_arn, EXECUTION_ROLE_PRINCIPAL)
+        .await
 }
 
 /// One layer a function's execution environment holds.

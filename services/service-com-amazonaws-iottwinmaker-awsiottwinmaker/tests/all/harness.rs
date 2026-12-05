@@ -207,7 +207,11 @@ impl Emulator {
         let host = format!("lambda.{REGION}.amazonaws.com");
         let body = json!({
             "FunctionName": name,
-            "Role": format!("arn:aws:iam::{ACCOUNT}:role/service-role/lambda-exec"),
+            // A role of ANOTHER account, which this emulator's IAM is not the one to answer
+            // about: Lambda's own create resolves the execution role against this account's
+            // IAM first, and a role no answer can be had about is served — which is all this
+            // harness needs of the function it stands up.
+            "Role": "arn:aws:iam::123456789012:role/service-role/lambda-exec",
             "Runtime": LAMBDA_RUNTIME,
             "Handler": LAMBDA_HANDLER,
             "Code": {

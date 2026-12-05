@@ -90,8 +90,9 @@ const RUNTIME: &str = "python3.12";
 /// See [`RUNTIME`].
 const HANDLER: &str = "index.handler";
 
-/// The execution role the echoing function runs as, which IAM holds no record of.
-const LAMBDA_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/LambdaExecutionRole";
+/// The execution role the echoing function runs as: a role of ANOTHER account, which this
+/// emulator's IAM is not the one to answer about, so Lambda's own create serves it.
+const LAMBDA_ROLE_ARN: &str = "arn:aws:iam::123456789012:role/LambdaExecutionRole";
 
 /// The connection's API-KEY credential: the header name it sends its key under, and the
 /// key itself, which lives in the connection's own secret.

@@ -481,12 +481,11 @@ async fn an_update_that_replaces_the_role_is_judged_on_the_stored_target() {
 
 #[tokio::test]
 async fn a_role_nothing_is_known_about_refuses_no_dead_letter_target() {
-    // A role ARN IAM holds no record of: an execution role is normally provisioned outside the
-    // client that creates the function, so an absent record is no evidence about what the role
-    // may do, and the target is stored.
-    let case = "a role this account's IAM holds no record of";
+    // A role of ANOTHER account: this emulator's IAM is not the one that holds it, so nothing
+    // is known about what the role may do, and the target is stored.
+    let case = "a role of another account, which this account's IAM answers nothing about";
     let (router, _engine) = emulator();
-    let role = "arn:aws:iam::000000000000:role/service-role/provisioned-elsewhere";
+    let role = "arn:aws:iam::123456789012:role/service-role/provisioned-elsewhere";
     let function = "dlq-unknown-role";
 
     let answer = create_with_dead_letter(&router, function, role, &dead_letter_config(QUEUE)).await;

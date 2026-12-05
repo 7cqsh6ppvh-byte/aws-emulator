@@ -73,13 +73,24 @@ fn function_policy(effect: &str, principal: Value) -> String {
 /// Create the function every row invokes and wait out the provisioning window the create
 /// documents, so a permitted invocation is one the function's lifecycle serves.
 async fn given_active_function(router: &MultiServiceRouter) {
+    let execution_role = format!("arn:aws:iam::{ACCOUNT}:role/service-role/lambda-exec");
+    // The create resolves the execution role against this account's IAM before it stores
+    // anything, and IAM is mounted here, so the role is provisioned through its own
+    // `CreateRole` first
+    // (`crate::event_source_mapping_role_access::given_execution_role`).
+    crate::event_source_mapping_role_access::given_execution_role(
+        router,
+        "the fixture CreateFunction",
+        &execution_role,
+    )
+    .await;
     let created = call(
         router,
         "POST",
         FUNCTIONS_URI,
         &json!({
             "FunctionName": FUNCTION,
-            "Role": format!("arn:aws:iam::{ACCOUNT}:role/service-role/lambda-exec"),
+            "Role": execution_role,
             "Runtime": "python3.12",
             "Handler": "lambda_function.lambda_handler",
             "Timeout": 5,

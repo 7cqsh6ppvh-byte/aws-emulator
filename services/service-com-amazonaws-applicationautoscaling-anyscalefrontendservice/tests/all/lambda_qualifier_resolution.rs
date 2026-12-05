@@ -37,8 +37,11 @@ const DIMENSION: &str = "lambda:function:ProvisionedConcurrency";
 /// Where Lambda binds the function operations this suite calls.
 const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 
-/// A well-formed execution role ARN, satisfying the model's `RoleArn` pattern.
-const ROLE: &str = "arn:aws:iam::000000000000:role/service-role/lambda-exec";
+/// A well-formed execution role ARN, satisfying the model's `RoleArn` pattern. It names a role
+/// of ANOTHER account, which this emulator's IAM is not the one to answer about — so Lambda's
+/// own create resolves nothing against it and serves the create, which is all this suite needs
+/// of the function it scales.
+const ROLE: &str = "arn:aws:iam::123456789012:role/service-role/lambda-exec";
 
 /// The function every row's resource id names, except the row whose function is absent.
 const FUNCTION: &str = "ingest";

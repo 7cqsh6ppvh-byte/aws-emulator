@@ -360,10 +360,11 @@ async fn given_function(case: &str, emulator: &Emulator, name: &str) -> String {
             FUNCTIONS_URI,
             Some(&json!({
                 "FunctionName": name,
-                "Role": format!(
-                    "arn:aws:iam::{}:role/config-rule-evaluator",
-                    engine::emulator_account_id()
-                ),
+                // A role of ANOTHER account, which this emulator's IAM is not the one to
+                // answer about: Lambda resolves a function's execution role against this
+                // account's IAM before it stores anything, and what this suite is about is
+                // Config's own permission to invoke the evaluator rather than that role.
+                "Role": "arn:aws:iam::123456789012:role/config-rule-evaluator",
                 "Runtime": RUNTIME,
                 "Handler": HANDLER,
                 "Timeout": FUNCTION_TIMEOUT,

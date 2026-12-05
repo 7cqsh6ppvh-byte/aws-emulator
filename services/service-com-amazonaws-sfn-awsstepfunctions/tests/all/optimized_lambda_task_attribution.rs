@@ -106,8 +106,11 @@ const RUNTIME: &str = "python3.12";
 /// The handler the package's one module exports.
 const HANDLER: &str = "index.handler";
 
-/// The execution role the FUNCTION runs as, which is not the state machine's.
-const LAMBDA_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/LambdaExecutionRole";
+/// The execution role the FUNCTION runs as, which is not the state machine's. It names a role
+/// of ANOTHER account, which this emulator's IAM is not the one to answer about, so Lambda's
+/// own create — which resolves the execution role against this account's IAM first — serves
+/// it.
+const LAMBDA_ROLE_ARN: &str = "arn:aws:iam::123456789012:role/LambdaExecutionRole";
 
 /// The IAM action an invocation is subject to: the one Lambda PUBLISHES for `Invoke`
 /// rather than the operation's own name.

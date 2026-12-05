@@ -277,6 +277,16 @@ fn package() -> Vec<u8> {
 /// Create the function `function` with the account's own credential, and wait out the
 /// provisioning window the create documents — once per test.
 async fn given_function(router: &MultiServiceRouter, function: &str) {
+    // The create resolves the execution role against this account's IAM before it stores
+    // anything, and IAM is mounted here, so the role is provisioned through its own
+    // `CreateRole` first
+    // (`crate::event_source_mapping_role_access::given_execution_role`).
+    crate::event_source_mapping_role_access::given_execution_role(
+        router,
+        function,
+        EXECUTION_ROLE,
+    )
+    .await;
     let created = lambda(
         router,
         ACCOUNT_KEY_ID,

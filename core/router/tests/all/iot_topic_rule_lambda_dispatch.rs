@@ -557,6 +557,11 @@ async fn given_role(router: &MultiServiceRouter, name: &str, document: &Value) -
 /// Create one function carrying no code, which is all a row that asserts the EVENT it was handed
 /// needs.
 async fn create_function(router: &MultiServiceRouter, function: &str) {
+    // A function RUNS AS the role its create names, resolved against this account's IAM
+    // before anything is stored, and this suite mounts IAM beside Lambda — so the role is
+    // provisioned there first
+    // (`crate::lambda_execution_role_trust::given_execution_role`).
+    crate::lambda_execution_role_trust::given_execution_role(router, function, ROLE).await;
     let (status, answered) = rest(
         router,
         "lambda",

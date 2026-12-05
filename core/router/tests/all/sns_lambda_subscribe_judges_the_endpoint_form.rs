@@ -130,6 +130,11 @@ async fn created_topic(router: &MultiServiceRouter, name: &str) -> String {
 /// Create [`PRESENT`] where Lambda holds it, and assert that service reports it — the half of
 /// the setup that makes the refusals below about the form rather than about existence.
 async fn present_function(router: &MultiServiceRouter) {
+    // A function RUNS AS the role its create names, resolved against this account's IAM
+    // before anything is stored, and this suite mounts IAM beside Lambda — so the role is
+    // provisioned there first
+    // (`crate::lambda_execution_role_trust::given_execution_role`).
+    crate::lambda_execution_role_trust::given_execution_role(router, PRESENT, ROLE).await;
     let (status, created) = lambda(
         router,
         "POST",

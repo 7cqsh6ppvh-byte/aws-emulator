@@ -38,7 +38,8 @@ use smithy_server_runtime::MultiServiceRouter;
 // suite publishes, so one spelling of that call serves every suite of this crate.
 use crate::capacity_provider_operator_role::{given_role, trust};
 use crate::function_lifecycle::{
-    create_function, json_call, router_on, seed_image, Answer, ACCOUNT, REGION,
+    create_function, json_call, package_bytes, router_on, seed_image, zip_file, Answer, ACCOUNT,
+    REGION,
 };
 use crate::s3_package_source::message;
 
@@ -323,6 +324,120 @@ async fn a_member_outside_its_constraint_is_refused_before_the_role() {
             )
         };
         assert_refused(&router, case, &name, &answer, code, &expected).await;
+    }
+}
+
+/// RULE (the role leg of that order, over the answers IAM can give about a role): the role a
+/// create names is resolved against THIS account's IAM, and every answer that says this
+/// service cannot assume it — a name the account holds no role under, as much as a role it
+/// holds whose trust policy withholds the principal — refuses the create with Lambda's fixed
+/// sentence and stores nothing. A value IAM answers NOTHING about, which is a role of another
+/// account, is served and stored as supplied.
+///
+/// The rows differ along what IAM answers and along the form of the ARN: unheld at the
+/// account root, unheld under a path, unheld under a name holding every character class the
+/// model's `RoleArn` pattern admits, held and withholding, held and admitting, and another
+/// account's role in this partition and in another.
+#[tokio::test]
+async fn a_role_iam_answers_cannot_be_assumed_is_refused_and_stores_nothing() {
+    let (router, _engine) = emulator();
+    let held_admitting = given_role(
+        &router,
+        "setup",
+        "precondition-order-role-admitting",
+        &trust("Allow", LAMBDA_PRINCIPAL),
+    )
+    .await;
+    let held_withholding = given_role(
+        &router,
+        "setup",
+        "precondition-order-role-withholding",
+        &trust("Allow", OTHER_PRINCIPAL),
+    )
+    .await;
+
+    // (what IAM answers about the role, the role ARN the create names, whether it is served)
+    let rows: Vec<(&str, String, bool)> = vec![
+        (
+            "a name this account's IAM holds no role under",
+            format!("arn:aws:iam::{ACCOUNT}:role/precondition-order-never-created"),
+            false,
+        ),
+        (
+            "an unheld role under a path",
+            format!("arn:aws:iam::{ACCOUNT}:role/service-role/precondition-order-never-created"),
+            false,
+        ),
+        (
+            // Every character class the model's `RoleArn` pattern admits in a role name
+            // (`smithy_query(query="shape", shape="RoleArn")`).
+            "an unheld role name holding every admitted character class",
+            format!("arn:aws:iam::{ACCOUNT}:role/a_b-1+2=3,4.5@6"),
+            false,
+        ),
+        (
+            "a role this account's IAM holds, trusting another service",
+            held_withholding,
+            false,
+        ),
+        (
+            "a role this account's IAM holds, trusting this service",
+            held_admitting,
+            true,
+        ),
+        (
+            "another account's role, which this account's IAM answers nothing about",
+            "arn:aws:iam::123456789012:role/remote-exec".to_string(),
+            true,
+        ),
+        (
+            "another partition's role in another account",
+            "arn:aws-us-gov:iam::123456789012:role/remote-exec".to_string(),
+            true,
+        ),
+    ];
+
+    for (index, (case, role, served)) in rows.iter().enumerate() {
+        let name = format!("precondition-order-role-{index}");
+        // A package that resolves, so the ROLE is the only precondition in question.
+        let members = json!({
+            "Runtime": "python3.12",
+            "Handler": "lambda_function.lambda_handler",
+            "Code": { "ZipFile": zip_file(&package_bytes(64)) },
+        });
+        let answer = create_function(&router, &create_body(&name, role, &members)).await;
+        if *served {
+            assert_eq!(
+                answer.status,
+                201,
+                "case {case:?}: a role IAM answers nothing against must create the function, \
+                 got {} {}",
+                answer.status,
+                String::from_utf8_lossy(&answer.body)
+            );
+            let stored = read_function(&router, &name).await;
+            let reported = stored
+                .json()
+                .pointer("/Configuration/Role")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            assert_eq!(
+                reported.as_deref(),
+                Some(role.as_str()),
+                "case {case:?}: the function must run as the role the request named, got \
+                 {reported:?}"
+            );
+        } else {
+            assert_refused(
+                &router,
+                case,
+                &name,
+                &answer,
+                INVALID_PARAMETER,
+                NOT_ASSUMABLE,
+            )
+            .await;
+        }
     }
 }
 

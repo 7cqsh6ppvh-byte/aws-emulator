@@ -390,14 +390,13 @@ async fn a_create_attaches_a_function_only_where_its_role_may_create_the_interfa
 
 #[tokio::test]
 async fn a_role_nothing_is_known_about_refuses_nothing() {
-    // A role ARN IAM holds no record of: an execution role is normally provisioned outside
-    // the client that creates the function, so an absent record is no evidence about what the
-    // role may do, and the attachment is served.
-    let case = "a role this account's IAM holds no record of";
+    // A role of ANOTHER account: this emulator's IAM is not the one that holds it, so nothing
+    // is known about what the role may do and the attachment is served.
+    let case = "a role of another account, which this account's IAM answers nothing about";
     let (router, engine) = emulator();
     let network = seed_network(&engine, case, 72, 2).await;
     let vpc_config = attaching_config(Attachment::Subnets, &network);
-    let role = "arn:aws:iam::000000000000:role/service-role/provisioned-elsewhere";
+    let role = "arn:aws:iam::123456789012:role/service-role/provisioned-elsewhere";
     create_function_as(&router, case, "vpc-unknown-role", role).await;
     make_activation_due(&engine);
 

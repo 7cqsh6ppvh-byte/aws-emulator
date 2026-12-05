@@ -230,6 +230,11 @@ async fn held(router: &MultiServiceRouter, topic: &str) -> (Vec<String>, String)
 /// Create [`FUNCTION`] where Lambda holds it, publish a version of it, and read both back
 /// through that service's own `GetFunction`. Answers the function's unqualified ARN.
 async fn published_function(router: &MultiServiceRouter) -> String {
+    // A function RUNS AS the role its create names, resolved against this account's IAM
+    // before anything is stored, and this suite mounts IAM beside Lambda — so the role is
+    // provisioned there first
+    // (`crate::lambda_execution_role_trust::given_execution_role`).
+    crate::lambda_execution_role_trust::given_execution_role(router, FUNCTION, ROLE).await;
     let (status, created) = lambda(
         router,
         "POST",

@@ -239,7 +239,8 @@ async fn s3(router: &MultiServiceRouter, method: &str, path: &str, body: &[u8]) 
 
 /// Create the function out of [`HANDLER_SOURCE`] and wait until it serves invocations.
 ///
-/// The role it names is a role no store holds, the way
+/// The role it names is a role of ANOTHER account, whose IAM is not this emulator's to ask —
+/// so nothing is known about it and the create is served, the way
 /// [`super::node_handler_sdk_answer_instants`]'s first suite names one: what is under test is
 /// the form a value reaches the guest in, so the call is signed with the credential this
 /// emulator hands its own handlers rather than with a role session.
@@ -250,7 +251,7 @@ async fn given_function(router: &MultiServiceRouter, name: &str) {
         FUNCTIONS_URI,
         &json!({
             "FunctionName": name,
-            "Role": "arn:aws:iam::000000000000:role/none",
+            "Role": "arn:aws:iam::123456789012:role/none",
             "Runtime": "python3.12",
             "Handler": "lambda_function.lambda_handler",
             "Timeout": FUNCTION_TIMEOUT_SECONDS,

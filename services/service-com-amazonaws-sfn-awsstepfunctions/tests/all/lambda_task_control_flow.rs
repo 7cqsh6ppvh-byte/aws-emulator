@@ -681,10 +681,10 @@ impl Chain {
 /// as, which a trust policy has to name for the role to be assumable at all.
 const SFN_SERVICE_PRINCIPAL: &str = "states.amazonaws.com";
 
-/// The execution role the function runs as. No IAM is mounted here, so nothing is known
-/// about it and Lambda serves the create — which is the documented reading of a role
-/// provisioned outside the client that creates the function.
-const LAMBDA_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/LambdaExecutionRole";
+/// The execution role the function runs as: a role of ANOTHER account, which this emulator's
+/// IAM is not the one to answer about — so nothing is known about it and Lambda serves the
+/// create, whichever services this suite mounts beside it.
+const LAMBDA_ROLE_ARN: &str = "arn:aws:iam::123456789012:role/LambdaExecutionRole";
 
 /// How long a row waits for an execution to leave `RUNNING`: the span this emulator
 /// holds a started execution in `RUNNING` for, plus the longest a row's own `Wait` and

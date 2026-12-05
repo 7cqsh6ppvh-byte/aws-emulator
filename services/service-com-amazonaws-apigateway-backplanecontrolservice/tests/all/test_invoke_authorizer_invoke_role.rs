@@ -45,7 +45,7 @@ pub(crate) const REGION: &str = "us-east-1";
 /// The function every authorizer of the api names, the execution role a created function
 /// carries, and the handler its package declares.
 const FUNCTION: &str = "role-invoked-authorizer";
-const EXECUTION_ROLE: &str = "arn:aws:iam::000000000000:role/lambda-exec";
+const EXECUTION_ROLE: &str = "arn:aws:iam::123456789012:role/lambda-exec";
 const HANDLER: &str = "lambda_function.lambda_handler";
 
 /// The header every authorizer declares as its identity source, and the token the simulated

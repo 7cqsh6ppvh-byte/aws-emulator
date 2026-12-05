@@ -164,6 +164,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // "Specify a runtime identifier to list only layers that indicate that they're
+        // compatible with that runtime": WHICH identifiers this filter admits is the
+        // service's own set rather than the model's enum, so the member is judged here
+        // instead of at the request boundary (`skip_validation` on `ListLayersInput`) — in
+        // the clause that boundary walk would have worded, over the set this service
+        // advertises (see [`crate::service::accepted_runtimes`]). It is the FIRST thing
+        // asked of the request, as a constraint on a value is.
+        if let Some(message) = crate::service::accepted_runtimes::refusing_compatible_runtime(
+            input.compatible_runtime.as_deref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         // The model declares `MaxItems` as `@range(min: 1, max: 50)`, so the boundary
         // validator has already refused anything outside it; this handler enforces the
         // same floor itself rather than letting a page size of zero reach the pagination

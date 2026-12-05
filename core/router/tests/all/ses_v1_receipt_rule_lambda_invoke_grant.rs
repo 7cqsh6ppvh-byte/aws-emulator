@@ -84,8 +84,10 @@ fn account() -> String {
     engine::EMULATOR_ACCOUNT_ID.to_string()
 }
 
-/// An execution role for every created function: a role is normally provisioned outside
-/// the client that creates the function, so it is a value the create carries.
+/// An execution role for every created function, provisioned in this account's IAM before
+/// the create names it: a function RUNS AS that role, and a write of it resolves the role
+/// against this account's IAM records first
+/// (`crate::lambda_execution_role_trust::given_execution_role`).
 fn role_arn() -> String {
     format!("arn:aws:iam::{}:role/service-role/ses-receipt", account())
 }
@@ -130,6 +132,13 @@ fn create_function(
     case: &str,
     name: &str,
 ) -> String {
+    // The role the create names has to be one this account's IAM holds, since this suite
+    // mounts IAM beside Lambda and the write resolves the role there first.
+    runtime.block_on(crate::lambda_execution_role_trust::given_execution_role(
+        router,
+        case,
+        &role_arn(),
+    ));
     let (status, created) = lambda(
         router,
         runtime,

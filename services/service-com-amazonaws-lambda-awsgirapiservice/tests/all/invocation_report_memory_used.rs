@@ -158,6 +158,11 @@ fn rows() -> Vec<Row> {
 /// Create the row's function with the `MemorySize` it names and wait until it reports
 /// `Active`.
 async fn create_function(router: &MultiServiceRouter, row: &Row, name: &str) {
+    // The create resolves the execution role against this account's IAM before it stores
+    // anything, and IAM is mounted here, so the role is provisioned through its own
+    // `CreateRole` first
+    // (`crate::event_source_mapping_role_access::given_execution_role`).
+    crate::event_source_mapping_role_access::given_execution_role(router, row.case, ROLE).await;
     let (handler, package) = if row.runtime.starts_with("python") {
         (
             "lambda_function.lambda_handler",

@@ -229,6 +229,12 @@ fn package() -> Vec<u8> {
 
 /// Create the function `name` and wait out its provisioning window; answers its ARN.
 async fn given_function(router: &MultiServiceRouter, case: &str, name: &str) -> String {
+    // The create resolves the execution role against this account's IAM before it stores
+    // anything, and IAM is mounted here, so the role is provisioned through its own
+    // `CreateRole` first
+    // (`crate::event_source_mapping_role_access::given_execution_role`).
+    crate::event_source_mapping_role_access::given_execution_role(router, case, FUNCTION_ROLE_ARN)
+        .await;
     let (status, created) = lambda(
         router,
         "POST",

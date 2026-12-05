@@ -183,6 +183,94 @@ fn trust_policy() -> String {
     .to_string()
 }
 
+/// Provision, through IAM's own `CreateRole`, the EXECUTION role `role_arn` names, with a
+/// trust policy that lets this service assume it.
+///
+/// That is the precondition every write of a function's execution role resolves before it
+/// stores anything: a role this account's IAM holds nothing under is a role Lambda cannot
+/// assume, so a suite that creates a function with IAM mounted beside Lambda provisions the
+/// role here first instead of relying on the absence of a record.
+///
+/// The ARN is taken apart into the PATH and the NAME IAM holds a role under, so a role ARN
+/// carrying a path (`:role/service-role/<name>`) is created under that path. Three cases need
+/// nothing done and are not failures: a value that names no role of THIS account (another
+/// account's IAM is not this emulator's, and such a role is served), a role this account's IAM
+/// already holds, and a router with no IAM mounted at all — in each of them the store is
+/// already what the write needs it to be.
+pub(crate) async fn given_execution_role(
+    router: &MultiServiceRouter,
+    case: &str,
+    role_arn: &str,
+) {
+    let Some((path, name)) = role_path_and_name(role_arn) else {
+        return;
+    };
+    let (status, answered) = iam(
+        router,
+        "CreateRole",
+        &[
+            ("RoleName", name),
+            ("Path", path),
+            ("AssumeRolePolicyDocument", &trust_policy()),
+        ],
+    )
+    .await;
+    assert!(
+        status == 200
+            || answered.contains("EntityAlreadyExists")
+            || answered.contains("UnknownService"),
+        "case {case:?}: expected CreateRole {name:?} under {path:?} to answer 200, got \
+         {status}: {answered}"
+    );
+    if status != 200 {
+        return;
+    }
+    // The role is provisioned with the grants Lambda makes UNDER it — writing the
+    // invocation's log, reading an event source, every call a handler signs with the role's
+    // own session — because a role this account's IAM HOLDS is the authority on what may be
+    // done under it: its policy set is read, and one that allows nothing withholds every
+    // such call. A suite about what a role may NOT do writes its own role and its own
+    // statements ([`given_role`]) instead of using this.
+    let document = json!({
+        "Version": "2012-10-17",
+        "Statement": [{ "Effect": "Allow", "Action": "*", "Resource": "*" }],
+    })
+    .to_string();
+    let (status, written) = iam(
+        router,
+        "PutRolePolicy",
+        &[
+            ("RoleName", name),
+            ("PolicyName", "what-this-execution-role-may-do"),
+            ("PolicyDocument", &document),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected PutRolePolicy on {name:?} to answer 200, got {status}: \
+         {written}"
+    );
+}
+
+/// The PATH and the NAME an IAM role ARN of THIS account carries — the two halves IAM holds a
+/// role under — or `None` when the value names no role of this account.
+///
+/// The emulator's own account is the only one its IAM holds roles for
+/// (`engine::emulator_account_id`), so an ARN naming another account names no record to
+/// create.
+fn role_path_and_name(role_arn: &str) -> Option<(&str, &str)> {
+    let account_and_resource = role_arn.strip_prefix("arn:aws:iam::")?;
+    let (account, resource) = account_and_resource.split_once(':')?;
+    if account != engine::emulator_account_id() {
+        return None;
+    }
+    let path_and_name = resource.strip_prefix("role")?;
+    let last_separator = path_and_name.rfind('/')?;
+    let (path, name) = path_and_name.split_at(last_separator + 1);
+    (path.starts_with('/') && !name.is_empty()).then_some((path, name))
+}
+
 /// Create the role `name`, with the statements `statements` as its one inline policy when
 /// the row states any, and answer the ARN IAM persisted.
 pub(crate) async fn given_role(

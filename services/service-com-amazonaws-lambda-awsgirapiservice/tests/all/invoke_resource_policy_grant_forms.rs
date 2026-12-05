@@ -290,6 +290,16 @@ impl Emulator {
     /// [`ALIAS`] at it, and wait until the service reports both the function and the alias
     /// runnable.
     async fn function(&self, name: &str) {
+        // The create resolves the execution role against this account's IAM before it
+        // stores anything, and IAM is mounted here, so the role is provisioned through its
+        // own `CreateRole` first
+        // (`crate::event_source_mapping_role_access::given_execution_role`).
+        crate::event_source_mapping_role_access::given_execution_role(
+            &self.router,
+            "the fixture CreateFunction",
+            ROLE,
+        )
+        .await;
         let package = crate::synchronous_invoke_run::package(SOURCE);
         let created = self
             .call(

@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-lambda-awsgirapiservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.lambda#ListLayerVersionsRequest")]
+// `skip_validation = ["CompatibleRuntime"]`: the same member as `ListLayersInput`'s, for the
+// same reason and judged against the same admitted set — the identifiers this filter takes are
+// wider than the ones the model's `Runtime` enum publishes, so the boundary walk cannot be the
+// one to judge it and the HANDLER does (`crate::service::accepted_runtimes`). `skip_validation`
+// drops only this member's constraint traits: `layerName`, `marker` and `maxItems` keep the
+// walk's judgement.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.lambda#ListLayerVersionsRequest",
+    skip_validation = ["CompatibleRuntime"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListLayerVersionsInput {
     pub compatible_architecture: Option<String>,

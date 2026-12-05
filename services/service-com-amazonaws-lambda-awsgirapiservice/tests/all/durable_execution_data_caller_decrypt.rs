@@ -512,6 +512,12 @@ impl Emulator {
     /// Create the durable function `name`, its payload data encrypted under `key_arn`, and
     /// wait out the provisioning window the create documents.
     async fn create_durable_function(&self, name: &str, key_arn: &str) {
+        // The create resolves the execution role against this account's IAM before it
+        // stores anything, and IAM is mounted here, so the role is provisioned through its
+        // own `CreateRole` first
+        // (`crate::event_source_mapping_role_access::given_execution_role`).
+        crate::event_source_mapping_role_access::given_execution_role(&self.router, name, ROLE)
+            .await;
         let created = self
             .call(
                 ACCOUNT_KEY,

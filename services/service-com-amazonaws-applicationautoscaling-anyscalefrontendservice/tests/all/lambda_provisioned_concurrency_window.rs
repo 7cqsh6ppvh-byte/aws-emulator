@@ -46,8 +46,11 @@ const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 /// than the function operations.
 const PROVISIONED_CONCURRENCY_URI: &str = "/2019-09-30/functions";
 
-/// A well-formed execution role ARN, satisfying the model's `RoleArn` pattern.
-const ROLE: &str = "arn:aws:iam::000000000000:role/service-role/lambda-exec";
+/// A well-formed execution role ARN, satisfying the model's `RoleArn` pattern. It names a role
+/// of ANOTHER account, which this emulator's IAM is not the one to answer about — so Lambda's
+/// own create resolves nothing against it and serves the create, which is all this suite needs
+/// of the function it scales.
+const ROLE: &str = "arn:aws:iam::123456789012:role/service-role/lambda-exec";
 
 /// The alias every function in this suite carries, pointed at its published version.
 const ALIAS: &str = "BLUE";

@@ -117,6 +117,11 @@ use std::sync::Arc;
 /// header.
 mod absent_association;
 
+/// WHICH runtime identifiers a layer listing's compatibility filter admits — a set wider
+/// than the one the model's `Runtime` enum publishes — and the sentence a value outside it
+/// is refused with; see the module's own header.
+pub(crate) mod accepted_runtimes;
+
 /// The DATA leg of this front door: which of this service's calls CloudTrail records as data
 /// events of the function they run, and how one such record reaches the account's trails; see
 /// the module's own header.

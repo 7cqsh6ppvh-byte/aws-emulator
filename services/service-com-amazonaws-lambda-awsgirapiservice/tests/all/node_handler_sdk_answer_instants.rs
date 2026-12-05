@@ -278,6 +278,11 @@ fn package(source: &str) -> Vec<u8> {
 /// Create a `nodejs22.x` function running [`HANDLER_SOURCE`] as `role`, and wait it out to
 /// `Active`.
 async fn given_function(router: &MultiServiceRouter, name: &str, role: &str) {
+    // The create resolves the execution role against this account's IAM before it stores
+    // anything, so the role is provisioned through IAM's own `CreateRole` first — and a role
+    // this suite wrote itself is left exactly as it wrote it
+    // (`crate::event_source_mapping_role_access::given_execution_role`).
+    crate::event_source_mapping_role_access::given_execution_role(router, name, role).await;
     let (status, _headers, created) = lambda(
         router,
         "POST",
@@ -621,7 +626,16 @@ async fn an_answers_timestamp_member_reaches_a_node_handler_as_a_date() {
         "setup: DescribeLogGroups must report creationTime: {described_groups}"
     );
 
-    given_function(&router, "instant-reader", "arn:aws:iam::000000000000:role/none").await;
+    given_function(
+        &router,
+        "instant-reader",
+        // A role of ANOTHER account: this emulator's IAM is not the one that holds it, so
+        // nothing is known about it and the create is served — what is under test is the
+        // form a value reaches the guest in, and the call is signed with the credential this
+        // emulator hands its own handlers rather than with a role session.
+        "arn:aws:iam::123456789012:role/none",
+    )
+    .await;
 
     let probes = vec![
         Probe {

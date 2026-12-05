@@ -466,6 +466,16 @@ async fn given_execution_role(
 /// Create the function that is DELETED again before any occurrence, and delete it, so the row
 /// that names it names a function this account HELD and no longer does.
 async fn given_deleted_function(router: &MultiServiceRouter) {
+    // A function RUNS AS the role its create names, resolved against this account's IAM
+    // before anything is stored, and this suite mounts IAM beside Lambda — so the role is
+    // provisioned there first
+    // (`crate::lambda_execution_role_trust::given_execution_role`).
+    crate::lambda_execution_role_trust::given_execution_role(
+        router,
+        DELETED_FUNCTION,
+        FUNCTION_ROLE_ARN,
+    )
+    .await;
     let created = lambda(
         router,
         "POST",

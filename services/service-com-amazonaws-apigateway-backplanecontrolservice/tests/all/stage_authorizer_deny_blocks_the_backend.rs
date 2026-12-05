@@ -69,9 +69,10 @@ pub(crate) const RESOURCE_PATH: &str = "secure";
 const AUTHORIZER_FUNCTION: &str = "token-authorizer";
 pub(crate) const BACKEND_FUNCTION: &str = "secured-backend";
 
-/// The role a created function names. No IAM store is mounted here, so it is a value the
-/// create carries rather than a record this suite relies on.
-const ROLE: &str = "arn:aws:iam::000000000000:role/lambda-exec";
+/// The role a created function names: a role of ANOTHER account, which this emulator's IAM is
+/// not the one to answer about, so Lambda's own create serves it rather than resolving a
+/// record this suite would have to provision.
+const ROLE: &str = "arn:aws:iam::123456789012:role/lambda-exec";
 
 /// The handler each deployment package declares.
 const HANDLER: &str = "lambda_function.lambda_handler";

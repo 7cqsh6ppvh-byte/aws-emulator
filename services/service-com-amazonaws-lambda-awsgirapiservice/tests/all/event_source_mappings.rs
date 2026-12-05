@@ -625,6 +625,12 @@ pub(crate) async fn create_running_function_as(
     timeout: i64,
     variables: &Value,
 ) {
+    // The create resolves the execution role against this account's IAM before it stores
+    // anything, so a suite running beside a mounted IAM needs that role to be one this
+    // account HOLDS. It is provisioned through IAM's own `CreateRole`
+    // (`crate::event_source_mapping_role_access::given_execution_role`), which leaves a role
+    // the suite wrote ITSELF exactly as that suite wrote it.
+    crate::event_source_mapping_role_access::given_execution_role(router, case, role).await;
     let created = call(
         router,
         "POST",

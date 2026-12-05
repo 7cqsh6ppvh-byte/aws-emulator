@@ -164,6 +164,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // "Specify a runtime identifier to list only versions that indicate that they're
+        // compatible with that runtime": WHICH identifiers this filter admits is the
+        // service's own set rather than the model's enum, so the member is judged here
+        // instead of at the request boundary (`skip_validation` on
+        // `ListLayerVersionsInput`), in the clause that boundary walk would have worded
+        // (see [`crate::service::accepted_runtimes`]). A constraint on a value the request
+        // carried is settled BEFORE the layer it addresses is resolved, exactly as the
+        // boundary walk settled it before this handler ran at all.
+        if let Some(message) = crate::service::accepted_runtimes::refusing_compatible_runtime(
+            input.compatible_runtime.as_deref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         // A layer is a REGIONAL resource: it is published into one Region and its ARNs
         // carry that Region, so the versions this call can enumerate are the ones
         // published in the Region the caller addressed. The Region of the call comes from

@@ -130,7 +130,11 @@ async fn given_function_with_versions(
             FUNCTIONS_URI,
             json!({
                 "FunctionName": function,
-                "Role": format!("arn:aws:iam::{}:role/handler", engine::emulator_account_id()),
+                // A role of ANOTHER account: this emulator's IAM is not the one that holds
+                // it, so Lambda's own create — which resolves a function's execution role
+                // against this account's IAM first — serves it. What this suite is about is
+                // CodeDeploy's service role, not the function's.
+                "Role": "arn:aws:iam::123456789012:role/handler",
                 "Runtime": "python3.12",
                 "Handler": "index.handler",
                 "Code": {"ZipFile": ""},

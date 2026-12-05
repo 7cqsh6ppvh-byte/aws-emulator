@@ -305,6 +305,16 @@ impl Emulator {
     /// Create the function `name` running [`SOURCE`], publish version 1, point the alias
     /// `live` at it, and wait out the provisioning window the create documents.
     async fn function(&self, name: &str) {
+        // The create resolves the execution role against this account's IAM before it
+        // stores anything, and IAM is mounted here, so the role is provisioned through its
+        // own `CreateRole` first
+        // (`crate::event_source_mapping_role_access::given_execution_role`).
+        crate::event_source_mapping_role_access::given_execution_role(
+            &self.router,
+            "the fixture CreateFunction",
+            ROLE,
+        )
+        .await;
         let package = crate::synchronous_invoke_run::package(SOURCE);
         let created = self
             .call(

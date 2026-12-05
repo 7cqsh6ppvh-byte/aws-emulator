@@ -68,8 +68,9 @@ pub(crate) const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 
 /// A well-formed Lambda execution role ARN, satisfying the model's `RoleArn` pattern.
 /// The function's OWN role plays no part here: what is under test is the payload the
-/// invocation carries.
-const FUNCTION_ROLE: &str = "arn:aws:iam::000000000000:role/service-role/lambda-exec";
+/// invocation carries, so the value names a role of ANOTHER account — one this emulator's IAM
+/// is not the one to answer about, which Lambda's own create therefore serves.
+const FUNCTION_ROLE: &str = "arn:aws:iam::123456789012:role/service-role/lambda-exec";
 
 /// The runtime a function this target creates runs on.
 pub(crate) const RUNTIME: &str = "python3.12";

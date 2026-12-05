@@ -66,8 +66,11 @@ const HANDLER: &str = "lambda_function.lambda_handler";
 /// The Lambda runtime every function here declares.
 const RUNTIME: &str = "python3.12";
 
-/// A well-formed Lambda execution role ARN, which is not what any case here is about.
-const EXECUTION_ROLE: &str = "arn:aws:iam::000000000000:role/service-role/rule-target";
+/// A well-formed Lambda execution role ARN, which is not what any case here is about: it names
+/// a role of ANOTHER account, which this emulator's IAM is not the one to answer about, so
+/// Lambda's own create — which resolves the execution role against this account's IAM before
+/// it stores anything — serves it.
+const EXECUTION_ROLE: &str = "arn:aws:iam::123456789012:role/service-role/rule-target";
 
 /// The IAM action an invocation of a function performs: `Invoke` "requires permission for the
 /// `lambda:InvokeFunction` action".

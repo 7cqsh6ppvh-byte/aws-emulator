@@ -41,8 +41,9 @@ use crate::pipe_data_plane::{collect_at_least, given_queue, send, LOOK_AGAIN};
 use crate::pipe_lifecycle::{call, Reply, REGION};
 
 /// The role every pipe and function below names. Nothing in this suite turns on its
-/// policies: no IAM store is mounted, so no stage is refused on the strength of one.
-const ROLE: &str = "arn:aws:iam::000000000000:role/pipes-lambda-target";
+/// policies: it names a role of ANOTHER account, which this emulator's IAM is not the one to
+/// answer about, so no stage is refused on the strength of one.
+const ROLE: &str = "arn:aws:iam::123456789012:role/pipes-lambda-target";
 
 /// Where `CreateFunction` is bound (`POST /2015-03-31/functions`).
 const FUNCTIONS_URI: &str = "/2015-03-31/functions";

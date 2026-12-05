@@ -236,6 +236,17 @@ pub(crate) fn assert_denied(case: &str, answer: &Answer, expected: &str) {
 async fn the_authorization_decision_precedes_the_functions_own_state() {
     let router = router_with_iam();
     let function = "still-provisioning";
+    let execution_role = format!("arn:aws:iam::{ACCOUNT}:role/service-role/lambda-exec");
+    // A function RUNS AS its execution role, which the create resolves against this
+    // account's IAM before it stores anything — and IAM is mounted here, so the role is
+    // provisioned through its own `CreateRole` first
+    // (`crate::event_source_mapping_role_access::given_execution_role`).
+    crate::event_source_mapping_role_access::given_execution_role(
+        &router,
+        "the fixture CreateFunction",
+        &execution_role,
+    )
+    .await;
     // Created and invoked at once, so the provisioning window the create documents is still
     // open: nothing here waits it out.
     let created = call(
@@ -244,7 +255,7 @@ async fn the_authorization_decision_precedes_the_functions_own_state() {
         FUNCTIONS_URI,
         &json!({
             "FunctionName": function,
-            "Role": format!("arn:aws:iam::{ACCOUNT}:role/service-role/lambda-exec"),
+            "Role": execution_role,
             "Runtime": "python3.12",
             "Handler": "lambda_function.lambda_handler",
             "Code": {

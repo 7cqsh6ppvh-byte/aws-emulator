@@ -41,8 +41,12 @@ const FUNCTION: &str = "apigw-binary-payload";
 /// The module and attribute the deployment package carries its handler as.
 pub(crate) const HANDLER: &str = "lambda_function.lambda_handler";
 
-/// A well-formed execution role ARN, satisfying the model's `RoleArn` pattern.
-pub(crate) const ROLE: &str = "arn:aws:iam::000000000000:role/service-role/lambda-exec";
+/// A well-formed execution role ARN, satisfying the model's `RoleArn` pattern. It names a role
+/// of ANOTHER account, which this emulator's IAM is not the one to answer about — so Lambda's
+/// own create, which resolves the execution role against this account's IAM before it stores
+/// anything, serves it, and these suites are about the API in front of the function rather
+/// than about its role.
+pub(crate) const ROLE: &str = "arn:aws:iam::123456789012:role/service-role/lambda-exec";
 
 /// How long one invocation is given, as the function's own `Timeout`.
 pub(crate) const FUNCTION_TIMEOUT: u64 = 30;

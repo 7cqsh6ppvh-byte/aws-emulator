@@ -55,8 +55,11 @@ pub(crate) const INVOKE_ACTION: &str = "lambda:InvokeFunction";
 /// The service principal SNS performs a delivery as.
 pub(crate) const SNS_PRINCIPAL: &str = "sns.amazonaws.com";
 
-/// A well-formed Lambda execution role ARN, satisfying that model's `RoleArn` pattern.
-pub(crate) const ROLE: &str = "arn:aws:iam::000000000000:role/service-role/lambda-exec";
+/// A well-formed Lambda execution role ARN, satisfying that model's `RoleArn` pattern. It
+/// names a role of ANOTHER account, which this emulator's IAM is not the one to answer about,
+/// so Lambda's own create — which resolves the execution role against this account's IAM
+/// first — serves it; what these suites are about is the subscription, not the role.
+pub(crate) const ROLE: &str = "arn:aws:iam::123456789012:role/service-role/lambda-exec";
 
 /// A deployment package's bytes, base64-encoded as `FunctionCode$ZipFile` carries them.
 /// Nothing here runs it: what this suite asserts is the event SNS handed the function.
