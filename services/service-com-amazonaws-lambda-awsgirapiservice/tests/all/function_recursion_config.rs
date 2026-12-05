@@ -57,10 +57,11 @@ const RECURSIVE_LOOP_VALUES: &[&str] = &["Allow", "Terminate"];
 /// to Terminate."
 const DEFAULT_RECURSIVE_LOOP: &str = "Terminate";
 
-/// The `RecursiveLoop` value set as a refusal reports it, in the order the shape declares
-/// its members (`smithy_query(query="shape", shape="RecursiveLoop")` -> `Allow`,
-/// `Terminate`).
-const REPORTED_VALUE_SET: &str = "Allow, Terminate";
+/// The `RecursiveLoop` value set as a refusal reports it, in the order AWS states that enum
+/// in — which is neither the order the model declares its members in (`Allow`, `Terminate`)
+/// nor ascending order, and is recorded per enum in `src/service.rs`'s
+/// `REPORTED_ENUM_ORDERS`.
+const REPORTED_VALUE_SET: &str = "Terminate, Allow";
 
 /// The longest `FunctionName` the model admits, from
 /// `smithy_query(query="operation", operation="PutFunctionRecursionConfig")`:

@@ -319,6 +319,43 @@ const REPORTED_ENUM_ORDERS: &[&[&str]] = &[
     // `list-capacity-providers-state-filter-enum-values` carries for a `State` filter outside
     // its value set.
     &["Active", "Deleting", "Pending", "Failed"],
+    // com.amazonaws.lambda#LogType (`Tail | None` in the model), reported by AWS as below.
+    // Source: the answers the corpus units
+    // `invoke-stream-log-type-outside-enum-refused-tail-carries-log` and
+    // `lambda__logs.invoke-with-unknown-log-type-rejected-and-runs-no-handler` carry for a
+    // `LogType` outside its value set — the response-streaming entry point and the buffered
+    // one, which target the same enum and so are stated alike by the one row.
+    &["Tail", "None"],
+    // com.amazonaws.lambda#SystemLogLevel (`DEBUG | INFO | WARN` in the model), reported by
+    // AWS as below. Source: the answer the corpus unit
+    // `lambda__logs.system-log-level-outside-debug-info-warn-rejected` carries for a logging
+    // configuration's `SystemLogLevel` outside its value set.
+    &["WARN", "INFO", "DEBUG"],
+    // com.amazonaws.lambda#CapacityProviderPredefinedMetricType
+    // (`LambdaCapacityProviderAverageCPUUtilization |
+    // LambdaCapacityProviderAverageGPUUtilization` in the model), reported by AWS as below.
+    // Source: the answer the corpus unit
+    // `lambda-create-capacity-provider-predefined-metric-type-enum` carries for a scaling
+    // policy's `PredefinedMetricType` outside its value set.
+    &[
+        "LambdaCapacityProviderAverageGPUUtilization",
+        "LambdaCapacityProviderAverageCPUUtilization",
+    ],
+    // com.amazonaws.lambda#CodeSigningPolicy (`Warn | Enforce` in the model), reported by AWS
+    // as below. Source: the answer the corpus unit
+    // `lambda-create-code-signing-config-untrusted-artifact-policy-enum` carries for a code
+    // signing policy's `UntrustedArtifactOnDeployment` outside its value set.
+    &["Enforce", "Warn"],
+    // com.amazonaws.lambda#FunctionUrlAuthType (`NONE | AWS_IAM` in the model), reported by
+    // AWS as below. Source: the answer the corpus unit
+    // `lambda-create-function-url-config-auth-type-enum` carries for an `AuthType` outside its
+    // value set.
+    &["AWS_IAM", "NONE"],
+    // com.amazonaws.lambda#RecursiveLoop (`Allow | Terminate` in the model), reported by AWS
+    // as below. Source: the answer the corpus unit
+    // `lambda-recursion-config-loop-value-outside-enum-rejected` carries for a
+    // `RecursiveLoop` outside its value set.
+    &["Terminate", "Allow"],
 ];
 
 /// `allowed` in the order this service reports that enum in, or in the order the model
@@ -1231,7 +1268,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 #[cfg(test)]
 mod tests {
     //! The one thing about the wiring above that a wire test cannot see: that the
-    //! hand-maintained `wrap_operations!` list is the WHOLE surface.
+    //! hand-maintained `wrap_operations!` list is the WHOLE surface, and that every row of
+    //! [`REPORTED_ENUM_ORDERS`] still names exactly one enumerated type of the model.
 
     use super::*;
 
@@ -1288,6 +1326,78 @@ mod tests {
                  its refusal quotes is the framework's shortened rendering instead of the \
                  bytes the caller sent"
             );
+        }
+    }
+
+    /// Every enumerated type the model declares, as a set of its values keyed by the shape's
+    /// short name.
+    fn modelled_enum_value_sets() -> Vec<(String, std::collections::BTreeSet<String>)> {
+        let model = std::fs::read_to_string(MODEL_PATH)
+            .expect("the model that generated this crate ships beside it");
+        let model: serde_json::Value =
+            serde_json::from_str(&model).expect("the model that generated this crate is JSON");
+        let shapes = model["shapes"]
+            .as_object()
+            .expect("a Smithy model declares shapes")
+            .clone();
+        shapes
+            .iter()
+            .filter(|(_, shape)| shape["type"] == "enum")
+            .map(|(id, shape)| {
+                let name = id.rsplit('#').next().unwrap_or(id).to_string();
+                let values = shape["members"]
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|(member, declaration)| {
+                        declaration["traits"]["smithy.api#enumValue"]
+                            .as_str()
+                            .unwrap_or(member)
+                            .to_string()
+                    })
+                    .collect();
+                (name, values)
+            })
+            .collect()
+    }
+
+    /// RULE applied to the whole table: a row of [`REPORTED_ENUM_ORDERS`] states the order of
+    /// ONE enumerated type, matched by its value SET — so each row must hold exactly the
+    /// values some enum of this model declares, and no two rows may hold the same set.
+    ///
+    /// Without this a row whose values drifted from the shape it was recorded for would
+    /// simply never be found (the set would match nothing) and the enum would silently fall
+    /// back to the model's declaration order, and two rows over one set would make which
+    /// order is stated depend on the order the rows happen to be written in.
+    #[test]
+    fn every_reported_enum_order_names_one_enum_of_the_model() {
+        let modelled = modelled_enum_value_sets();
+        let mut seen: Vec<std::collections::BTreeSet<String>> = Vec::new();
+        for row in REPORTED_ENUM_ORDERS {
+            let stated: std::collections::BTreeSet<String> =
+                row.iter().map(|value| (*value).to_string()).collect();
+            assert_eq!(
+                stated.len(),
+                row.len(),
+                "case {row:?}: a value set lists each value once"
+            );
+            let naming: Vec<&str> = modelled
+                .iter()
+                .filter(|(_, values)| *values == stated)
+                .map(|(name, _)| name.as_str())
+                .collect();
+            assert!(
+                !naming.is_empty(),
+                "case {row:?}: every row states the order of one enum of this model, and this \
+                 set matches none — so the order it records would never be reached"
+            );
+            assert!(
+                !seen.contains(&stated),
+                "case {row:?}: two rows state the same value set ({naming:?}), so which order \
+                 is reported depends on the order the rows are written in"
+            );
+            seen.push(stated);
         }
     }
 }
