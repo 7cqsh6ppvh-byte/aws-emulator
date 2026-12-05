@@ -44,3 +44,47 @@ Relevant emulator source: ops/list_instance_types.rs handle() -> crate::state::p
 2. Replay fixture workspaces-instances-catalog-list-instance-types, step task#1: call workspaces-instances ListInstanceTypes as that step records it.
 3. Observe HTTP 200 whose body carries no instance types: InstanceTypes is empty where the recording reports 597 InstanceTypeInfo entries ordered by InstanceType name, beginning with c5.12xlarge and each carrying its complete SupportedInstanceConfigurations set.
 4. Equivalently, call ListInstanceTypes with no MaxResults, no NextToken and no InstanceConfigurationFilter and note that the service's whole supported instance-type catalog is reported as nothing.
+
+## Resolution
+
+The premise "the catalog projection yields nothing at all" does not hold against this checkout.
+`ListInstanceTypes` answers 200 with 588 `InstanceTypeInfo` entries in `InstanceType` name order,
+the first of them `c5.12xlarge` — the recording's own first entry — each carrying the complete
+cross product of the two modelled `BillingMode` values, the seven `PlatformTypeEnum` values and
+the one or two tenancies the type runs under. The replay now reports the recorded entries as
+DIFFERING rather than missing, which no empty collection could produce.
+
+COVERED: the projection is now measured whole rather than sampled, by
+`tests/all/instance_type_catalog_projection.rs`. It walks the catalog over the wire and checks,
+for EVERY family the answer carries, that the reported sizes are exactly the ladder the EC2
+API's own modelled `InstanceType` enumeration publishes for it (bare metal and any name outside
+the modelled `InstanceType` pattern excluded) — an independent source, so a family-to-size
+expansion that yields no sizes fails here whichever family it is — that every entry of the
+catalog carries its complete, deduplicated configuration cross product, and that the `@required`
+collection is non-empty and correctly narrowed under every one of the 2 × 7 × 2 filter
+combinations the model's value lists allow and under every page bound
+`ListInstanceTypesMaxResults` (`range 1..600`) admits. Both hypotheses the issue offers — the
+expansion yielding no sizes, and the optional filter excluding everything — are false against
+this checkout and are now pinned.
+
+RESIDUAL, declined — the replay key `workspaces-instances|ListInstanceTypes|2xx->2xx|$.InstanceTypes[*]`
+still diverges, so do NOT read this file as that key passing. Both halves were declined in the
+two earlier resolutions of this same key
+(`20261029T232536Z-workspaces-instances-listinstancetypes-serves-a-synthesized-instance-type-catalog-whose.md`,
+`20261116T033416Z-workspaces-instances-listinstancetypes-serves-none-of-the-workspace.md`) and
+nothing in this checkout has made either knowable since:
+
+1. The SEQUENCE each entry's `SupportedInstanceConfigurations` are serialised in.
+   `InstanceTypeInfo$SupportedInstanceConfigurations` is documented as "all valid combinations …
+   the complete set of configuration options available for this instance type" — a set — and the
+   model attaches no ordering to it. The recorded permutation follows no rule AWS publishes, and
+   only four of its 28 positions are even readable from the divergence, so it could be met only
+   by pasting one run's serialisation order. The served sequence is the model's own declaration
+   order of the platform, tenancy and billing-mode value lists: deterministic and stable across
+   calls.
+2. The entry COUNT: the recording holds 597 names, this projection 588. Membership follows the
+   rule "the documented supported families × each family's published EC2 size ladder, bare metal
+   excluded", and the new suite shows every reported ladder matches that enumeration exactly;
+   which FURTHER `<family>.<size>` names the service's published list holds is service data that
+   no model, enumeration or published list in this checkout names, and picking nine rows to close
+   a count would be synthesis.
