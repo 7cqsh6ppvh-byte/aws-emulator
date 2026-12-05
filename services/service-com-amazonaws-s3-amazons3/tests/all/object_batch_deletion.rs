@@ -43,11 +43,15 @@ use super::object_versioning::{list_object_versions, set_versioning, version_lis
 
 /// One identifier of a `Delete` payload: the key, and the version id when the case names
 /// one.
-type Identifier<'a> = (&'a str, Option<&'a str>);
+///
+/// `pub(crate)`, with [`delete_payload`] and [`delete_objects`]: the suite that reads what a
+/// multi-object delete is COUNTED as ([`super::post_and_batch_delete_request_metrics`]) drives
+/// this operation's wire through these helpers rather than a second copy of the document.
+pub(crate) type Identifier<'a> = (&'a str, Option<&'a str>);
 
 /// The `Delete` payload a `DeleteObjects` request carries, from the identifiers and the
 /// quiet flag a case names.
-fn delete_payload(identifiers: &[Identifier], quiet: bool) -> String {
+pub(crate) fn delete_payload(identifiers: &[Identifier], quiet: bool) -> String {
     delete_payload_quiet_spelled(identifiers, quiet.then_some("true"))
 }
 
@@ -80,7 +84,7 @@ fn delete_payload_quiet_spelled(identifiers: &[Identifier], quiet: Option<&str>)
 }
 
 /// `POST /<bucket>?delete` — `DeleteObjects`, with the payload the case carries.
-async fn delete_objects(
+pub(crate) async fn delete_objects(
     router: &MultiServiceRouter,
     name: &str,
     identifiers: &[Identifier<'_>],

@@ -742,7 +742,6 @@ pub fn serve_object_data_events<Eng: Send + Sync + 'static>(
     }
     data_plane!(
         delete_object_tagging::DeleteObjectTagging,
-        delete_objects::DeleteObjects,
         get_object_acl::GetObjectAcl,
         get_object_attributes::GetObjectAttributes,
         get_object_legal_hold::GetObjectLegalHold,

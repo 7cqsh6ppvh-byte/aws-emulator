@@ -1989,9 +1989,22 @@ fn front_door<Eng: Send + Sync + 'static>(
     // framework answered it as unwritten. It is held in this table because that is where
     // this service keeps the operations it resolves itself, under a key the model's own
     // protocol never produces ([`post_object::POST_OBJECT`]).
+    //
+    // Its answers are COUNTED into the addressed bucket's request metrics like every other
+    // request this service serves on a bucket: one `POST` request of that bucket
+    // ([`request_metrics::RequestKind::Post`]), counted around the operation so that the
+    // status, the bytes and the two latencies counted are the ones the caller really got —
+    // a refused upload included — and judged against the key the submitted form named
+    // ([`request_metrics::form_upload_keys`]), because a form carries its key in its document
+    // rather than in its address.
     table.add_operation(
         post_object::POST_OBJECT,
-        Box::new(post_object::PostObject::new(Arc::clone(engine))),
+        Box::new(request_metrics::Metered::naming_in_document(
+            post_object::PostObject::new(Arc::clone(engine)),
+            Arc::clone(engine),
+            request_metrics::RequestKind::Post,
+            request_metrics::form_upload_keys,
+        )),
     );
     // The refusal of a Zonal endpoint request whose S3 EXPRESS SESSION TOKEN authorizes
     // nothing on the bucket it addressed, one entry per condition: the seam that decides
