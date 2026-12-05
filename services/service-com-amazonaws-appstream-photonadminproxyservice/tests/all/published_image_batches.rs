@@ -16,10 +16,11 @@
 //!   none at all — is answered with that image rather than refused;
 //! * every batch publishes the same families, so a client that wants one platform can
 //!   address it under every batch the catalog carries;
-//! * an image reports the batch it belongs to consistently: the release date its name
-//!   carries, the instant it reports as its release, the instant it was created and the
-//!   release of the recipe it was built from are one and the same, and ordering the
-//!   batches by the date in their names orders them by the instant they report;
+//! * an image reports the batch it belongs to consistently: a batch is cut on the day its
+//!   images' names carry and its images are built and published afterwards, so every
+//!   instant an image states falls after that day, the recipe revision it was built from
+//!   was released before them, and ordering the batches by the date in their names orders
+//!   them by the instants they report;
 //! * each published image is reported with the whole projection a client reads, including
 //!   the members the on-disk model does not declare (`src/ops/types/image_wire.rs`);
 //! * the catalog is STORED state and not a name the read synthesises: a name or an ARN of
@@ -48,7 +49,10 @@ const NOT_FOUND_CODE: &str =
 
 /// The release date a published image's name ends in, `(year, month, day)` read from the
 /// `<MM-DD-YYYY>` tail AWS's base-image naming carries.
-fn batch_of(name: &str) -> (String, String, String) {
+///
+/// Shared with the sibling suite that reads the instants of a publication
+/// (`tests/all/published_image_publication.rs`), so both read a name's batch the same way.
+pub(crate) fn batch_of(name: &str) -> (String, String, String) {
     // `rsplitn` walks from the end, so the fields are the year, the day and the month.
     let tail: Vec<&str> = name.rsplitn(4, '-').collect();
     assert!(
@@ -58,8 +62,25 @@ fn batch_of(name: &str) -> (String, String, String) {
     (tail[0].to_string(), tail[2].to_string(), tail[1].to_string())
 }
 
+/// Midnight UTC of the day a batch's names carry, in epoch seconds — the instant the
+/// catalog's images used to be reported at, and the one every instant of that batch's
+/// publication must now fall after.
+///
+/// Shared with the sibling suite, so one reading of a batch's day serves both.
+pub(crate) fn midnight_of(batch: &(String, String, String)) -> f64 {
+    let (year, month, day) = batch;
+    let text = format!("{year}-{month}-{day}T00:00:00Z");
+    ::aws_smithy_types::DateTime::from_str(&text, ::aws_smithy_types::date_time::Format::DateTime)
+        .unwrap_or_else(|error| panic!("case {text:?}: a batch is named for a day, got {error}"))
+        .as_secs_f64()
+}
+
 /// The published catalog grouped by the release batch each image belongs to.
-async fn batches(emulator: &Emulator) -> BTreeMap<(String, String, String), Vec<Value>> {
+///
+/// Shared with the sibling suite, so both walk the catalog batch by batch the same way.
+pub(crate) async fn batches(
+    emulator: &Emulator,
+) -> BTreeMap<(String, String, String), Vec<Value>> {
     let mut grouped: BTreeMap<(String, String, String), Vec<Value>> = BTreeMap::new();
     for image in catalog(emulator).await {
         let name = image["Name"]
@@ -72,12 +93,12 @@ async fn batches(emulator: &Emulator) -> BTreeMap<(String, String, String), Vec<
 }
 
 /// The `Name` member of one reported image.
-fn name_of(image: &Value) -> String {
+pub(crate) fn name_of(image: &Value) -> String {
     image["Name"].as_str().unwrap_or("<no Name>").to_string()
 }
 
 /// One reported instant, in epoch seconds as the awsJson protocols carry a timestamp.
-fn instant(image: &Value, member: &str) -> f64 {
+pub(crate) fn instant(image: &Value, member: &str) -> f64 {
     image[member].as_f64().unwrap_or_else(|| {
         panic!("case {:?}: {member} must be reported, got {image}", name_of(image))
     })
@@ -159,42 +180,44 @@ async fn an_image_reports_the_batch_its_name_carries() {
     let emulator = Emulator::in_region("eu-west-1");
     let batches = batches(&emulator).await;
 
-    // Rows: every batch. Every image of one batch reports the same release instant, every
-    // member that states that release agrees with it, and the instant is midnight of the
-    // day the names carry — the batch is released on a day, so the instant is that day.
-    let mut released: BTreeMap<(String, String, String), f64> = BTreeMap::new();
+    // Rows: every batch. A batch is CUT on the day its images' names carry and its images
+    // are built and published afterwards, so every instant an image of that batch states
+    // falls after that day's midnight, the released date and the creation stamp are two
+    // instants of one publication rather than one value reported twice, and the recipe
+    // revision the image came out of was released before either of them.
+    let mut earliest: BTreeMap<(String, String, String), f64> = BTreeMap::new();
     for (batch, images) in &batches {
+        let midnight = midnight_of(batch);
         for image in images {
             let case = format!("{batch:?} {}", name_of(image));
+            let created = instant(image, "CreatedTime");
             let release = instant(image, "PublicBaseImageReleasedDate");
-            assert_eq!(
-                instant(image, "CreatedTime"),
-                release,
-                "case {case:?}: a published image was created when AWS released it, got {image}"
+            let recipe = instant(image, "appStreamRecipeReleaseTimestamp");
+            assert!(
+                release < created,
+                "case {case:?}: a published image is released to the catalog a fraction of a \
+                 second before its creation stamp, got {release} and {created}"
             );
-            assert_eq!(
-                instant(image, "appStreamRecipeReleaseTimestamp"),
-                release,
-                "case {case:?}: the recipe is released with the image built from it, got {image}"
+            assert!(
+                release > midnight,
+                "case {case:?}: an image of a batch is published after the day its name \
+                 carries ({midnight}), got {release}"
             );
-            assert_eq!(
-                release % 86_400.0,
-                0.0,
-                "case {case:?}: a batch is released on a day, so its instant is that day's \
-                 midnight, got {release}"
+            assert!(
+                recipe < release,
+                "case {case:?}: the recipe revision an image was built from was released \
+                 before the image, got {recipe} and {release}"
             );
-            let known = released.entry(batch.clone()).or_insert(release);
-            assert_eq!(
-                *known, release,
-                "case {case:?}: every image of one batch reports that batch's release, \
-                 got {release} and {known}"
-            );
+            let known = earliest.entry(batch.clone()).or_insert(created);
+            if created < *known {
+                *known = created;
+            }
         }
     }
 
-    // Ordering the batches by the date their names carry orders them by the instant they
-    // report: the reported release is derived from the batch rather than chosen per image.
-    let by_name: Vec<f64> = released.values().copied().collect();
+    // Ordering the batches by the date their names carry orders them by the instants they
+    // report: a batch's images are published in that batch's own publication run.
+    let by_name: Vec<f64> = earliest.values().copied().collect();
     let mut by_instant = by_name.clone();
     by_instant.sort_by(f64::total_cmp);
     assert_eq!(

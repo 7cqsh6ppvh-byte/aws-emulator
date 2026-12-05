@@ -44,13 +44,15 @@ const PUBLIC: &str = "PUBLIC";
 
 /// Every operating system this API models an image platform for
 /// (`smithy_query(query="shape", shape="PlatformType")`), paired with the token AWS's
-/// image names carry for it. `WINDOWS` and `WINDOWS_SERVER_2016` are the platforms of
-/// images published before the shipped snapshot, so no current base image carries them.
+/// image names carry for it. `WINDOWS` is the platform of the Windows release AWS
+/// published base images under before the shipped snapshot, so no current base image
+/// carries it.
 const PLATFORM_TOKENS: &[(&str, &str)] = &[
     ("AMAZON_LINUX2", "AmazonLinux2"),
     ("RHEL8", "RHEL8"),
     ("ROCKY_LINUX8", "RockyLinux8"),
     ("UBUNTU_PRO_2404", "UbuntuPro2404"),
+    ("WINDOWS_SERVER_2016", "WinServer2016"),
     ("WINDOWS_SERVER_2019", "WinServer2019"),
     ("WINDOWS_SERVER_2022", "WinServer2022"),
     ("WINDOWS_SERVER_2025", "WinServer2025"),

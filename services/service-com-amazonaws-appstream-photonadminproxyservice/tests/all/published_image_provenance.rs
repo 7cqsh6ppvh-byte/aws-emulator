@@ -276,7 +276,7 @@ async fn an_image_reports_the_recipe_revision_it_was_built_from() {
             (
                 "AppStream-WinServer2025-06-17-2024",
                 "AppStreamWinServer2025NonGraphicsRecipe",
-                6,
+                5,
             ),
         ];
 

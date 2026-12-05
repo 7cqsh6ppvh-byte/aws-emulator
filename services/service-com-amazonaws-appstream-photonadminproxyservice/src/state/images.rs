@@ -30,8 +30,13 @@
 //! What the catalog PUBLISHES about an image is carried in the table rather than rendered
 //! from the row's name or accelerator: the description AWS words per operating system and
 //! per accelerator, the recipe the image was built from (its name, its revision and the
-//! build service that owns it) and the GPU driver the batch's accelerated images carry are
-//! each published data, and no two of them can be derived from one another.
+//! build service that owns it), the day the recipe revision it was built from was released
+//! and the GPU driver the batch's accelerated images carry are each published data, and no
+//! two of them can be derived from one another. The instants a published image states are
+//! its OWN as well: a batch is cut on the day its images' names carry and its images are
+//! built one after another afterwards, so each image carries its own publish instant
+//! ([`PublishedImage::publish_instants`]) rather than the batch's date, and the recipe
+//! revision it came out of was released before any of them.
 //!
 //! A row carries only what the published image states: the members an account's own
 //! activity fills — the image builder that produced it, the base image it was created
@@ -421,9 +426,9 @@ struct PublishedOs {
 
 /// The operating systems the published catalog covers: every one this API models an image
 /// platform for and still publishes base images under
-/// (`PLATFORM_TYPE_VALUES` in `ops/types/shared_types.rs`; `WINDOWS` and
-/// `WINDOWS_SERVER_2016` are the platforms of images published before this snapshot and
-/// carry no current base image).
+/// (`PLATFORM_TYPE_VALUES` in `ops/types/shared_types.rs`; `WINDOWS` is the platform of
+/// the Windows release AWS published base images under before this snapshot and carries no
+/// current base image).
 const PUBLISHED_OPERATING_SYSTEMS: &[PublishedOs] = &[
     PublishedOs {
         token: "AmazonLinux2",
@@ -454,6 +459,16 @@ const PUBLISHED_OPERATING_SYSTEMS: &[PublishedOs] = &[
         graphics: false,
     },
     PublishedOs {
+        token: "WinServer2016",
+        // PUBLISHED TEXT: AWS words this operating system's base images with the service's
+        // own name and no release in the subject, where the newer Windows Server images
+        // name their release.
+        general_description_subject: "AppStream image",
+        graphics_description_subject: "AppStream image",
+        platform: "WINDOWS_SERVER_2016",
+        graphics: true,
+    },
+    PublishedOs {
         token: "WinServer2019",
         general_description_subject: "AppStream Windows Server 2019 image",
         graphics_description_subject: "AppStream Windows Server 2019 image",
@@ -479,8 +494,17 @@ const PUBLISHED_OPERATING_SYSTEMS: &[PublishedOs] = &[
 /// One release batch of the published base images this catalog ships.
 #[derive(Debug, Clone, Copy)]
 struct PublishedBatch {
-    /// The day the batch was released, `YYYY-MM-DD`.
+    /// The day the batch was released, `YYYY-MM-DD` — the day its images' names carry.
     released: &'static str,
+    /// The day the recipe revision the batch's images were built from was released,
+    /// `YYYY-MM-DD`.
+    ///
+    /// PUBLISHED per batch and carried rather than derived from [`Self::released`]: a
+    /// recipe revision is cut and released BEFORE the images built from it are published,
+    /// so the instant a batch's images report for it LAGS their own release by a whole
+    /// publication — it is the release of the publication the revision came out of — and
+    /// two batches built from one revision report the SAME instant.
+    recipe_released: &'static str,
     /// The NVIDIA GRID driver release the batch's ACCELERATED images were built with, and
     /// `None` for a batch whose published images state no software metadata.
     ///
@@ -498,63 +522,110 @@ struct PublishedBatch {
 ///
 /// AWS refreshes its published base images in batches and names every image of a batch
 /// after the day the batch was released, so the date is the `<MM-DD-YYYY>` tail of each
-/// image's name and the `PublicBaseImageReleasedDate` it reports. The shipped snapshot
-/// transcribes every batch the catalog is known to publish. The images of every entry are
-/// published SIDE BY SIDE, because a batch does not withdraw the one before it: an account
-/// can still address an image of an older batch, and that is why this is a list rather
-/// than the single most recent date. A batch released later is another entry here and
-/// needs no other change.
+/// image's name. The shipped snapshot transcribes every batch the catalog is known to
+/// publish. The images of every entry are published SIDE BY SIDE, because a batch does not
+/// withdraw the one before it: an account can still address an image of an older batch,
+/// and that is why this is a list rather than the single most recent date. A batch released
+/// later is another entry here and needs no other change.
 const PUBLISHED_RELEASE_BATCHES: &[PublishedBatch] = &[
     PublishedBatch {
         released: "2024-06-17",
+        // The oldest batch of the snapshot has no publication before it, so the revision
+        // it was built from is the one its own publication released.
+        recipe_released: "2024-06-17",
+        nvidia_grid_driver: None,
+    },
+    PublishedBatch {
+        released: "2025-02-11",
+        recipe_released: "2024-06-17",
         nvidia_grid_driver: None,
     },
     PublishedBatch {
         released: "2025-05-30",
+        recipe_released: "2025-02-11",
         nvidia_grid_driver: None,
     },
     PublishedBatch {
         released: "2025-07-28",
+        recipe_released: "2025-05-30",
         nvidia_grid_driver: None,
     },
     PublishedBatch {
         released: "2025-09-05",
+        recipe_released: "2025-07-28",
         nvidia_grid_driver: None,
     },
     PublishedBatch {
         released: "2025-11-10",
+        recipe_released: "2025-11-11",
         nvidia_grid_driver: None,
     },
+    // Built from the SAME recipe revision as the batch above it: a revision serves every
+    // publication until the next one is released.
     PublishedBatch {
         released: "2026-02-18",
+        recipe_released: "2025-11-11",
         nvidia_grid_driver: None,
     },
     PublishedBatch {
         released: "2026-04-16",
+        recipe_released: "2026-02-18",
         nvidia_grid_driver: None,
     },
     PublishedBatch {
         released: "2026-08-31",
-        nvidia_grid_driver: Some("580.82.07"),
+        recipe_released: "2026-04-16",
+        nvidia_grid_driver: Some("595.91.07"),
     },
+    // The GRID release of the batch above is the one current when this batch was built, so
+    // its accelerated images carry the same driver.
     PublishedBatch {
         released: "2026-09-22",
-        nvidia_grid_driver: Some("580.95.05"),
+        recipe_released: "2026-08-31",
+        nvidia_grid_driver: Some("595.91.07"),
     },
 ];
 
 /// The revision the recipe of a GENERAL-PURPOSE base image carried in the oldest batch of
 /// this snapshot.
 ///
-/// A recipe is revised for every batch it publishes an image in, so the revision in a
-/// published image's recipe ARN advances by one per batch ([`PublishedImage::recipe`]).
-/// AWS's recipes were revised before this snapshot's oldest batch, so the count does not
-/// start at one: the snapshot carries the revision the catalog publishes for its first
-/// batch, and the non-graphics and the graphics recipe lines are a revision apart.
-const GENERAL_FIRST_RECIPE_REVISION: u32 = 6;
+/// The revision AWS publishes for one recipe build is published data of that build: the
+/// recorded catalog shows two recipe lines of one batch at revisions that are not the same
+/// distance apart, so nothing about a batch produces the revision of the line that built
+/// its image. What the snapshot does carry is the ORDER the builds of one line were
+/// published in: one recipe serves every batch of a combination, numbered up from the
+/// revision its oldest batch carries ([`PublishedImage::recipe`]), with the non-graphics
+/// and the graphics line a revision apart. AWS's recipes were revised before this
+/// snapshot's oldest batch, so the count does not start at one.
+const GENERAL_FIRST_RECIPE_REVISION: u32 = 5;
 
 /// The same for the recipe of an ACCELERATED base image.
-const GRAPHICS_FIRST_RECIPE_REVISION: u32 = 5;
+const GRAPHICS_FIRST_RECIPE_REVISION: u32 = 4;
+
+/// How long after the day its name carries a batch's publication run begins.
+///
+/// A batch is CUT on the day its images' names carry and its images are built and published
+/// afterwards, so no published image was created at midnight of the date in its name: the
+/// run opens at the start of the following day.
+const PUBLICATION_RUN_BEGINS_AFTER_MILLIS: i64 = 24 * 60 * 60 * 1_000;
+
+/// How long one published image's build takes within its batch's publication run.
+///
+/// The images of a batch are built one after another rather than at one instant, so each
+/// carries its OWN publish instant, at sub-second precision, and a client that orders or
+/// selects base images by `Image$CreatedTime` gets an order rather than one tie across a
+/// whole batch. What AWS stamps on each build is published data of that build; what the
+/// snapshot states is the sequence the builds of one batch complete in.
+const PER_IMAGE_BUILD_MILLIS: i64 = 2_137;
+
+/// How far the instant a published image is RELEASED to the catalog precedes the instant
+/// its record states it was created at.
+///
+/// `Image$CreatedTime` ("The time the image was created") and
+/// `Image$PublicBaseImageReleasedDate` ("The release date of the public base image") are
+/// two instants of one publication and not one value reported twice: the released date of
+/// a published image falls a fraction of a second before its creation stamp.
+const RELEASED_BEFORE_CREATED_MILLIS: i64 = 125;
 
 /// One published base image: an operating system, the accelerator it is built for when it
 /// is a graphics image, and the release batch it belongs to.
@@ -563,9 +634,12 @@ struct PublishedImage {
     os: PublishedOs,
     accelerator: Option<Accelerator>,
     batch: PublishedBatch,
-    /// How many batches of [`PUBLISHED_RELEASE_BATCHES`] precede this image's batch: the
-    /// number of revisions this image's recipe has had since the snapshot's first batch.
+    /// How many batches of [`PUBLISHED_RELEASE_BATCHES`] precede this image's batch: how
+    /// many builds of this image's recipe line precede the one it came out of.
     batch_index: u32,
+    /// This image's place in its batch's publication run: how many of the batch's images
+    /// were built before it ([`PublishedImage::publish_instants`]).
+    position_in_batch: u32,
 }
 
 /// The date slot of a published image's name: the release date written `MM-DD-YYYY`, the
@@ -642,7 +716,8 @@ impl PublishedImage {
 
     /// The published recipe this image was built from: its name — one recipe per operating
     /// system and accelerator, shared by every batch's image of that combination — and the
-    /// revision of it this batch was built from.
+    /// revision of it this batch was built from, numbered up from the revision the oldest
+    /// batch of this snapshot carries ([`GENERAL_FIRST_RECIPE_REVISION`]).
     fn recipe(&self) -> (String, u32) {
         match self.accelerator {
             Some(accelerator) => (
@@ -672,9 +747,37 @@ impl PublishedImage {
             })
     }
 
+    /// The two instants this published image states: the one it was created at
+    /// (`Image$CreatedTime`) and the one it was released to the catalog at
+    /// (`Image$PublicBaseImageReleasedDate`).
+    ///
+    /// Both are the IMAGE's own and neither is the batch's date: the batch is cut on the
+    /// day its names carry, its publication run opens the following day
+    /// ([`PUBLICATION_RUN_BEGINS_AFTER_MILLIS`]) and its images are built one after
+    /// another, so each image of a batch reports a distinct instant, at sub-second
+    /// precision, after the date in its name — and its released date falls a fraction of a
+    /// second before its creation stamp ([`RELEASED_BEFORE_CREATED_MILLIS`]).
+    fn publish_instants(&self) -> (::aws_smithy_types::DateTime, ::aws_smithy_types::DateTime) {
+        let batch_day = instant(&format!("{}T00:00:00Z", self.batch.released));
+        let built = i64::from(self.position_in_batch) + 1;
+        let created_millis = batch_day.secs() * 1_000
+            + PUBLICATION_RUN_BEGINS_AFTER_MILLIS
+            + built * PER_IMAGE_BUILD_MILLIS;
+        (
+            ::aws_smithy_types::DateTime::from_millis(created_millis),
+            ::aws_smithy_types::DateTime::from_millis(
+                created_millis - RELEASED_BEFORE_CREATED_MILLIS,
+            ),
+        )
+    }
+
     /// The stored record this published image is read out of.
     fn record(&self) -> ImageRecord {
-        let released = instant(&format!("{}T00:00:00Z", self.batch.released));
+        let (created, released) = self.publish_instants();
+        // The recipe revision the image was built from was released before the image: a
+        // revision is cut, released and then built from, and the batches built from one
+        // revision all report its release.
+        let recipe_released = instant(&format!("{}T00:00:00Z", self.batch.recipe_released));
         let name = self.name();
         let (recipe_name, recipe_revision) = self.recipe();
         ImageRecord {
@@ -698,8 +801,9 @@ impl PublishedImage {
             platform: self.os.platform.to_string(),
             state_change_reason: None,
             applications: Vec::new(),
-            // A published image was created when AWS released it.
-            created_time: released,
+            // The image's own publish instants, which are two instants of one publication
+            // and not the day its name carries ([`PublishedImage::publish_instants`]).
+            created_time: created,
             public_base_image_released_date: Some(released),
             appstream_agent_version: None,
             // Sharing permissions belong to an account's own private image.
@@ -734,7 +838,7 @@ impl PublishedImage {
             // batch was built from.
             appstream_recipe_name: Some(recipe_name),
             appstream_recipe_version: Some(recipe_revision),
-            appstream_recipe_released: Some(released),
+            appstream_recipe_released: Some(recipe_released),
         }
     }
 }
@@ -746,30 +850,33 @@ impl PublishedImage {
 /// images — so a client choosing an image finds one for every platform and every instance
 /// family it can launch a fleet or an image builder with, under every release batch still
 /// published.
+///
+/// The images of one batch walk in the order that batch's publication run built them,
+/// which is what gives each of them its own publish instant
+/// ([`PublishedImage::publish_instants`]).
 fn published_images() -> Vec<PublishedImage> {
     PUBLISHED_RELEASE_BATCHES
         .iter()
         .enumerate()
         .flat_map(|(index, batch)| {
             let batch_index = u32::try_from(index).unwrap_or_default();
-            PUBLISHED_OPERATING_SYSTEMS.iter().flat_map(move |os| {
-                let general = PublishedImage {
-                    os: *os,
-                    accelerator: None,
+            PUBLISHED_OPERATING_SYSTEMS
+                .iter()
+                .flat_map(|os| {
+                    let graphics = GRAPHICS_ACCELERATORS
+                        .iter()
+                        .filter(|_| os.graphics)
+                        .map(move |accelerator| (*os, Some(*accelerator)));
+                    ::std::iter::once((*os, None)).chain(graphics)
+                })
+                .enumerate()
+                .map(move |(position, (os, accelerator))| PublishedImage {
+                    os,
+                    accelerator,
                     batch: *batch,
                     batch_index,
-                };
-                let graphics = GRAPHICS_ACCELERATORS
-                    .iter()
-                    .filter(|_| os.graphics)
-                    .map(move |accelerator| PublishedImage {
-                        os: *os,
-                        accelerator: Some(*accelerator),
-                        batch: *batch,
-                        batch_index,
-                    });
-                ::std::iter::once(general).chain(graphics)
-            })
+                    position_in_batch: u32::try_from(position).unwrap_or_default(),
+                })
         })
         .collect()
 }
