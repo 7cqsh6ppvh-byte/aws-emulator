@@ -295,7 +295,7 @@ async fn the_edge_answers_a_byte_range_out_of_the_object_it_holds() {
         "the origin answered {total} bytes, which is too short to take a window of"
     );
 
-    let cases: [(&str, String, Expect); 17] = [
+    let cases: [(&str, String, Expect); 20] = [
         (
             "a window inside the object",
             "bytes=10-19".to_string(),
@@ -381,27 +381,46 @@ async fn the_edge_answers_a_byte_range_out_of_the_object_it_holds() {
             Expect::Whole,
         ),
         (
-            // A position with more digits than a machine counts bytes in still names a byte no
-            // object holds, so it is refused rather than served whole.
-            "a first byte past every object",
+            // A byte position is read as a number of a fixed width (the 64-bit signed integer
+            // `service_common::byte_range::POSITION_CEILING` states), so one spelled with more
+            // digits than that states no position the edge can act on: the spec is invalid and
+            // the header is ignored, which serves the whole object.
+            "a first byte past the position ceiling",
             "bytes=99999999999999999999-".to_string(),
-            Expect::Refused,
+            Expect::Whole,
         ),
         (
-            "a last byte past every object is the end of this one",
+            "a last byte past the position ceiling",
             format!("bytes={}-99999999999999999999", total - 4),
+            Expect::Whole,
+        ),
+        (
+            "a suffix past the position ceiling",
+            "bytes=-99999999999999999999".to_string(),
+            Expect::Whole,
+        ),
+        (
+            // At the ceiling the position IS read: a last byte there is clamped to the end of
+            // this object, and a first byte there is past it, which is the refusal.
+            "a last byte at the position ceiling is the end of this object",
+            format!("bytes={}-9223372036854775807", total - 4),
             Expect::Window {
                 first: total - 4,
                 last: total - 1,
             },
         ),
         (
-            "a suffix longer than every object is the whole of this one",
-            "bytes=-99999999999999999999".to_string(),
+            "a suffix at the position ceiling is the whole of this object",
+            "bytes=-9223372036854775807".to_string(),
             Expect::Window {
                 first: 0,
                 last: total - 1,
             },
+        ),
+        (
+            "a first byte at the position ceiling",
+            "bytes=9223372036854775807-".to_string(),
+            Expect::Refused,
         ),
     ];
 

@@ -18,7 +18,8 @@
 //!   suffix-length", so this is the one range condition answered with a REFUSAL, carrying
 //!   [`unsatisfied_content_range`] and none of the representation's bytes;
 //! * the header is one this reading does not act on — a unit other than `bytes`, a specifier
-//!   that does not parse, a spec whose last byte position is below its first ("a
+//!   that does not parse, a position wider than the 64-bit signed integer a byte position is
+//!   read as ([`POSITION_CEILING`]), a spec whose last byte position is below its first ("a
 //!   byte-range-spec is invalid if the last-byte-pos value is present and less than the
 //!   first-byte-pos"), or several ranges at once, for which no `multipart/byteranges` answer is
 //!   produced. "A server MAY ignore the Range header field", so the WHOLE representation is
@@ -122,31 +123,30 @@ pub enum RangeRequest {
 
 /// One byte POSITION a `Range` header states, as a decimal number of bytes.
 ///
-/// A position is 1*DIGIT in RFC 9110's grammar, with no stated ceiling, so one a caller writes
-/// with more digits than this machine counts bytes in is still a well-formed position — it just
-/// names a byte no representation can hold. Telling that from a position that is not a number
-/// at all is what keeps the outcome from turning on the DIGIT COUNT: a first byte written that
-/// way is past the end of every representation, which is a refusal, while a specifier that is
-/// no number is a header to ignore.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Position {
-    /// A position this machine can index: that many bytes from the start.
-    At(usize),
-    /// A position past the end of any representation this machine can hold.
-    PastEverything,
-}
-
-/// The byte position `text` states, or `None` when it states none (it is empty, or it is not a
-/// run of decimal digits).
-fn position(text: &str) -> Option<Position> {
+/// A position is 1*DIGIT in RFC 9110's grammar, which states no ceiling, but a server reads one
+/// as a number of a fixed width — a 64-bit SIGNED integer ([`POSITION_CEILING`]) — and text
+/// stating a wider number than that states no position the server can act on. Such a
+/// byte-range-spec is therefore invalid rather than a window past the end: "a server MAY ignore
+/// the Range header field", so the whole representation is served.
+///
+/// `None` when `text` states no position this reading can act on: it is empty, it is not a run
+/// of decimal digits, or the number it spells is past [`POSITION_CEILING`].
+fn position(text: &str) -> Option<usize> {
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    Some(match text.parse::<usize>() {
-        Ok(position) => Position::At(position),
-        Err(_) => Position::PastEverything,
-    })
+    let stated: i64 = text.parse().ok()?;
+    usize::try_from(stated).ok()
 }
+
+/// The widest byte position a `Range` header can state and still be acted on: the largest
+/// 64-bit signed integer, which is the width a byte position is read as (recorded behaviour —
+/// a range whose last byte position is exactly this number is applied and answered as a
+/// partial read, and one past it is ignored and the whole representation served).
+///
+/// A host that counts bytes in fewer bits than that reads a position past its own ceiling as
+/// no position either, through [`position`]'s conversion.
+pub const POSITION_CEILING: i64 = i64::MAX;
 
 /// What the `Range` header `header` asks of a representation of `total` bytes.
 ///
@@ -169,27 +169,21 @@ pub fn requested_range(header: &str, total: usize) -> RangeRequest {
     match (first.is_empty(), last.is_empty()) {
         // `bytes=-<suffix>`: the last `suffix` bytes. A zero-length suffix selects nothing,
         // which is unsatisfiable, and so is any suffix of an empty representation; a suffix
-        // longer than the representation — this machine's ceiling included — selects the whole
-        // of it.
+        // longer than the representation selects the whole of it.
         (true, false) => {
             let Some(suffix) = position(last) else {
                 return RangeRequest::Ignored;
             };
-            if total == 0 || suffix == Position::At(0) {
+            if total == 0 || suffix == 0 {
                 return RangeRequest::Unsatisfiable;
             }
-            let first = match suffix {
-                Position::At(suffix) => total.saturating_sub(suffix),
-                Position::PastEverything => 0,
-            };
+            let first = total.saturating_sub(suffix);
             ByteSpan::new(first, total - 1).map_or(RangeRequest::Unsatisfiable, RangeRequest::Span)
         }
         // `bytes=<first>-` : from `first` to the end of the representation.
         (false, true) => match position(first) {
             None => RangeRequest::Ignored,
-            // Past the end of any representation, so past the end of this one.
-            Some(Position::PastEverything) => RangeRequest::Unsatisfiable,
-            Some(Position::At(first)) => {
+            Some(first) => {
                 if first >= total {
                     return RangeRequest::Unsatisfiable;
                 }
@@ -205,30 +199,16 @@ pub fn requested_range(header: &str, total: usize) -> RangeRequest {
             let (Some(first), Some(last)) = (position(first), position(last)) else {
                 return RangeRequest::Ignored;
             };
-            match (first, last) {
-                // A last byte below the first: no range at all.
-                (Position::PastEverything, Position::At(_)) => RangeRequest::Ignored,
-                (Position::At(first), Position::At(last)) if last < first => {
-                    RangeRequest::Ignored
-                }
-                // A first byte past the end of every representation, so past this one's.
-                (Position::PastEverything, Position::PastEverything) => {
-                    RangeRequest::Unsatisfiable
-                }
-                (Position::At(first), last) => {
-                    if first >= total {
-                        return RangeRequest::Unsatisfiable;
-                    }
-                    // A last byte past the end is "the remaining bytes of the representation",
-                    // this machine's ceiling included.
-                    let last = match last {
-                        Position::At(last) => last.min(total - 1),
-                        Position::PastEverything => total - 1,
-                    };
-                    ByteSpan::new(first, last)
-                        .map_or(RangeRequest::Unsatisfiable, RangeRequest::Span)
-                }
+            // A last byte below the first: no range at all.
+            if last < first {
+                return RangeRequest::Ignored;
             }
+            if first >= total {
+                return RangeRequest::Unsatisfiable;
+            }
+            // A last byte past the end is "the remaining bytes of the representation".
+            ByteSpan::new(first, last.min(total - 1))
+                .map_or(RangeRequest::Unsatisfiable, RangeRequest::Span)
         }
         // `bytes=-` names no bytes at all.
         (true, true) => RangeRequest::Ignored,
@@ -246,7 +226,7 @@ mod tests {
     #[test]
     fn a_range_header_selects_a_window_a_refusal_or_nothing_at_all() {
         // (case, header, representation length, what it asks for)
-        let cases: [(&str, &str, usize, RangeRequest); 22] = [
+        let cases: [(&str, &str, usize, RangeRequest); 28] = [
             (
                 "a window inside the representation",
                 "bytes=10-19",
@@ -347,23 +327,16 @@ mod tests {
             ("a unit that is not bytes", "items=0-9", 2048, RangeRequest::Ignored),
             ("two ranges at once", "bytes=0-9,20-29", 2048, RangeRequest::Ignored),
             (
-                // A position with more digits than this machine counts bytes in is still a
-                // position: it names a byte no representation holds, so it is refused rather
-                // than served whole.
-                "a first byte past every representation",
-                "bytes=99999999999999999999-",
+                // A position at the ceiling is read and acted on; one past it states no
+                // position this reading can act on, so the header is ignored (the rows below).
+                "a first byte at the ceiling",
+                "bytes=9223372036854775807-",
                 2048,
                 RangeRequest::Unsatisfiable,
             ),
             (
-                "a window past every representation",
-                "bytes=99999999999999999999-99999999999999999999",
-                2048,
-                RangeRequest::Unsatisfiable,
-            ),
-            (
-                "a last byte past every representation is the end of this one",
-                "bytes=2040-99999999999999999999",
+                "a last byte at the ceiling is the end of this representation",
+                "bytes=2040-9223372036854775807",
                 2048,
                 RangeRequest::Span(ByteSpan {
                     first: 2040,
@@ -371,13 +344,55 @@ mod tests {
                 }),
             ),
             (
-                "a suffix longer than every representation is the whole of this one",
-                "bytes=-99999999999999999999",
+                "a suffix at the ceiling is the whole representation",
+                "bytes=-9223372036854775807",
                 2048,
                 RangeRequest::Span(ByteSpan { first: 0, last: 2047 }),
             ),
             (
-                "a last byte below a first byte past every representation",
+                "a first byte one past the ceiling",
+                "bytes=9223372036854775808-",
+                2048,
+                RangeRequest::Ignored,
+            ),
+            (
+                "a last byte one past the ceiling",
+                "bytes=2040-9223372036854775808",
+                2048,
+                RangeRequest::Ignored,
+            ),
+            (
+                "a suffix one past the ceiling",
+                "bytes=-9223372036854775808",
+                2048,
+                RangeRequest::Ignored,
+            ),
+            (
+                "a first byte far past the ceiling",
+                "bytes=99999999999999999999-",
+                2048,
+                RangeRequest::Ignored,
+            ),
+            (
+                "a window far past the ceiling",
+                "bytes=99999999999999999999-99999999999999999999",
+                2048,
+                RangeRequest::Ignored,
+            ),
+            (
+                "a last byte far past the ceiling",
+                "bytes=2040-99999999999999999999",
+                2048,
+                RangeRequest::Ignored,
+            ),
+            (
+                "a suffix far past the ceiling",
+                "bytes=-99999999999999999999",
+                2048,
+                RangeRequest::Ignored,
+            ),
+            (
+                "a last byte below a first byte past the ceiling",
                 "bytes=99999999999999999999-10",
                 2048,
                 RangeRequest::Ignored,

@@ -1460,16 +1460,19 @@ pub const COPY_SOURCE_RANGE_ARGUMENT: &str = "x-amz-copy-source-range";
 /// HTTP header's refusal for the range and its own copy header's refusal for the header.
 pub const ILLEGAL_COPY_HEADER_MESSAGE: &str = "Illegal copy header";
 
-/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a request stating `partNumber`
-/// to an operation that takes no part selector at all.
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a request asking an operation
+/// that takes no part selector at all to scope its answer to part of the object.
 ///
 /// A part number "effectively performs a 'ranged' GET request for the part specified"
-/// (`GetObjectRequest$PartNumber`) on the reads that bind it; an operation whose input binds
-/// no such member — `GetObjectAttributes`, which reports the whole object's attributes and
-/// pages its parts through `x-amz-max-parts` / `x-amz-part-number-marker`
-/// (`smithy_query(query="operation",operation="GetObjectAttributes")`) — cannot scope its
-/// answer to one part, so the parameter is refused rather than ignored and answered with the
-/// whole object's numbers. Fixed text naming the parameter.
+/// (`GetObjectRequest$PartNumber`) and a `Range` "downloads the specified byte range of an
+/// object" (`$Range`) on the reads that bind them; an operation whose input binds NEITHER
+/// member — `GetObjectAttributes`, which reports the whole object's attributes and pages its
+/// parts through `x-amz-max-parts` / `x-amz-part-number-marker`
+/// (`smithy_query(query="operation",operation="GetObjectAttributes")` binds no `PartNumber` and
+/// no `Range`) — cannot scope its answer to part of the object, so either way of asking is
+/// refused rather than ignored and answered with the whole object's numbers. Fixed text naming
+/// the part selector, which travels in the `<ArgumentName>` / `<ArgumentValue>` pair of the
+/// same document as well.
 pub const PART_NUMBER_NOT_ACCEPTED_MESSAGE: &str = "This operation does not accept partNumber";
 
 /// The prefix the query parameters that OVERRIDE a response header are published under:

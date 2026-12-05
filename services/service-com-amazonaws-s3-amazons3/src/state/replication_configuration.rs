@@ -78,6 +78,14 @@ impl ReplicationConfigurationRefusal {
         self
     }
 
+    /// The same refusal, naming in `<ArgumentName>` the member it is about and echoing no
+    /// value beside it: the member at fault is a CONTAINER of the configuration rather than a
+    /// value the request spelled, so there is nothing for an `<ArgumentValue>` to carry.
+    fn naming_member(mut self, member: &'static str) -> Self {
+        self.argument_name = Some(member);
+        self
+    }
+
     /// A document the published schema does not admit, under that code's own fixed sentence.
     fn malformed_xml() -> Self {
         Self {
@@ -216,6 +224,11 @@ fn destination_refusal(destination: &Destination) -> Option<ReplicationConfigura
 ///
 /// A container named with the other one MISSING is the same rule read over the absence, which
 /// the operation answers where the rest of that destination is read.
+///
+/// The requirements are read in the order S3 answers them: the THRESHOLD the control is
+/// measured against before the agreement between the two containers' statuses, so a
+/// destination that breaks both is told about the element it owes rather than about a status
+/// it would still have to add that element to.
 fn replication_time_refusal(destination: &Destination) -> Option<ReplicationConfigurationRefusal> {
     let control_enabled = destination
         .replication_time
@@ -227,18 +240,31 @@ fn replication_time_refusal(destination: &Destination) -> Option<ReplicationConf
         }
     }
     let metrics = destination.metrics.as_ref()?;
+    // The THRESHOLD first: the control is measured against it, so a `Metrics` block that names
+    // none leaves the control with nothing to report against however that block's own status
+    // reads — which is why S3 answers this requirement for such a destination rather than the
+    // agreement between the two statuses (recorded behaviour for a destination whose control is
+    // enabled beside metrics that are not and name no threshold).
+    if let Some(refusal) = metrics_threshold_refusal(metrics, control_enabled) {
+        return Some(refusal);
+    }
     if control_enabled && metrics.status != METRICS_ENABLED {
         return Some(ReplicationConfigurationRefusal::invalid_argument(
             METRICS_STATUS_MUST_MATCH_MESSAGE,
         ));
     }
-    metrics_threshold_refusal(metrics, control_enabled)
+    None
 }
 
 /// The refusal a `Metrics` block's `EventThreshold` earns: the threshold the metrics report
 /// against ("a container specifying the time threshold for emitting the
 /// `s3:Replication:OperationMissedThreshold` event", `Metrics$EventThreshold`), which the
 /// control is measured against and so is owed wherever the control is enabled.
+///
+/// A block that names none while the control is enabled is refused naming the container at
+/// fault in `<ArgumentName>` ([`REPLICATION_METRICS_ELEMENT`]): the sentence states the
+/// requirement, so the pair is what says WHICH element of a configuration of many rules the
+/// caller has to add it to.
 fn metrics_threshold_refusal(
     metrics: &Metrics,
     control_enabled: bool,
@@ -247,6 +273,7 @@ fn metrics_threshold_refusal(
         Some(threshold) => minutes_refusal(threshold, INVALID_EVENT_THRESHOLD_MINUTES_MESSAGE),
         None => control_enabled.then(|| {
             ReplicationConfigurationRefusal::invalid_argument(EVENT_THRESHOLD_REQUIRED_MESSAGE)
+                .naming_member(REPLICATION_METRICS_ELEMENT)
         }),
     }
 }
@@ -628,6 +655,12 @@ pub const METRICS_STATUS_MUST_MATCH_MESSAGE: &str =
 /// enabled: fixed text naming the container and the element it owes.
 pub const EVENT_THRESHOLD_REQUIRED_MESSAGE: &str =
     "ReplicationMetrics must contain an event threshold";
+
+/// The `<ArgumentName>` that refusal names the member at fault in: the REPLICATION METRICS of
+/// the destination, as S3 names that container in an argument refusal — the name its own
+/// sentence ([`EVENT_THRESHOLD_REQUIRED_MESSAGE`]) states the requirement of, rather than the
+/// `Metrics` the document spells the element with.
+pub const REPLICATION_METRICS_ELEMENT: &str = "ReplicationMetrics";
 
 /// The `<Message>` S3 refuses a rule opting in to SSE-KMS objects with no replica key with:
 /// the requirement itself, as fixed text naming both members that satisfy it.

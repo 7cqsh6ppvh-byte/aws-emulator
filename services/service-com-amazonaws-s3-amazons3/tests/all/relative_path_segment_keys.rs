@@ -32,12 +32,16 @@ use super::object_and_tagging_roundtrip::{bucket, expected_etag, get_object, put
 
 /// The bytes every object in this suite holds, one per key so a read proves WHICH key it
 /// resolved.
-fn body_of(key: &str) -> Vec<u8> {
+///
+/// `pub(crate)`, like the three helpers below it: the sibling suite over the EMPTY segments a
+/// key may carry ([`super::opaque_object_key_segments`]) drives the same walk over its own key
+/// table through these, so the two tables cannot drift apart in how they are asserted.
+pub(crate) fn body_of(key: &str) -> Vec<u8> {
     format!("bytes of {key}").into_bytes()
 }
 
 /// `PUT /<bucket>/<key>` carrying `x-amz-copy-source` — `CopyObject`.
-async fn copy_object(
+pub(crate) async fn copy_object(
     router: &MultiServiceRouter,
     bucket: &str,
     destination: &str,
@@ -73,7 +77,7 @@ async fn get_object_virtual_hosted(
 
 /// The keys a listing of `bucket` reports, its `KeyCount`, and the prefixes a listing under
 /// `delimiter` rolls them up into.
-async fn listing(
+pub(crate) async fn listing(
     router: &MultiServiceRouter,
     bucket: &str,
     query: &str,
@@ -245,13 +249,16 @@ async fn a_key_holding_relative_path_segments_is_stored_read_listed_and_copied_a
 /// The key `key` would name if its relative segments were resolved as path navigation —
 /// `None` for a key whose segments resolve to itself, which is no second key to look for.
 ///
+/// A current-directory segment and an EMPTY one both drop out, and a parent segment removes
+/// the segment in front of it: the three forms a path resolution collapses.
+///
 /// Nothing in this service performs this resolution: it is computed HERE so each row can
 /// assert that the object the collapsed form names is NOT there.
-fn collapsed_form(key: &str) -> Option<String> {
+pub(crate) fn collapsed_form(key: &str) -> Option<String> {
     let mut segments: Vec<&str> = Vec::new();
     for segment in key.split('/') {
         match segment {
-            "." => {}
+            "." | "" => {}
             ".." => {
                 segments.pop();
             }
