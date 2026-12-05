@@ -266,6 +266,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // resources" — so settling a termination as a failure is that member's
             // business, and nothing here derives one yet.
             failure: None,
+            // This record is the record of a TERMINATION; no self-service action was
+            // executed.
+            service_action: None,
         };
 
         let record_detail = record.detail(now);

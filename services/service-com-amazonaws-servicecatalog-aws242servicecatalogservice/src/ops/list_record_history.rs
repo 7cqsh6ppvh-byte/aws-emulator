@@ -141,6 +141,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(crate::state::state_unavailable)?;
 
+        // An execution of a self-service action is complete when the automation it started
+        // is, and that automation is Systems Manager's work: what it has done with every
+        // execution still in flight is materialised before this history is read, so the
+        // status reported for one is the status that operation really reached
+        // (`crate::state::settle_service_action_executions`).
+        crate::state::settle_service_action_executions(
+            ctx,
+            &state,
+            std::time::SystemTime::now(),
+        )
+        .await;
+
         // "The access level to use to obtain results. The default is User", and of its
         // `Value` the model says "The only supported value is `self`". Every record this
         // store holds belongs to the one emulated account, and the `Role` and `User`

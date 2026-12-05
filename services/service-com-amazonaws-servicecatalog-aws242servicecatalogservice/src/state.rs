@@ -36,6 +36,22 @@ mod portfolio_shares;
 
 pub use portfolio_shares::*;
 
+/// The EXECUTION of a self-service action on a provisioned product: its own concern, in
+/// its own file.
+mod service_actions;
+
+pub use service_actions::*;
+
+/// What a FAILED call to another emulated service says about the work this service asked it
+/// for: its own concern, in its own file, shared by every seam that submits work.
+mod relayed_failure;
+
+/// The AUTOMATION a self-service action runs, which is Systems Manager's to run: its own
+/// concern, in its own file.
+mod service_action_automation;
+
+pub use service_action_automation::*;
+
 use crate::ops::types::{
     BudgetDetail, ConstraintDetail, ConstraintSummary, PortfolioDetail, ProductViewDetail,
     ProductViewSummary, ProvisionedProductAttribute, ProvisionedProductDetail,
@@ -1195,6 +1211,13 @@ pub struct Record {
     /// service's own ([`LaunchFailure`]), reported as this record's single `RecordError`
     /// and as the status message of the provisioned product it is about.
     pub failure: Option<LaunchFailure>,
+    /// The EXECUTION of a self-service action this record is the record of, for a record
+    /// `ExecuteProvisionedProductServiceAction` created; `None` for every other record.
+    ///
+    /// The record of such an execution REPORTS what it ran, as its record outputs
+    /// ([`service_action_record_outputs`]), so what it ran is stored on the record rather
+    /// than re-derived from anything a later read carries.
+    pub service_action: Option<ServiceActionExecution>,
 }
 
 /// The `RecordType` of a record `ProvisionProduct` creates
@@ -1222,6 +1245,19 @@ pub const PROVISIONING_RECORD_TYPES: &[&str] = &[
     RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT,
     RECORD_TYPE_TERMINATE_PROVISIONED_PRODUCT,
 ];
+
+/// The `RecordType` of a record `ExecuteProvisionedProductServiceAction` creates.
+///
+/// The member's own documentation lists three values and this is not one of them, but the
+/// record of an EXECUTION of a self-service action carries it: RECORDED BEHAVIOUR (corpus
+/// `simparity-behavioral-aws-v1`, check
+/// `servicecatalog.execute-service-action-not-associated-with-artifact-rejected`). It is
+/// also why that member is distinct from `LastRecordId` at all — executing a self-service
+/// action is not one of the four operations whose records
+/// `ProvisionedProductDetail$LastProvisioningRecordId` counts, so this type is NOT one of
+/// [`PROVISIONING_RECORD_TYPES`].
+pub const RECORD_TYPE_EXECUTE_PROVISIONED_PRODUCT_ACTION: &str =
+    "EXECUTE_PROVISIONED_PRODUCT_ACTION";
 
 /// `RecordStatus`'s non-terminal first value, which the model documents as "the
 /// request was created but the operation has not started"
@@ -1336,6 +1372,11 @@ impl Record {
 
     /// Whether this record is the record of a provisioning request — see
     /// [`PROVISIONING_RECORD_TYPES`].
+    ///
+    /// The record of an EXECUTION of a self-service action is not one: it carries a
+    /// `RecordType` of its own ([`RECORD_TYPE_EXECUTE_PROVISIONED_PRODUCT_ACTION`]), and
+    /// executing a self-service action is not among the operations
+    /// `ProvisionedProductDetail$LastProvisioningRecordId` counts.
     pub fn is_provisioning(&self) -> bool {
         PROVISIONING_RECORD_TYPES.contains(&self.record_type.as_str())
     }
@@ -1662,6 +1703,13 @@ pub struct ComAmazonawsServicecatalogAws242servicecatalogserviceState {
     /// second change. Private and pruned on every write, exactly as the maps above,
     /// so it holds at most one entry per stored plan.
     plan_idempotency: HashMap<String, String>,
+    /// `ExecuteProvisionedProductServiceAction` idempotency: `ExecuteToken` -> record id,
+    /// so a repeated execute request replays the record of the execution it already
+    /// started instead of running the self-service action a second time. Private and
+    /// pruned on every write, exactly as the maps above, so it holds at most one entry per
+    /// stored record
+    /// ([`Self::remember_service_action_execution_token`]).
+    service_action_execution_idempotency: HashMap<String, String>,
     /// Counter behind every `next_*_id`. Deterministic, so a fresh
     /// emulator mints the same id sequence every run.
     pub next_id_seed: u64,

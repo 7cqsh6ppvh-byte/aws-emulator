@@ -110,6 +110,101 @@ pub(crate) fn emulator_with_identity_services() -> MultiServiceRouter {
 /// The access key id every call this harness makes presents unless a case picks another.
 pub(crate) const HARNESS_ACCESS_KEY_ID: &str = "AKIDTESTHARNESS";
 
+/// One emulator carrying Service Catalog and the service that RUNS the automation a
+/// self-service action names, both on the ONE shared engine, exactly as
+/// `core/router/src/lib.rs` mounts them.
+///
+/// A self-service action of definition type `SSM_AUTOMATION` names a Systems Manager
+/// automation document rather than holding one, and running it is Systems Manager's own
+/// operation: a suite that asserts what an EXECUTION of such an action ran must have that
+/// service there, so the automation is read back from the service that owns it.
+pub(crate) fn emulator_with_automation_services() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    // The harness signs nothing, so authentication is off for this router only.
+    router.set_request_authentication(false);
+    router.register_service(
+        service_com_amazonaws_servicecatalog_aws242servicecatalogservice::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    router.register_service(service_com_amazonaws_ssm_amazonssm::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
+    router
+}
+
+/// One emulator carrying the services [`emulator_with_automation_services`] mounts PLUS the
+/// service that owns a CloudFormation template and the object store a staged template lives
+/// in, all on the ONE shared engine.
+///
+/// The RESOURCES behind a provisioned product are the ones the stack its launch stood up
+/// holds, which is CloudFormation's record: a suite that asserts what Service Catalog
+/// generates for a parameter of the special `TARGET` type must have those services there,
+/// so the value comes from the service that owns those resources.
+pub(crate) fn emulator_with_automation_and_launch_services() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    // The harness signs nothing, so authentication is off for this router only.
+    router.set_request_authentication(false);
+    router.register_service(
+        service_com_amazonaws_servicecatalog_aws242servicecatalogservice::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    router.register_service(service_com_amazonaws_ssm_amazonssm::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
+    router.register_service(
+        service_com_amazonaws_cloudformation_cloudformation::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
+    );
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
+    router
+}
+
+/// Drive one Systems Manager request through the same router, as a client's own SDK sends
+/// it: `POST /` with `X-Amz-Target: AmazonSSM.<Operation>` and an `awsJson1_1` body.
+pub(crate) async fn ssm(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
+    let request = ::http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("content-type", "application/x-amz-json-1.1")
+        .header("x-amz-target", format!("AmazonSSM.{operation}"))
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential={HARNESS_ACCESS_KEY_ID}/20260101/{DEFAULT_REGION}/\
+                 ssm/aws4_request, SignedHeaders=host;x-amz-target, Signature=0"
+            ),
+        )
+        .body(Bytes::from(
+            serde_json::to_vec(body).expect("the request body serializes"),
+        ))
+        .expect("a well-formed Systems Manager request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let bytes = response.into_body();
+    let parsed = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+            panic!(
+                "{operation}: response body is not JSON ({e}): {}",
+                String::from_utf8_lossy(&bytes)
+            )
+        })
+    };
+    (status, parsed)
+}
+
 /// Drive one Amazon S3 request through the same router, as a client's own SDK sends it.
 pub(crate) async fn s3(
     router: &MultiServiceRouter,

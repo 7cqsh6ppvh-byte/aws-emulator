@@ -16,6 +16,12 @@ engine = { workspace = true }
 # in-process callback into this same emulator (no network client feature: the transport
 # is the emulator's own).
 aws-sdk-cloudformation = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# A self-service action of definition type SSM_AUTOMATION NAMES an Amazon Web Services
+# Systems Manager automation document rather than holding one, and running it is Systems
+# Manager's own operation: the client an execution of such an action is asked for through,
+# over the in-process callback into this same emulator (no network client feature: the
+# transport is the emulator's own).
+aws-sdk-ssm = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }
@@ -62,6 +68,11 @@ minicbor = { version = "2.3", features = ["alloc"] }
 # one engine the test router builds: a launch path is dependent on the calling principal, so
 # the suite that drives a role session as a caller needs the service that mints one.
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# The service that RUNS the automation a self-service action names, mounted beside Service
+# Catalog on the one engine the test router builds — the same shape `core/router/src/lib.rs`
+# mounts it in: the suite that drives an execution of a self-service action asserts the
+# automation against the service that owns it.
+service-com-amazonaws-ssm-amazonssm = { workspace = true }
 
 [lints]
 workspace = true

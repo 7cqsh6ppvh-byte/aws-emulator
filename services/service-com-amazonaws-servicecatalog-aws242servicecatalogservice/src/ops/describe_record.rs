@@ -148,11 +148,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(crate::state::state_unavailable)?;
         let now = std::time::SystemTime::now();
 
+        // An execution of a self-service action is complete when the automation it started
+        // is, and that automation is Systems Manager's work: what it has done with every
+        // execution still in flight is materialised before this record is read, so the
+        // status reported is the one that operation really reached
+        // (`crate::state::settle_service_action_executions`).
+        crate::state::settle_service_action_executions(ctx, &state, now).await;
         // A pure read: this operation reports what one request operation did and writes
         // nothing, so a later caller sees exactly what this one saw. The store's lock is
         // released before the stack behind the launch is read, so no lock is held across an
         // await.
-        let (record_detail, launch) = {
+        let (record_detail, launch, service_action_outputs) = {
             let state = state.lock();
 
             // "The record identifier of the provisioned product. This identifier is
@@ -176,7 +182,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // of a request that provisioned the product has any — and only once that
             // provisioning has succeeded, since until then nothing has been produced. The
             // record of a request that changed or terminated the provisioned product, and
-            // one whose provisioned product no longer exists, report none.
+            // one whose provisioned product no longer exists, report none — except the
+            // record of an EXECUTION of a self-service action, which reports the action it
+            // ran (`crate::state::service_action_record_outputs`).
             let launch = (record.record_type == crate::state::RECORD_TYPE_PROVISION_PRODUCT
                 && record.status(now) == crate::state::RECORD_STATUS_SUCCEEDED)
                 .then(|| state.provisioned_product(&record.provisioned_product_id, now))
@@ -185,7 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     Some((provisioned.stack()?.to_string(), provisioned.region.clone()))
                 });
 
-            (record.detail(now), launch)
+            (record.detail(now), launch, crate::state::service_action_record_outputs(record))
         };
 
         // The launch's outputs are the stack's, so they are READ from CloudFormation — key,
@@ -198,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // report: the record itself exists and is reported either way, the outputs being
         // the stack's rather than the record's.
         let outputs = match &launch {
-            None => Vec::new(),
+            None => service_action_outputs,
             Some((stack, region)) => match crate::state::launch_outputs(ctx, region, stack).await {
                 Ok(outputs) => outputs,
                 Err(reason) => {

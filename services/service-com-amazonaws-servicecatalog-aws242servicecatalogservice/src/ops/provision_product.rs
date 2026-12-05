@@ -458,6 +458,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // and the stack is submitted below, so the outcome is written once
             // CloudFormation has answered for it.
             failure: None,
+            // This record is the record of a PROVISIONING; no self-service action was
+            // executed.
+            service_action: None,
         };
         let provisioned = crate::state::ProvisionedProduct {
             id: provisioned_product_id.clone(),

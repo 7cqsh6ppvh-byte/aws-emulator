@@ -248,7 +248,7 @@ impl LaunchFailure {
 /// had to match, the parameter keys it named — so its length is the SUBMITTED template's
 /// rather than this service's, and what is stored per record would otherwise be bounded
 /// only by the body a caller staged.
-fn recorded(description: String) -> String {
+pub(super) fn recorded(description: String) -> String {
     match description.char_indices().nth(MAX_FAILURE_DESCRIPTION) {
         Some((end, _)) => description[..end].to_string(),
         None => description,
@@ -265,19 +265,12 @@ fn recorded(description: String) -> String {
 pub const MAX_FAILURE_DESCRIPTION: usize = 4_096;
 
 /// What a FAILED call about a launch says about it: the exception CloudFormation answered,
-/// as the SDK layer that made the call renders one — or, for a call it did not answer,
-/// that nothing is known.
+/// as the SDK layer that made the call renders one — or, for a call it did not answer, that
+/// nothing is known.
 ///
-/// A refusal is an ANSWER from the service that owns the deployment: it decided this launch
-/// does not happen, and it names the CODE it refused under. A call that never reached that
-/// service, or that came back with something its own errors cannot be read out of, decided
-/// nothing about the deployment — so it is evidence of nothing rather than a launch that
-/// failed.
-///
-/// Every variable part of a refusal comes from CloudFormation's own answer — the sentence it
-/// worded, the status it answered with, the code it answered under and the id of that
-/// answer — and the fixed text is the rendering itself, which is the workspace's one copy of
-/// it (`service_common::relayed_refusal`).
+/// The reading itself is the one every seam of this crate makes
+/// (`super::relayed_failure::relayed_failure`); what is CloudFormation's about it is the
+/// three constants below.
 fn answered_launch<E>(
     error: &::aws_sdk_cloudformation::error::SdkError<
         E,
@@ -287,44 +280,17 @@ fn answered_launch<E>(
 where
     E: ::aws_smithy_types::error::metadata::ProvideErrorMetadata + std::error::Error + 'static,
 {
-    use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
-
-    let refused = error.as_service_error();
-    let Some(code) = refused.and_then(ProvideErrorMetadata::code) else {
-        return LaunchOutcome::Unanswered(error_message(error));
-    };
-    // A refusal that carried no sentence of its own is still that refusal, and the code it
-    // named is what it says: nothing is worded here in its place.
-    let reason = refused
-        .and_then(ProvideErrorMetadata::message)
-        .unwrap_or_default();
-    let status = error
-        .raw_response()
-        .map_or(CLOUDFORMATION_REFUSAL_STATUS, |response| {
-            response.status().as_u16()
-        });
-    // The id belongs to the ANSWER this failure is relayed from, read off that answer's own
-    // headers; an answer that carried none is still the answer to one call, so one of that
-    // form is minted for it rather than derived from anything in the request.
-    let request_id = error.raw_response().map_or_else(
-        ::service_common::query_error_envelope::new_request_id,
-        |response| ::service_common::relayed_refusal::answered_request_id(response.headers()),
-    );
-    let caught = ::service_common::relayed_refusal::caught_exception_message(
-        "",
-        "",
-        reason,
-        ::service_common::relayed_refusal::CaughtCall {
+    match super::relayed_failure::relayed_failure(
+        error,
+        super::relayed_failure::RelayedCall {
+            exception: CLOUDFORMATION_EXCEPTION,
             service: CLOUDFORMATION_SERVICE_NAME,
-            status,
-            code,
-            request_id: &request_id,
+            refusal_status: CLOUDFORMATION_REFUSAL_STATUS,
         },
-    );
-    LaunchOutcome::Refused(LaunchFailure {
-        code: Some(CLOUDFORMATION_EXCEPTION.to_string()),
-        description: recorded(format!("{CLOUDFORMATION_EXCEPTION}  {caught}")),
-    })
+    ) {
+        super::relayed_failure::Relayed::Refused(failure) => LaunchOutcome::Refused(failure),
+        super::relayed_failure::Relayed::Unanswered(reason) => LaunchOutcome::Unanswered(reason),
+    }
 }
 
 /// The exception class the client a launch is submitted through raises for a refused call,
@@ -413,6 +379,47 @@ pub async fn launch_outputs(
             }),
     );
     Ok(outputs)
+}
+
+/// The RESOURCES behind one provisioned product, as CloudFormation reports them: the
+/// physical id of each resource of the stack `stack` names, in the order CloudFormation
+/// lists them.
+///
+/// A CloudFormation-backed provisioned product IS one stack, and the resources behind it
+/// are that stack's — CloudFormation's records, not this service's — so they are read from
+/// it every time rather than copied here. Empty for a provisioned product no launch stood a
+/// stack up for, for a stack CloudFormation does not hold, and for one whose resources it
+/// reports without a physical id: there is nothing to name in any of those cases.
+pub async fn provisioned_product_resource_ids(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    stack: Option<&str>,
+) -> Vec<String> {
+    let Some(stack) = stack else {
+        return Vec::new();
+    };
+    match in_process_cloudformation(ctx, region)
+        .describe_stack_resources()
+        .stack_name(stack)
+        .send()
+        .await
+    {
+        Ok(described) => described
+            .stack_resources
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|resource| resource.physical_resource_id)
+            .filter(|physical_id| !physical_id.is_empty())
+            .collect(),
+        Err(error) => {
+            ::tracing::debug!(
+                %stack,
+                reason = %error_message(error),
+                "nothing answered for the resources behind this provisioned product"
+            );
+            Vec::new()
+        }
+    }
 }
 
 /// The `OutputKey` Service Catalog reports the stack of a CloudFormation-backed
@@ -954,7 +961,7 @@ pub(super) fn cloudformation_signed_as(
 /// addressing a caller contributes, so it is narrowed to that shape before it is used:
 /// an in-process dispatch cannot be redirected by it, and nothing else it could be
 /// mistaken for survives.
-fn addressable_region(region: &str) -> String {
+pub(super) fn addressable_region(region: &str) -> String {
     let well_formed = !region.is_empty()
         && region.len() <= MAX_REGION_LENGTH
         && region

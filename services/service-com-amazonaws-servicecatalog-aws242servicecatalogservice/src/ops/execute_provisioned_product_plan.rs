@@ -313,6 +313,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // here and the change set is executed below, so the outcome is written
                 // once CloudFormation has answered for it.
                 failure: None,
+                // This record is the record of the plan's execution, which provisions or
+                // modifies the product; no self-service action was executed.
+                service_action: None,
             };
             let record_detail = record.detail(now);
             state.remember_record(record);

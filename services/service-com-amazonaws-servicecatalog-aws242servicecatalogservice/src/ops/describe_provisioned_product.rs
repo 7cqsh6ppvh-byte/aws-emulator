@@ -141,6 +141,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(crate::state::state_unavailable)?;
+        let now = std::time::SystemTime::now();
+
+        // The status of a provisioned product is derived from the record of the last
+        // operation performed on it, and an EXECUTION of a self-service action is complete
+        // when the automation Systems Manager runs for it is: what that service has done
+        // with every execution still in flight is materialised before this read, so one
+        // whose automation is still running still reports the provisioned product as under
+        // change (`crate::state::settle_service_action_executions`).
+        crate::state::settle_service_action_executions(ctx, &state, now).await;
+
         // A pure read: this operation reports the provisioned product
         // `ProvisionProduct` stored and writes nothing, so a later caller sees exactly
         // what this one saw. The status it reports is derived from the stored record of
@@ -148,7 +158,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // provisioned product whose termination the clock has settled resolves to
         // nothing here for the same reason.
         let state = state.lock();
-        let now = std::time::SystemTime::now();
 
         // "You must provide the name or ID, but not both. If you do not provide a name
         // or ID, or you provide both name and ID, an `InvalidParametersException` will

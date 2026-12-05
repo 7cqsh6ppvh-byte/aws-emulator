@@ -1,16 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ExecuteProvisionedProductServiceAction
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ExecuteProvisionedProductServiceAction`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ExecuteProvisionedProductServiceAction::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
-//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -155,18 +145,269 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ExecuteProvisionedProductServiceAction` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ExecuteProvisionedProductServiceActionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+        let now = std::time::SystemTime::now();
+
+        // Whether the provisioned product is in a state to take this action depends on
+        // what became of the last operation performed on it, and an EXECUTION of a
+        // self-service action is complete when the automation Systems Manager runs for it
+        // is: what that service has done with every execution still in flight is
+        // materialised first, so this request is judged against the state that operation
+        // really reached (`crate::state::settle_service_action_executions`).
+        crate::state::settle_service_action_executions(ctx, &state, now).await;
+
+        // Everything this execution records is written under the lock, which is RELEASED
+        // before the automation is asked for, so no store lock is held across an await.
+        let (record_id, record_detail, region, stack, definition, supplied) = {
+            let mut state = state.lock();
+
+            // A provisioned product whose termination the clock has settled stopped
+            // existing at that instant, so those entries are dropped before anything is
+            // resolved.
+            state.forget_terminated_provisioned_products(now);
+
+            // `ExecuteToken` is `@idempotencyToken` and required: "an idempotency token
+            // that uniquely identifies the execute request", so a REPEAT of the request
+            // that started an execution answers that execution's own record instead of
+            // running the action a second time.
+            if let Some(record) =
+                state.replayed_service_action_execution(&input.execute_token, now)
+            {
+                return Ok(ExecuteProvisionedProductServiceActionOutput {
+                    record_detail: Some(record.detail(now)),
+                });
+            }
+
+            // The provisioned product the action is executed ON, addressed by id alone.
+            let Some(provisioned) = state.provisioned_product(&input.provisioned_product_id, now)
+            else {
+                return Err(not_found(crate::state::not_found_message(
+                    crate::state::KIND_PROVISIONED_PRODUCT,
+                    &input.provisioned_product_id,
+                )));
+            };
+            let provisioned = provisioned.clone();
+
+            // The action itself, addressed by id alone, in the words every read of a
+            // self-service action reports a missing one with.
+            let Some(action) = state.service_actions.get(&input.service_action_id) else {
+                return Err(not_found(crate::state::service_action_not_found_message(
+                    &input.service_action_id,
+                )));
+            };
+            let definition = action.definition.clone();
+
+            // A self-service action is offered on a provisioned product through the
+            // product VERSION it was provisioned from: the actions available on it are
+            // the ones associated with that version, so an action associated with none of
+            // them is not available there and there is nothing of that name to execute.
+            if !state.service_action_associated(
+                &provisioned.product_id,
+                &provisioned.provisioning_artifact_id,
+                &input.service_action_id,
+            ) {
+                return Err(not_found(
+                    crate::state::service_action_not_associated_message(
+                        &input.service_action_id,
+                        &provisioned.id,
+                    ),
+                ));
+            }
+
+            // The action is performed ON the provisioned product's resources, so that
+            // provisioned product has to be in a state to take it: one whose last
+            // operation is still in flight is being changed already — "operations
+            // performed might not have valid results. Wait for an AVAILABLE status before
+            // performing operations" — and one whose resources are not standing has
+            // nothing for the action to be performed on.
+            let status = state.provisioned_product_status(&provisioned, now);
+            if !crate::state::SERVICE_ACTION_EXECUTABLE_PROVISIONED_PRODUCT_STATUSES
+                .contains(&status)
+            {
+                return Err(invalid_state(format!(
+                    "A self-service action cannot be executed for provisioned product {} in \
+                     status {status}.",
+                    provisioned.name
+                )));
+            }
+
+            let record_id = state.next_record_id();
+            let record = crate::state::Record {
+                id: record_id.clone(),
+                // The record of an execution of a self-service action carries its own
+                // `RecordType`, which is also what keeps it out of the provisioned
+                // product's provisioning history
+                // (`crate::state::RECORD_TYPE_EXECUTE_PROVISIONED_PRODUCT_ACTION`).
+                record_type: crate::state::RECORD_TYPE_EXECUTE_PROVISIONED_PRODUCT_ACTION
+                    .to_string(),
+                provisioned_product_id: provisioned.id.clone(),
+                provisioned_product_name: provisioned.name.clone(),
+                provisioned_product_type: provisioned.r#type.clone(),
+                // The product, the version and the launch path this record reports are
+                // the provisioned product's own: the action is executed on what that
+                // provisioning stood up, and this request names none of the three.
+                product_id: provisioned.product_id.clone(),
+                provisioning_artifact_id: provisioned.provisioning_artifact_id.clone(),
+                path_id: provisioned.path_id.clone(),
+                created_time: now,
+                // The execution is not instantaneous, and when it completes is not this
+                // service's to decide: the record is answered in the non-terminal status
+                // and the completion is owed by the automation Systems Manager runs for
+                // it, which a read of the record materialises
+                // (`crate::state::settle_service_action_executions`). Until that service
+                // has answered, the same span every other operation of this service is
+                // owed stands, so a caller acting straight after this call still sees the
+                // provisioned product `UNDER_CHANGE`.
+                completed_at: now + crate::state::PROVISIONING_COMPLETES_AFTER,
+                // The record's `RecordTags` are the tags of the provisioned product this
+                // request operates on, which is what it carries into its history: an
+                // execute request carries no tags of its own.
+                tags: provisioned.tags.clone(),
+                // An execution provisions nothing — it runs an automation against what a
+                // launch already stood up — so there is no launch graph for this record
+                // to report.
+                launch_graph: None,
+                // What became of the automation is not known yet: the request is accepted
+                // here and the automation is asked for below, so the outcome is written
+                // once Systems Manager has answered for it.
+                failure: None,
+                // WHAT this record is the record of an execution of, which the record
+                // reports as its outputs: the automation Systems Manager starts for it is
+                // written below, once it has answered for it.
+                service_action: Some(crate::state::ServiceActionExecution {
+                    service_action_id: input.service_action_id.clone(),
+                    region: provisioned.region.clone(),
+                    automation_execution_id: None,
+                }),
+            };
+            let record_detail = record.detail(now);
+            state.remember_record(record);
+            if let Some(stored) = state.provisioned_products.get_mut(&provisioned.id) {
+                stored.record_ids.push(record_id.clone());
+            }
+            state
+                .remember_service_action_execution_token(input.execute_token, record_id.clone());
+
+            // "A map of all self-service action parameters and their values": the values
+            // the request supplied, which the automation runs with. Whether they are the
+            // parameters the runbook declares is Systems Manager's reading of its own
+            // document.
+            let supplied = input
+                .parameters
+                .unwrap_or_default()
+                .into_iter()
+                .collect::<std::collections::BTreeMap<_, _>>();
+
+            (
+                record_id,
+                record_detail,
+                provisioned.region.clone(),
+                provisioned.stack_id.clone(),
+                definition,
+                supplied,
+            )
+        };
+
+        // Each parameter the action declares and the request did NOT supply carries the
+        // value Service Catalog generates for it, and for a parameter of the special
+        // `TARGET` type that value is the provisioned product's own resources: a
+        // CloudFormation-backed provisioned product IS one stack, and those resources are
+        // CloudFormation's records, so they are read from it rather than derived here.
+        let declared = crate::state::declared_parameters(&definition);
+        let fills_from_target = declared
+            .iter()
+            .any(|parameter| parameter.is_target() && !supplied.contains_key(&parameter.name));
+        let target_values = if fills_from_target {
+            crate::state::provisioned_product_resource_ids(ctx, &region, stack.as_deref()).await
+        } else {
+            Vec::new()
+        };
+        let automation = crate::state::ServiceActionAutomation::of_definition(
+            &definition,
+            supplied,
+            &declared,
+            &target_values,
+        );
+
+        // The action's definition names "the Amazon Web Services Systems Manager document
+        // (SSM document)" the execution runs, and running it is Systems Manager's own
+        // operation: the automation is asked for there rather than recorded as having
+        // happened here.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ExecuteProvisionedProductServiceAction"))
+        // The request has already been accepted at this point — the record answers in the
+        // non-terminal status — so an automation Systems Manager will not run does not
+        // un-accept it: what it does is SETTLE the execution as a failure. The record then
+        // carries Systems Manager's own refusal as its one `RecordError` and reaches
+        // `FAILED` when the clock owes its completion, and the provisioned product reports
+        // `ERROR` with that same sentence. A call NOTHING answered decided nothing, so it
+        // settles neither way.
+        let Some(automation) = automation else {
+            // The action addresses no runbook at all, which needs no call: there is
+            // nothing to run, and that is this service's own reading of its own record of
+            // the action.
+            state.lock().fail_record(
+                &record_id,
+                crate::state::LaunchFailure {
+                    code: None,
+                    description: crate::state::NO_AUTOMATION_ADDRESSED.to_string(),
+                },
+            );
+            return Ok(ExecuteProvisionedProductServiceActionOutput {
+                record_detail: Some(record_detail),
+            });
+        };
+        match crate::state::start_service_action_automation(ctx, &region, &automation).await {
+            crate::state::AutomationOutcome::Started(execution_id) => {
+                ::tracing::debug!(
+                    record = %record_id,
+                    automation_execution = %execution_id,
+                    "Systems Manager started the automation this self-service action runs"
+                );
+                state
+                    .lock()
+                    .record_service_action_automation(&record_id, execution_id);
+            }
+            crate::state::AutomationOutcome::Refused(failure) => {
+                ::tracing::debug!(
+                    record = %record_id,
+                    reason = %failure.description,
+                    "Systems Manager refused to run this self-service action's automation"
+                );
+                state.lock().fail_record(&record_id, failure);
+            }
+            crate::state::AutomationOutcome::Unanswered(reason) => ::tracing::debug!(
+                record = %record_id,
+                %reason,
+                "nothing answered for this self-service action's automation"
+            ),
+        }
+
+        Ok(ExecuteProvisionedProductServiceActionOutput {
+            record_detail: Some(record_detail),
+        })
     }
+}
+
+/// This operation's not-found error, carrying the sentence the resource that could not be
+/// resolved is reported missing with: the provisioned product, the self-service action and
+/// the pair that is not associated are each refused in their own words.
+fn not_found(message: String) -> ExecuteProvisionedProductServiceActionError {
+    ExecuteProvisionedProductServiceActionErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: Some(message),
+        },
+    )
+    .into()
+}
+
+/// This operation's state error: the provisioned product the request names exists, but not
+/// in a state an action can be executed on it.
+fn invalid_state(message: String) -> ExecuteProvisionedProductServiceActionError {
+    ExecuteProvisionedProductServiceActionErrorModeled::InvalidStateException(
+        InvalidStateException {
+            message: Some(message),
+        },
+    )
+    .into()
 }
