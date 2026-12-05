@@ -14,8 +14,10 @@
 //! configured, configured then released, an assignment that was refused, and an endpoint of
 //! another region than the one an assignment was made through — and for both operations that
 //! resolve one (`GetMLConfiguration`, `DeleteMLConfiguration`), which is what the rows of the
-//! first table below differ along. The second table differs along the kind addressed, so a
-//! wording belonging to one kind cannot be answered for another.
+//! first table below differ along. The second table differs along the FORM of the identifier
+//! filling the sentence's one variable slot, so the sentence is pinned as a template rather than
+//! as one recorded message. The third differs along the kind addressed, so a wording belonging
+//! to one kind cannot be answered for another.
 //!
 //! This suite lives here because a membership is a CLEAN ROOMS resource: every membership
 //! below is created through Clean Rooms' own `CreateCollaboration` / `CreateMembership` on the
@@ -393,6 +395,84 @@ async fn a_membership_holding_no_ml_configuration_is_refused_by_its_membership_i
         expected,
         "a repeated release must answer {expected:?}, got {:?}",
         repeat.message()
+    );
+}
+
+/// The sentence is a TEMPLATE: its only variable part is the membership identifier the request
+/// carried in its URI label, so the refusal states that label back whatever identifier the model
+/// admits, and never an identifier of a configuration the endpoint happens to hold.
+///
+/// The rows differ along the FORM of the identifier filling the slot — each published bound of
+/// the alphabet `UUID`'s pattern admits, digits only, letters only and a mixed value — and along
+/// the endpoint the request reaches, which the sentence does not name. One membership is
+/// configured throughout, so each row is a miss on a store that holds a record rather than on an
+/// empty one.
+#[tokio::test]
+async fn the_refusal_states_the_membership_identifier_the_request_carried() {
+    let router = emulator();
+
+    let configured = membership(&router, REGION, "crml-identifier-slot").await;
+    let assigned = put_configuration(&router, REGION, &configured, "s3://ml-output/slot/").await;
+    assert_eq!(
+        assigned.status, 200,
+        "the fixture assignment must answer HTTP 200, got {}: {:?}",
+        assigned.status, assigned.body
+    );
+
+    // Every row is a `UUID` as that shape declares one (`@length(36, 36)`,
+    // `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`), and none of them is a
+    // membership any `CreateMembership` answered.
+    for (case, identifier) in [
+        (
+            "the lowest value the pattern admits",
+            "00000000-0000-0000-0000-000000000000",
+        ),
+        (
+            "the highest value the pattern admits",
+            "ffffffff-ffff-ffff-ffff-ffffffffffff",
+        ),
+        ("digits only", "12345678-9012-3456-7890-123456789012"),
+        ("letters only", "abcdefab-cdef-abcd-efab-cdefabcdefab"),
+        ("a mixed value", "3f2504e0-4f89-41d3-9a0c-0305e82c3301"),
+    ] {
+        let expected = expected_refusal(identifier);
+        for region in [REGION, OTHER_REGION] {
+            for (operation, answer) in [
+                (
+                    "GetMLConfiguration",
+                    get_configuration(&router, region, identifier).await,
+                ),
+                (
+                    "DeleteMLConfiguration",
+                    delete_configuration(&router, region, identifier).await,
+                ),
+            ] {
+                assert_eq!(
+                    (answer.status, answer.error_code().as_str()),
+                    (404, "ResourceNotFoundException"),
+                    "case {case:?} / {operation} at {region}: expected HTTP 404 \
+                     ResourceNotFoundException, got {}: {:?}",
+                    answer.status,
+                    answer.body
+                );
+                assert_eq!(
+                    answer.message(),
+                    expected,
+                    "case {case:?} / {operation} at {region}: expected {expected:?}, got {:?}",
+                    answer.message()
+                );
+            }
+        }
+    }
+
+    // The one configuration the store holds was named by none of those refusals and released by
+    // none of them: it is still served. What the sentence is after a release is the first suite's
+    // case, not repeated here.
+    let still_there = get_configuration(&router, REGION, &configured).await;
+    assert_eq!(
+        still_there.status, 200,
+        "the configured membership must still be served, got {}: {:?}",
+        still_there.status, still_there.body
     );
 }
 
