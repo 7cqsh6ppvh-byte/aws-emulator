@@ -4349,6 +4349,32 @@ pub fn is_assessment_framework_id(framework_id: &str) -> bool {
     assessment_framework(framework_id).is_some()
 }
 
+/// The framework of [`ASSESSMENT_FRAMEWORKS`] `framework_id` names AT a version
+/// this catalog evaluates, and `None` for a value naming no framework of this
+/// catalog or one of them at any OTHER version.
+///
+/// This is what a `FrameworkId` naming "the framework that defines the controls
+/// to run" is read as: the controls a run is made of belong to one framework
+/// VERSION ([`framework_controls`] at [`ASSESSMENT_FRAMEWORK_VERSION`], the
+/// version an assessment of this catalog reports), so a value naming a version
+/// this catalog never evaluates defines no controls to run, exactly as a value
+/// naming no framework of this catalog defines none — and is refused instead of
+/// being answered with another version's findings under a label the caller did
+/// not ask for. The unversioned form `FrameworkId`'s own documentation gives
+/// ("For example, AMISecurity") names the version this catalog evaluates.
+///
+/// A value naming a framework at ANY version still names a framework of this
+/// catalog ([`assessment_framework`]), which is what SELECTING by framework
+/// reads: a selection by a version this catalog did not evaluate selects
+/// nothing rather than being refused.
+pub fn evaluated_assessment_framework(framework_id: &str) -> Option<&'static str> {
+    let framework = assessment_framework(framework_id)?;
+    match framework_id.split_once('@') {
+        Some((_, version)) if version != ASSESSMENT_FRAMEWORK_VERSION => None,
+        _ => Some(framework),
+    }
+}
+
 /// The modelled `ValidationException` payload for a `FrameworkId` naming no
 /// framework this catalog assesses against.
 ///
