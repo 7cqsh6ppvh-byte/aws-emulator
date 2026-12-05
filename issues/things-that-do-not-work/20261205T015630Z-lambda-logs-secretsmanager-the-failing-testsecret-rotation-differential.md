@@ -1,0 +1,67 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: lambda__logs__secretsmanager.rotation-with-a-failing-testsecret-step-rejected-and-awscurrent-never-moves
+Issue-Key: lambda__logs__secretsmanager.rotation-with-a-failing-testsecret-step-rejected-and-awscurrent-never-moves|run#20|Timeout|time.sleep(5.0)
+Issue-Commit: 3675a0a757d4a545de88d0860566b7884b6a12d6
+
+# lambda__logs__secretsmanager: the failing-testSecret rotation differential still reaches no verdict — the rotation step protocol produces no observable testSecret step and the identical passing function never promotes AWSCURRENT
+
+> _Note: this issue was identified against the code base at commit `3675a0a757d4a545de88d0860566b7884b6a12d6`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+RotateSecret
+
+## Description
+1 net-new root cause, grounded in the one failing check under the suite heading '### lambda__logs__secretsmanager' that the report marks neither ALREADY FILED nor OWNED (the group scored 2/3, 1 failed).
+
+SCOPE NOTE (read before changing code): the check reports only 'Error: Check timed out after 60.0s'. Its own waits (a 60 s wait for each rotation function's resource policy to be readable, a 240 s wait for the FAILING function to log its testSecret step, a 60 s grace window proving finishSecret never follows, a 120 s rotation-cancellation wait, then a second 240 s testSecret wait, a 240 s promotion poll and a 180 s four-step wait for the CONTROL function) far exceed the replay ceiling. So the replay proves only that nothing the check awaited had appeared while it ran; NO HTTP status, error code or error message of the emulator diverges here — RotateSecret, GetSecretValue and DescribeSecret were all answered, nothing was refused. Statements about which specific wait blocks are labelled Hypothesis.
+
+PRIOR WORK (none covers this failure; all are resolved, and the suite marks the check neither OWNED nor ALREADY FILED): 20261111T030649Z-lambda-logs-secretsmanager-a-rotation-whose-testsecret-step.md, 20261113T163938Z-lambda-logs-secretsmanager-an-immediate-rotation-whose-rotation.md and 20261121T053640Z-lambda-logs-secretsmanager-a-rotation-whose-testsecret-step-c89f69.md all recorded exactly this flow ('a rotation whose testSecret step fails never settles', 'the failing arm and its positive control never reach a terminal state'). This is NOT a call those fixes left refused — the emulator answers every call it is asked; it is the same rotation protocol still not converging. Open issues in the same family that do NOT carry this check's replay key, named so one fix can be shared: 20261127T225047Z-cloudformation-secretsmanager-4-net-new-causes-in-place.md (hosted-rotation wiring) and 20261112T222923Z-cloudformation-iam-lambda-secretsmanager-2-net-new-causes-104be0.md (rotation-schedule derivation).
+
+Cause 1 of 1: a RotateSecret with RotateImmediately=true produces no observable four-step rotation protocol, so the 'a rotation whose testSecret raises must never promote the candidate' differential reaches no verdict — neither the failing arm (createSecret, setSecret, testSecret delivered and then stopped, AWSCURRENT unmoved) nor its positive control (the byte-identical function with only FAIL_ON_TEST changed reaching finishSecret and promoting).
+Failing check ids for this cause: lambda__logs__secretsmanager.rotation-with-a-failing-testsecret-step-rejected-and-awscurrent-never-moves.
+
+AWS: Smithy (secretsmanager) RotateSecret — input SecretId (required, @length 1..2048), ClientRequestToken (idempotencyToken, @length 32..64), RotationLambdaARN (@length 0..2048), RotationRules, RotateImmediately (boolean); output {ARN, Name, VersionId}; errors InternalServiceError 500, InvalidParameterException 400, InvalidRequestException 400, ResourceNotFoundException 400. The four-step protocol is AWS-documented behavior: Secrets Manager invokes the rotation function once per step with an event carrying SecretId, ClientRequestToken and Step, in the order createSecret, setSecret, testSecret, finishSecret, and the NEXT step is invoked only after the previous one returns successfully — so a rotation function that raises in testSecret is never invoked for finishSecret. The staging-label consequence is the requirement: while the candidate is untested, the pre-rotation version remains the sole holder of AWSCURRENT, GetSecretValue(SecretId) keeps returning that version's id and plaintext, DescribeSecret's VersionIdsToStages still maps the original version to ['AWSCURRENT'], exactly one version carries AWSCURRENT, and the candidate (created by the function with VersionStages ['AWSPENDING']) carries AWSPENDING and never AWSCURRENT. With the same function and only its FAIL_ON_TEST environment variable flipped, all four steps run and AWSCURRENT moves to the ClientRequestToken version whose SecretString the function generated. The step names createSecret/setSecret/testSecret/finishSecret and the labels AWSCURRENT/AWSPENDING are fixed text; secret names, version ids and generated secret values are per-run values. Secrets Manager must also be able to invoke the function: the check first requires the function's resource policy to be readable and to carry a statement whose Principal.Service is 'secretsmanager.amazonaws.com', so that 'testSecret rejected the candidate' is distinguishable from 'the function was never invocable'.
+
+Emulator: no assertion of the check is reached; it ends on the replay ceiling ('Check timed out after 60.0s'). Its first graded step is the assertion that each rotation function's resource policy names secretsmanager.amazonaws.com, preceded by CreateSecret, role creation, two CreateFunction calls and two AddPermission calls plus a 60 s per-function policy-readability poll; the next is a 240 s wait for the FAILING function to log 'SIM2REAL_STEP testSecret' into its CloudWatch Logs stream. Hypothesis (not attributable from this replay): the rotation function is not invoked per step at all, so no step marker is ever written and the 240 s wait never completes; the three resolved issues listed above recorded exactly this non-convergence for the same flow.
+
+Why: a client cannot distinguish 'the candidate credential failed its test, so it was correctly not promoted' from 'rotation never ran'. That collapses the central safety property of Secrets Manager rotation: an operator cannot verify that a broken credential is NOT made current, cannot verify that a working one IS, and any rotation-driven deployment, test or audit that waits on AWSCURRENT moving or staying put hangs instead of resolving. Because both arms present identically as 'nothing happened', a rotation bug that promotes an untested credential would be indistinguishable from correct behavior.
+
+Fix: the secretsmanager rotation orchestrator behind RotateSecret — on RotateImmediately=true it must invoke the RotationLambdaARN function once per step with {SecretId, ClientRequestToken, Step} in the order createSecret, setSecret, testSecret, finishSecret, advance only on a successful return, and stop permanently at the first step that raises; the staging-label state it owns must leave the pre-rotation version as the sole AWSCURRENT holder (and the candidate as AWSPENDING only) when a step fails, and move AWSCURRENT to the token version when finishSecret completes. Its invocations must also reach the lambda invoke path within the per-step latency a polling client can observe, and the function's resource policy must be readable and carry the secretsmanager.amazonaws.com service principal AddPermission installs. File and line citations belong in Traces, not here.
+
+Traces: lambda__logs__secretsmanager.rotation-with-a-failing-testsecret-step-rejected-and-awscurrent-never-moves ('Check timed out after 60.0s').
+
+## Evidence
+Suite simparity-behavioral-aws-v1 replayed against the emulator built from this checkout: 1154/1450 passed (79.6%), 231 mismatched, 65 errored, 0 skipped, bootstrap_signal false. Service heading '### lambda__logs__secretsmanager': 2/3 (67%), 1 failed, and the report marks it neither OWNED nor ALREADY FILED.
+
+Failing check, verbatim from the report:
+[mismatch] lambda__logs__secretsmanager.rotation-with-a-failing-testsecret-step-rejected-and-awscurrent-never-moves — Error: Check timed out after 60.0s
+
+Expected (AWS):
+1. Both rotation functions' resource policies are readable within 60 s and each carries a statement whose Principal.Service is 'secretsmanager.amazonaws.com' (the check's wording for a breach: 'Secrets Manager must be able to invoke <fn> before this check can distinguish "testSecret rejected the candidate" from "the function was never invocable"').
+2. After RotateSecret(SecretId=<arn>, RotationLambdaARN=<failing fn>, RotationRules={AutomaticallyAfterDays:30}, RotateImmediately=True), the failing function's log stream shows the step markers createSecret, setSecret, testSecret — and exactly those three, in that order.
+3. For the whole 60 s grace window after testSecret has been seen, finishSecret is NEVER logged ('finishSecret must never be reached after testSecret raised') and GetSecretValue(SecretId) keeps returning the ORIGINAL VersionId ('a rotation whose testSecret raised promoted a new version after <n>s').
+4. DescribeSecret's VersionIdsToStages still maps the original version to exactly ['AWSCURRENT']; every AWSPENDING version lacks AWSCURRENT; exactly one version carries AWSCURRENT; AWSCURRENT's SecretString is still the original plaintext.
+5. Positive control: after CancelRotateSecret and RotateSecret with the byte-identical function whose only difference is FAIL_ON_TEST=0, that function logs testSecret, then AWSCURRENT moves to a NEW VersionId whose SecretString starts with the marker the function generated, and all four steps including finishSecret are logged.
+
+Actual (emulator): none of steps 1-5 is graded. The check is cut off at the 60 s replay ceiling with no assertion reached. No HTTP status, error code or error message diverges — RotateSecret, GetSecretValue and DescribeSecret were answered and nothing was refused; what is missing is the per-step rotation-function invocation and the staging-label movement the check polls for. The secret name, the version ids, the generated 'sim2real-rotated::<hex>' values and the function names in any one run are per-run values, not requirements; the fixed text is the step names createSecret/setSecret/testSecret/finishSecret and the labels AWSCURRENT/AWSPENDING.
+
+Smithy consulted (secretsmanager): RotateSecret — input SecretId (required, @length 1..2048), ClientRequestToken (idempotencyToken, @length 32..64), RotationLambdaARN (@length 0..2048), RotationRules, ExternalSecretRotationMetadata, ExternalSecretRotationRoleArn (@length 20..2048), RotateImmediately; output {ARN (@length 20..2048), Name (@length 1..256), VersionId (@length 32..64)}; errors InternalServiceError (500), InvalidParameterException (400), InvalidRequestException (400), ResourceNotFoundException (400). The four-step protocol order, the stop-on-failure rule and the AWSCURRENT/AWSPENDING label consequences are AWS-documented rotation behavior, not modelled members.
+
+## Steps to Reproduce
+1. Boot the emulator from this checkout and replay the id in trace_ids; it reproduces as 'Check timed out after 60.0s'.
+2. CreateSecret with a plaintext SecretString and note the returned ARN and VersionId (the original version).
+3. Create ONE IAM role usable by a rotation function (secretsmanager read/write on that secret plus CloudWatch Logs write), then CreateFunction TWICE from the SAME source — one deployment with env FAIL_ON_TEST=1 (raises RuntimeError in the testSecret step) and one with FAIL_ON_TEST=0 — sharing that role, so the only asymmetry between them is that variable.
+4. AddPermission on each function granting secretsmanager.amazonaws.com invoke on that secret, then GetPolicy on each and assert a statement with Principal.Service='secretsmanager.amazonaws.com'.
+   -> AWS: readable within 60 s and present.
+   -> Emulator: record whether the policy is readable and what it contains.
+5. RotateSecret(SecretId=<arn>, RotationLambdaARN=<failing fn arn>, RotationRules={AutomaticallyAfterDays:30}, RotateImmediately=True).
+6. Poll the failing function's CloudWatch Logs streams for its per-step markers for 240 s, recording the latency of each step.
+   -> AWS: createSecret, then setSecret, then testSecret appear; finishSecret never does.
+   -> Emulator: observe whether ANY step marker is ever written.
+7. For 60 s after testSecret is seen, assert finishSecret is absent and GetSecretValue(SecretId) still returns the original VersionId and plaintext; then DescribeSecret and check VersionIdsToStages maps the original version to ['AWSCURRENT'] only, that no AWSPENDING version carries AWSCURRENT, and that exactly one version carries AWSCURRENT.
+8. CancelRotateSecret and poll DescribeSecret until RotationEnabled is false; then RotateSecret with the FAIL_ON_TEST=0 function and RotateImmediately=True.
+   -> AWS: testSecret appears, AWSCURRENT then moves to a new VersionId whose SecretString carries the function's marker, and all four steps including finishSecret are logged.
+   -> Emulator: observe whether AWSCURRENT ever moves.
+9. Re-replay the id in trace_ids with per-step timing recorded to confirm the fix and to settle which wait blocks.
