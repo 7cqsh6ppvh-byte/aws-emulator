@@ -11,7 +11,19 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-supportapp-supportapp.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.supportapp#PutAccountAliasRequest")]
+// `skip_validation = ["accountAlias"]`: the member declares the ECMA-262 `@pattern`
+// `^[\w\- ]+$`, whose `\w` the request boundary's centralized constraint walk cannot read as
+// the model does — it compiles a `@pattern` with an engine whose `\w` is the Unicode word
+// class, so every non-ASCII word character would be admitted there. The whole of the member's
+// declared constraint set, its `@length` 1..30 bounds included, is applied by
+// `crate::state::account_alias_refusal` in the handler, which is what lets one request's
+// length clause and pattern clause travel in one counted envelope instead of the boundary
+// refusing the request before the expression is read at all. The member stays `@required`,
+// which the deserializer enforces whatever this list says.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.supportapp#PutAccountAliasRequest",
+    skip_validation = ["accountAlias"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct PutAccountAliasInput {
     pub account_alias: String,

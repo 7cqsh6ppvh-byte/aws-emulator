@@ -707,36 +707,23 @@ fn channel_name_violations(
     )
 }
 
-/// The message a value outside its member's own declared `@pattern` is refused with.
-///
-/// The refusal is the one a declared constraint draws, because such a value IS outside the
-/// member's declared `@pattern`: the standard validation envelope over one clause naming the
-/// rejected value, the member path and the expression, built by the framework's own renderer
-/// ([`::aws_smithy_schema_server::constraints::envelope`]) from the same violation the walk
-/// raises for a value its own reading of the expression does catch, and with the `^` / `$`
-/// pair this service drops from a reported expression (`src/service.rs`, `as_stated`)
-/// dropped by the same shared rendering. So one request is refused one way whichever reading
-/// of the expression caught it. The value is echoed through the tree's shared
-/// [`::service_common::validation::quoted_echo`], so a handler-worded clause quotes a value
-/// under the same ceiling as one the walk restored.
-///
-/// `declared` is the expression as the MODEL spells it, anchors and all, and `path` is the
-/// member the clause names, in the lowerCamel spelling the envelope states a member with.
-fn declared_pattern_refusal(path: &str, declared: &str, value: &str) -> Option<String> {
-    let violation = declared_pattern_violation(path, declared, value);
-    ::aws_smithy_schema_server::constraints::envelope(::std::slice::from_ref(&violation))
-}
-
 /// The single clause a value outside its member's own declared `@pattern` is refused with,
-/// as the framework's own violation — the one [`declared_pattern_refusal`] renders, kept
-/// apart from the rendering so a request whose SEVERAL members are each outside their own
-/// declared expression is refused in ONE counted envelope naming every clause, exactly as
-/// the walk refuses several violations it caught itself.
+/// as the framework's own violation — kept apart from the rendering so every clause one
+/// request draws, from this constraint and from the others its members declare, is refused in
+/// ONE counted envelope naming every clause, exactly as the walk refuses several violations
+/// it caught itself. The envelope is the framework's own renderer's
+/// ([`::aws_smithy_schema_server::constraints::envelope`]), so one request is refused one way
+/// whichever reading of the expression caught it.
 ///
 /// The expression is reported with the `^` / `$` pair this service drops from a reported
 /// expression (`src/service.rs`, `as_stated`) dropped by the same shared rendering; the rest
 /// of the clause is [`declared_constraint_violation`]'s, the one composition every constraint
-/// this module applies by hand is worded by.
+/// this module applies by hand is worded by — the value echoed through the tree's shared
+/// [`::service_common::validation::quoted_echo`] among it, so a handler-worded clause quotes a
+/// value under the same ceiling as one the walk restored.
+///
+/// `declared` is the expression as the MODEL spells it, anchors and all, and `path` is the
+/// member the clause names, in the lowerCamel spelling the envelope states a member with.
 fn declared_pattern_violation(
     path: &str,
     declared: &str,
@@ -952,36 +939,42 @@ pub const ACCOUNT_ALIAS_PATTERN: &str = r"^[\w\- ]+$";
 /// validation envelope states a member with.
 const ACCOUNT_ALIAS_PATH: &str = "accountAlias";
 
-/// Whether `account_alias` is what [`ACCOUNT_ALIAS_PATTERN`] admits, with the `^` / `$` pair
-/// that anchors it: the WHOLE of the expression the member declares, read as ECMA-262 reads
-/// it ([`satisfies_declared_pattern`]) — where its `\w` is the ASCII class `[A-Za-z0-9_]`,
-/// so a letter of another script, a digit of another numbering system, a combining mark and a
-/// connector punctuation character are none of its members, however much a reader would call
-/// them word characters.
-pub fn satisfies_account_alias_pattern(account_alias: &str) -> bool {
-    satisfies_declared_pattern(ACCOUNT_ALIAS_PATTERN, account_alias)
-}
+/// `accountAlias`'s declared `@length` bounds, as the model states them (`awsAccountAlias`,
+/// `@length min 1 max 30`, `smithy_query(query="shape",shape="awsAccountAlias")`).
+const ACCOUNT_ALIAS_LENGTH: DeclaredLength = DeclaredLength { min: 1, max: 30 };
 
-/// Why the `accountAlias` a write carried is outside that member's declared `@pattern`
-/// ([`ACCOUNT_ALIAS_PATTERN`]), as the message the refusal carries, or `None` when the value
-/// is one the expression admits.
+/// Why the `accountAlias` a write carried is outside the constraints that member declares —
+/// its `@length` bounds and its `@pattern` ([`ACCOUNT_ALIAS_PATTERN`]) — as the message the
+/// refusal carries, or `None` when the value is one that member admits.
 ///
 /// The member's expression is `\w`-based, and the framework's centralized constraint walk
 /// cannot apply such an expression in full: it compiles a `@pattern` with an engine whose
-/// `\w` is the Unicode class, where the modelled ECMA-262 expression's `\w` is the ASCII one
-/// ([`satisfies_account_alias_pattern`]). So the part of the expression that walk admits but the model
-/// does not is applied HERE, by the one operation that writes the member
+/// `\w` is the Unicode word class, where the modelled ECMA-262 expression's `\w` is the ASCII
+/// class `[A-Za-z0-9_]` — so a letter of another script, a digit of another numbering system,
+/// a combining mark and a connector punctuation character are admitted there however much
+/// the modelled expression refuses them. The member is therefore taken OFF that boundary
+/// (`skip_validation` on the one input that carries it, in `src/ops/types/`) and every
+/// constraint it declares is applied HERE, by the one operation that writes the member
 /// (`PutAccountAlias`), before the store is reached: the same shape with the same `@pattern`
 /// is an OUTPUT member — `GetAccountAlias` answers the stored alias through
 /// `GetAccountAliasResult$accountAlias` — so a value the expression does not admit could not
-/// be reported back through the shape it was stored in. The rest of the expression (its `+`,
-/// and the member's declared `@length` 1..30) is the walk's, which applies it to every
-/// request that carries the member.
+/// be reported back through the shape it was stored in. Taking the member off the boundary
+/// WHOLE is what keeps the clauses of one request together: a bound left on a boundary that
+/// cannot see the expression refuses the request before any handler runs, so a value outside
+/// BOTH the bounds and the expression would name one of its two clauses instead of both.
+///
+/// The refusal is the one a declared constraint draws, because these ARE the member's
+/// declared constraints, and the clauses are built by [`declared_string_violations`] — the one
+/// composition every declared string constraint this module applies by hand goes through, so
+/// one request is refused one way whichever reading of the expression caught it — and
+/// rendered into the one counted envelope by the framework's own renderer.
 pub fn account_alias_refusal(account_alias: &str) -> Option<String> {
-    if satisfies_account_alias_pattern(account_alias) {
-        return None;
-    }
-    declared_pattern_refusal(ACCOUNT_ALIAS_PATH, ACCOUNT_ALIAS_PATTERN, account_alias)
+    ::aws_smithy_schema_server::constraints::envelope(&declared_string_violations(
+        ACCOUNT_ALIAS_PATH,
+        account_alias,
+        ACCOUNT_ALIAS_LENGTH,
+        ACCOUNT_ALIAS_PATTERN,
+    ))
 }
 
 /// The `AccessDeniedException` message a refused pass-role attempt carries, as AWS words

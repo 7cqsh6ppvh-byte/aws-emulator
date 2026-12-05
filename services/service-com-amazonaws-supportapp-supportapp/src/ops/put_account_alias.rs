@@ -6,6 +6,15 @@
 //! one already held. The output shape has no members, so the persisted alias is the
 //! operation's only effect — and what `GetAccountAlias` reads.
 //!
+//! The `accountAlias` this request carries declares a `@pattern` the request boundary's
+//! constraint walk cannot apply — the engine it compiles one with reads `\w` as the Unicode
+//! word class, where the modelled ECMA-262 expression's `\w` is the ASCII one — so the member
+//! comes off that boundary with the whole of what it declares (`skip_validation` on the input
+//! in `src/ops/types/`) and every constraint it states, the `@length` bounds beside the
+//! expression included, reaches [`crate::state::account_alias_refusal`]: that is what owns
+//! which clauses the value draws and the one counted validation envelope (400) they travel
+//! in, so a value outside BOTH the bounds and the expression names both of its clauses.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -144,11 +153,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(PutAccountAliasErrorModeled::AccessDeniedException(denied).into());
         }
 
-        // `accountAlias`'s declared `@pattern` is `\w`-based, and the request boundary's
-        // walk reads a `\w` more widely than the modelled ECMA-262 expression does, so the
-        // part of that expression the walk admits is applied here — before the store is
-        // reached, because it is a modelled constraint on the REQUEST and so is request
-        // validation. See [`crate::state::account_alias_refusal`].
+        // Every constraint this member declares is applied HERE, in one pass: the member came
+        // off the request boundary whole, because that boundary's walk reads the `\w` of its
+        // declared `@pattern` more widely than the modelled ECMA-262 expression does, and a
+        // bound left behind on it would refuse the request before the expression was read at
+        // all. WHICH clauses the value draws and the ONE counted envelope they travel in are
+        // [`crate::state::account_alias_refusal`]'s rule. Settled before the store is reached,
+        // because these are modelled constraints on the REQUEST and so are request validation.
         if let Some(message) = crate::state::account_alias_refusal(&input.account_alias) {
             return Err(
                 PutAccountAliasErrorModeled::ValidationException(ValidationException {
@@ -166,11 +177,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Creates or updates an individual alias for each Amazon Web Services account
         // ID": one alias per account, so a later put replaces the stored value rather
-        // than adding a second one. `accountAlias` is `@required` and `len 1..30`, which the
-        // boundary validator already refused anything outside of, and the rule above
-        // applied the rest of the member's declared `pattern ^[\w\- ]+$` — so the alias
-        // reaching the store is one `GetAccountAlias` can report back through the same
-        // shape.
+        // than adding a second one. `accountAlias` is `@required`, which the deserializer
+        // enforces, and the rule above applied the whole of the member's declared
+        // `len 1..30, pattern ^[\w\- ]+$` — so the alias reaching the store is one
+        // `GetAccountAlias` can report back through the same shape.
         state.lock().account_alias = Some(input.account_alias);
 
         Ok(PutAccountAliasOutput {})

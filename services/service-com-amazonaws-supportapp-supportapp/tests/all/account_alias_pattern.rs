@@ -33,9 +33,12 @@
 //! of the expression. The admitted rows are the boundary of the rule: every kind of
 //! character the class does admit, and aliases at both published `@length` bounds.
 //!
-//! The REST of the member's rule stays where it already was — the request boundary applies
-//! the `+`'s at-least-one and the member's declared `@length` 1..30 — which the last test
-//! pins from the other side.
+//! The REST of the member's rule is drawn from the same place, which the last test pins from
+//! the other side: the member's declared `@length` 1..30 is applied beside the expression, so
+//! a value the expression admits that is past the published maximum still draws that bound's
+//! clause alone, worded exactly as the request boundary's own walk words it. A value outside
+//! BOTH, which owes both clauses in one envelope, is
+//! [`crate::account_alias_combined_declared_clauses`]'s rule.
 
 use service_com_amazonaws_supportapp_supportapp::state::ACCOUNT_ALIAS_PATTERN;
 
@@ -336,10 +339,10 @@ async fn an_alias_the_pattern_admits_round_trips_through_put_and_get() {
 }
 
 #[tokio::test]
-async fn the_rest_of_the_members_rule_stays_at_the_request_boundary() {
-    // The member is still judged by the request boundary for everything else it declares:
-    // its `@length` maximum is reported in the standard envelope with no expression quoted
-    // at all, so the rule above took nothing off that boundary.
+async fn an_alias_past_the_published_maximum_draws_its_length_clause_alone() {
+    // The rest of what the member declares is applied beside the expression: a value the
+    // expression admits that is past the `@length` maximum is reported in the standard
+    // envelope with no expression quoted at all, exactly as that bound reads on its own.
     let emulator = Emulator::new();
     let past_the_maximum = "z".repeat(ACCOUNT_ALIAS_MAX_LEN + 1);
     let reply = emulator.put_alias(&past_the_maximum).await;
