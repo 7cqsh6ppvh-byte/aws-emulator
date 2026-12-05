@@ -10,7 +10,7 @@
 //! > name. This domain name is generated and managed by API Gateway", typed
 //! > `__stringMin3Max256`
 //! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`), and it is the one
-//! > domain name the portal's readers hand a consumer. The service MINTS it for the portal and
+//! > address the portal's readers hand a consumer. The service MINTS it for the portal and
 //! > settles it ONCE, by the create, so a patch is not a caller's way to move it: whatever an
 //! > `UpdatePortal` rewrites, its answer and every later read carry that one value.
 //!
@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::api_lifecycle::{as_str, call_at_host, emulator};
-use crate::portal_lifecycle::{assert_published_domain_name, portal_content};
+use crate::portal_lifecycle::{assert_announced_default_domain, portal_content};
 
 /// One row: where the calls are addressed, the Region they are signed for, and the domain
 /// configuration the portal is created with.
@@ -159,7 +159,7 @@ async fn no_patch_moves_the_generated_domain_name_a_portal_reports() {
         );
         let portal_id = as_str(&created, "portalId");
         let generated = reported_name(case, "CreatePortal", &created);
-        assert_published_domain_name(&format!("{case}: CreatePortal"), &generated, &portal_id);
+        assert_announced_default_domain(&format!("{case}: CreatePortal"), &generated, &portal_id);
 
         for (what, patch) in patches(row.region) {
             let (status, patched) = call_of_row(
@@ -176,17 +176,17 @@ async fn no_patch_moves_the_generated_domain_name_a_portal_reports() {
                  {patched}"
             );
             let answered = reported_name(case, "UpdatePortal", &patched);
-            assert_published_domain_name(
+            assert_announced_default_domain(
                 &format!("{case}: UpdatePortal with {what}"),
                 &answered,
                 &portal_id,
             );
             assert_eq!(
                 answered, generated,
-                "case {case:?}: {what} must carry the generated name over, got {patched}"
+                "case {case:?}: {what} must carry the settled address over, got {patched}"
             );
 
-            // And the store holds that one name, so the client that reads the portal after
+            // And the store holds that one value, so the client that reads the portal after
             // the patch is answered what the patch answered.
             let (status, read) = call_of_row(
                 &emulator,
@@ -201,20 +201,20 @@ async fn no_patch_moves_the_generated_domain_name_a_portal_reports() {
                 "case {case:?}: expected 200 from GetPortal after {what}, got {status} {read}"
             );
             let reported = reported_name(case, "GetPortal", &read);
-            assert_published_domain_name(
+            assert_announced_default_domain(
                 &format!("{case}: GetPortal after {what}"),
                 &reported,
                 &portal_id,
             );
             assert_eq!(
                 reported, generated,
-                "case {case:?}: expected GetPortal after {what} to report the generated name, \
+                "case {case:?}: expected GetPortal after {what} to report the settled address, \
                  got {read}"
             );
 
             // The domain the ACCOUNT brought is the patch's to move, which is what makes the
             // member above the SERVICE's: a patch that names one reports it beside the
-            // generated name, and a patch that names the default domain reports none.
+            // announced address, and a patch that names the default domain reports none.
             let brought = read
                 .get("endpointConfiguration")
                 .and_then(|endpoint| endpoint.get("domainName"))

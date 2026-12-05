@@ -8,11 +8,12 @@
 //! > `EndpointConfigurationResponse$PortalDefaultDomainName` is "the portal default domain
 //! > name. This domain name is generated and managed by API Gateway", typed
 //! > `__stringMin3Max256`
-//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`), and a client
-//! > writes the value in a `Host` header and points a DNS alias at it — so this emulator
-//! > publishes the NAME it generates for that portal, from the portal's own id and Region,
-//! > carrying no port, which is no part of a name. It is settled once, by the create, so every
-//! > operation that reports the portal
+//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`), and it is the ONE
+//! > address a consumer of the portal is handed: the consumer builds `https://{value}/` from
+//! > it and fetches the site there — so this emulator publishes the address it ANSWERS that
+//! > portal's site at, the `host:port` of the listener it opened for the portal, and no name
+//! > of its own invention, which nothing here resolves. It is settled once, by the create, so
+//! > every operation that reports the portal
 //! > reports that one value; and this emulator ANSWERS for it, so a request addressed there is
 //! > refused while the portal has nothing live and is answered the portal's page once a
 //! > publish has settled.
@@ -28,7 +29,7 @@ use serde_json::{json, Value};
 
 use crate::api_lifecycle::{as_str, call_at_host, emulator};
 use crate::portal_data_plane::{fetch, fetch_path_until_served, refused, served, FORBIDDEN, FORBIDDEN_MESSAGE};
-use crate::portal_lifecycle::{assert_published_domain_name, portal_content};
+use crate::portal_lifecycle::{assert_announced_default_domain, portal_content};
 
 /// One row: the endpoint the calls are addressed at, and the Region they are signed for.
 struct Row {
@@ -82,10 +83,10 @@ fn published_name(case: &str, body: &Value) -> String {
     name
 }
 
-/// RULE: the member is the domain name this emulator generated for THIS portal, every
+/// RULE: the member is the address this emulator answers THIS portal's site at, every
 /// operation that reports the portal reports that one value, and no two portals share it.
 #[tokio::test]
-async fn every_portal_reports_the_one_name_generated_for_it() {
+async fn every_portal_reports_the_one_address_announced_for_it() {
     let emulator = emulator();
     let mut seen: Vec<(String, String)> = Vec::new();
 
@@ -110,13 +111,13 @@ async fn every_portal_reports_the_one_name_generated_for_it() {
         );
         let portal_id = as_str(&created, "portalId");
         let name = published_name(case, &created);
-        assert_published_domain_name(
+        assert_announced_default_domain(
             &format!("{case}: CreatePortal"),
             &name,
             &portal_id,
         );
 
-        // Every reader of the portal reports that one value: the name is the portal's, not
+        // Every reader of the portal reports that one value: the address is the portal's, not
         // the reading request's.
         let (status, read) = call_at_host(
             &emulator,
@@ -134,7 +135,7 @@ async fn every_portal_reports_the_one_name_generated_for_it() {
         assert_eq!(
             published_name(case, &read),
             name,
-            "case {case:?}: expected GetPortal to report the generated name, got {read}"
+            "case {case:?}: expected GetPortal to report the announced address, got {read}"
         );
 
         let (status, patched) = call_at_host(
@@ -156,7 +157,7 @@ async fn every_portal_reports_the_one_name_generated_for_it() {
         assert_eq!(
             published_name(case, &patched),
             name,
-            "case {case:?}: expected UpdatePortal to carry the generated name over, got \
+            "case {case:?}: expected UpdatePortal to carry the announced address over, got \
              {patched}"
         );
 
@@ -179,12 +180,12 @@ async fn every_portal_reports_the_one_name_generated_for_it() {
             published_name(case, &elsewhere),
             name,
             "case {case:?}: the endpoint a later caller reaches this emulator at must not \
-             move the name, got {elsewhere}"
+             move the announced address, got {elsewhere}"
         );
 
         assert!(
             !seen.iter().any(|(_, held)| held == &name),
-            "case {case:?}: the generated name {name:?} is already held, by {seen:?}"
+            "case {case:?}: the announced address {name:?} is already held, by {seen:?}"
         );
         seen.push((portal_id, name));
     }
@@ -192,15 +193,15 @@ async fn every_portal_reports_the_one_name_generated_for_it() {
     assert_eq!(
         seen.len(),
         rows().len(),
-        "expected one generated name per portal, got {seen:?}"
+        "expected one announced address per portal, got {seen:?}"
     );
 }
 
-/// RULE's other half: the published name is one this emulator ANSWERS for — the portal's
+/// RULE's other half: the published address is one this emulator ANSWERS for — the portal's
 /// site is refused there while nothing is published and served there once a publish has
 /// settled.
 #[tokio::test]
-async fn the_published_name_is_one_this_emulator_answers_for() {
+async fn the_published_address_is_one_this_emulator_answers_for() {
     for row in rows() {
         let case = row.case;
         let emulator = emulator();
@@ -224,7 +225,7 @@ async fn the_published_name_is_one_this_emulator_answers_for() {
         let portal_id = as_str(&created, "portalId");
         let name = published_name(case, &created);
 
-        // Nothing is published yet, so the name answers the refusal a site with nothing live
+        // Nothing is published yet, so the address answers the refusal a site with nothing live
         // earns — which is already an answer OF this emulator, not a routing failure.
         let page = fetch(&emulator, &name, "/").await;
         refused(
@@ -249,7 +250,7 @@ async fn the_published_name_is_one_this_emulator_answers_for() {
         );
 
         // A publish only STARTS the build, so the wait is for the CONDITION: the page being
-        // served at the name the service generated.
+        // served at the address the service announced.
         let page = fetch_path_until_served(&emulator, case, &name, "/").await;
         served(case, &page, &portal_id);
     }

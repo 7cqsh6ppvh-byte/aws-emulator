@@ -3,9 +3,10 @@
 //! @op CreatePortal
 //! IMPLEMENTED: mints a `PortalId` and its ARN, opens the socket this emulator serves the
 //! portal's website on (`crate::service::portal_socket`) and keeps that socket's `host:port`
-//! as the base of the portal's URL-typed members, mints the portal's default domain NAME from
-//! its own id and Region (`crate::state::announced_portal_default_domain_name`, the name this
-//! service then answers for host-style — a domain name, never a listener's authority),
+//! as the base of the portal's URL-typed members AND as the default domain the portal
+//! announces (`crate::state::announced_portal_default_domain`, the address this emulator
+//! answers the site at — the AWS-shaped generated name is announced only for a portal served
+//! at no address of this emulator's own),
 //! resolves the endpoint configuration the request asked
 //! for, persists a [`crate::state::Portal`] record under that id, and answers with that STORED
 //! record. This is the ONLY file to touch for this operation.
@@ -324,25 +325,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &portal_id,
         )
         .await;
-        // "The portal default domain name. This domain name is generated and managed by API
-        // Gateway" (`EndpointConfigurationResponse$PortalDefaultDomainName`): the member is a
-        // domain NAME the service generates, so it carries a dotted sequence of host labels and
-        // nothing else. A consumer writes it in a `Host` header and points a DNS alias at it —
-        // the `PortalDomainHostedZoneId` beside it is for exactly that — and neither a port nor
-        // a bare address literal can play either part, so no listener's authority belongs here
-        // whatever address this emulator ends up serving the site at. It is minted from the
-        // portal's own id and the Region it lives in
-        // (`crate::state::announced_portal_default_domain_name`, which states the whole rule),
-        // and this service ANSWERS for the name it minted, host-style
-        // (`crate::service::portal`, which claims whatever each portal RECORDS here). The
-        // ADDRESS a client of this machine dials is the socket's, which the portal's URL-typed
-        // members carry (`Preview$PreviewUrl`) through `site_base` below.
-        let portal_default_domain_name = crate::state::announced_portal_default_domain_name(
-            &portal_id,
-            &region,
-            ctx.parts(),
-            ctx.endpoint().as_str(),
-        );
         let (site_base, socket) = match opened {
             Ok(opened) => (opened.authority, Some(opened.listener)),
             Err(reason) => {
@@ -368,6 +350,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             }
         };
+
+        // "The portal default domain name. This domain name is generated and managed by API
+        // Gateway" (`EndpointConfigurationResponse$PortalDefaultDomainName`): it is the ONE
+        // address a consumer of the portal is handed — it builds `https://{value}/` from it and
+        // fetches the site there — so what it carries has to be an address this emulator
+        // ANSWERS the site at, which is the `host:port` of the socket opened for the portal
+        // just above. Nothing on this machine resolves a name of this emulator's own
+        // invention, and this member carries no port of its own beside it, so the whole
+        // address is what it carries; the AWS-shaped generated name is announced only for a
+        // portal this emulator serves at no address of its own
+        // (`crate::state::announced_portal_default_domain`, which states the whole rule).
+        let portal_default_domain_name = crate::state::announced_portal_default_domain(
+            Some(site_base.as_str()),
+            &portal_id,
+            &region,
+            ctx.parts(),
+            ctx.endpoint().as_str(),
+        );
 
         let mut store = state.lock();
         weigh(&store, &included_portal_product_arns)?;

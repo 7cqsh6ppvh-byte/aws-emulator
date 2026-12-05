@@ -333,7 +333,7 @@ async fn create_portal_persists_the_record_and_get_portal_reports_it_back() {
         // brought one.
         let endpoint = endpoint_configuration(case, &created);
         let default_domain = as_str(&endpoint, "portalDefaultDomainName");
-        assert_published_domain_name(case, &default_domain, &portal_id);
+        assert_announced_default_domain(case, &default_domain, &portal_id);
         let hosted_zone = as_str(&endpoint, "portalDomainHostedZoneId");
         assert!(
             hosted_zone.starts_with('Z')
@@ -530,7 +530,7 @@ async fn the_generated_endpoint_values_follow_the_requests_region() {
         // The generated default domain name carries the portal's own id and the Region the
         // portal lives in, so a portal of another Region is named in that Region; the hosted
         // zone the Region decides is asserted below.
-        assert_published_domain_name(region, &domain, &portal_id);
+        assert_announced_default_domain(region, &domain, &portal_id);
         by_region.push((
             region,
             domain,
@@ -842,20 +842,25 @@ pub(crate) const ANNOUNCED_LOOPBACK_NAME: &str = "localhost";
 pub(crate) const PORTAL_DOMAIN_ID_PREFIX: &str = "p-";
 pub(crate) const PORTAL_DOMAIN_LABEL: &str = "apigw-portal";
 
-/// Assert `value` is the default domain this service publishes for the portal `portal_id`: a
-/// DNS domain name the service generated for it.
+/// Assert `value` is the default domain this service announces for the portal `portal_id` —
+/// the ADDRESS this emulator answers that portal's site at — and answer the port it names.
 ///
 /// `PortalDefaultDomainName` is "the portal default domain name. This domain name is
-/// generated and managed by API Gateway", typed `__stringMin3Max256`: the service MINTS the
-/// value and ANSWERS for it, and what it mints is a NAME — a dotted sequence of host labels a
-/// consumer writes in a `Host` header and points a DNS alias at (`PortalDomainHostedZoneId`
-/// beside it is for exactly that). So it carries no scheme, no userinfo, no path, NO `:port`
-/// suffix and no bare address literal: a port cannot be part of a name and an address is not
-/// one. Its first label names the portal, which is what makes two portals of one account
-/// publish two names. The whole generated value, zone included, is
-/// [`assert_generated_domain_name`]; the ADDRESS a client of this machine dials to reach that
-/// name's site is what the portal's URL-typed members carry ([`assert_dialable_domain`]).
-pub(crate) fn assert_published_domain_name(case: &str, value: &str, portal_id: &str) {
+/// generated and managed by API Gateway", typed `__stringMin3Max256`, and it is the ONE
+/// address a consumer of the portal is handed: the consumer builds `https://{value}/` from it
+/// and fetches the site there. So what it carries has to be an address this machine DIALS as
+/// it stands — a host of this emulator's own interfaces with the port of the listener it
+/// serves that portal on — because nothing here resolves a name of this emulator's own
+/// invention, and the member publishes no port of its own beside it. It carries no scheme, no
+/// userinfo and no path: it is the authority a client writes in a `Host` header and dials.
+/// Every portal gets a listener of its own, which is what makes two portals of one account
+/// announce two addresses.
+///
+/// The AWS-shaped NAME generated from the portal's own id and Region
+/// ([`assert_generated_domain_name`]) is what the member carries only for a portal this
+/// emulator serves at no address of its own, which is also the base the portal's URL-typed
+/// members are built over ([`assert_dialable_domain`]).
+pub(crate) fn assert_announced_default_domain(case: &str, value: &str, portal_id: &str) -> u16 {
     let (min, max) = DOMAIN_NAME_LENGTH;
     let length = value.chars().count();
     assert!(
@@ -870,24 +875,13 @@ pub(crate) fn assert_published_domain_name(case: &str, value: &str, portal_id: &
         "case {case:?}: expected a host with no scheme, userinfo or path, got {value:?} \
          (portal {portal_id})"
     );
-    // A NAME, not an authority: nothing a resolver is asked carries a port, and a bare address
-    // literal is no name at all.
+    let port = dialable_published_domain(value);
     assert!(
-        dialable_published_domain(value).is_none() && value.parse::<std::net::IpAddr>().is_err(),
-        "case {case:?}: expected a domain name for portal {portal_id}, got the authority \
-         {value:?}"
+        port.is_some(),
+        "case {case:?}: expected the address this emulator serves portal {portal_id} at — one \
+         of its own hosts with the port of the listener it opened — got {value:?}"
     );
-    let labels: Vec<&str> = value.split('.').collect();
-    assert!(
-        labels.len() >= 2 && labels.iter().all(|label| !label.is_empty()),
-        "case {case:?}: expected dotted host labels for portal {portal_id}, got {value:?}"
-    );
-    // And the name is THIS portal's: its first label carries the portal's own id.
-    assert_eq!(
-        labels.first().copied().unwrap_or_default(),
-        format!("{PORTAL_DOMAIN_ID_PREFIX}{portal_id}"),
-        "case {case:?}: expected the name generated for portal {portal_id}, got {value:?}"
-    );
+    port.unwrap_or_default()
 }
 
 /// The host of a published domain, without the port one of this emulator's own addresses
@@ -915,9 +909,9 @@ fn dialable_published_domain(value: &str) -> Option<u16> {
 /// Assert `value` is an address a client of this machine DIALS — the `host:port` of a socket
 /// this emulator serves a portal's site on — and answer the port it names.
 ///
-/// What the URL-typed members that send a client to the site carry (`Preview$PreviewUrl`).
-/// `PortalDefaultDomainName` carries a NAME instead ([`assert_published_domain_name`]), which
-/// is what this emulator answers for host-style at that address.
+/// What the URL-typed members that send a client to the site carry (`Preview$PreviewUrl`), and
+/// what the announced default domain carries too
+/// ([`assert_announced_default_domain`] states the rule and why).
 pub(crate) fn assert_dialable_domain(case: &str, value: &str) -> u16 {
     let port = dialable_published_domain(value);
     assert!(
@@ -928,9 +922,10 @@ pub(crate) fn assert_dialable_domain(case: &str, value: &str) -> u16 {
     port.unwrap_or_default()
 }
 
-/// Assert `value` is the NAME generated for the portal `portal_id` in `region`, whole — what
-/// every portal publishes as its default domain, in the zone this emulator may announce a name
-/// of its own in ([`assert_published_domain_name`] states the rule every reader is held to).
+/// Assert `value` is the NAME generated for the portal `portal_id` in `region`, whole — the
+/// AWS-shaped name a portal announces as its default domain where this emulator serves its
+/// site at no address of its own, in the zone this emulator may announce a name of its own in
+/// ([`assert_announced_default_domain`] states the rule every reader is held to).
 pub(crate) fn assert_generated_domain_name(case: &str, value: &str, portal_id: &str, region: &str) {
     let (min, max) = DOMAIN_NAME_LENGTH;
     let length = value.chars().count();
@@ -1048,9 +1043,9 @@ async fn portal_of_row(
     (as_str(&created, "portalId"), created)
 }
 
-/// `EndpointConfigurationResponse$PortalDefaultDomainName` is the NAME this emulator generates
-/// for the portal and answers for host-style — the host its portal data plane claims —
-/// whichever endpoint the caller reached this service at, and the same value on
+/// `EndpointConfigurationResponse$PortalDefaultDomainName` is the ADDRESS this emulator
+/// answers the portal's site at and claims host-style — the host its portal data plane
+/// resolves — whichever endpoint the caller reached this service at, and the same value on
 /// every operation that reports the portal.
 #[tokio::test]
 async fn every_portal_reader_reports_the_domain_name_generated_for_it() {
@@ -1062,7 +1057,7 @@ async fn every_portal_reader_reports_the_domain_name_generated_for_it() {
         // Settled once, when the portal was created: the endpoint a later caller reaches
         // this emulator at never moves it.
         let expected = default_domain_name(case, &created);
-        assert_published_domain_name(
+        assert_announced_default_domain(
             &format!("{case}: CreatePortal"),
             &expected,
             &portal_id,
@@ -1096,7 +1091,7 @@ async fn every_portal_reader_reports_the_domain_name_generated_for_it() {
             read_domain, expected,
             "case {case:?}: expected the same published address from GetPortal, got {read}"
         );
-        assert_published_domain_name(
+        assert_announced_default_domain(
             &format!("{case}: GetPortal"),
             &read_domain,
             &portal_id,
@@ -1124,7 +1119,7 @@ async fn every_portal_reader_reports_the_domain_name_generated_for_it() {
             "case {case:?}: expected the same published address from UpdatePortal, got \
              {patched}"
         );
-        assert_published_domain_name(
+        assert_announced_default_domain(
             &format!("{case}: UpdatePortal"),
             &patched_domain,
             &portal_id,
@@ -1154,7 +1149,7 @@ async fn every_portal_reader_reports_the_domain_name_generated_for_it() {
             "case {case:?}: expected the same published address in the portal's summary, \
              got {listed}"
         );
-        assert_published_domain_name(
+        assert_announced_default_domain(
             &format!("{case}: ListPortals"),
             &listed_domain,
             &portal_id,
@@ -1162,8 +1157,9 @@ async fn every_portal_reader_reports_the_domain_name_generated_for_it() {
     }
 }
 
-/// One portal, one name: portals of the same account are published under different domain
-/// names, however the client that created them addressed this emulator.
+/// One portal, one address: portals of the same account are published at different addresses
+/// — each on the listener opened for it — however the client that created them addressed this
+/// emulator.
 #[tokio::test]
 async fn each_portal_is_published_at_an_address_of_its_own() {
     let emulator = emulator();
@@ -1171,7 +1167,7 @@ async fn each_portal_is_published_at_an_address_of_its_own() {
     for row in domain_rows() {
         let (portal_id, created) = portal_of_row(&emulator, &row).await;
         let domain = default_domain_name(row.case, &created);
-        assert_published_domain_name(row.case, &domain, &portal_id);
+        assert_announced_default_domain(row.case, &domain, &portal_id);
         assert!(
             !held.iter().any(|(_, seen)| seen == &domain),
             "case {:?}: the published address {domain:?} is already held, by {held:?}",
@@ -1207,7 +1203,7 @@ async fn the_published_default_domain_serves_the_portals_published_page() {
     )
     .await;
     let domain = default_domain_name(case, &created);
-    assert_published_domain_name(case, &domain, &portal_id);
+    assert_announced_default_domain(case, &domain, &portal_id);
 
     let (status, published) = call_at_host(
         &emulator,

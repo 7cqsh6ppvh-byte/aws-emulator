@@ -4,9 +4,9 @@
 //! portal.
 //!
 //! (What is asserted HERE is that every reader reports the one value the create settled, and
-//! that this service answers for it; the FORM that value takes — a DNS name, never a listener
-//! authority — is `portal_read_and_update_publish_a_domain_name`'s subject, and the address a
-//! client of this machine dials to reach that name's site is
+//! that this service answers for it; the FORM that value takes — the address this emulator
+//! answers the portal's site at — is `portal_read_and_update_publish_a_domain_name`'s subject,
+//! and that a consumer reaches the site by dialling it is
 //! `portal_default_domain_is_dialable`'s.)
 //!
 //! The rule, one level above the recorded cases that filed the issue (a `CreatePortal`, a
@@ -18,16 +18,16 @@
 //! > `__stringMin3Max256`
 //! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`), and it is the one
 //! > host a consumer of the portal addresses its site by, so this emulator fills it with the
-//! > NAME it generates for the portal from that portal's own id and Region. It carries no
-//! > scheme, no path and no `:<port>` suffix, because a client writes it in a `Host` header and
-//! > points a DNS alias at it rather than dialling it as an address.
+//! > ADDRESS it answers that portal's site at — the `host:port` of the listener it opened for
+//! > the portal. It carries no
+//! > scheme and no path, because a client writes it in a `Host` header and dials it.
 //! > The value is settled ONCE, by the create, so every
 //! > operation that reports the portal reports that one value and no later caller's endpoint
 //! > moves it; and this service ANSWERS for it, so a request addressed there is refused while
 //! > the portal has nothing live and is served the portal's page once a publish has settled.
 //! > The URL-typed members that send a client to the site (`Preview$PreviewUrl`, asserted by
-//! > `announced_addresses_are_dialable` and `portal_published_address`) carry the ADDRESS that
-//! > site is served at, with the scheme and path a URL needs.
+//! > `announced_addresses_are_dialable` and `portal_published_address`) carry that same address
+//! > with the scheme and path a URL needs.
 //!
 //! The rows span what the rule generalises over: the endpoint the create was addressed at
 //! (this service's own AWS host, the emulator's own endpoint as an IP literal with and without
@@ -45,7 +45,7 @@ use crate::api_lifecycle::{as_str, call_at_host, emulator};
 use crate::portal_data_plane::{
     fetch, fetch_path_until_served, refused, served, FORBIDDEN, FORBIDDEN_MESSAGE,
 };
-use crate::portal_lifecycle::{assert_published_domain_name, portal_content};
+use crate::portal_lifecycle::{assert_announced_default_domain, portal_content};
 
 /// One row: where the calls are addressed, the Region they are signed for, and the domain
 /// configuration the portal is created with.
@@ -169,13 +169,13 @@ fn patches(region: &str) -> Vec<(&'static str, Value)> {
 /// RULE: every reader of a portal reports the one default domain this service settled for it,
 /// whatever endpoint the calls are addressed at and whatever a patch rewrites around it.
 #[tokio::test]
-async fn every_portal_reader_reports_the_generated_domain_name() {
+async fn every_portal_reader_reports_the_announced_default_domain() {
     for row in rows() {
         let case = row.case;
         let emulator = emulator();
         let (portal_id, created) = portal_of_row(&emulator, &row).await;
         let published = published_name(case, "CreatePortal", &created);
-        assert_published_domain_name(
+        assert_announced_default_domain(
             &format!("{case}: CreatePortal"),
             &published,
             &portal_id,
@@ -197,7 +197,7 @@ async fn every_portal_reader_reports_the_generated_domain_name() {
              {published:?} for {portal_id} and {other_id}"
         );
 
-        // The reader a client that did not make the create uses reports the same name.
+        // The reader a client that did not make the create uses reports the same value.
         let (status, read) = call_at_host(
             &emulator,
             row.host,
@@ -239,7 +239,7 @@ async fn every_portal_reader_reports_the_generated_domain_name() {
                 patched_name, published,
                 "case {case:?}: {what} must carry the published address over, got {patched}"
             );
-            assert_published_domain_name(
+            assert_announced_default_domain(
                 &format!("{case}: UpdatePortal with {what}"),
                 &patched_name,
                 &portal_id,
@@ -299,14 +299,14 @@ async fn every_portal_reader_reports_the_generated_domain_name() {
 /// client that addresses it is refused while the portal has nothing live and is served the
 /// portal's page once a publish has settled.
 #[tokio::test]
-async fn the_published_name_is_one_this_service_answers_for() {
+async fn the_published_address_is_one_this_service_answers_for() {
     for row in rows() {
         let case = row.case;
         let emulator = emulator();
         let (portal_id, created) = portal_of_row(&emulator, &row).await;
         let published = published_name(case, "CreatePortal", &created);
 
-        // Nothing is published yet: the name is claimed by this service and answers the
+        // Nothing is published yet: the address is claimed by this service and answers the
         // refusal a site with nothing live earns, rather than a routing failure.
         let page = fetch(&emulator, &published, "/").await;
         refused(

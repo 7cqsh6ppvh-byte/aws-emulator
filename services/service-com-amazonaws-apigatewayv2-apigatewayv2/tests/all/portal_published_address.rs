@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The address a portal's site is SERVED at, dialled over a real connection, and the NAME it
+//! The address a portal's site is SERVED at, dialled over a real connection, and the value it
 //! publishes for it.
 //!
 //! The rule these cases assert, one level above the recorded case that filed the issue (one
@@ -9,16 +9,16 @@
 //!
 //! > `EndpointConfigurationResponse$PortalDefaultDomainName` is the default domain this
 //! > service mints for the portal — "generated and managed by API Gateway" — so it carries the
-//! > NAME generated for that portal and nothing else, and it is a host THIS
+//! > ADDRESS this emulator answers that portal's site at, and it is a host THIS
 //! > emulator answers for: a request addressed to it is served the build of the portal's last
 //! > settled publish at its root, is refused while the portal has nothing live, and reaches
-//! > nothing at all once the portal is deleted. The ADDRESS that name's site is served at
-//! > travels in the portal's
-//! > URL-typed members (`Preview$PreviewUrl`), with the scheme and path a URL needs.
+//! > nothing at all once the portal is deleted. The portal's
+//! > URL-typed members (`Preview$PreviewUrl`) are built over that same address, with the
+//! > scheme and path a URL needs.
 //!
 //! The sibling suites (`portal_data_plane`, `portal_publication_revocation`) assert WHAT that
-//! name answers through this emulator's own front door. What is asserted HERE is the half
-//! those cannot see: that the portal is reached over a REAL connection, addressed by the name
+//! address answers through this emulator's own front door. What is asserted HERE is the half
+//! those cannot see: that the portal is reached over a REAL connection, dialled at the address
 //! the service itself published, and that the connection stops being accepted when the portal
 //! goes — because a site nothing on this machine serves passes every in-process check and is
 //! still unreachable.
@@ -325,7 +325,7 @@ async fn refuses_connections_eventually(address: &str) -> bool {
 }
 
 /// The whole flow a consumer of a published portal drives, over real connections to the
-/// address the service itself reported, addressed by the name it published.
+/// address the service itself published.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_that_dials_the_published_address_is_served_the_portals_site() {
     for row in rows() {
@@ -344,10 +344,10 @@ async fn a_client_that_dials_the_published_address_is_served_the_portals_site() 
             .cloned()
             .unwrap_or(Value::Null);
         let published = as_str(&endpoint, "portalDefaultDomainName");
-        crate::portal_lifecycle::assert_published_domain_name(case, &published, &portal_id);
+        crate::portal_lifecycle::assert_announced_default_domain(case, &published, &portal_id);
 
-        // The reader reports the same name, so a client that goes through `GetPortal` —
-        // which is what a client that did not make the create does — addresses what the
+        // The reader reports the same address, so a client that goes through `GetPortal` —
+        // which is what a client that did not make the create does — dials what the
         // create published.
         let (status, read) = control(
             &emulator,
@@ -367,14 +367,19 @@ async fn a_client_that_dials_the_published_address_is_served_the_portals_site() 
         );
         assert_eq!(
             read_published, published,
-            "case {case:?}: expected GetPortal to report the published name, got {read}"
+            "case {case:?}: expected GetPortal to report the published address, got {read}"
         );
 
-        // The ADDRESS that name is served at is the portal's own socket, which the portal
-        // announces through the one URL-typed member that carries it: a preview is built
+        // The ADDRESS the site is served at is the portal's own socket, which the portal
+        // announces through the one URL-typed member that carries it too: a preview is built
         // here so the portal reports one, and the preview's own page is asserted below.
         let preview_url = preview_url_once_ready(&emulator, row, case, &portal_id).await;
         let address = site_address(case, &preview_url);
+        assert_eq!(
+            address, published,
+            "case {case:?}: expected the portal to publish the address its site is served at, \
+             got {address:?} beside {published:?}"
+        );
         assert_eq!(
             preview_url,
             format!("https://{address}/{PORTAL_PREVIEW_SEGMENT}"),
@@ -382,13 +387,13 @@ async fn a_client_that_dials_the_published_address_is_served_the_portals_site() 
              got {preview_url:?}"
         );
 
-        // Nothing has published this portal, so the published NAME answers — a connection is
+        // Nothing has published this portal, so the published ADDRESS answers — a connection is
         // accepted and an HTTP answer comes back — with the refusal a site with nothing live
         // earns, rather than with the page or with nothing at all.
         let answer = request_as(case, &address, "/", &published).await;
         assert_eq!(
             answer.status, FORBIDDEN,
-            "case {case:?}: expected {FORBIDDEN} from the published name before the first \
+            "case {case:?}: expected {FORBIDDEN} from the published address before the first \
              publish, got {answer:?}"
         );
 
@@ -606,8 +611,8 @@ async fn a_deleted_portals_address_stops_accepting_connections() {
     }
 }
 
-/// One portal, one name and one address: every portal of the account publishes a name of its
-/// own and is served at an address of its own, and each serves ITS own site rather than
+/// One portal, one address: every portal of the account publishes an address of its
+/// own and is served there, and each serves ITS own site rather than
 /// another portal's.
 #[tokio::test(flavor = "multi_thread")]
 async fn each_portals_published_address_serves_only_its_own_site() {
@@ -641,8 +646,8 @@ async fn each_portals_published_address_serves_only_its_own_site() {
                 .unwrap_or(&Value::Null),
             "portalDefaultDomainName",
         );
-        crate::portal_lifecycle::assert_published_domain_name(case, &published, &portal_id);
-        // The address that name is served at, read off the portal's own preview URL.
+        crate::portal_lifecycle::assert_announced_default_domain(case, &published, &portal_id);
+        // The address the site is served at, read off the portal's own preview URL.
         let preview_url = preview_url_once_ready(&emulator, row, case, &portal_id).await;
         let address = site_address(case, &preview_url);
         let (status, body) = control(
@@ -662,7 +667,7 @@ async fn each_portals_published_address_serves_only_its_own_site() {
 
     assert_ne!(
         portals[0].1, portals[1].1,
-        "case {case:?}: expected each portal its own published name, got {portals:?}"
+        "case {case:?}: expected each portal its own published address, got {portals:?}"
     );
     assert_ne!(
         portals[0].2, portals[1].2,

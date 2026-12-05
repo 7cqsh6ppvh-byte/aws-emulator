@@ -14,9 +14,9 @@
 //! > there is decided by THIS service, with the refusal a portal that has nothing live earns
 //! > before a publish and that portal's own page once a publish has settled, and never with
 //! > the front door's answer for a request no service claimed. A name in the zone AWS
-//! > generates those domains in resolves nowhere near this process, so what is announced is a
-//! > name in a zone this emulator may announce in, served at the socket it opened for the
-//! > portal.
+//! > generates those domains in resolves nowhere near this process, so what is announced is
+//! > the address of the socket this emulator opened for the portal — and, where it could open
+//! > none, a name in a zone it may announce in, served at its own endpoint.
 //!
 //! The rows span what the rule generalises over: how many portal products the portal includes
 //! (none, the one the recorded case carried, and two), the `EndpointConfiguration` the create
@@ -48,7 +48,7 @@ use crate::portal_data_plane::{
     fetch, fetch_path_until_served, refused, served, FORBIDDEN, FORBIDDEN_MESSAGE,
 };
 use crate::portal_lifecycle::{
-    assert_generated_domain_name, assert_published_domain_name, custom_colors, portal_content,
+    assert_announced_default_domain, assert_generated_domain_name, custom_colors, portal_content,
 };
 
 /// One row: the endpoint the row's calls are addressed at, the Region they are signed for,
@@ -206,7 +206,7 @@ async fn the_announced_default_domain_is_a_host_this_emulator_claims() {
         );
         let portal_id = as_str(&created, "portalId");
         let value = announced(case, &created);
-        assert_published_domain_name(case, &value, &portal_id);
+        assert_announced_default_domain(case, &value, &portal_id);
 
         // Nothing has published this portal, so the announced value answers the refusal a
         // site with nothing live earns — an answer OF this service, which is what makes the

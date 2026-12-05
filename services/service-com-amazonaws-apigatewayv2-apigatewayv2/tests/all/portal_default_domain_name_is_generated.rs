@@ -11,10 +11,11 @@
 //! > name. This domain name is generated and managed by API Gateway", `@required` and typed
 //! > `__stringMin3Max256`
 //! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`). The service MINTS
-//! > the value — no caller supplies it — and MANAGES what answers there, so what this emulator
-//! > mints is a NAME: a dotted sequence of host labels built from the portal's own id and
-//! > Region, with no scheme, no path and no `:port` suffix in it, because a port is no part of
-//! > a name and a consumer points a DNS alias at this value. It is settled ONCE, by the
+//! > the value — no caller supplies it — and MANAGES what answers there, and it is the ONE
+//! > address a consumer of the portal is handed: so what this emulator mints is an ADDRESS it
+//! > answers that portal's site at — the `host:port` of the listener it opened for the portal
+//! > — with no scheme and no path in it, and never a name of its own invention, which nothing
+//! > on this machine resolves. It is settled ONCE, by the
 //! > create, so
 //! > every later reader reports that one value, and the value is a host this emulator claims
 //! > for that portal.
@@ -25,14 +26,14 @@
 //! `EndpointConfigurationRequest` alternative the create names (API Gateway's default domain
 //! and a domain the account brought with its certificate) and HOW MANY portals the account
 //! holds when the collection is read — so a `ListPortals` page carries one row per portal and
-//! each row carries its own name.
+//! each row carries its own address.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::api_lifecycle::{as_str, call_at_host, emulator};
 use crate::portal_data_plane::{fetch, refused, FORBIDDEN, FORBIDDEN_MESSAGE};
-use crate::portal_lifecycle::{assert_published_domain_name, portal_content};
+use crate::portal_lifecycle::{assert_announced_default_domain, portal_content};
 
 /// The status and sentence a portal's domain answers for a path the portal serves no page at
 /// — the class the sibling data-plane suite (`portal_data_plane`) pins for a portal's own
@@ -56,7 +57,7 @@ fn default_domain(_region: &str) -> Value {
 }
 
 /// A domain the account brought with the certificate that covers it: the other alternative,
-/// which is reported beside the generated name and displaces nothing.
+/// which is reported beside the announced address and displaces nothing.
 fn brought_domain(region: &str) -> Value {
     json!({
         "acmManaged": {
@@ -142,10 +143,10 @@ async fn portal_of_row(emulator: &MultiServiceRouter, row: &Row, index: usize) -
 }
 
 /// RULE: every operation that reports a portal reports the one value the service minted for
-/// it — the name generated from that portal's own id and Region — and never a name of another
-/// portal's or of the endpoint the reading call reached.
+/// it — the address this emulator answers that portal's site at — and never the value of
+/// another portal's or of the endpoint the reading call reached.
 #[tokio::test]
-async fn every_reader_reports_the_generated_domain_name_of_the_portal() {
+async fn every_reader_reports_the_announced_default_domain_of_the_portal() {
     for row in rows() {
         let case = row.case;
         let emulator = emulator();
@@ -154,7 +155,7 @@ async fn every_reader_reports_the_generated_domain_name_of_the_portal() {
         for index in 0..row.portals {
             let (portal_id, created) = portal_of_row(&emulator, &row, index).await;
             let name = reported_name(case, "CreatePortal", &created);
-            assert_published_domain_name(&format!("{case}: CreatePortal"), &name, &portal_id);
+            assert_announced_default_domain(&format!("{case}: CreatePortal"), &name, &portal_id);
             assert_ne!(
                 name, row.host,
                 "case {case:?}: the endpoint this create reached is not the portal's own site \
@@ -178,8 +179,8 @@ async fn every_reader_reports_the_generated_domain_name_of_the_portal() {
             created_names.push((portal_id, name));
         }
 
-        // Each portal has a name of its OWN: the id in the first label is what makes the
-        // names of two portals of one account differ.
+        // Each portal has an address of its OWN: every portal is given a listener of its own,
+        // which is what makes the values of two portals of one account differ.
         for (portal_id, name) in &created_names {
             assert_eq!(
                 created_names
@@ -187,7 +188,7 @@ async fn every_reader_reports_the_generated_domain_name_of_the_portal() {
                     .filter(|(_, held)| held == name)
                     .count(),
                 1,
-                "case {case:?}: expected one portal per generated name, got {name:?} for \
+                "case {case:?}: expected one portal per announced address, got {name:?} for \
                  {portal_id} among {created_names:?}"
             );
         }
@@ -210,7 +211,7 @@ async fn every_reader_reports_the_generated_domain_name_of_the_portal() {
             assert_eq!(
                 &reported_name(case, "GetPortal", &read),
                 name,
-                "case {case:?}: expected GetPortal to report the generated name, got {read}"
+                "case {case:?}: expected GetPortal to report the announced address, got {read}"
             );
 
             // And the mutation answer of a patch, which is what a client that updates and
@@ -235,12 +236,12 @@ async fn every_reader_reports_the_generated_domain_name_of_the_portal() {
             assert_eq!(
                 &reported_name(case, "UpdatePortal", &patched),
                 name,
-                "case {case:?}: expected UpdatePortal to carry the generated name over, got \
+                "case {case:?}: expected UpdatePortal to carry the announced address over, got \
                  {patched}"
             );
         }
 
-        // The collection reports one row per portal, each carrying that portal's own name.
+        // The collection reports one row per portal, each carrying that portal's own address.
         let (status, listed) =
             call_at_host(&emulator, row.host, row.region, "GET", "/v2/portals", None).await;
         assert_eq!(
@@ -268,10 +269,10 @@ async fn every_reader_reports_the_generated_domain_name_of_the_portal() {
             assert_eq!(
                 &reported_name(case, "ListPortals", &summary),
                 name,
-                "case {case:?}: expected the generated name in the summary of {portal_id}, got \
-                 {listed}"
+                "case {case:?}: expected the announced address in the summary of {portal_id}, \
+                 got {listed}"
             );
-            assert_published_domain_name(&format!("{case}: ListPortals"), name, portal_id);
+            assert_announced_default_domain(&format!("{case}: ListPortals"), name, portal_id);
         }
     }
 }
@@ -281,7 +282,7 @@ async fn every_reader_reports_the_generated_domain_name_of_the_portal() {
 /// nothing published earns rather than the front door's answer for a request no service
 /// claimed.
 #[tokio::test]
-async fn the_generated_domain_name_is_a_host_this_service_claims() {
+async fn the_announced_default_domain_is_a_host_this_service_claims() {
     for row in rows() {
         let case = row.case;
         let emulator = emulator();

@@ -683,10 +683,10 @@ async fn the_preview_url_serves_the_portals_current_content_once_it_is_ready() {
 }
 
 /// The address a portal ANNOUNCES is one the client that created it can fetch, whichever
-/// endpoint that client reached this emulator at: `portalDefaultDomainName` is the domain
-/// name this emulator generates for the portal and answers for host-style, the site is served
-/// at the ROOT of it, and the preview URL `Preview$PreviewUrl` announces names the `host:port`
-/// of the socket the portal was given — an address a client dials — with the preview's own
+/// endpoint that client reached this emulator at: `portalDefaultDomainName` is the address
+/// this emulator serves the portal's site at and answers for host-style, the site is served
+/// at the ROOT of it, and the preview URL `Preview$PreviewUrl` announces is that same
+/// `host:port` — an address a client dials — with the preview's own
 /// path.
 #[tokio::test]
 async fn a_portal_announces_a_preview_url_its_creator_can_fetch() {
@@ -722,9 +722,9 @@ async fn a_portal_announces_a_preview_url_its_creator_can_fetch() {
         // The address the portal publishes is one this emulator answers at, whichever
         // endpoint this create was addressed at.
         let announced = as_str(&endpoint, "portalDefaultDomainName");
-        crate::portal_lifecycle::assert_published_domain_name(case, &announced, &portal_id);
+        crate::portal_lifecycle::assert_announced_default_domain(case, &announced, &portal_id);
 
-        // It is the name that SERVES the portal: a client that asks this emulator for what
+        // It is the address that SERVES the portal: a client that asks this emulator for what
         // it was announced reaches this portal's page once a publish has settled.
         let page = fetch(&emulator, &announced, "/").await;
         refused(
