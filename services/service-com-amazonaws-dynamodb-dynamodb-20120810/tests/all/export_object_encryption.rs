@@ -28,7 +28,6 @@
 //! `core/router` assembles them: the objects are that store's resources and the key is KMS's,
 //! so each is read through the service that owns it.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -38,8 +37,8 @@ use service_com_amazonaws_dynamodb_dynamodb_20120810::ops::types::S3_SSE_ALGORIT
 use service_com_amazonaws_dynamodb_dynamodb_20120810::state;
 
 use crate::emulator::{
-    call, create_bucket, describe_when_active, emulator_with_s3_and_engine, error_code,
-    export_arn, message, ok, ok_case, ok_kms, s3, POLL_INTERVAL, REGION,
+    call, create_bucket, describe_when_active, emulator_with_s3_and_kms, error_code, export_arn,
+    message, ok, ok_case, ok_kms, s3, POLL_INTERVAL, REGION,
 };
 
 /// The destination whose own default encryption is the S3-managed one every bucket starts
@@ -164,15 +163,6 @@ fn cases() -> Vec<Case> {
             reported: "AES256",
         },
     ]
-}
-
-/// One emulator holding DynamoDB, Amazon S3 and KMS over ONE shared engine.
-fn emulator_with_s3_and_kms() -> MultiServiceRouter {
-    let (mut router, engine) = emulator_with_s3_and_engine();
-    router.register_service(service_com_amazonaws_kms_trentservice::EmulatedService::new(
-        Arc::clone(&engine),
-    ));
-    router
 }
 
 /// A fresh symmetric KMS key in [`REGION`], as its key id and its key ARN.

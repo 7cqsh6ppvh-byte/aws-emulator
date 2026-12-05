@@ -245,6 +245,20 @@ pub fn emulator_with_s3_and_logs() -> MultiServiceRouter {
     router
 }
 
+/// One emulator holding this service, Amazon S3 AND KMS, over ONE shared engine.
+///
+/// What a suite about the ENCRYPTION of an export's objects needs: the objects belong to
+/// Amazon S3's store and the key they are sealed under is KMS's, so both are mounted beside
+/// DynamoDB exactly as `core/router` assembles them and each resource is read through the
+/// service that owns it.
+pub fn emulator_with_s3_and_kms() -> MultiServiceRouter {
+    let (mut router, engine) = emulator_with_s3_and_engine();
+    router.register_service(service_com_amazonaws_kms_trentservice::EmulatedService::new(
+        engine,
+    ));
+    router
+}
+
 /// An Amazon S3 client over this emulator's own in-process callback — the seam an export
 /// writes its objects through and an import reads them from, so what a suite writes here
 /// is what the import really reads.
