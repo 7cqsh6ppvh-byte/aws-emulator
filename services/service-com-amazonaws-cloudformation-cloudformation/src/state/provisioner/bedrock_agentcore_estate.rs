@@ -566,7 +566,8 @@ impl Resource {
                 described: "a policy",
             },
             // The ENGINE those policies are evaluated by, addressed by the `policyEngineId`
-            // the control plane minted.
+            // the control plane minted. This type's `Ref` returns the engine's ARN, which
+            // carries that id as its last segment.
             Self::PolicyEngine => Descriptor {
                 create: Call {
                     operation: "CreatePolicyEngine",
@@ -593,7 +594,7 @@ impl Resource {
                     ("PolicyEngineArn", "policyEngineArn"),
                     ("PolicyEngineId", "policyEngineId"),
                 ],
-                identity: Identity::Minted("PolicyEngineId"),
+                identity: Identity::MintedArn("PolicyEngineArn"),
                 ready: Some(ESTATE_ACTIVE),
                 settling: ESTATE_SETTLING,
                 failure: Diagnosis::StatusReasons,
@@ -770,6 +771,23 @@ pub(in crate::state) const AGENT_RUNTIME_PROPERTY: &str = "AgentRuntimeId";
 /// is the one label every call on one binds — and this resource's identity.
 pub(in crate::state) const RESOURCE_ARN_PROPERTY: &str = "ResourceArn";
 
+/// The identifier the control plane's own calls bind, read off a value that NAMES one of its
+/// resources: the value as it stands, or — where it is the resource's ARN — the identifier that
+/// ARN carries, which is its last path segment.
+///
+/// A reference to a resource of this estate resolves to whatever that type publishes as its
+/// identity, and for a type whose primary identifier is the ARN the control plane minted
+/// (`Identity::MintedArn`) that is the ARN rather than the label its calls take. So both forms
+/// name the same resource and both are reduced here to the one label a URI binds. An identifier
+/// that is not an ARN carries no `arn:` prefix and is answered as it stands.
+pub(in crate::state) fn referenced_identifier(named: &str) -> &str {
+    if named.starts_with("arn:") {
+        named.rsplit('/').next().unwrap_or(named)
+    } else {
+        named
+    }
+}
+
 /// Create the resource one of these declarations asks for, so a client that deployed the
 /// stack reads it back through that type's own read by the identifier the stack published.
 pub(super) async fn create_agentcore_estate_resource(
@@ -787,7 +805,10 @@ pub(super) async fn create_agentcore_estate_resource(
     // rules computed is only a stand-in until this create answers.
     let parent = descriptor
         .parent_property
-        .map(|property| declared_scalar(declared, property))
+        .map(|property| {
+            let named = declared_scalar(declared, property);
+            referenced_identifier(&named).to_string()
+        })
         .unwrap_or_default();
     let name = estate_name(&descriptor, declared, resource);
     let mut request = estate_request(&descriptor, declared, name.as_deref())?;
@@ -1119,7 +1140,7 @@ fn estate_identity_parts(descriptor: &Descriptor, identity: &str) -> Option<(Str
         None => (String::new(), identity.to_string()),
     };
     let own = match descriptor.identity {
-        Identity::MintedArn(_) => own.rsplit('/').next().unwrap_or_default().to_string(),
+        Identity::MintedArn(_) => referenced_identifier(&own).to_string(),
         Identity::Minted(_) | Identity::Named | Identity::Declared(_) => own,
     };
     Some((parent, own))

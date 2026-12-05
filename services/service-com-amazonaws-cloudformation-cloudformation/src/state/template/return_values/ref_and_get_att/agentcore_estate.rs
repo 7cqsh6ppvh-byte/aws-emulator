@@ -56,12 +56,19 @@ pub(super) fn estate_return_values(
 ) -> (String, BTreeMap<String, String>) {
     let mut attributes = BTreeMap::new();
     // The resource this one lives under, as the declaration states it: a `Ref` to a gateway,
-    // a policy engine or a runtime of the same stack carries the identifier that service
-    // minted for it by the time this is read.
+    // a policy engine or a runtime of the same stack carries what that type publishes as its
+    // identity by the time this is read, so it is reduced to the label the parent's own calls
+    // bind — the identifier itself, or the one the ARN a type whose identity is its ARN
+    // publishes carries
+    // ([`crate::state::provisioner::bedrock_agentcore_estate::referenced_identifier`]).
     let parent = resource_kind
         .parent_property()
         .and_then(|property| properties.get(property))
         .and_then(|value| text(value, scope, 0, budget))
+        .map(|named| {
+            crate::state::provisioner::bedrock_agentcore_estate::referenced_identifier(&named)
+                .to_string()
+        })
         .unwrap_or_default();
     match resource_kind {
         // A `BrowserProfileId` is `^[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10}$` — the agent
@@ -195,14 +202,14 @@ pub(super) fn estate_return_values(
             (composite_identity_pair(&parent, &id), attributes)
         }
         // The ENGINE those policies are evaluated by, under a `ResourceId` of the same form.
+        // This type's `Ref` returns the engine's ARN, which carries that id as its last
+        // segment.
         Resource::PolicyEngine => {
             let id = minted_id(name, 'e');
-            attributes.insert("PolicyEngineId".to_string(), id.clone());
-            attributes.insert(
-                "PolicyEngineArn".to_string(),
-                estate_arn(resource_kind, region, &id),
-            );
-            (id, attributes)
+            let arn = estate_arn(resource_kind, region, &id);
+            attributes.insert("PolicyEngineId".to_string(), id);
+            attributes.insert("PolicyEngineArn".to_string(), arn.clone());
+            (arn, attributes)
         }
         // A resource policy is a DOCUMENT attached to another AgentCore resource: it has no
         // identifier of its own and publishes no return value, and the ARN its declaration

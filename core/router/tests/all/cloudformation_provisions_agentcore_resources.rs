@@ -16,12 +16,18 @@
 //! can only ever see one side of it.
 //!
 //! The rows differ along what the rule generalises over: the resource FAMILY (an agent
-//! runtime, a memory, a gateway and one of its targets), the template spelling (JSON with
+//! runtime, a memory, a gateway and one of its targets, a policy engine and a policy of it),
+//! the template spelling (JSON with
 //! long-form intrinsics, YAML with the short-form tags), how the output reads the resource
 //! back (`Ref`, each `Fn::GetAtt` attribute), whether the identifier's label is the declared
 //! name as written or lower-cased, whether the declaration names an execution role the same
 //! stack creates in IAM or one it states literally, and whether the resource is a top-level
 //! one or a CHILD that can only be created once its parent is ready.
+//!
+//! The identity a stack publishes for a resource is that type's own primary identifier, which
+//! for some of these types is the ARN the control plane minted rather than the identifier its
+//! calls bind: a policy engine's `Ref` answers its `policyEngineArn`, and the `policyEngineId`
+//! every call on one takes is published as the type's own attribute.
 //!
 //! The update half and the deletion half are the same rule: an update applies a changed
 //! declaration through that service's own update API — which is what publishes a runtime's
@@ -837,4 +843,238 @@ async fn get_gateway_target(
         None,
     )
     .await
+}
+
+/// `GetPolicyEngine` on one id (`GET /policy-engines/{policyEngineId}`).
+async fn get_policy_engine(router: &MultiServiceRouter, policy_engine_id: &str) -> (u16, Value) {
+    agentcore(
+        router,
+        "GET",
+        &format!("/policy-engines/{policy_engine_id}"),
+        None,
+    )
+    .await
+}
+
+/// `GetPolicy` on one engine-and-policy pair
+/// (`GET /policy-engines/{policyEngineId}/policies/{policyId}`).
+async fn get_policy(
+    router: &MultiServiceRouter,
+    policy_engine_id: &str,
+    policy_id: &str,
+) -> (u16, Value) {
+    agentcore(
+        router,
+        "GET",
+        &format!("/policy-engines/{policy_engine_id}/policies/{policy_id}"),
+        None,
+    )
+    .await
+}
+
+/// The ARN `ListPolicyEngines` (`GET /policy-engines`) reports for the engine `policy_engine_id`
+/// names, or `None` where the account's listing holds no such engine.
+async fn listed_policy_engine_arn(
+    router: &MultiServiceRouter,
+    case: &str,
+    policy_engine_id: &str,
+) -> Option<String> {
+    let (status, listed) = agentcore(router, "GET", "/policy-engines", None).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected ListPolicyEngines to answer, got {status} with {listed}"
+    );
+    listed["policyEngines"]
+        .as_array()?
+        .iter()
+        .find(|entry| entry["policyEngineId"].as_str() == Some(policy_engine_id))
+        .and_then(|entry| entry["policyEngineArn"].as_str())
+        .map(str::to_string)
+}
+
+/// The template the policy-plane rows deploy: two policy engines — one the template NAMES and
+/// one it does not — and a policy declared IN the named one, each output reading the engine
+/// back through `Ref` and through both of its published attributes.
+///
+/// A `Definition` is `@required` on `CreatePolicy` and its `cedar` member carries a
+/// `CedarPolicy$statement` of 35..10000 characters whose resource position is constrained to a
+/// resource type (`smithy_query(query="operation",operation="CreatePolicy")`). The policy names
+/// the engine through `Fn::GetAtt … PolicyEngineId`, which is the identifier every call of that
+/// control plane on an engine binds — never the ARN its `Ref` answers.
+fn policy_plane_template() -> String {
+    json!({
+        "Resources": {
+            "Engine": {
+                "Type": "AWS::BedrockAgentCore::PolicyEngine",
+                "Properties": {
+                    "Name": "stackPolicyEngine",
+                    "Description": "declared by the stack under test",
+                    "Tags": [{"Key": "owner", "Value": "platform"}]
+                }
+            },
+            "Unnamed": {"Type": "AWS::BedrockAgentCore::PolicyEngine"},
+            "Policy": {
+                "Type": "AWS::BedrockAgentCore::Policy",
+                "Properties": {
+                    "Name": "stackPolicy",
+                    "PolicyEngineId": {"Fn::GetAtt": ["Engine", "PolicyEngineId"]},
+                    "Definition": {"Cedar": {"Statement":
+                        "permit(principal, action == Action::\"invokeTool\", \
+                         resource is AgentCore::Gateway);"
+                    }}
+                }
+            }
+        },
+        "Outputs": {
+            "EngineRef": {"Value": {"Ref": "Engine"}},
+            "EngineId": {"Value": {"Fn::GetAtt": ["Engine", "PolicyEngineId"]}},
+            "EngineArn": {"Value": {"Fn::GetAtt": ["Engine", "PolicyEngineArn"]}},
+            "UnnamedRef": {"Value": {"Ref": "Unnamed"}},
+            "UnnamedId": {"Value": {"Fn::GetAtt": ["Unnamed", "PolicyEngineId"]}},
+            "UnnamedArn": {"Value": {"Fn::GetAtt": ["Unnamed", "PolicyEngineArn"]}},
+            "PolicyId": {"Value": {"Fn::GetAtt": ["Policy", "PolicyId"]}}
+        }
+    })
+    .to_string()
+}
+
+/// RULE: the identity a stack publishes for a declared resource — the physical resource id its
+/// `Ref` answers — is the type's primary identifier as the OWNING service reports it, so an
+/// `AWS::BedrockAgentCore::PolicyEngine` publishes the `policyEngineArn` that control plane
+/// minted, while the `policyEngineId` its own calls bind is published as the type's
+/// `PolicyEngineId` attribute.
+///
+/// The rows differ along what the rule generalises over: an engine the template NAMES and one it
+/// does not (whose name CloudFormation decides, and whose identifier is therefore one no row can
+/// spell), each checked against both reads that control plane serves an engine through — the one
+/// by identifier (`GetPolicyEngine`) and the account-wide listing (`ListPolicyEngines`).
+#[tokio::test]
+async fn a_declared_policy_engine_publishes_the_arn_the_control_plane_minted() {
+    let router = build_router();
+    let case = "two policy engines and a policy deployed in the JSON spelling";
+    let stack_name = "agentcore-policy-stack";
+
+    let body = create_and_settle(&router, case, stack_name, &policy_plane_template()).await;
+    assert_eq!(
+        opt_element(&body, "StackStatus").as_deref(),
+        Some("CREATE_COMPLETE"),
+        "case {case:?}: expected the stack to complete, got {body}"
+    );
+
+    // (row, the Ref output, the id attribute, the ARN attribute).
+    let rows = [
+        ("an engine the template names", "EngineRef", "EngineId", "EngineArn"),
+        ("an engine the template leaves unnamed", "UnnamedRef", "UnnamedId", "UnnamedArn"),
+    ];
+    for (row, ref_key, id_key, arn_key) in rows {
+        let published_ref = published(case, &body, ref_key);
+        let published_id = published(case, &body, id_key);
+        let published_arn = published(case, &body, arn_key);
+
+        let (status, reported) = get_policy_engine(&router, &published_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?} ({row}): expected the control plane to resolve the engine the stack \
+             published ({published_id}), got {status} with {reported}"
+        );
+        let minted_arn = reported["policyEngineArn"].as_str().unwrap_or_default();
+        assert_eq!(
+            published_ref, minted_arn,
+            "case {case:?} ({row}): expected Ref to answer the engine's ARN {minted_arn:?}, got \
+             {published_ref:?}"
+        );
+        assert_eq!(
+            published_arn, minted_arn,
+            "case {case:?} ({row}): expected the PolicyEngineArn attribute to carry the minted \
+             ARN {minted_arn:?}, got {published_arn:?}"
+        );
+        assert_eq!(
+            reported["policyEngineId"].as_str(),
+            Some(published_id.as_str()),
+            "case {case:?} ({row}): expected the PolicyEngineId attribute to carry the id the \
+             control plane addresses the engine by, got {reported}"
+        );
+        assert_ne!(
+            published_ref, published_id,
+            "case {case:?} ({row}): the ARN and the id are two distinct values, so Ref must not \
+             answer the id, got {published_ref:?}"
+        );
+        assert!(
+            published_ref.starts_with(&agentcore_arn_prefix())
+                && published_ref.ends_with(&format!(":policy-engine/{published_id}")),
+            "case {case:?} ({row}): expected the published identity to be this account's \
+             policy-engine ARN around {published_id:?}, got {published_ref:?}"
+        );
+        assert_eq!(
+            listed_policy_engine_arn(&router, case, &published_id).await,
+            Some(published_ref.clone()),
+            "case {case:?} ({row}): expected the account's listing to report the same engine \
+             under the ARN the stack published ({published_ref})"
+        );
+    }
+
+    // The engine is still addressed by its ID, which is what a child's declaration carries: the
+    // policy the stack declared in it resolves through that control plane's own read.
+    let engine_id = published(case, &body, "EngineId");
+    let policy_id = published(case, &body, "PolicyId");
+    let (status, reported) = get_policy(&router, &engine_id, &policy_id).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the control plane to resolve the policy the stack published \
+         ({policy_id}) in the engine it declared it in ({engine_id}), got {status} with {reported}"
+    );
+    assert_eq!(
+        reported["name"].as_str(),
+        Some("stackPolicy"),
+        "case {case:?}: expected the policy to carry the declared name, got {reported}"
+    );
+    assert_eq!(
+        reported["policyEngineId"].as_str(),
+        Some(engine_id.as_str()),
+        "case {case:?}: expected the policy to be held by the engine the declaration named, got \
+         {reported}"
+    );
+}
+
+/// The deletion half of the same rule: the identity a stack holds a policy engine under is the
+/// ARN, and the delete it makes on that identity is addressed by the identifier that ARN
+/// carries — so deleting the stack really takes both engines down in the control plane.
+#[tokio::test]
+async fn deleting_the_stack_deletes_the_policy_engines_it_created() {
+    let router = build_router();
+    let case = "two policy engines deleted with their stack";
+    let stack_name = "agentcore-policy-deleted-stack";
+
+    let body = create_and_settle(&router, case, stack_name, &policy_plane_template()).await;
+    assert_eq!(
+        opt_element(&body, "StackStatus").as_deref(),
+        Some("CREATE_COMPLETE"),
+        "case {case:?}: expected the stack to complete, got {body}"
+    );
+    let engine_ids = [
+        published(case, &body, "EngineId"),
+        published(case, &body, "UnnamedId"),
+    ];
+
+    let (status, deleted) = cloudformation(&router, "DeleteStack", &[("StackName", stack_name)]).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from DeleteStack, got {status} with body {deleted}"
+    );
+
+    for policy_engine_id in engine_ids {
+        // The condition the deletion is waited for, never a span.
+        poll_until(case, "the policy engine to be gone", || async {
+            let (status, answer) = get_policy_engine(&router, &policy_engine_id).await;
+            (status == 404, format!("HTTP {status} with {answer}"))
+        })
+        .await;
+        let (_, answer) = get_policy_engine(&router, &policy_engine_id).await;
+        assert_eq!(
+            error_code(&answer),
+            Some("ResourceNotFoundException"),
+            "case {case:?}: expected ResourceNotFoundException for the deleted engine \
+             {policy_engine_id}, got {answer}"
+        );
+    }
 }

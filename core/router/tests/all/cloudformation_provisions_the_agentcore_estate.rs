@@ -419,7 +419,8 @@ fn rows() -> Vec<Row> {
             ],
         },
         Row {
-            case: "a policy engine, the parent the policies of a stack are evaluated by",
+            case: "a policy engine, the parent the policies of a stack are evaluated by, whose \
+                   Ref is the ARN the control plane minted",
             stack_name: "agentcore-estate-policy-engine",
             resource_type: "AWS::BedrockAgentCore::PolicyEngine",
             properties: json!({
@@ -427,7 +428,7 @@ fn rows() -> Vec<Row> {
                 "Description": "deployed by a CloudFormation stack"
             }),
             attributes: &["PolicyEngineArn", "PolicyEngineId"],
-            ref_output: "PolicyEngineId",
+            ref_output: "PolicyEngineArn",
             address_output: "PolicyEngineId",
             read_uri: |id| format!("/policy-engines/{id}"),
             reported: &[
@@ -664,7 +665,10 @@ async fn a_policy_is_created_on_the_engine_the_template_names() {
             }
         },
         "Outputs": {
-            "EngineId": {"Value": {"Ref": "Engine"}},
+            // The engine's own `Ref` is its ARN, so the id every call of that control plane on
+            // an engine binds is read off the type's own attribute.
+            "EngineId": {"Value": {"Fn::GetAtt": ["Engine", "PolicyEngineId"]}},
+            "EngineRef": {"Value": {"Ref": "Engine"}},
             "PolicyId": {"Value": {"Fn::GetAtt": ["Policy", "PolicyId"]}},
             "PolicyArn": {"Value": {"Fn::GetAtt": ["Policy", "PolicyArn"]}},
             "PolicyRef": {"Value": {"Ref": "Policy"}}
@@ -675,6 +679,17 @@ async fn a_policy_is_created_on_the_engine_the_template_names() {
     let body = completed_stack(&router, case, stack_name, &template).await;
     let engine_id = published(case, &body, "EngineId");
     let policy_id = published(case, &body, "PolicyId");
+    // The declaration named its engine with a `Ref`, which answers the engine's ARN: a policy is
+    // created on the engine that ARN names, and the identity it is addressed by is the pair of
+    // the LABEL its own calls bind and its own id.
+    assert_eq!(
+        published(case, &body, "EngineRef"),
+        format!(
+            "arn:aws:bedrock-agentcore:{REGION}:{}:policy-engine/{engine_id}",
+            ::engine::emulator_account_id()
+        ),
+        "case {case:?}: expected an engine's `Ref` to answer its ARN, got {body}"
+    );
     assert_eq!(
         published(case, &body, "PolicyRef"),
         format!("{engine_id}|{policy_id}"),
@@ -815,7 +830,9 @@ async fn deleting_the_stack_deletes_the_estate_it_created() {
         },
         "Outputs": {
             "DatasetId": {"Value": {"Ref": "Dataset"}},
-            "EngineId": {"Value": {"Ref": "Engine"}}
+            // The engine's own `Ref` is its ARN, so the id the control plane's read binds is
+            // read off the type's own attribute.
+            "EngineId": {"Value": {"Fn::GetAtt": ["Engine", "PolicyEngineId"]}}
         }
     })
     .to_string();

@@ -207,7 +207,9 @@ fn template(statement: &str) -> String {
             }
         },
         "Outputs": {
-            "EngineId": {"Value": {"Ref": "Engine"}},
+            // The engine's own `Ref` is its ARN, so the id every call of that control plane on
+            // an engine binds is read off the type's own attribute.
+            "EngineId": {"Value": {"Fn::GetAtt": ["Engine", "PolicyEngineId"]}},
             "PolicyId": {"Value": {"Fn::GetAtt": ["Policy", "PolicyId"]}}
         }
     })
@@ -328,10 +330,20 @@ async fn a_policy_whose_resource_is_unconstrained_rolls_the_stack_back() {
              events {events}"
         );
 
-        // And the rolled-back estate is gone: the policy engine the stack created, whose id
-        // its own events reported, is no longer one the control plane resolves, and the
-        // account's listing no longer carries it.
-        let engine_id = reported_physical_id(case, &events, "Engine");
+        // And the rolled-back estate is gone: the policy engine the stack created, whose ARN
+        // its own events reported as the resource's physical id, is no longer one the control
+        // plane resolves, and the account's listing no longer carries it.
+        let engine_identity = reported_physical_id(case, &events, "Engine");
+        assert!(
+            engine_identity.contains(":policy-engine/"),
+            "case {case:?}: expected the engine's physical id to be its own ARN, got \
+             {engine_identity:?}"
+        );
+        let engine_id = engine_identity
+            .rsplit('/')
+            .next()
+            .unwrap_or(&engine_identity)
+            .to_string();
         poll_until(case, "the control plane to let the policy engine go", || async {
             let (status, answer) =
                 agentcore(&router, "GET", &format!("/policy-engines/{engine_id}")).await;

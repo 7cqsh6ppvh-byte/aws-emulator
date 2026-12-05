@@ -201,6 +201,10 @@ pub(super) fn agentcore_tags(
 ///
 /// The computed identifier is `<label>-<suffix>`, so the label is everything up to its last
 /// `-`; a value of any other shape is taken whole, which is what a create then judges.
+///
+/// A type whose identity is the ARN the control plane minted carries that identifier as the
+/// ARN's last path segment, so the label is read off that segment rather than off the ARN —
+/// an identifier that is not an ARN carries no `/` and is read whole.
 pub(super) fn agentcore_name(
     declared: &Value,
     property: &str,
@@ -211,6 +215,7 @@ pub(super) fn agentcore_name(
         return stated;
     }
     let identity = resource.physical_resource_id.as_str();
+    let identity = identity.rsplit('/').next().unwrap_or(identity);
     match identity.rsplit_once('-') {
         Some((label, _)) if !label.is_empty() => label.to_string(),
         _ => identity.to_string(),
