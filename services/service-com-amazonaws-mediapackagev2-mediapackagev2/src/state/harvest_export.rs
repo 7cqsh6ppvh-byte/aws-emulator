@@ -56,9 +56,20 @@ pub const HLS_MANIFEST_MEDIA_TYPE: &str = "application/vnd.apple.mpegurl";
 /// See [`HLS_MANIFEST_MEDIA_TYPE`].
 pub const DASH_MANIFEST_MEDIA_TYPE: &str = "application/dash+xml";
 
-/// The most harvests ONE call carries out, which is what bounds the work a single request
-/// pays for. The rest keep the instant they were owed at and are taken by the next call.
-const MAX_HARVESTS_PER_CALL: usize = 8;
+/// The most harvests ONE call carries OUT, which is what bounds the work a single request
+/// pays for: the exports it writes to their destinations. The rest keep the instant they
+/// were owed at and are taken by the next call.
+///
+/// It bounds nothing else. The status change the clock already owed a job is a write to this
+/// store alone, it is owed to every job the call addressed, and a reader that deferred it
+/// would answer the caller in front of it with a status the clock has already moved on from
+/// — so it is materialised for every job the walk reaches, however many exports that walk
+/// has already collected (see
+/// [`ComAmazonawsMediapackagev2Mediapackagev2State::take_due_harvests`]).
+///
+/// `pub` so a suite can span the boundary this bound sits at rather than carrying a second
+/// copy of its value.
+pub const MAX_HARVESTS_PER_CALL: usize = 8;
 
 /// Where one stored harvest job lives: its Region and the containment path that addresses
 /// it, so the outcome of its export is recorded against that job and no other.
@@ -177,6 +188,11 @@ impl ComAmazonawsMediapackagev2Mediapackagev2State {
     /// export out with NO guard held. Only what was already owed at `at` is applied or
     /// reported — the work was due at that instant whether or not anybody called.
     ///
+    /// The due status change is materialised for EVERY job in `scope`; only how many
+    /// EXPORTS one call collects is bounded ([`MAX_HARVESTS_PER_CALL`]), so a scope holding
+    /// more due exports than one call carries out still reports every one of its jobs at
+    /// the status the clock has given it.
+    ///
     /// A reported harvest keeps the instant it was owed at until its outcome is recorded
     /// ([`Self::record_harvest_outcome`], which is what ends the job), so an export whose
     /// call never finished — the request serving it was cancelled — is still owed and is
@@ -215,12 +231,19 @@ impl ComAmazonawsMediapackagev2Mediapackagev2State {
                     .values_mut()
                     .filter(|job| scope.job.is_none_or(|wanted| job.name == wanted));
                 for job in jobs {
+                    // EVERY job of the scope is settled, whatever this call has already
+                    // collected: the clock alone owes this write, and the caller being
+                    // answered now is the one that would otherwise be told a status the
+                    // clock has moved on from.
                     job.materialise_due_transitions(at);
                     let Some(due_at) = job.export_due_at(at) else {
                         continue;
                     };
+                    // Only the EXPORTS are bounded: a job whose export this call has no
+                    // budget left for keeps the instant it fell due at and is carried out by
+                    // the next call, so the walk goes on to the jobs after it.
                     if due.len() >= MAX_HARVESTS_PER_CALL {
-                        return due;
+                        continue;
                     }
                     due.push(DueHarvest {
                         job: HarvestJobKey {
