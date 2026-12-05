@@ -40,7 +40,8 @@
 //! target, whose occurrence WRITES one record onto that stream under the partition key it
 //! states: [`kinesis_stream`]. The SIZE of the payload a target is handed —
 //! `Target$Input`'s service maximum, which the model does not state — is
-//! [`target_input`].
+//! [`target_input`], and whether that payload has to be a JSON DOCUMENT at all, which the
+//! target's own kind decides, is [`target_input_document`].
 //!
 //! The resolution the instants this service reads off the host clock are REPORTED at —
 //! the millisecond a schedule's and a group's timestamp members carry on the wire — is
@@ -76,6 +77,7 @@ mod schedule_definition;
 mod server_defaults;
 mod target_arn;
 mod target_input;
+mod target_input_document;
 mod target_parameters;
 mod target_policy;
 mod universal_target;
@@ -103,6 +105,7 @@ pub use server_defaults::{
 };
 pub use target_arn::{dead_letter_region_violation, target_arn_violation};
 pub use target_input::{target_input_violation, MAX_TARGET_INPUT_BYTES};
+pub use target_input_document::target_input_document_violation;
 pub(crate) use target_parameters::target_parameters_violation;
 pub use universal_target::universal_target_violation;
 

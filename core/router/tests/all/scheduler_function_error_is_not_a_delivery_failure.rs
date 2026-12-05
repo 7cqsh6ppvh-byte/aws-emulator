@@ -28,9 +28,10 @@
 //! and span both sides of it: a handler that raises and one that returns (both DELIVERED), a
 //! function this account never held, one deleted before the occurrence, and one the
 //! execution role may not invoke (none delivered). They differ along the form of
-//! `Target$Input` as well (a flat object, a nested one, a top-level array, text that is not
-//! JSON), because the event the queue is handed is the request the attempt made whatever
-//! that input was.
+//! `Target$Input` as well (a flat object, a nested one, a top-level array, a JSON string),
+//! because the event the queue is handed is the request the attempt made whatever that input
+//! was — a function target's payload is handed over as `Invoke`'s JSON `Payload`, so text that
+//! is no JSON document is refused where the schedule is written rather than stored.
 //!
 //! Nothing here waits for a fixed span: every schedule names an instant seconds ahead and
 //! each wait watches for the CONDITION — the messages a queue holds — until a generous
@@ -764,8 +765,8 @@ const ROWS: &[Row] = &[
         became: Became::NeverHeld,
     },
     Row {
-        case: "text that is not JSON for a function deleted before the occurrence",
-        input: "a line of plain text, not JSON",
+        case: "a line of text as a JSON string, for a function deleted before the occurrence",
+        input: r#""a line of plain text, as a document""#,
         became: Became::Deleted,
     },
     Row {

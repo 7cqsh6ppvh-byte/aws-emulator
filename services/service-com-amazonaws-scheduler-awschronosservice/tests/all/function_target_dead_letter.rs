@@ -21,7 +21,9 @@
 //!
 //! The rows span the class rather than one recorded case: they differ along the FORM of
 //! the payload the invocation carried (a nested document, a flat object, a top-level
-//! array, text that is not JSON, and no `Input` at all), and along WHY the invocation
+//! array, a JSON string, and no `Input` at all — a function target is handed its payload
+//! as `Invoke`'s JSON `Payload`, so text that is no JSON document is refused where the
+//! schedule is written, `crate::target_input_document`), and along WHY the invocation
 //! failed (the function was deleted before the occurrence, the account never held it,
 //! and the execution role may not invoke the one it does hold) — none of which changes
 //! the request the attempt made.
@@ -132,8 +134,12 @@ const ROWS: &[Row] = &[
         refused_with: RESOURCE_NOT_FOUND,
     },
     Row {
-        case: "text that is not JSON, for a function this account never held",
-        input: Some("a line of plain text, not JSON"),
+        // A JSON STRING, which is a document as much as an object is: a function target's
+        // payload is handed over as `Invoke`'s JSON `Payload`, so a write stating text that is
+        // no document at all is refused rather than stored
+        // (`crate::target_input_document`).
+        case: "a line of text as a JSON string, for a function this account never held",
+        input: Some(r#""a line of plain text, as a document""#),
         failing: Failing::NeverHeld,
         refused_with: RESOURCE_NOT_FOUND,
     },

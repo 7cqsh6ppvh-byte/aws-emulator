@@ -37,8 +37,9 @@
 //! (a function, a topic, a state machine — three operations, three member sets, three payload
 //! member names), WHY the target is not there (never held by this account, or deleted before
 //! the occurrence), and the FORM of `Target$Input` (a flat object, a nested object, a
-//! top-level array, text that is not JSON), because the body is the request the attempt made
-//! whatever that input was.
+//! top-level array, a JSON string, and — for the topic, whose `Message` is text — a line that
+//! is no JSON document at all), because the body is the request the attempt made whatever that
+//! input was.
 //!
 //! Nothing here waits for a fixed span: every schedule names an instant seconds ahead and each
 //! wait watches for the CONDITION — the messages a queue holds — until a generous deadline.
@@ -797,9 +798,13 @@ const ROWS: &[Row] = &[
         input: r#"[1,"two",{"three":3}]"#,
     },
     Row {
-        case: "a function this account never held, handed text that is not JSON",
+        // A JSON STRING, which is a document as much as an object is: a function target's
+        // payload is handed over as `Invoke`'s JSON `Payload`, so a write stating text that is
+        // no document at all is refused rather than stored. A TOPIC's `Message` is text, which
+        // is why the row below states a line that is no document.
+        case: "a function this account never held, handed a line of text as a JSON string",
         names: Names::AbsentFunction,
-        input: "a line of plain text, not JSON",
+        input: r#""a line of plain text, as a document""#,
     },
     Row {
         case: "a function deleted before its occurrence, handed a nested object",

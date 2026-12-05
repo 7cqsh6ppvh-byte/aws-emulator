@@ -316,6 +316,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the model, so an update that would leave a schedule carrying a payload past
             // that bound is refused rather than applied.
             .or_else(|| crate::state::target_input_violation(input.target.input.as_deref()))
+            // The same requirement about what the payload has to BE: an update that would
+            // leave a schedule handing text that is no JSON document to a target whose
+            // invocation hands the payload over as one is refused rather than applied.
+            .or_else(|| {
+                crate::state::target_input_document_violation(
+                    &input.target.arn,
+                    input.target.input.as_deref(),
+                )
+            })
         {
             return Err(
                 UpdateScheduleErrorModeled::ValidationException(ValidationException { message })

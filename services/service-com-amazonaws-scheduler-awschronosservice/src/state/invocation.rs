@@ -215,7 +215,7 @@ pub(crate) const SNS_ARN_NAMESPACE: &str = "sns";
 /// See [`SQS_ARN_NAMESPACE`].
 pub(crate) const LAMBDA_ARN_NAMESPACE: &str = "lambda";
 /// See [`SQS_ARN_NAMESPACE`].
-const STATES_ARN_NAMESPACE: &str = "states";
+pub(crate) const STATES_ARN_NAMESPACE: &str = "states";
 
 /// The IAM action a queue's invocation — and the delivery of a dead-letter message,
 /// which reaches its queue the same way — is authorized by.

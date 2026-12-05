@@ -292,6 +292,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the model, so a payload past that bound is refused here rather than stored
             // on a schedule the service would never have taken.
             .or_else(|| crate::state::target_input_violation(input.target.input.as_deref()))
+            // What the payload has to BE is the target's own: a kind whose invocation hands
+            // the payload over as a JSON document takes no text that is not one, so such a
+            // write is refused here rather than stored as a schedule whose occurrences carry a
+            // payload their target could never be invoked with.
+            .or_else(|| {
+                crate::state::target_input_document_violation(
+                    &input.target.arn,
+                    input.target.input.as_deref(),
+                )
+            })
         {
             return Err(
                 CreateScheduleErrorModeled::ValidationException(ValidationException { message })
