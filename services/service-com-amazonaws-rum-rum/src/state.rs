@@ -27,11 +27,16 @@ use crate::ops::types::{
     AccessDeniedException, AppMonitor, AppMonitorConfiguration,
     AppMonitorSummary, ConflictException, CustomEvents, CwLog, DataStorage,
     DeobfuscationConfiguration, InternalServerException, InvalidPolicyRevisionIdException,
-    JavaScriptSourceMaps, MalformedPolicyDocumentException, MetricDefinition,
+    JavaScriptSourceMaps, MetricDefinition,
     MetricDefinitionRequest, MetricDestinationSummary, PolicyNotFoundException,
     ResourceNotFoundException, ServiceQuotaExceededException, ValidationException,
     METRIC_DESTINATION_VALUES,
 };
+/// The body RUM answers `MalformedPolicyDocumentException` with — the error class with no
+/// sentence of its own — which is what [`malformed_policy_document`] builds. It is not the
+/// generated shape of that name: WHICH members a refusal body carries is this service's
+/// contract rather than the model's member list (`crate::service::wire`).
+use crate::service::wire::MalformedPolicyDocument;
 
 /// Who a request speaks for, and whether IAM lets it do what it asks: the authorization
 /// evaluation every operation in this service runs before it reads or writes.
@@ -3567,12 +3572,14 @@ fn is_policy_condition_value(value: &::serde_json::Value) -> bool {
 /// `MalformedPolicyDocumentException` as RUM answers it: the error CLASS alone.
 ///
 /// Recorded behaviour: the body carries no message TEXT at all — the model declares the
-/// member, but the service sends no sentence for this class, so a caller that submitted a
+/// member and RUM carries it, but with no sentence in it, so a caller that submitted a
 /// document the policy grammar refuses learns the class and nothing more. Which rule of the
 /// grammar the document broke ([`policy_document_refusal`]) therefore stays inside the
-/// service, and no diagnostic of this crate's JSON parser reaches the wire.
-pub fn malformed_policy_document() -> MalformedPolicyDocumentException {
-    MalformedPolicyDocumentException {}
+/// service, and no diagnostic of this crate's JSON parser reaches the wire. The member
+/// itself reaches the wire as the explicit JSON `null` that states "no sentence"
+/// ([`crate::service::wire`], which words that rule for every error of this service).
+pub fn malformed_policy_document() -> MalformedPolicyDocument {
+    MalformedPolicyDocument
 }
 
 /// The message RUM answers `PolicyNotFoundException` with.

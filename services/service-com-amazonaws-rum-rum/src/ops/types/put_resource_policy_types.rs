@@ -26,16 +26,20 @@ pub struct PutResourcePolicyOutput {
     pub policy_revision_id: Option<String>,
 }
 
-/// The body of this error class as RUM sends it: recorded behaviour answers it with the
-/// code alone, so `message` — which the model declares — is declared unsupported and stays
-/// off the wire, exactly as `ResourceNotFoundException`'s `resourceName` does. Constructed
-/// through `crate::state::malformed_policy_document`.
-#[smithy_macros::smithy(
-    shape = "com.amazonaws.rum#MalformedPolicyDocumentException",
-    unsupported = ["message"]
-)]
+/// This error class as the model declares it: `message` and nothing else.
+///
+/// The member is DECLARED here — unlike `ResourceNotFoundException`'s `resourceName`, which
+/// RUM puts on no wire at all — because RUM does carry it on this class: the recorded body
+/// is `{"message": null}`, the member present with no text in it. WHICH sentence a refusal
+/// of this class states, and that this one states none, is
+/// `crate::service::wire::MalformedPolicyDocument`'s (the body
+/// `crate::state::malformed_policy_document` builds); the schema this declaration emits is
+/// what the member is written against.
+#[smithy_macros::smithy(shape = "com.amazonaws.rum#MalformedPolicyDocumentException")]
 #[derive(Debug, Clone, Default)]
-pub struct MalformedPolicyDocumentException {}
+pub struct MalformedPolicyDocumentException {
+    pub message: String,
+}
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rum#PolicySizeLimitExceededException")]
 #[derive(Debug, Clone, Default)]

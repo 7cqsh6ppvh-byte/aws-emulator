@@ -93,6 +93,14 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+// The BODY this operation answers `MalformedPolicyDocumentException` with: the error class
+// with no sentence of its own, imported under the name `#[operation_error]` requires of a
+// variant's payload type and so shadowing the generated shape of that name FOR THIS MODULE
+// only (`crate::service::wire::MalformedPolicyDocument` says what the body carries, and
+// `crate::ops::types` keeps the model's own shape, whose schema the member is written
+// against).
+use crate::service::wire::MalformedPolicyDocument as MalformedPolicyDocumentException;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -230,10 +238,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
         if crate::state::policy_document_refusal(&input.policy_document).is_some() {
-            // The refusal reports the error CLASS and nothing else: recorded behaviour
-            // carries no `message` member on this one, so which rule of the policy grammar
-            // the document broke decides the refusal without being reported
-            // (`crate::state::malformed_policy_document`).
+            // The refusal reports the error CLASS alone: recorded behaviour states no
+            // sentence on this one, so which rule of the policy grammar the document broke
+            // decides the refusal without being reported
+            // (`crate::state::malformed_policy_document`). The modelled `message` member is
+            // still on the wire, as the explicit JSON null that states "no sentence"
+            // (`crate::service::wire`).
             return Err(
                 PutResourcePolicyErrorModeled::MalformedPolicyDocumentException(
                     crate::state::malformed_policy_document(),

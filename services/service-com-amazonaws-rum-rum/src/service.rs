@@ -75,8 +75,19 @@
 //! for the request — [`serves_the_tagging_frontend`]). A response whose body is not the
 //! JSON envelope keeps the type its own target shape maps to.
 //!
-//! `override_protocol` is not the seam for it: the codec is right, and swapping in
-//! another protocol would swap away the URI-based routing this REST service needs.
+//! `override_protocol` is not the seam for it: the codec is right about the media type, and
+//! the one rule this service DOES take there is about its error documents, not about any
+//! success body (see "How an error document carries its message member" below).
+//!
+//! ## How an error document carries its message member
+//!
+//! A modelled error's `message` member is on the wire whether or not this service states a
+//! sentence for that error class: a class it states none for carries the member as an
+//! explicit JSON `null`, because an omitted key reaches every client as the EMPTY STRING and
+//! so reports the opposite. That rule is one property of every answer this service writes,
+//! so it is taken once, at `override_protocol`, from the shared codec [`wire`] names; the
+//! routing, the request side, every success body and every status, code and header stay the
+//! framework's own.
 //!
 //! ## How a refused request is worded
 //!
@@ -128,6 +139,10 @@ use std::sync::Arc;
 /// Which refusal the data plane's own `Id` decision takes precedence over, and how that
 /// decision is answered on the wire.
 mod data_plane_decision;
+
+/// How this service's error documents carry a modelled error's `message` member, and the
+/// body of the one error class RUM states no sentence for.
+pub mod wire;
 
 /// The error code RUM words a refused TAG call with: `BadRequestException`.
 ///
@@ -347,6 +362,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// service's media type on the response. Held on the service because
     /// [`Service::override_operation`] hands back a borrow of it.
     announced_media_type: AnnouncedMediaType<Eng>,
+    /// The codec the modelled sequence runs: the model's own `restJson1` with the one rule
+    /// this service's ERROR documents follow ([`wire`]). Held on the service, and built
+    /// once in [`EmulatedService::new`], because [`Service::override_protocol`] hands back
+    /// a borrow of it.
+    protocol: wire::MessagePresentRestJson,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -357,6 +377,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             announced_media_type: AnnouncedMediaType::new(engine),
+            protocol: wire::MessagePresentRestJson::new(),
         }
     }
 }
@@ -880,6 +901,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // table, and the default error renderers — lives in the generated entry.
         // The router reads it through this one accessor. Do not edit the entry.
         &self.entry
+    }
+
+    /// The codec the modelled deserialize -> validate -> handle -> serialize sequence runs:
+    /// the model's own `restJson1`, plus the ONE rule this service's error documents follow
+    /// — a modelled error's `message` member is on the wire whether or not the service
+    /// states a sentence for that class ([`wire`], which states the rule and why an omitted
+    /// member reaches a client as the empty string).
+    ///
+    /// Nothing else moves: routing is the generated entry's (the routing key, the routing
+    /// table and this service's own gate all read `definition()`), request deserialization,
+    /// success bodies and every status, code and header are the framework's own, and a
+    /// refusal rendered in front of a handler keeps the entry's pre-dispatch envelope.
+    fn override_protocol(&self) -> Option<&dyn ServerHttpProtocol> {
+        Some(&self.protocol)
     }
 
     fn can_handle(&self, parts: &http::request::Parts) -> bool {

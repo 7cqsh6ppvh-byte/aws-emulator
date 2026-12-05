@@ -86,6 +86,33 @@ const FOREIGN_POLICY_REVISION_ID: &str = "00000000-0000-4000-8000-000000000000";
 /// nothing else (`smithy_query(query="shape", shape="PolicyNotFoundException")`).
 const POLICY_NOT_FOUND_MESSAGE: &str = "Resource policy does not exist";
 
+/// The body member every error shape of this model carries its sentence in.
+/// Source: `smithy_query(query="shape",
+/// shape="MalformedPolicyDocumentException,PolicyNotFoundException,ResourceNotFoundException,
+/// InvalidPolicyRevisionIdException,PolicySizeLimitExceededException")` — each declares
+/// `message` (`@required`, target `String`) and carries no `@jsonName`, so that is the key
+/// on the wire.
+const MESSAGE_MEMBER: &str = "message";
+
+/// The fixed part of the sentence RUM answers a name that names no app monitor with; the
+/// value the request identified the monitor by follows it, verbatim.
+/// Source: recorded RUM behaviour, the same construction for every operation of this
+/// service that resolves an app monitor.
+const NOT_FOUND_MESSAGE_PREFIX: &str = "Resource not found";
+
+/// One malformed document per KIND of grammar violation — text that is not JSON at all, no
+/// document at all, a JSON value that is not an object, and a well-formed object breaking a
+/// statement rule — for the table that pins what the refusal's `message` member carries.
+/// The WHOLE set of violations is walked by
+/// `malformed_documents_are_refused_and_store_nothing`; these are named rows of
+/// [`malformed_documents`].
+const MALFORMED_SAMPLE: [&str; 4] = [
+    "unterminated-json",
+    "empty-text",
+    "top-level-array",
+    "statement-missing-effect",
+];
+
 /// One emulator: a shared engine, the RUM service, and the router that dispatches to
 /// it. Authentication is off so a test needs no signing key.
 fn emulator() -> MultiServiceRouter {
@@ -240,26 +267,36 @@ fn assert_refused(reply: &Reply, case: &str, status: u16, code: &str) {
     );
 }
 
-/// Assert a refusal reports the error CLASS alone: the body carries `__type` and no other
-/// member, so a caller gets the code with no message beside it.
+/// Assert a refusal states NO sentence, in the form that says so on the wire: the body
+/// carries the error class, the modelled `message` member PRESENT with the value JSON
+/// `null`, and no other member beside those two.
 ///
-/// Source: recorded RUM behaviour for `MalformedPolicyDocumentException` — the body has no
-/// `message` member at all, although the model declares one.
-fn assert_reports_the_class_alone(reply: &Reply, case: &str) {
+/// Source: recorded RUM behaviour for `MalformedPolicyDocumentException` — the body is
+/// `{"message": null}`, the member present and carrying no text. An ABSENT key is a
+/// different answer: a JSON error parser substitutes the empty string for it, so a client
+/// cannot tell "this class states no sentence" from "the sentence is empty".
+fn assert_states_no_sentence(reply: &Reply, case: &str) {
     let document = reply.json(case);
-    let members: Vec<String> = document
-        .as_object()
-        .map(|body| {
-            body.keys()
-                .filter(|key| *key != "__type")
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
+    let body = document.as_object().unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: expected a JSON object body, got {:?}",
+            String::from_utf8_lossy(&reply.body)
+        )
+    });
+    assert_eq!(
+        body.get(MESSAGE_MEMBER),
+        Some(&Value::Null),
+        "case {case:?}: expected the {MESSAGE_MEMBER} member present and null, got {document}"
+    );
+    let members: Vec<String> = body
+        .keys()
+        .filter(|key| *key != "__type" && *key != MESSAGE_MEMBER)
+        .cloned()
+        .collect();
     assert!(
         members.is_empty(),
-        "case {case:?}: expected a body carrying the error class alone, got the \
-         member(s) {members:?} in {:?}",
+        "case {case:?}: expected a body carrying the error class and its {MESSAGE_MEMBER} \
+         member alone, got the member(s) {members:?} in {:?}",
         String::from_utf8_lossy(&reply.body)
     );
 }
@@ -763,7 +800,7 @@ async fn malformed_documents_are_refused_and_store_nothing() {
 
         let put = put_policy(&router, &name, &document, None).await;
         assert_refused(&put, case, 400, "MalformedPolicyDocumentException");
-        assert_reports_the_class_alone(&put, case);
+        assert_states_no_sentence(&put, case);
 
         // Nothing was stored: the monitor still carries no policy at all.
         let get = get_policy(&router, &name).await;
@@ -772,7 +809,7 @@ async fn malformed_documents_are_refused_and_store_nothing() {
         // And a refused put never replaces a policy that is already there.
         let onto_holder = put_policy(&router, holder, &document, None).await;
         assert_refused(&onto_holder, case, 400, "MalformedPolicyDocumentException");
-        assert_reports_the_class_alone(&onto_holder, case);
+        assert_states_no_sentence(&onto_holder, case);
         let held = get_policy(&router, holder).await;
         assert_stored_document(case, &good, &held.member(case, "PolicyDocument"));
         assert_eq!(
@@ -780,6 +817,133 @@ async fn malformed_documents_are_refused_and_store_nothing() {
             stored_revision,
             "case {case:?}: a refused put must leave the stored revision unchanged"
         );
+    }
+}
+
+/// What a refusal's `message` member must carry.
+#[derive(Debug)]
+enum Sentence {
+    /// The service states no sentence for this error class, which the wire spells as the
+    /// member PRESENT with the value JSON `null` — never as an absent key.
+    Unstated,
+    /// The service states this exact text.
+    Exactly(String),
+    /// The service states a sentence whose exact text another case pins: some non-empty
+    /// text.
+    Stated,
+}
+
+/// RULE: every error document this service answers carries the `message` member the model
+/// declares — the sentence stated for that error class, or, for a class that states none,
+/// the member written as an explicit JSON `null` — so no refusal of this service reaches a
+/// client as "the sentence is the empty string", which is what an absent key spells.
+///
+/// The rows differ along what the rule generalises over: the error CLASS, the operation
+/// that answers it (put, get and delete), the status (400 and 404), whether a sentence is
+/// stated at all, whether a stated sentence is fixed text or built from the request, and —
+/// for the one class that states none — which rule of the policy grammar the document
+/// broke.
+#[tokio::test]
+async fn every_refusal_carries_the_message_member_the_model_declares() {
+    let router = emulator();
+    let good = well_formed_documents()
+        .into_iter()
+        .next()
+        .expect("at least one well-formed document")
+        .1;
+    // One monitor holding a policy (so the conditional checks have a current revision to
+    // refuse against), one holding none, and one name that names nothing at all.
+    let holder = "policy-message-holder";
+    let bare = "policy-message-bare";
+    let unknown = "policy-message-unknown";
+    create_app_monitor(&router, "holder", holder).await;
+    create_app_monitor(&router, "bare", bare).await;
+    put_policy(&router, holder, &good, None).await;
+    let oversized = sized_policy_document(MAX_POLICY_DOCUMENT_BYTES + 1);
+
+    // (case, the refusal, status, error class, what its `message` member must carry)
+    let mut rows: Vec<(String, Reply, u16, &str, Sentence)> = Vec::new();
+    for (violation, document) in malformed_documents()
+        .into_iter()
+        .filter(|(violation, _)| MALFORMED_SAMPLE.contains(violation))
+    {
+        rows.push((
+            format!("a malformed document: {violation}"),
+            put_policy(&router, holder, &document, None).await,
+            400,
+            "MalformedPolicyDocumentException",
+            Sentence::Unstated,
+        ));
+    }
+    rows.push((
+        "an app monitor carrying no policy".to_string(),
+        get_policy(&router, bare).await,
+        404,
+        "PolicyNotFoundException",
+        Sentence::Exactly(POLICY_NOT_FOUND_MESSAGE.to_string()),
+    ));
+    rows.push((
+        "a put naming a revision that is not the current one".to_string(),
+        put_policy(&router, holder, &good, Some(FOREIGN_POLICY_REVISION_ID)).await,
+        400,
+        "InvalidPolicyRevisionIdException",
+        Sentence::Exactly(PUT_POLICY_REVISION_MISMATCH_MESSAGE.to_string()),
+    ));
+    rows.push((
+        "a delete naming a revision that is not the current one".to_string(),
+        delete_policy(&router, holder, Some(FOREIGN_POLICY_REVISION_ID)).await,
+        400,
+        "InvalidPolicyRevisionIdException",
+        Sentence::Exactly(DELETE_POLICY_REVISION_MISMATCH_MESSAGE.to_string()),
+    ));
+    rows.push((
+        "a name that names no app monitor".to_string(),
+        get_policy(&router, unknown).await,
+        404,
+        "ResourceNotFoundException",
+        Sentence::Exactly(format!("{NOT_FOUND_MESSAGE_PREFIX} {unknown}")),
+    ));
+    rows.push((
+        "a document one byte past the documented ceiling".to_string(),
+        put_policy(&router, holder, &oversized, None).await,
+        400,
+        "PolicySizeLimitExceededException",
+        Sentence::Stated,
+    ));
+
+    for (case, reply, status, code, expected) in rows {
+        let case = case.as_str();
+        assert_refused(&reply, case, status, code);
+        let document = reply.json(case);
+        let body = document.as_object().unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected a JSON object body, got {:?}",
+                String::from_utf8_lossy(&reply.body)
+            )
+        });
+        let member = body.get(MESSAGE_MEMBER).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected the modelled {MESSAGE_MEMBER} member to be present \
+                 — an absent key reaches a client as the empty string — got {document}"
+            )
+        });
+        match &expected {
+            Sentence::Unstated => assert_eq!(
+                member,
+                &Value::Null,
+                "case {case:?}: expected {MESSAGE_MEMBER} to be the explicit null that \
+                 states no sentence, got {member:?}"
+            ),
+            Sentence::Exactly(text) => assert_eq!(
+                member.as_str(),
+                Some(text.as_str()),
+                "case {case:?}: expected {MESSAGE_MEMBER} to be {text:?}, got {member:?}"
+            ),
+            Sentence::Stated => assert!(
+                member.as_str().is_some_and(|text| !text.is_empty()),
+                "case {case:?}: expected {MESSAGE_MEMBER} to state a sentence, got {member:?}"
+            ),
+        }
     }
 }
 
