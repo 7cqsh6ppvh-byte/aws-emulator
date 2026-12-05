@@ -29,6 +29,7 @@ use crate::ops::types::{
 };
 
 mod amd_epyc_rows;
+mod block_storage_optimized_graviton_compute_rows;
 mod block_storage_optimized_graviton_memory_rows;
 mod burstable_rows;
 mod burstable_xen_rows;
@@ -46,6 +47,7 @@ mod first_generation_graviton_rows;
 mod fourth_generation_xen_rows;
 mod general_purpose_nvme_rows;
 mod gpu_rows;
+mod high_frequency_memory_rows;
 mod intel_extended_storage_rows;
 mod intel_nvme_compute_rows;
 mod intel_storage_optimized_rows;
@@ -1501,134 +1503,6 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_hosts(false)
         .hibernation(false)
         .host_features(false, false),
-    // C8gb — compute optimized, AWS Graviton4, block storage optimized: the `b` capability
-    // letter is "block storage optimized" (the naming conventions), and what it buys is EBS
-    // hardware of the type's own. Every size's EBS figures are DEDICATED from `4xlarge` up,
-    // scaling with the size — 100,000 Mbps and 480,000 IOPS at `16xlarge` — while the four
-    // sizes below it burst to the `4xlarge` figure; the volumes are attached to that hardware
-    // rather than out of the shared pool, so the limit is the type's own — 32 volumes up to
-    // the `12xlarge`, then 48, 64 and 128 as the size grows — and is reported as the
-    // `dedicated` kind. The largest size spreads its figures over two EBS cards. The
-    // family's network is the Graviton4 compute ladder's, its connection tracking holds an
-    // established TCP connection for the 350 s of this hardware generation, ENA Express is
-    // offered from the `4xlarge` up, EFA on its three largest
-    // sizes, and an enclave from two vCPUs up.
-    // Reboot migration is offered on the family while a local PTP hardware clock is not, it
-    // takes no interface attachments from a secondary network, so no address at all is
-    // available on one, and the packets of a session cannot be mirrored under its guest. The
-    // largest size
-    // carries the cores of TWO 96-core Graviton4 sockets, taken one per socket, so its
-    // published core counts go up in twos, and a network card per socket; every smaller size
-    // sits on one socket.
-    PublishedInstanceTypeFacts::of("c8gb.medium")
-        .ebs(1_562, 7_500, 25_000, 120_000)
-        .dedicated_ebs_attachments(32)
-        .network("Up to 12.5 Gigabit")
-        .interfaces(2)
-        .ipv4_per_interface(4)
-        .efa(0)
-        .ena_srd(false)
-        .tcp_established_timeout(350)
-        .host_features(true, false)
-        .secondary_network(false)
-        .ipv4_per_secondary_interface(0)
-        .traffic_mirroring(false),
-    PublishedInstanceTypeFacts::of("c8gb.large")
-        .ebs(3_125, 15_000, 25_000, 120_000)
-        .dedicated_ebs_attachments(32)
-        .network("Up to 12.5 Gigabit")
-        .efa(0)
-        .ena_srd(false)
-        .nitro_enclaves(true)
-        .tcp_established_timeout(350)
-        .host_features(true, false)
-        .secondary_network(false)
-        .ipv4_per_secondary_interface(0)
-        .traffic_mirroring(false),
-    PublishedInstanceTypeFacts::of("c8gb.xlarge")
-        .ebs(6_250, 30_000, 25_000, 120_000)
-        .dedicated_ebs_attachments(32)
-        .network("Up to 12.5 Gigabit")
-        .efa(0)
-        .ena_srd(false)
-        .tcp_established_timeout(350)
-        .host_features(true, false)
-        .secondary_network(false)
-        .ipv4_per_secondary_interface(0)
-        .traffic_mirroring(false),
-    PublishedInstanceTypeFacts::of("c8gb.2xlarge")
-        .ebs(12_500, 60_000, 25_000, 120_000)
-        .dedicated_ebs_attachments(32)
-        .network("Up to 15 Gigabit")
-        .efa(0)
-        .ena_srd(false)
-        .tcp_established_timeout(350)
-        .host_features(true, false)
-        .secondary_network(false)
-        .ipv4_per_secondary_interface(0)
-        .traffic_mirroring(false),
-    PublishedInstanceTypeFacts::of("c8gb.4xlarge")
-        .ebs(25_000, 120_000, 25_000, 120_000)
-        .dedicated_ebs_attachments(32)
-        .network("Up to 15 Gigabit")
-        .efa(0)
-        .tcp_established_timeout(350)
-        .host_features(true, false)
-        .secondary_network(false)
-        .ipv4_per_secondary_interface(0)
-        .traffic_mirroring(false),
-    PublishedInstanceTypeFacts::of("c8gb.8xlarge")
-        .ebs(50_000, 240_000, 50_000, 240_000)
-        .dedicated_ebs_attachments(32)
-        .network("15 Gigabit")
-        .efa(0)
-        .tcp_established_timeout(350)
-        .host_features(true, false)
-        .secondary_network(false)
-        .ipv4_per_secondary_interface(0)
-        .traffic_mirroring(false),
-    PublishedInstanceTypeFacts::of("c8gb.12xlarge")
-        .ebs(75_000, 360_000, 75_000, 360_000)
-        .dedicated_ebs_attachments(32)
-        .network("22.5 Gigabit")
-        .efa(0)
-        .tcp_established_timeout(350)
-        .host_features(true, false)
-        .secondary_network(false)
-        .ipv4_per_secondary_interface(0)
-        .traffic_mirroring(false),
-    PublishedInstanceTypeFacts::of("c8gb.16xlarge")
-        .ebs(100_000, 480_000, 100_000, 480_000)
-        .dedicated_ebs_attachments(48)
-        .network("30 Gigabit")
-        .efa(1)
-        .tcp_established_timeout(350)
-        .host_features(true, false)
-        .secondary_network(false)
-        .ipv4_per_secondary_interface(0)
-        .traffic_mirroring(false),
-    PublishedInstanceTypeFacts::of("c8gb.24xlarge")
-        .ebs(150_000, 720_000, 150_000, 720_000)
-        .dedicated_ebs_attachments(64)
-        .network("40 Gigabit")
-        .efa(1)
-        .tcp_established_timeout(350)
-        .host_features(true, false)
-        .secondary_network(false)
-        .ipv4_per_secondary_interface(0)
-        .traffic_mirroring(false),
-    PublishedInstanceTypeFacts::of("c8gb.48xlarge")
-        .cores_in_steps_of(2)
-        .ebs(300_000, 1_440_000, 300_000, 1_440_000)
-        .dedicated_ebs_attachments(128)
-        .ebs_cards(2)
-        .network("50 Gigabit")
-        .efa(1)
-        .tcp_established_timeout(350)
-        .host_features(true, false)
-        .secondary_network(false)
-        .ipv4_per_secondary_interface(0)
-        .traffic_mirroring(false),
     // C8g — compute optimized on AWS Graviton4, at a sustained 2.8 GHz on the sizes whose cores
     // sit on ONE processor socket and 2.7 on the two that carry both, with no local instance
     // store. The family's network and EBS bandwidth is CONFIGURABLE, so every size publishes the
@@ -3043,64 +2917,6 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
         .efa(NEWEST_GENERATION_EFA_INTERFACES),
-    // D3en — dense HDD storage, 2nd generation Intel Xeon Scalable (Cascade Lake) at a
-    // sustained 3.1 GHz, 14 TB magnetic devices (13,980 GB as the catalog counts them), and
-    // the enhanced network the family's `n` names, up to 75 Gigabit on its largest size. The
-    // family's EBS bandwidth is dedicated from `4xlarge` up, and the two sizes below that one
-    // burst to its figure. The devices take most of the shared attachment pool, which is why
-    // the EBS volume limit falls with the size: the derivation above already counts the pool,
-    // so these rows leave it unset. Every size of the family carries FOUR network interfaces,
-    // rather than the count its step of the size ladder publishes.
-    // Dedicated Hosts are not offered on the family, and neither reboot migration nor a PTP
-    // hardware clock is.
-    PublishedInstanceTypeFacts::of("d3en.xlarge")
-        .ebs(850, 5_000, 2_800, 15_000)
-        .instance_store(2, 13_980)
-        .network("Up to 25 Gigabit")
-        .interfaces(4)
-        .processor("Intel", 3.1)
-        .dedicated_hosts(false)
-        .host_features(false, false),
-    PublishedInstanceTypeFacts::of("d3en.2xlarge")
-        .ebs(1_700, 10_000, 2_800, 15_000)
-        .instance_store(4, 13_980)
-        .network("Up to 25 Gigabit")
-        .interfaces(4)
-        .processor("Intel", 3.1)
-        .dedicated_hosts(false)
-        .host_features(false, false),
-    PublishedInstanceTypeFacts::of("d3en.4xlarge")
-        .ebs(2_800, 15_000, 2_800, 15_000)
-        .instance_store(8, 13_980)
-        .network("25 Gigabit")
-        .interfaces(4)
-        .processor("Intel", 3.1)
-        .dedicated_hosts(false)
-        .host_features(false, false),
-    PublishedInstanceTypeFacts::of("d3en.6xlarge")
-        .ebs(4_000, 25_000, 4_000, 25_000)
-        .instance_store(12, 13_980)
-        .network("40 Gigabit")
-        .interfaces(4)
-        .processor("Intel", 3.1)
-        .dedicated_hosts(false)
-        .host_features(false, false),
-    PublishedInstanceTypeFacts::of("d3en.8xlarge")
-        .ebs(5_000, 30_000, 5_000, 30_000)
-        .instance_store(16, 13_980)
-        .network("50 Gigabit")
-        .interfaces(4)
-        .processor("Intel", 3.1)
-        .dedicated_hosts(false)
-        .host_features(false, false),
-    PublishedInstanceTypeFacts::of("d3en.12xlarge")
-        .ebs(7_000, 40_000, 7_000, 40_000)
-        .instance_store(24, 13_980)
-        .network("75 Gigabit")
-        .interfaces(4)
-        .processor("Intel", 3.1)
-        .dedicated_hosts(false)
-        .host_features(false, false),
     // Dl2q — inference accelerated, 3rd generation Intel Xeon Scalable (Ice Lake), carrying
     // eight Qualcomm AI100 accelerators of 16 GB each and NO local instance store, with the
     // 100 Gigabit network and the in-transit encryption of that class of adapter. Its EBS
@@ -4760,7 +4576,9 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
 /// compute optimized family with no local store, the storage optimized family whose local store
 /// is the dense NVMe one of its `n`, the seventh generation AWS Graviton memory optimized family
 /// with no local store and the memory optimized family with local NVMe devices on the newest AWS
-/// Graviton hardware.
+/// Graviton hardware, the block storage optimized COMPUTE family on that same Graviton hardware
+/// and the high frequency memory optimized family on 2nd generation Intel Xeon Scalable
+/// hardware.
 /// A row is reached by its instance
 /// type alone, so which table it is written in is nothing but where the figures of one group
 /// of families are kept together.
@@ -4834,6 +4652,10 @@ fn published_rows() -> impl Iterator<Item = &'static PublishedInstanceTypeFacts>
         .chain(
             newest_generation_graviton_storage_memory_rows::NEWEST_GENERATION_GRAVITON_STORAGE_MEMORY_INSTANCE_TYPE_FACTS,
         )
+        .chain(
+            block_storage_optimized_graviton_compute_rows::BLOCK_STORAGE_OPTIMIZED_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS,
+        )
+        .chain(high_frequency_memory_rows::HIGH_FREQUENCY_MEMORY_INSTANCE_TYPE_FACTS)
 }
 
 /// The published facts of `instance_type`, or `None` where the catalog holds no row for it

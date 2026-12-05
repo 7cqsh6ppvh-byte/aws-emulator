@@ -80,6 +80,11 @@ struct Row {
     instance_store: Option<(i64, i64)>,
     /// Its network performance, as the published table writes it.
     network_performance: &'static str,
+    /// The MB/s its published table writes where that column is NOT the Mbps one divided by
+    /// eight: a row whose sustained figure carries a FRACTION of an Mbps reports the whole Mbps
+    /// below it as `baselineBandwidthInMbps` while its megabytes are those of the published
+    /// figure itself.
+    baseline_throughput_m_bps: Option<f64>,
     /// Its processor's maker and that processor's sustained frequency, in GHz.
     processor: (&'static str, f64),
 }
@@ -99,6 +104,7 @@ const ROWS: [Row; 18] = [
         ebs_attachments: (26, "shared"),
         instance_store: Some((1, 75)),
         network_performance: "Up to 10 Gigabit",
+        baseline_throughput_m_bps: None,
         processor: ("AMD", 3.3),
     },
     Row {
@@ -107,6 +113,7 @@ const ROWS: [Row; 18] = [
         ebs_attachments: (26, "shared"),
         instance_store: Some((1, 150)),
         network_performance: "Up to 10 Gigabit",
+        baseline_throughput_m_bps: None,
         processor: ("AMD", 3.3),
     },
     Row {
@@ -115,6 +122,7 @@ const ROWS: [Row; 18] = [
         ebs_attachments: (26, "shared"),
         instance_store: Some((1, 300)),
         network_performance: "Up to 10 Gigabit",
+        baseline_throughput_m_bps: None,
         processor: ("AMD", 3.3),
     },
     Row {
@@ -125,6 +133,7 @@ const ROWS: [Row; 18] = [
         ebs_attachments: (25, "shared"),
         instance_store: Some((2, 300)),
         network_performance: "Up to 10 Gigabit",
+        baseline_throughput_m_bps: None,
         processor: ("AMD", 3.3),
     },
     Row {
@@ -133,6 +142,7 @@ const ROWS: [Row; 18] = [
         ebs_attachments: (25, "shared"),
         instance_store: Some((2, 600)),
         network_performance: "10 Gigabit",
+        baseline_throughput_m_bps: None,
         processor: ("AMD", 3.3),
     },
     Row {
@@ -141,6 +151,7 @@ const ROWS: [Row; 18] = [
         ebs_attachments: (25, "shared"),
         instance_store: Some((2, 900)),
         network_performance: "12 Gigabit",
+        baseline_throughput_m_bps: None,
         processor: ("AMD", 3.3),
     },
     Row {
@@ -149,6 +160,7 @@ const ROWS: [Row; 18] = [
         ebs_attachments: (25, "shared"),
         instance_store: Some((2, 1_200)),
         network_performance: "20 Gigabit",
+        baseline_throughput_m_bps: None,
         processor: ("AMD", 3.3),
     },
     Row {
@@ -157,6 +169,7 @@ const ROWS: [Row; 18] = [
         ebs_attachments: (25, "shared"),
         instance_store: Some((2, 1_900)),
         network_performance: "20 Gigabit",
+        baseline_throughput_m_bps: None,
         processor: ("AMD", 3.3),
     },
     Row {
@@ -164,7 +177,11 @@ const ROWS: [Row; 18] = [
         ebs: (1_562, 7_500, 25_000, 120_000),
         ebs_attachments: (32, "dedicated"),
         instance_store: None,
-        network_performance: "Up to 12.5 Gigabit",
+        network_performance: "Up to 16.66 Gigabit",
+        // Half a `large` of this family's 3,125 Mbps is 1,562.5, which the integer Mbps member
+        // cannot hold: it reports the whole 1,562 while the MB/s column carries the megabytes of
+        // the published figure.
+        baseline_throughput_m_bps: Some(195.3125),
         processor: ("AWS", 2.8),
     },
     Row {
@@ -172,7 +189,8 @@ const ROWS: [Row; 18] = [
         ebs: (3_125, 15_000, 25_000, 120_000),
         ebs_attachments: (32, "dedicated"),
         instance_store: None,
-        network_performance: "Up to 12.5 Gigabit",
+        network_performance: "Up to 20 Gigabit",
+        baseline_throughput_m_bps: None,
         processor: ("AWS", 2.8),
     },
     Row {
@@ -180,7 +198,8 @@ const ROWS: [Row; 18] = [
         ebs: (6_250, 30_000, 25_000, 120_000),
         ebs_attachments: (32, "dedicated"),
         instance_store: None,
-        network_performance: "Up to 12.5 Gigabit",
+        network_performance: "Up to 26.66 Gigabit",
+        baseline_throughput_m_bps: None,
         processor: ("AWS", 2.8),
     },
     Row {
@@ -188,7 +207,8 @@ const ROWS: [Row; 18] = [
         ebs: (12_500, 60_000, 25_000, 120_000),
         ebs_attachments: (32, "dedicated"),
         instance_store: None,
-        network_performance: "Up to 15 Gigabit",
+        network_performance: "Up to 33.33 Gigabit",
+        baseline_throughput_m_bps: None,
         processor: ("AWS", 2.8),
     },
     Row {
@@ -196,7 +216,8 @@ const ROWS: [Row; 18] = [
         ebs: (25_000, 120_000, 25_000, 120_000),
         ebs_attachments: (32, "dedicated"),
         instance_store: None,
-        network_performance: "Up to 15 Gigabit",
+        network_performance: "33.33 Gigabit",
+        baseline_throughput_m_bps: None,
         processor: ("AWS", 2.8),
     },
     Row {
@@ -204,7 +225,8 @@ const ROWS: [Row; 18] = [
         ebs: (50_000, 240_000, 50_000, 240_000),
         ebs_attachments: (32, "dedicated"),
         instance_store: None,
-        network_performance: "15 Gigabit",
+        network_performance: "66.66 Gigabit",
+        baseline_throughput_m_bps: None,
         processor: ("AWS", 2.8),
     },
     Row {
@@ -212,7 +234,8 @@ const ROWS: [Row; 18] = [
         ebs: (75_000, 360_000, 75_000, 360_000),
         ebs_attachments: (32, "dedicated"),
         instance_store: None,
-        network_performance: "22.5 Gigabit",
+        network_performance: "100 Gigabit",
+        baseline_throughput_m_bps: None,
         processor: ("AWS", 2.8),
     },
     Row {
@@ -220,7 +243,8 @@ const ROWS: [Row; 18] = [
         ebs: (100_000, 480_000, 100_000, 480_000),
         ebs_attachments: (48, "dedicated"),
         instance_store: None,
-        network_performance: "30 Gigabit",
+        network_performance: "133.33 Gigabit",
+        baseline_throughput_m_bps: None,
         processor: ("AWS", 2.8),
     },
     Row {
@@ -228,7 +252,8 @@ const ROWS: [Row; 18] = [
         ebs: (150_000, 720_000, 150_000, 720_000),
         ebs_attachments: (64, "dedicated"),
         instance_store: None,
-        network_performance: "40 Gigabit",
+        network_performance: "200 Gigabit",
+        baseline_throughput_m_bps: None,
         processor: ("AWS", 2.8),
     },
     Row {
@@ -236,8 +261,9 @@ const ROWS: [Row; 18] = [
         ebs: (300_000, 1_440_000, 300_000, 1_440_000),
         ebs_attachments: (128, "dedicated"),
         instance_store: None,
-        network_performance: "50 Gigabit",
-        processor: ("AWS", 2.8),
+        network_performance: "400 Gigabit",
+        baseline_throughput_m_bps: None,
+        processor: ("AWS", 2.7),
     },
 ];
 
@@ -266,12 +292,18 @@ async fn published_rows_report_the_hardware_facts_of_the_type() {
             );
         }
         // The throughput members are the bandwidth ones in the other unit, which is how the
-        // published table's Mbps and MB/s columns relate.
-        for (name, bandwidth) in [
-            ("baselineThroughputInMBps", baseline_mbps),
-            ("maximumThroughputInMBps", maximum_mbps),
+        // published table's Mbps and MB/s columns relate — unless the row's own MB/s column
+        // carries the megabytes of a figure the integer Mbps member cannot hold.
+        for (name, bandwidth, published) in [
+            (
+                "baselineThroughputInMBps",
+                baseline_mbps,
+                row.baseline_throughput_m_bps,
+            ),
+            ("maximumThroughputInMBps", maximum_mbps, None),
         ] {
-            let expected = bandwidth as f64 / MEGABITS_PER_MEGABYTE;
+            let expected =
+                published.unwrap_or(bandwidth as f64 / MEGABITS_PER_MEGABYTE);
             let reported = number(case, &performance, name);
             assert!(
                 (reported - expected).abs() < 0.001,

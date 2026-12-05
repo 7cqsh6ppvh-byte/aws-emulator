@@ -207,7 +207,7 @@ const CARD_ROWS: [CardRow; 12] = [
         baseline_gbps: 25.0,
         peak_gbps: 25.0,
         performance: "Up to 25 Gigabit",
-        default_queues: "8",
+        default_queues: "32",
         queues_held: None,
         queues_per_interface: None,
         interfaces_per_card: "3",

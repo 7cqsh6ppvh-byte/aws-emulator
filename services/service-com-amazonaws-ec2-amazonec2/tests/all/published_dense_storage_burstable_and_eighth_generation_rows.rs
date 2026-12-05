@@ -129,7 +129,7 @@ const ROWS: [Row; 15] = [
     },
     Row {
         instance_type: "d3.xlarge",
-        ebs: Some((850, 5_000, 5_000, 30_000)),
+        ebs: Some((850, 5_000, 2_800, 15_000)),
         ebs_attachments: (24, "shared"),
         instance_store: Some((3, 1_980)),
         network_performance: Some("Up to 15 Gigabit"),
