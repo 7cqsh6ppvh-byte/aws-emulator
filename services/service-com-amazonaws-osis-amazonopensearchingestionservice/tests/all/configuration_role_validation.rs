@@ -5,15 +5,19 @@
 //! them in.
 //!
 //! The RULE asserted below: a Data Prepper configuration reaches other Amazon Web Services
-//! resources under the role its `sts_role_arn` options name, so an operation that submits a
-//! `PipelineConfigurationBody` is refused where the account's IAM HOLDS such a role and the
-//! trust policy that stored role carries does not admit the ingestion service principal —
-//! 400 `ValidationException`, nothing persisted, and a message stating the member that did
-//! not validate and one `ValidationMessage` per role, naming the role the request submitted.
-//! Every other answer about a role establishes nothing about the submitted document and is
-//! NOT refused: a value naming no role of THIS account, and a role this account's IAM holds
-//! nothing under — a role record exists in this emulator only where a client created it here,
-//! while a pipeline's role is routinely provisioned out of band.
+//! resources under the role its `sts_role_arn` options name, and an operation that SUBMITS a
+//! `PipelineConfigurationBody` as a pipeline has to take those roles on for it, so the submit
+//! is refused where IAM cannot admit the assume of a role the document names — the account
+//! holds no role under that name, or the trust policy the stored role carries does not admit
+//! the ingestion service principal. The refusal is 400 `ValidationException`, nothing is
+//! persisted, and the message states the member that did not validate and one
+//! `ValidationMessage` per such role, naming the role the request submitted. What establishes
+//! nothing about the assume is NOT refused: a value naming no role of THIS account, whose IAM
+//! this emulator does not answer for.
+//!
+//! The reading a REPORT on the same body takes is the other half of the rule and is weaker —
+//! it assumes nothing, so it acts only on what IAM answered about a role it HOLDS
+//! (`tests/all/validate_pipeline_report.rs` has that half's own table).
 //!
 //! The rows differ along what the rule generalises over: whether the account holds the role,
 //! what its trust document says, which account the value names, where in the document the
@@ -379,21 +383,31 @@ struct Row {
     refused: bool,
 }
 
-/// A create is refused exactly where IAM answered that a role its configuration names is one
-/// it HOLDS whose trust policy withholds this service, and a refused create persists nothing.
+/// A create is refused exactly where IAM cannot admit the assume of a role its configuration
+/// names — the account holds no role under that name, or the stored role's trust policy
+/// withholds this service — and a refused create persists nothing.
 #[tokio::test]
 async fn a_create_is_refused_where_its_configuration_names_a_role_this_service_cannot_assume() {
     let rows = [
         Row {
-            // IAM holding nothing under the name is a fact about this emulator's store, not
-            // about the submitted configuration, so the create completes.
+            // A role nothing holds is a role nothing can assume: the pipeline this body
+            // describes could never reach that sink.
             case: "a role this account does not hold",
             pipeline: "absent-role-pipeline",
             role: "osis-absent-role",
             account: ACCOUNT,
             held: Held::Nothing,
             body: sink_role_body,
-            refused: false,
+            refused: true,
+        },
+        Row {
+            case: "the same absence, with the role named by the SOURCE's aws container",
+            pipeline: "absent-source-role-pipeline",
+            role: "osis-absent-source-role",
+            account: ACCOUNT,
+            held: Held::Nothing,
+            body: source_role_body,
+            refused: true,
         },
         Row {
             case: "a role whose trust policy admits the ingestion service principal",
@@ -579,15 +593,44 @@ async fn a_configuration_naming_several_roles_is_refused_for_the_ones_it_cannot_
         refused.message()
     );
 
-    // Two roles the account holds NOTHING under: IAM answered nothing about either, so the
-    // create completes rather than being refused over this emulator's own store.
+    // Two roles the account holds NOTHING under: neither assume can be admitted, so both are
+    // listed in the one envelope, in the order the document names them.
     let case = "two roles the account holds nothing under";
     let absent_first = role_arn(ACCOUNT, "osis-missing-first-role");
     let absent_second = role_arn(ACCOUNT, "osis-missing-second-role");
-    let created = create_pipeline(
+    let refused = create_pipeline(
         &router,
         "both-missing-pipeline",
         &two_role_body(&absent_first, &absent_second),
+    )
+    .await;
+    assert_eq!(
+        refused.status, 400,
+        "case {case:?}: expected 400, got {} / {:?}",
+        refused.status, refused.body
+    );
+    assert_eq!(
+        refused.message(),
+        expected_message(&[&absent_first, &absent_second]),
+        "case {case:?}: both roles are listed in document order, got {:?}",
+        refused.message()
+    );
+
+    // A role of ANOTHER account is a role this emulator's IAM does not answer for, so nothing
+    // about its assume is established and the create completes.
+    let case = "a role of another account beside one this account trusts";
+    let trusted = given_role(
+        &router,
+        case,
+        "osis-other-account-source-role",
+        &trust("Allow", INGESTION_PRINCIPAL),
+    )
+    .await;
+    let elsewhere = role_arn(OTHER_ACCOUNT, "osis-elsewhere-role");
+    let created = create_pipeline(
+        &router,
+        "other-account-sink-pipeline",
+        &two_role_body(&trusted, &elsewhere),
     )
     .await;
     assert_eq!(

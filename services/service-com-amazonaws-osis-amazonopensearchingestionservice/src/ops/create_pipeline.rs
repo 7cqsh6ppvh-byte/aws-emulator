@@ -246,7 +246,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A configuration body naming an IAM role this service cannot take on describes a
         // pipeline that could never reach its sources and sinks, so it is refused BEFORE any
         // record is minted — and asked before the store is locked, because resolving a role
-        // is a call to IAM. `crate::state::unassumable_configuration_roles` states the rule.
+        // is a call to IAM. The create has to assume those roles for the pipeline it mints,
+        // so a role the account holds no record under is as unassumable as one whose trust
+        // policy withholds this service: `crate::state::unassumable_configuration_roles`
+        // states the rule and how much of IAM's answer a submit acts on.
         if let Some(message) = crate::state::unassumable_configuration_roles(
             ctx,
             &region,

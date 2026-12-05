@@ -5,18 +5,22 @@
 //!
 //! The RULE asserted below: `ValidatePipeline` "checks whether an OpenSearch Ingestion
 //! pipeline configuration is valid prior to creation" (the operation's own documentation), and
-//! it applies the SAME judgement to a submitted `PipelineConfigurationBody` that a create
-//! applies — a configuration reaches other Amazon Web Services resources under the roles its
-//! `sts_role_arn` options name, so a body naming a role the account's IAM HOLDS whose trust
-//! policy does not admit the ingestion service principal is reported invalid, with one
-//! `ValidationMessage` per such role naming the role the request submitted. Every other answer
-//! about a role establishes nothing about the submitted document and is reported valid: a value
-//! naming no role of THIS account, and a role this account's IAM holds nothing under — that
-//! absence is a fact about this emulator's store, not about the configuration.
+//! it judges the submitted `PipelineConfigurationBody` itself — a configuration reaches other
+//! Amazon Web Services resources under the roles its `sts_role_arn` options name, so a body
+//! naming a role the account's IAM HOLDS whose trust policy does not admit the ingestion
+//! service principal is reported invalid, with one `ValidationMessage` per such role naming the
+//! role the request submitted. This call takes no role on, so an answer that establishes
+//! nothing about what IAM HOLDS is reported valid: a value naming no role of THIS account, and
+//! a role this account's IAM holds nothing under — that absence is a fact about this emulator's
+//! store, where a role record exists only where a client created it here while a pipeline's
+//! role is routinely provisioned out of band.
 //!
-//! The verdict is a REPORT: it creates nothing, and it agrees with what a create of the same
-//! body answers — the last test asserts exactly that, which is the reason the two operations
-//! share one judgement rather than carrying one each.
+//! The verdict is a REPORT: it creates nothing, and on the documents it reports invalid it
+//! agrees with what a create of the same body answers — the last test asserts exactly that,
+//! which is the reason the two operations share one judgement rather than carrying one each. A
+//! create or an update does act on the whole answer about a role, because it has to assume the
+//! roles of the pipeline it writes (`tests/all/configuration_role_validation.rs` has that
+//! half's own table).
 //!
 //! The rows differ along what the rule generalises over: whether the account holds the role,
 //! what its trust document says, which account the value names, where in the document the
@@ -277,8 +281,9 @@ async fn a_configuration_naming_several_roles_reports_the_ones_it_cannot_assume(
 }
 
 /// The verdict a validation reports and the answer a create of the same body gives are one
-/// judgement: a body reported invalid is refused by the create, naming the same roles, and a
-/// body reported valid creates a pipeline. Validating itself creates nothing.
+/// judgement over the document: a body reported invalid is refused by the create, naming the
+/// same roles, and a body reported valid over roles IAM holds creates a pipeline. Validating
+/// itself creates nothing.
 #[tokio::test]
 async fn the_validation_verdict_and_the_create_agree_on_the_same_body() {
     let router = new_router();

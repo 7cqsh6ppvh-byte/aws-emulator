@@ -4,27 +4,30 @@
 //!
 //! A Data Prepper configuration reaches other Amazon Web Services resources under a role it
 //! names: the `sts_role_arn` option of a source's, processor's or sink's `aws` container is
-//! "the IAM role that the pipeline assumes" to read or write there. A role whose STORED trust
-//! policy does not admit the ingestion service principal is one the service could never take
-//! on, so a configuration naming it describes a pipeline that could never run — which is why
-//! the body is validated BEFORE anything is persisted and the call refused with the modelled
+//! "the IAM role that the pipeline assumes" to read or write there. A role the ingestion
+//! service cannot take on is one the pipeline could never reach its sources and sinks under,
+//! so a configuration naming it describes a pipeline that could never run — which is why the
+//! body is validated BEFORE anything is persisted and the call refused with the modelled
 //! `ValidationException`.
 //!
-//! A role this account's IAM holds NOTHING under is a different case, and is not reported: a
-//! role record exists in this emulator's IAM only where a client created it HERE, while a
-//! pipeline's role is routinely provisioned out of band, so that absence is evidence about
-//! this store and not about the submitted configuration.
+//! How much IAM has to answer for a role to count as one this service cannot take on depends
+//! on what the asking operation DOES with the document ([`RoleReading`]): an operation that
+//! SUBMITS it as a pipeline has to assume those roles, so a role this account's IAM holds no
+//! record under is as unassumable as one whose stored trust policy withholds this service,
+//! while an operation that only REPORTS on the document assumes nothing and answers about
+//! what IAM holds.
 //!
 //! The reading is the crate's one reading of a configuration document
 //! ([`super::document_as_json`]); the question about a role is the tree's one question about
-//! one ([`::service_common::iam_role::held_role_is_unassumable`]), so this module states only
-//! WHICH roles a configuration names and how the refusal is worded.
+//! one ([`::service_common::iam_role`]), so this module states only WHICH roles a
+//! configuration names, how much of an answer each caller acts on, and how the refusal is
+//! worded.
 //!
 //! It also holds the crate's ONE judgement of a submitted body
-//! ([`configuration_validation_messages`]), which asks this module's question about the roles
-//! beside [`super::configuration_structure`]'s question about whether the body reads as a
-//! pipeline set at all and [`super::configuration_plugins`]'s question about the plugins the
-//! document names: one body gets one verdict, whichever operation submitted it.
+//! ([`configuration_messages`]), which asks this module's question about the roles beside
+//! [`super::configuration_structure`]'s question about whether the body reads as a pipeline
+//! set at all and [`super::configuration_plugins`]'s question about the plugins the document
+//! names: one body gets one verdict, whichever operation submitted it.
 
 use ::serde_json::Value;
 
@@ -131,17 +134,73 @@ pub fn configuration_body_invalid(messages: &[String]) -> String {
     format!("pipelineConfigurationBody is invalid with the following errors: [{listed}]")
 }
 
+/// How much of an answer about a role a judgement acts on, which is decided by what the
+/// asking operation DOES with the document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RoleReading {
+    /// The reading an operation that SUBMITS the document as a pipeline takes: the service
+    /// has to take every role the document names on for that pipeline to reach its sources
+    /// and sinks, so anything short of IAM admitting the assume describes a pipeline that
+    /// could never run — a role this account's IAM holds no record under included, because a
+    /// role nothing holds is a role nothing can assume
+    /// ([`::service_common::iam_role::role_is_unassumable`]).
+    Assumed,
+    /// The reading an operation that only REPORTS on the document takes: it takes no role on,
+    /// so it acts only on what IAM answered about a role it HOLDS — a stored trust policy
+    /// that does not admit the ingestion service principal
+    /// ([`::service_common::iam_role::held_role_is_unassumable`]). A role this account's IAM
+    /// holds nothing under is a fact about this store, where a role record exists only where
+    /// a client created it HERE while a pipeline's role is routinely provisioned out of band,
+    /// so it establishes nothing about the document.
+    Held,
+}
+
+/// Whether the role `role_arn` names is one this service cannot take the pipeline's work on
+/// under, as much as `reading` asks of IAM.
+///
+/// The question itself, the hop it makes and its non-answers are the tree's
+/// ([`::service_common::iam_role`]); this states only which of its two readings each caller
+/// acts on. Both answer `false` — establish nothing — for a value naming no role of THIS
+/// account, an answer this emulator could not read, and an emulator with no IAM to ask.
+async fn role_cannot_be_assumed(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    role_arn: &str,
+    reading: RoleReading,
+) -> bool {
+    match reading {
+        RoleReading::Assumed => {
+            ::service_common::iam_role::role_is_unassumable(
+                ctx,
+                region,
+                role_arn,
+                INGESTION_SERVICE_PRINCIPAL,
+            )
+            .await
+        }
+        RoleReading::Held => {
+            ::service_common::iam_role::held_role_is_unassumable(
+                ctx,
+                region,
+                role_arn,
+                INGESTION_SERVICE_PRINCIPAL,
+            )
+            .await
+        }
+    }
+}
+
 /// Every validation message a submitted `PipelineConfigurationBody` raises, in the order the
 /// document raised them — empty for a body this service finds nothing to report about.
 ///
-/// This is the crate's ONE judgement of a submitted configuration body, so the operation that
-/// REPORTS on a body (`ValidatePipeline`) and the operations that SUBMIT one with a pipeline
-/// (`CreatePipeline`, `UpdatePipeline`) cannot disagree about the same document: the reporter
-/// answers these messages as its `ValidationMessage` list and the others refuse the call with
-/// them wrapped in [`configuration_body_invalid`].
+/// This is the crate's ONE judgement of a configuration body, so the operation that REPORTS on
+/// a body (`ValidatePipeline`) and the operations that SUBMIT one with a pipeline
+/// (`CreatePipeline`, `UpdatePipeline`) read one document the same way: the reporter answers
+/// these messages as its `ValidationMessage` list and the others refuse the call with them
+/// wrapped in [`configuration_body_invalid`]. The one thing they do not share is how much of
+/// an answer about a role each acts on, which is what `reading` states ([`RoleReading`]).
 ///
-/// What it judges is what the document SAYS, and nothing about what this emulator's other
-/// stores happen to hold. Three questions, in the order a document is read:
+/// What it judges is what the document SAYS. Three questions, in the order a document is read:
 ///
 /// * whether it READS as a pipeline set at all
 ///   ([`super::configuration_structure::structural_messages`]) — a body stating something
@@ -153,17 +212,13 @@ pub fn configuration_body_invalid(messages: &[String]) -> String {
 ///   ([`super::configuration_plugins::unsupported_source_messages`]), so a source naming a
 ///   plugin outside it describes a pipeline the service could never run;
 /// * the ROLES it names — a configuration reaches its sources and sinks under them, so one
-///   naming a role whose own trust policy withholds this service describes a pipeline that
-///   could never run. What makes such a role unassumable is IAM's answer about the role it
-///   HOLDS ([`::service_common::iam_role::held_role_is_unassumable`]): the trust policy the
-///   stored role carries does not admit the ingestion service principal. Everything that is
-///   not that answer establishes nothing and is not reported — a value naming no role of this
-///   account, and a role this account's IAM holds nothing under, which is a fact about this
-///   emulator's store rather than about the submitted document.
-pub async fn configuration_validation_messages(
+///   naming a role this service cannot take on describes a pipeline that could never run
+///   ([`role_cannot_be_assumed`]).
+async fn configuration_messages(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     configuration_body: &str,
+    reading: RoleReading,
 ) -> Vec<String> {
     let structural = super::configuration_structure::structural_messages(configuration_body);
     if !structural.is_empty() {
@@ -171,33 +226,39 @@ pub async fn configuration_validation_messages(
     }
     let mut reported = super::configuration_plugins::unsupported_source_messages(configuration_body);
     for role_arn in configuration_role_arns(configuration_body) {
-        if ::service_common::iam_role::held_role_is_unassumable(
-            ctx,
-            region,
-            &role_arn,
-            INGESTION_SERVICE_PRINCIPAL,
-        )
-        .await
-        {
+        if role_cannot_be_assumed(ctx, region, &role_arn, reading).await {
             reported.push(unable_to_assume_role(&role_arn));
         }
     }
     reported
 }
 
-/// The `ValidationException` message for a submitted configuration body this service finds
+/// The messages a REPORT on a configuration body raises: [`configuration_messages`] with the
+/// reading an operation that assumes none of the document's roles can act on
+/// ([`RoleReading::Held`]).
+pub async fn configuration_validation_messages(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    configuration_body: &str,
+) -> Vec<String> {
+    configuration_messages(ctx, region, configuration_body, RoleReading::Held).await
+}
+
+/// The `ValidationException` message for a SUBMITTED configuration body this service finds
 /// something to report about, or `None` when it finds nothing.
 ///
 /// Asked BEFORE a pipeline is minted or updated, by every operation that takes a
 /// `PipelineConfigurationBody` as part of a pipeline, so one submitted document is judged the
 /// same way whichever of them was called — the judgement itself is
-/// [`configuration_validation_messages`], and this states how a SUBMIT reports it.
+/// [`configuration_messages`], taken with the reading an operation that has to assume those
+/// roles acts on ([`RoleReading::Assumed`]), and this states how a submit reports it.
 pub async fn unassumable_configuration_roles(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     configuration_body: &str,
 ) -> Option<String> {
-    let reported = configuration_validation_messages(ctx, region, configuration_body).await;
+    let reported =
+        configuration_messages(ctx, region, configuration_body, RoleReading::Assumed).await;
     (!reported.is_empty()).then(|| configuration_body_invalid(&reported))
 }
 

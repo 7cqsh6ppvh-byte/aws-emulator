@@ -19,10 +19,13 @@
 //! a bounded set of, and the ROLES it names, whose own stored trust policies have to admit
 //! this service. All three are the judgement a create applies too.
 //!
-//! What is NOT judged is this emulator's own stores: a role this account's IAM holds nothing
-//! under is a fact about the store and not about the submitted body, so it is not reported —
-//! a configuration naming a role provisioned out of band is a configuration the service
-//! validates.
+//! What is NOT judged is this emulator's own stores: this call takes no role on, so a role
+//! this account's IAM holds nothing under is a fact about the store and not about the
+//! submitted body, and it is not reported — a configuration naming a role provisioned out of
+//! band is a configuration the service validates. A create or an update, which hands the
+//! document to a pipeline the service then has to assume those roles for, acts on the whole
+//! answer instead and refuses such a role as well; the two readings of one answer are stated
+//! where the judgement lives ([`crate::state::configuration_validation_messages`]).
 //!
 //! ## Shape of an operation
 //!
