@@ -15,6 +15,12 @@
 //! enforce, and a brand-new session is never made to wait: the obligation is on the rate a
 //! session is polled at, not on the configuration.
 //!
+//! The same holds however DEEP the poll chain has been walked
+//! ([`every_token_a_poll_chain_has_served_stays_serveable_inside_the_floor`]): only the
+//! newest token a served poll minted is inside an interval, so every token the client has
+//! already polled is served again within it — the floor is not a session-wide lock, which
+//! is what leaves a client whose poll response it failed to persist a token to retry with.
+//!
 //! Every case drives real requests through the router harness the polling suite sets up
 //! ([`super::configuration_session_poll::Emulator`]), which mounts AppConfigData and the
 //! AppConfig control plane over one shared engine. The configuration is written and
@@ -123,7 +129,9 @@ async fn a_next_poll_token_may_not_be_presented_before_its_interval_has_elapsed(
     for case in POLL_RATE_CASES {
         let name = case.name;
         let emulator = Emulator::new();
-        let hierarchy = deploy_through_a_custom_strategy(&emulator, case).await;
+        let hierarchy =
+            deploy_through_a_custom_strategy(&emulator, case.name, case.content, case.content_type)
+                .await;
 
         // The first poll of a session is always served: no token of its own has been
         // minted yet, so there is no interval to have elapsed.
@@ -257,7 +265,9 @@ async fn a_sessions_floor_binds_the_token_a_served_poll_minted() {
     for case in POLL_RATE_CASES {
         let name = case.name;
         let emulator = Emulator::new();
-        let hierarchy = deploy_through_a_custom_strategy(&emulator, case).await;
+        let hierarchy =
+            deploy_through_a_custom_strategy(&emulator, case.name, case.content, case.content_type)
+                .await;
 
         // The first poll of a session is served: the token it presents was minted by the
         // start rather than by a poll, so no interval has to have elapsed.
@@ -386,6 +396,233 @@ async fn a_sessions_floor_binds_the_token_a_served_poll_minted() {
         // While the successor THAT poll minted is inside the interval, so it is refused.
         let early = emulator.get_latest_configuration(&rotated).await;
         assert_too_early(&early, name, "the successor of the accepted poll");
+    }
+}
+
+/// One poll chain, walked `depth` served polls forward before every token it has already
+/// served is re-presented inside the interval the session negotiated.
+///
+/// The rows differ along what the rule generalises over: how many tokens the client has
+/// already polled (the chain's depth), the interval the session asks for — each published
+/// bound of the modelled `range 15..86400` on
+/// `StartConfigurationSessionRequest.RequiredMinimumPollIntervalInSeconds`, a value inside
+/// it, and no request at all — and the form, size and content type of the configuration
+/// being served, because none of that changes which token the floor binds.
+struct ChainCase {
+    name: &'static str,
+    /// `RequiredMinimumPollIntervalInSeconds` the session asks for; `None` for a session
+    /// that asks for no floor.
+    requested: Option<i32>,
+    /// The interval every poll of the chain must report, which is also the one it enforces.
+    reported: i32,
+    /// How many polls of the chain are served before the already-served tokens are
+    /// re-presented: at least one, since the first poll is what mints a successor at all.
+    depth: usize,
+    content: &'static [u8],
+    content_type: &'static str,
+}
+
+const CHAIN_CASES: &[ChainCase] = &[
+    ChainCase {
+        name: "no interval requested, two polls deep",
+        requested: None,
+        reported: DEFAULT_POLL_INTERVAL_IN_SECONDS,
+        depth: 2,
+        content: br#"{"tier":"two"}"#,
+        content_type: "application/json",
+    },
+    ChainCase {
+        name: "the modelled minimum interval, one poll deep",
+        requested: Some(15),
+        reported: 15,
+        depth: 1,
+        content: b"on",
+        content_type: "text/plain",
+    },
+    ChainCase {
+        name: "a one-minute interval, two polls deep",
+        requested: Some(60),
+        reported: 60,
+        depth: 2,
+        content: br#"{"gate":"open"}"#,
+        content_type: "application/json",
+    },
+    ChainCase {
+        name: "a ten-minute interval, three polls deep",
+        requested: Some(600),
+        reported: 600,
+        depth: 3,
+        content: b"tier: one\nextra: 2\n",
+        content_type: "application/x-yaml",
+    },
+    ChainCase {
+        name: "the modelled maximum interval, two polls deep, non-utf8 blob",
+        requested: Some(86_400),
+        reported: 86_400,
+        depth: 2,
+        content: &[0x00, 0x9f, 0x92, 0x96, 0xff],
+        content_type: "application/octet-stream",
+    },
+];
+
+/// The floor a session negotiated binds ONE token of its poll chain at a time — the newest
+/// one a served poll minted — whatever depth the chain has reached: that token is refused
+/// until its own interval has passed, while EVERY token the client has already polled,
+/// from the one the session was started with to the predecessor of the newest, is served
+/// again inside that same interval and mints a successor of its own, which is in turn the
+/// token its interval binds.
+///
+/// A session that negotiated no floor has nothing to enforce, so every token of its chain
+/// is served at once.
+#[tokio::test]
+async fn every_token_a_poll_chain_has_served_stays_serveable_inside_the_floor() {
+    for case in CHAIN_CASES {
+        let name = case.name;
+        let emulator = Emulator::new();
+        let hierarchy =
+            deploy_through_a_custom_strategy(&emulator, name, case.content, case.content_type)
+                .await;
+        let reported = case.reported.to_string();
+        let interval = case
+            .requested
+            .map(|seconds| Duration::from_secs(u64::from(seconds.unsigned_abs())));
+
+        // Walk the chain forward, polling as a client honouring the reported obligation
+        // does: each token a served poll minted is presented once its own interval has
+        // passed, which the test drives by moving the stored mint instant rather than by
+        // waiting the interval out. The token the session was STARTED with was minted by
+        // no poll and needs nothing moved.
+        let initial = start_session(&emulator, &hierarchy, case.requested).await;
+        let mut chain = vec![initial.clone()];
+        for step in 0..case.depth {
+            let token = chain
+                .last()
+                .expect("the chain always holds the token of the session's own start")
+                .clone();
+            if let Some(interval) = interval.filter(|_| step > 0) {
+                set_mint_instant(&emulator, &token, interval);
+            }
+            let served = emulator.get_latest_configuration(&token).await;
+            assert_eq!(
+                served.status,
+                200,
+                "case {name}: poll {step} of the chain expected 200, got {} body {}",
+                served.status,
+                served.text()
+            );
+            assert_eq!(
+                served.header("next-poll-interval-in-seconds"),
+                Some(reported.as_str()),
+                "case {name}: poll {step} must report a {reported}s obligation, got {:?}",
+                served.header("next-poll-interval-in-seconds")
+            );
+            let minted = served.next_token();
+            assert!(
+                !chain.contains(&minted),
+                "case {name}: poll {step} must mint a token of its own, got {minted} back"
+            );
+            chain.push(minted);
+        }
+
+        // The newest token is the one the last served poll minted and no poll has presented:
+        // it is the token the floor binds, so it is refused while its interval runs — and
+        // served at once by a session that negotiated no floor at all.
+        let newest = chain
+            .last()
+            .expect("the walk above pushed the token its last poll minted")
+            .clone();
+        let newest_reply = emulator.get_latest_configuration(&newest).await;
+        if case.requested.is_some() {
+            assert_too_early(&newest_reply, name, "the token the last served poll minted");
+        } else {
+            assert_eq!(
+                newest_reply.status,
+                200,
+                "case {name}: a session with no negotiated floor serves its newest token at \
+                 once, got {} body {}",
+                newest_reply.status,
+                newest_reply.text()
+            );
+        }
+
+        // Inside that very interval, every token the client has ALREADY polled is served
+        // again: the floor is not a session-wide lock, so a client whose poll response it
+        // failed to persist can re-present the token it still holds.
+        for (position, token) in chain.iter().take(case.depth).enumerate() {
+            let replayed = emulator.get_latest_configuration(token).await;
+            assert_eq!(
+                replayed.status,
+                200,
+                "case {name}: re-presenting token {position} of the chain expected 200, got {} \
+                 body {}",
+                replayed.status,
+                replayed.text()
+            );
+            // Each entry carries the version the token it is keyed by was last served, so
+            // the token the session was started with serves the deployed bytes over again,
+            // while one a served poll minted already holds that version and is answered the
+            // modelled no-change form.
+            let expected: &[u8] = if position == 0 { case.content } else { &[] };
+            assert_eq!(
+                replayed.body.as_ref(),
+                expected,
+                "case {name}: re-presented token {position} expected the payload \
+                 {expected:?}, got {:?}",
+                replayed.body
+            );
+            assert_eq!(
+                replayed.header("next-poll-interval-in-seconds"),
+                Some(reported.as_str()),
+                "case {name}: re-presented token {position} must report a {reported}s \
+                 obligation, got {:?}",
+                replayed.header("next-poll-interval-in-seconds")
+            );
+
+            // A re-presentation is a served poll like any other: it mints a successor of
+            // its own, and THAT token is the one its interval binds.
+            let minted = replayed.next_token();
+            assert!(
+                !chain.contains(&minted),
+                "case {name}: re-presented token {position} must mint a token of its own, got \
+                 {minted} back"
+            );
+            let early = emulator.get_latest_configuration(&minted).await;
+            if case.requested.is_some() {
+                assert_too_early(
+                    &early,
+                    name,
+                    &format!("the successor re-presented token {position} minted"),
+                );
+            } else {
+                assert_eq!(
+                    early.status,
+                    200,
+                    "case {name}: with no negotiated floor the successor of re-presented token \
+                     {position} is served at once, got {} body {}",
+                    early.status,
+                    early.text()
+                );
+            }
+        }
+
+        // And re-presenting is repeatable: a token the client holds stays serveable for the
+        // rest of its own lifetime, however many polls it has served.
+        let again = emulator.get_latest_configuration(&initial).await;
+        assert_eq!(
+            again.status,
+            200,
+            "case {name}: the token the session was started with must stay serveable, got {} \
+             body {}",
+            again.status,
+            again.text()
+        );
+        assert_eq!(
+            again.body.as_ref(),
+            case.content,
+            "case {name}: every re-presentation of the initial token serves the deployed \
+             bytes, got {:?}",
+            again.body
+        );
     }
 }
 
@@ -526,7 +763,12 @@ async fn start_session(
 /// through a caller-created deployment strategy, exactly as a client sets a
 /// configuration up — then ask the control plane for the deployment's state, so the data
 /// plane is only polled for a deployment AppConfig reports finished.
-async fn deploy_through_a_custom_strategy(emulator: &Emulator, case: &PollRateCase) -> Hierarchy {
+async fn deploy_through_a_custom_strategy(
+    emulator: &Emulator,
+    case: &str,
+    content: &[u8],
+    content_type: &str,
+) -> Hierarchy {
     let hierarchy = emulator
         .create_hierarchy("MyApp", "Prod", "MyProfile")
         .await;
@@ -553,9 +795,9 @@ async fn deploy_through_a_custom_strategy(emulator: &Emulator, case: &PollRateCa
                 "/applications/{application_id}/configurationprofiles/{profile_id}\
                  /hostedconfigurationversions"
             ),
-            case.content_type,
+            content_type,
             &[],
-            Bytes::copy_from_slice(case.content),
+            Bytes::copy_from_slice(content),
         )
         .await;
     assert_eq!(
@@ -620,7 +862,6 @@ async fn deploy_through_a_custom_strategy(emulator: &Emulator, case: &PollRateCa
         DEPLOYMENT_COMPLETE,
         "case {case}: the control plane must report the deployment finished, got {}",
         deployment.text(),
-        case = case.name,
     );
     hierarchy
 }
