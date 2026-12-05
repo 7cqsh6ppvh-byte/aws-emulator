@@ -224,8 +224,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: "the private pricing contract store is unavailable".to_string(),
             })
         })?;
-        let mut state = state.lock();
-
         // "This value confirms that you have access to the contract you are
         // associating": the id is the contract document's, read off the record the
         // ARN resolves to, so a request presenting another one is refused — and the
@@ -233,13 +231,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // holds no contract under is the modeled 404 instead, decided before the
         // confirmation value is weighed, so the answer to an absent ARN never
         // depends on what the request presented.
-        let confirms_access = state
-            .private_pricing_contracts
-            .get(&input.contract_arn)
-            .ok_or_else(|| arn_not_found(&input.contract_arn))?
-            .contract_document_id
-            == input.contract_document_id;
-        if !confirms_access {
+        //
+        // Both decisions are taken from facts read under a guard that is RELEASED
+        // again before the refusal is composed ([`crate::state::contract_access`]),
+        // because composing it resolves the caller's identity, which reaches
+        // another service's store: that never happens inside this service's
+        // critical section.
+        let access =
+            crate::state::contract_access(&state, &input.contract_arn, &input.contract_document_id)
+                .ok_or_else(|| arn_not_found(&input.contract_arn))?;
+        if !access.confirms_access {
             return Err(not_authorized(
                 "the contractDocumentId in the request does not match the contract document",
                 &input.contract_arn,
@@ -253,9 +254,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it took it. A contract the account already holds associated is left
         // exactly as it was and answered the same success, which is what makes
         // retrying a call that already succeeded safe.
-        let was_associated = state
-            .set_contract_association(&input.contract_arn, now)
-            .ok_or_else(|| arn_not_found(&input.contract_arn))?;
+        let was_associated = {
+            let mut store = state.lock();
+            store.set_contract_association(&input.contract_arn, now)
+        }
+        .ok_or_else(|| arn_not_found(&input.contract_arn))?;
 
         // The record of a state-changing call: whose association was recorded
         // against which contract, and whether the account already held one. The id

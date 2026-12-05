@@ -189,6 +189,53 @@ impl PrivatePricingContract {
     }
 }
 
+/// What the private pricing contract an ARN names admits from the caller: the
+/// facts every contract-plane access refusal of this service is decided from,
+/// each one a fact of the STORED contract weighed against what the request
+/// presented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContractAccess {
+    /// Whether the `contractDocumentId` the request presented is the one
+    /// printed on the contract document
+    /// ([`PrivatePricingContract::contract_document_id`]): "this value confirms
+    /// that you have access to the contract", so a request presenting another
+    /// one is refused.
+    pub confirms_access: bool,
+    /// Whether the contract's recorded restrictions block the self-service
+    /// actions [`CONTRACT_RESTRICTION_ATTESTATION_SELF_SERVICE_BLOCKED`] names
+    /// ([`PrivatePricingContract::blocks_self_service_attestation`]).
+    pub blocks_self_service_attestation: bool,
+}
+
+/// The access facts of the contract this store holds under `contract_arn`,
+/// weighed against the `contract_document_id` a request presented — or `None`
+/// when the store holds no contract under that ARN, which refuses the ARN as
+/// the resource that did not resolve rather than the caller.
+///
+/// The facts are read under a guard this takes and RELEASES again, so the
+/// refusal a handler composes from them is composed with NO lock of this
+/// service held: composing it resolves the caller's identity
+/// ([`super::caller_identity_arn`]), which reaches another service's store, and
+/// that must never happen inside this service's critical section. Every
+/// contract-plane refusal that names the caller takes its facts from this one
+/// helper, the way every read of the Enterprise Support profile decides its
+/// boundary through [`super::enterprise_support_read_refusal`].
+///
+/// The presented id is weighed HERE rather than handed back, so the
+/// `@sensitive` value the contract document carries never leaves this module.
+pub fn contract_access(
+    state: &::engine::ServiceState<ComAmazonawsBillingAwsbillingState>,
+    contract_arn: &str,
+    contract_document_id: &str,
+) -> Option<ContractAccess> {
+    let store = state.lock();
+    let contract = store.private_pricing_contracts.get(contract_arn)?;
+    Some(ContractAccess {
+        confirms_access: contract.contract_document_id == contract_document_id,
+        blocks_self_service_attestation: contract.blocks_self_service_attestation(),
+    })
+}
+
 /// The ARN of the private pricing contract with resource id `contract_id`, in
 /// the modeled `arn:aws[a-z-]*:billing::[0-9]{12}:contract/…` form. Billing is
 /// a global service, so the region segment is empty — the same ARN shape

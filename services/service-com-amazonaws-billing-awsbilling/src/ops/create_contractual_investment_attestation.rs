@@ -258,6 +258,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             unavailable_store("the private pricing contract store is unavailable")
         })?;
+
+        // What the contract itself admits from this caller, decided before the
+        // store is locked for the submission below: a contract carrying the
+        // restriction admits no self-service attestation at all, and "this
+        // value confirms that you have access to the contract", so a submission
+        // presenting another `contractDocumentId` than the contract document's
+        // is refused — the refusal echoing neither value, both being
+        // `@sensitive`. The facts are read under a guard that is RELEASED again
+        // before either refusal is composed
+        // ([`crate::state::contract_access`]), because composing one resolves
+        // the caller's identity, which reaches another service's store: that
+        // never happens inside this service's critical section. An ARN this
+        // account holds no contract under decides nothing here — that is the
+        // modeled 404 the lookup under the guard below answers.
+        if let Some(access) =
+            crate::state::contract_access(&state, &input.contract_arn, &input.contract_document_id)
+        {
+            if access.blocks_self_service_attestation {
+                return Err(not_authorized(
+                    &format!(
+                        "the contract restriction {} blocks self-service attestations on it",
+                        crate::state::CONTRACT_RESTRICTION_ATTESTATION_SELF_SERVICE_BLOCKED
+                    ),
+                    &input.contract_arn,
+                    &*self.engine,
+                    ctx,
+                ));
+            }
+            if !access.confirms_access {
+                return Err(not_authorized(
+                    "the contractDocumentId in the request does not match the contract document",
+                    &input.contract_arn,
+                    &*self.engine,
+                    ctx,
+                ));
+            }
+        }
+
         let mut state = state.lock();
         // What the clock already owed the store, materialised before anything
         // is read off it: an attestation whose cancellation has taken effect
@@ -266,8 +304,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.settle_due_cancellations(now);
 
         // The contract the attested investment belongs to. Taken by value: the
-        // record is read for its document id, restrictions and investment
-        // accounts, and the store is written further down.
+        // record is read for its investment accounts, and the store is written
+        // further down. What the contract admits from this caller was decided
+        // above, with no guard of this service held.
         let contract = state
             .private_pricing_contracts
             .get(&input.contract_arn)
@@ -281,33 +320,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
             })?;
-
-        // What the contract itself allows the caller to do, decided before the
-        // request's own values are looked at: a contract carrying the
-        // restriction admits no self-service attestation at all.
-        if contract.blocks_self_service_attestation() {
-            return Err(not_authorized(
-                &format!(
-                    "the contract restriction {} blocks self-service attestations on it",
-                    crate::state::CONTRACT_RESTRICTION_ATTESTATION_SELF_SERVICE_BLOCKED
-                ),
-                &input.contract_arn,
-                &*self.engine,
-                ctx,
-            ));
-        }
-        // "This value confirms that you have access to the contract": the id is
-        // the contract document's, so a submission presenting another one is
-        // refused — and the refusal echoes neither value, both being
-        // `@sensitive`.
-        if input.contract_document_id != contract.contract_document_id {
-            return Err(not_authorized(
-                "the contractDocumentId in the request does not match the contract document",
-                &input.contract_arn,
-                &*self.engine,
-                ctx,
-            ));
-        }
 
         // The investment being attested, under the summary that is its parent.
         let investment = state
