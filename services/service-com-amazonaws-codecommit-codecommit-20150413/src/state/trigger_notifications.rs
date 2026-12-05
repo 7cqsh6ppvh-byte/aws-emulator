@@ -440,11 +440,36 @@ impl TriggerNotification {
     }
 
     /// Publish the record to the Amazon SNS topic the destination names.
+    ///
+    /// The KEY the topic seals its messages under is judged FIRST, and a topic whose key
+    /// admits this service nothing is never published to: the publish CodeCommit makes seals
+    /// the record under that key as it is accepted, so a key policy that withholds the data
+    /// key is a record the topic never receives
+    /// ([`super::trigger_destination_access::topic_publish_grant`]).
     async fn publish(
         &self,
         callback: &::smithy_server_runtime::EmbeddedEmulator,
         region: &str,
     ) -> Result<(), String> {
+        if super::trigger_destination_access::topic_publish_grant(
+            callback,
+            region,
+            &self.destination_arn,
+            &self.repository_arn,
+        )
+        .await
+            == super::trigger_destination_access::InvocationGrant::Withheld
+        {
+            ::tracing::debug!(
+                destination = %self.destination_arn,
+                trigger = %self.trigger_name,
+                "a repository trigger's topic destination seals its messages under a key that \
+                 does not grant this service the data key, so no record is sent to it"
+            );
+            return Err(
+                super::trigger_destination_access::DESTINATION_INACCESSIBLE_MESSAGE.to_string(),
+            );
+        }
         ::service_common::sns_client::sns_client(callback, region)
             .publish()
             .topic_arn(&self.destination_arn)

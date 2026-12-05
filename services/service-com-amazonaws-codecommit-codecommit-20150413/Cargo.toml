@@ -41,6 +41,11 @@ aws-sdk-eventbridge = { version = "1", default-features = false }
 # topic is published to through `service_common::sns_client`, the one construction of
 # that client this workspace holds.
 aws-sdk-lambda = { version = "1", default-features = false }
+# The AWS SDK for KMS, over the same in-process callback: a trigger whose destination is a
+# topic sealed under a customer managed key is published to only where that KEY's own
+# policy admits this service the data key one record needs, which is what `DescribeKey` and
+# `GetKeyPolicy` state (`src/state/trigger_destination_access.rs`).
+aws-sdk-kms = { version = "1", default-features = false }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }
