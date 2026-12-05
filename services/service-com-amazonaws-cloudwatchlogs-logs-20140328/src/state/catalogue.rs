@@ -618,6 +618,16 @@ pub const EMPTY_INDEX_POLICY_DOCUMENT_MESSAGE: &str = "Policy document should co
 /// name the group and its owner because such a policy is keyed by both.
 pub const INDEX_POLICY_LOG_GROUP_NOT_FOUND_MESSAGE: &str = "Log group cannot be found.";
 
+/// The refusal the RESOURCE-SCOPED resource-policy delete answers when the resource it names
+/// carries no policy and the request names no policy of its own.
+///
+/// The policy such a call addresses has no identity but the resource it is attached to, so the
+/// sentence states the member the resource arrived on and nothing else: not the ARN, not the
+/// resource kind, not a policy name the request never carried. A request that DOES name a
+/// policy is answered for the policy it named instead
+/// ([`super::policy_not_found_message`]).
+pub const NO_POLICY_FOR_RESOURCE_ARN_MESSAGE: &str = "No policy found for ResourceArn";
+
 /// How many account-level policies of one type the account may hold when the policy being
 /// put is "scoped to a subset of log groups with the selectionCriteria parameter": for a
 /// transformer policy, "you can create as many as 20 account-level transformer policies",
@@ -1071,6 +1081,7 @@ pub fn batch_import_status_filter_refusal<'s>(
         .any(|status| !BATCH_IMPORT_STATUS_FILTER_VALUES.contains(&status))
         .then(batch_import_status_filter_message)
 }
+
 
 /// The refusal `CancelImportTask` answers when the import task it names has already settled:
 /// the operation "cancels an active import task", and a task in any status but

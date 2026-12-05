@@ -502,8 +502,9 @@ async fn each_deleted_detector_is_gone_from_every_read() {
 
 /// Deleting an ARN no detector is stored under is a missing resource, not a silent success,
 /// and removes nothing — including an ARN this service's own builder produces for an id
-/// nothing minted, the same detector in another Region or another account, another resource
-/// kind, and a value that is not an ARN at all.
+/// nothing minted, the same detector in another Region or another account, and another
+/// resource kind — while a value that is not an ARN at all is refused as the bad parameter it
+/// is, before anything is resolved.
 #[tokio::test]
 async fn deleting_a_detector_the_account_does_not_hold_is_refused() {
     let logs = Logs::new();
@@ -553,7 +554,6 @@ async fn deleting_a_detector_the_account_does_not_hold_is_refused() {
             "an ARN of another service entirely",
             "arn:aws:s3:::an-anomaly-bucket".to_string(),
         ),
-        ("a value that is not an ARN at all", "detector-1".to_string()),
         ("a detector this account already deleted", deleted.clone()),
     ];
 
@@ -571,6 +571,17 @@ async fn deleting_a_detector_the_account_does_not_hold_is_refused() {
             "case {case:?}: expected the refusal to name the ARN that is not there, got {message:?}"
         );
     }
+
+    // A value that is not an ARN at all names no detector that could exist: the member is read
+    // as an ARN before the store is touched, so the parameter is what is refused.
+    let (code, message) = logs
+        .refusal(DELETE, &json!({"anomalyDetectorArn": "detector-1"}))
+        .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        ("InvalidParameterException", "Invalid ARN"),
+        "case a value that is not an ARN at all: got {code} {message:?}"
+    );
 
     // The detector the account DOES hold is untouched, findings and all: no refused delete
     // removed anything.

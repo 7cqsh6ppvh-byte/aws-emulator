@@ -342,6 +342,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // named twice is still one log group.
         let mut named: Vec<&str> = Vec::new();
         for identifier in &input.log_group_identifiers {
+            // Each identifier is read as whichever of the two forms it is BEFORE anything is
+            // looked up: a NAME longer than a log group name may be names no log group, so it
+            // is refused with the sentence the service states that bound with rather than
+            // resolved and reported missing
+            // ([`crate::state::log_group_identifier_length_refusal`]).
+            if let Some(message) = crate::state::log_group_identifier_length_refusal(identifier) {
+                return Err(invalid(message));
+            }
             let name = crate::state::log_group_name_from_identifier(identifier);
             if !named.contains(&name) {
                 named.push(name);

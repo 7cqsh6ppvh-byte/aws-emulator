@@ -200,6 +200,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "logGroupIdentifiers must name one log group".to_string(),
             ));
         };
+        // The identifier is read as whichever of the two forms it is BEFORE anything is looked
+        // up: a NAME longer than a log group name may be names no log group, so it is refused
+        // with the sentence the service states that bound with rather than resolved and
+        // reported missing ([`crate::state::log_group_identifier_length_refusal`]).
+        if let Some(message) = crate::state::log_group_identifier_length_refusal(identifier) {
+            return Err(invalid(message));
+        }
         let log_group_name = crate::state::log_group_name_from_identifier(identifier);
 
         // A log group the account does not hold is refused the way this surface words a

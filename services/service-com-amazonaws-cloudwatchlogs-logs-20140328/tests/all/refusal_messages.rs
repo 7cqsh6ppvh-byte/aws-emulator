@@ -210,9 +210,9 @@ async fn a_delete_that_names_no_policy_is_still_refused() {
         "case no policy attached, no policyName: nothing is there to delete, got {message:?}"
     );
     assert_eq!(
-        message, "The specified resource policy does not exist.",
-        "case no policy attached, no policyName: the service's sentence names the resource kind, \
-         got {message:?}"
+        message, "No policy found for ResourceArn",
+        "case no policy attached, no policyName: the policy has no identity but the resource \
+         it would be attached to, which is what the sentence names, got {message:?}"
     );
 
     // With a policy attached, the same request is refused for the missing revision

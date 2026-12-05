@@ -264,6 +264,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
 
+        // The identifier is read as whichever of the two forms it is BEFORE anything is looked
+        // up: a NAME longer than a log group name may be names no log group, so it is refused
+        // with the sentence the service states that bound with — the bound a name arriving on
+        // `logGroupName` is already held to — rather than resolved and reported missing
+        // ([`crate::state::log_group_identifier_length_refusal`]).
+        if let Some(message) = input
+            .log_group_identifier
+            .as_deref()
+            .and_then(crate::state::log_group_identifier_length_refusal)
+        {
+            return Err(invalid(&message));
+        }
+
         // Naming both log-group selectors, or neither, is the cross-member check the
         // service answers with `ValidationException` rather than with this operation's
         // `InvalidParameterException` (see `crate::state::LOG_GROUP_SELECTORS_EXCLUSIVE`), and

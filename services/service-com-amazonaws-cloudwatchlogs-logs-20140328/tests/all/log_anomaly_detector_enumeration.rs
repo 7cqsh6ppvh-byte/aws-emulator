@@ -444,24 +444,24 @@ async fn the_filter_selects_the_detectors_of_one_log_group() {
         .flat_map(|(_, arns)| arns.clone())
         .next()
         .unwrap_or_else(|| panic!("a detector was created"));
+    // The service states ONE sentence for a value it cannot read as the ARN of a log group,
+    // whichever way the value fails to be one.
+    let invalid_arn = "Invalid ARN".to_string();
     let refused: Vec<(String, String, String)> = vec![
         (
             "a filter that is not an ARN at all".to_string(),
             "enumeration/alpha".to_string(),
-            "1 validation error detected: Unable to parse filterLogGroupArn enumeration/alpha"
-                .to_string(),
+            invalid_arn.clone(),
         ),
         (
             "a filter naming another kind of CloudWatch Logs resource".to_string(),
             detector_arn.clone(),
-            format!("filterLogGroupArn must be a log group ARN, got '{detector_arn}'"),
+            invalid_arn.clone(),
         ),
         (
             "a filter naming another service's resource".to_string(),
             "arn:aws:s3:::enumeration-bucket".to_string(),
-            "filterLogGroupArn must be a log group ARN, got \
-             'arn:aws:s3:::enumeration-bucket'"
-                .to_string(),
+            invalid_arn.clone(),
         ),
         (
             "a filter naming a log stream of a group".to_string(),
@@ -469,10 +469,17 @@ async fn the_filter_selects_the_detectors_of_one_log_group() {
                 "{}:log-stream:enumeration-stream",
                 log_group_arn(REGION, groups[0], false)
             ),
-            format!(
-                "filterLogGroupArn must be a log group ARN, got '{}:log-stream:enumeration-stream'",
-                log_group_arn(REGION, groups[0], false)
-            ),
+            invalid_arn.clone(),
+        ),
+        (
+            "a filter whose log group name segment is empty".to_string(),
+            log_group_arn(REGION, "", false),
+            invalid_arn.clone(),
+        ),
+        (
+            "a filter whose name segment is no log group name".to_string(),
+            log_group_arn(REGION, "enumeration,alpha@beta", false),
+            invalid_arn.clone(),
         ),
     ];
     for (case, filter, sentence) in refused {

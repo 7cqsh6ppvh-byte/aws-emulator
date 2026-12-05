@@ -542,7 +542,9 @@ async fn an_arn_naming_no_stored_taggable_resource_is_refused() {
             "arn:aws:s3:::vended-logs-bucket",
             "InvalidParameterException",
         ),
-        ("not-an-arn", "InvalidParameterException"),
+        // A value the surface cannot read as an ARN at all is refused by that same
+        // pre-flight, under the class it answers a request-validation failure with.
+        ("not-an-arn", "ValidationException"),
     ];
 
     for (resource_arn, expected) in cases {

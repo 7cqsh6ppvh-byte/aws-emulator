@@ -184,6 +184,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the detector on its own, the Region and the account it was created in included.
         let _ = ctx;
 
+        // "The ARN of the anomaly detector that you want to update": the member is read AS AN
+        // ARN before anything is resolved, so a value that is not an ARN at all names no
+        // detector that could exist and is the incorrectly specified parameter it is
+        // ([`crate::state::invalid_arn_message`]) rather than a detector this account happens
+        // not to hold.
+        if let Some(message) = crate::state::invalid_arn_message(&input.anomaly_detector_arn) {
+            return Err(invalid_parameter(message.to_string()));
+        }
+
         // "How often the anomaly detector is to run and look for anomalies": the frequencies
         // this service takes there are the ones it publishes for `EvaluationFrequency`, which
         // are FEWER than the model snapshot declares, so the member is judged here rather

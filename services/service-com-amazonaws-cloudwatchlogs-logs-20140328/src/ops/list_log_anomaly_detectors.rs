@@ -219,20 +219,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
 
-        // A member this operation parses as an ARN and was handed something that is not one
-        // is refused before anything is looked up, with the service's validation-error
-        // message naming the member and the value it could not parse.
-        if let Some(arn) = input.filter_log_group_arn.as_deref() {
-            if let Some(message) = crate::state::unparsable_arn_message("filterLogGroupArn", arn) {
-                return Err(invalid(message));
-            }
-            // A detector watches log groups, so a well-formed ARN of any other kind names
-            // nothing it could be associated with.
-            if !crate::state::is_log_group_arn(arn) {
-                return Err(invalid(format!(
-                    "filterLogGroupArn must be a log group ARN, got '{arn}'"
-                )));
-            }
+        // "Use this to optionally filter the results to only include anomaly detectors that
+        // are associated with the specified log group": the member is read AS THE ARN OF A LOG
+        // GROUP before anything is looked up, so a value this service cannot read as one —
+        // not an ARN at all, an ARN of another service or another kind of resource of this
+        // one, or an ARN whose name segment is no log group name — is refused as the ARN it is
+        // not ([`crate::state::invalid_log_group_arn_message`]) rather than resolved to a
+        // group name and reported as a group the account does not hold.
+        if let Some(message) = input
+            .filter_log_group_arn
+            .as_deref()
+            .and_then(crate::state::invalid_log_group_arn_message)
+        {
+            return Err(invalid(message.to_string()));
         }
 
         let cursor = match input.next_token.as_deref() {

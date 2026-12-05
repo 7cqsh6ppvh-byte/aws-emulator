@@ -251,6 +251,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(AssociateKmsKeyError::validation(message));
         }
+        // "Specify the resourceIdentifier parameter with [...] a query-result resource": the
+        // member is read AS AN ARN before any target is resolved, so a value that is not an
+        // ARN at all is refused as the one the surface could not parse
+        // ([`crate::state::failed_to_parse_arn_message`]) — a request-validation failure of
+        // that surface, which is the class it answers — rather than reported as a target of
+        // neither kind.
+        if let Some(identifier) = input
+            .resource_identifier
+            .as_deref()
+            .filter(|identifier| !crate::state::is_arn(identifier))
+        {
+            return Err(AssociateKmsKeyError::validation(
+                crate::state::failed_to_parse_arn_message(identifier),
+            ));
+        }
         let target = crate::state::resolve_kms_key_target(
             input.log_group_name.as_deref(),
             input.resource_identifier.as_deref(),

@@ -155,13 +155,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
 
-        // A value that is not an ARN at all is refused with the service's validation-error
-        // message naming the member and the value it could not parse; the kind check below
-        // answers a well-formed ARN naming a resource that carries no tags.
-        if let Some(message) =
-            crate::state::unparsable_arn_message("resourceArn", &input.resource_arn)
-        {
-            return Err(invalid(&message));
+        // The tagging surface reads `resourceArn` AS AN ARN before anything is resolved, so a
+        // value it cannot read as one is refused with that surface's own sentence under the
+        // class it answers a request-validation failure with — the same refusal the modelled
+        // walk answers for a value outside the member's bounds or character class
+        // ([`crate::service::INVALID_RESOURCE_ARN_MESSAGE`]). The kind check below answers a
+        // well-formed ARN naming a resource that carries no tags.
+        if !crate::state::is_arn(&input.resource_arn) {
+            return Err(ListTagsForResourceError::validation(
+                crate::service::INVALID_RESOURCE_ARN_MESSAGE,
+            ));
         }
         let Some(resource) = crate::state::tagged_resource(&input.resource_arn) else {
             return Err(invalid(crate::state::UNTAGGABLE_RESOURCE_ARN));

@@ -1992,6 +1992,12 @@ pub use metric_filter_config::*;
 mod destinations;
 pub use destinations::*;
 
+/// What an operation decides about an identifier on its own face — whether it is an ARN at
+/// all, whether it is a log group's, whether its name form is a name this service holds —
+/// before it resolves anything against the store.
+mod preflight;
+pub use preflight::*;
+
 pub use vended_log_templates::{
     configuration_template_key, configuration_template_output_formats, configuration_templates,
     ConfigurationTemplateSource, CONFIGURATION_TEMPLATE_DEFAULT_FIELD_DELIMITER,

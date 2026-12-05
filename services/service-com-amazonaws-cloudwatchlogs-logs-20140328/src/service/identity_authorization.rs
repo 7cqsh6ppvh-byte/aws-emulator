@@ -211,7 +211,7 @@ fn addressed_in(submitted: Option<&::serde_json::Value>, region: &str) -> String
     let named = member(LOG_GROUP_NAME_MEMBER).or_else(|| member(LOG_GROUP_IDENTIFIER_MEMBER));
     // An identifier that is already an ARN names the group itself, whichever account and
     // Region holds it, so it is judged as carried rather than rebuilt here.
-    if let Some(identifier) = named.filter(|value| is_arn(value)) {
+    if let Some(identifier) = named.filter(|value| crate::state::is_arn(value)) {
         return identifier.to_string();
     }
     // A request carrying no log group at all, but naming an ARN of THIS service as the
@@ -228,11 +228,6 @@ fn addressed_in(submitted: Option<&::serde_json::Value>, region: &str) -> String
         named.unwrap_or_default(),
         member(LOG_STREAM_NAME_MEMBER).unwrap_or_default(),
     )
-}
-
-/// Whether `value` is an ARN at all.
-fn is_arn(value: &str) -> bool {
-    crate::state::arn_service_and_resource(value).is_some()
 }
 
 /// Whether `value` is an ARN of THIS service — one whose vendor field is this service's own

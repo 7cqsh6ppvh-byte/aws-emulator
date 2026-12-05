@@ -173,10 +173,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         };
 
-        if let Some(message) =
-            crate::state::unparsable_arn_message("resourceArn", &input.resource_arn)
-        {
-            return Err(invalid(&message));
+        // The tagging surface reads `resourceArn` AS AN ARN before anything is resolved, so a
+        // value it cannot read as one is refused with that surface's own sentence under the
+        // class it answers a request-validation failure with
+        // ([`crate::service::INVALID_RESOURCE_ARN_MESSAGE`]).
+        if !crate::state::is_arn(&input.resource_arn) {
+            return Err(UntagResourceError::validation(
+                crate::service::INVALID_RESOURCE_ARN_MESSAGE,
+            ));
         }
         let Some(resource) = crate::state::tagged_resource(&input.resource_arn) else {
             return Err(invalid(crate::state::UNTAGGABLE_RESOURCE_ARN));

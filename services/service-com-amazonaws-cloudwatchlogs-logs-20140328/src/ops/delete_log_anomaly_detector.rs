@@ -170,6 +170,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut store = state.lock();
 
+        // "The ARN of the anomaly detector to delete": the member is read AS AN ARN before
+        // anything is resolved, so a value that is not an ARN at all names no detector that
+        // could exist and is the incorrectly specified parameter it is
+        // ([`crate::state::invalid_arn_message`]) — not a detector this account happens not to
+        // hold, which would tell the caller to re-create where it has to fix its request.
+        if let Some(message) = crate::state::invalid_arn_message(&input.anomaly_detector_arn) {
+            return Err(
+                DeleteLogAnomalyDetectorErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // "Deletes the specified CloudWatch Logs anomaly detector": the detector deleted is
         // the one the account holds under the ARN the request names, resolved the way every
         // other operation that identifies this resource by `anomalyDetectorArn` resolves one

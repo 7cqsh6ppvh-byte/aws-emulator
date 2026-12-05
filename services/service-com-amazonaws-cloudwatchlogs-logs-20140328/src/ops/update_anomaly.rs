@@ -180,6 +180,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ctx` carries only request metadata; this operation works on the store.
         let _ = ctx;
 
+        // "The ARN of the anomaly detector that this operation is to act on": the member is
+        // read AS AN ARN before anything is resolved, so a value that is not an ARN at all
+        // names no detector that could exist and is the incorrectly specified parameter it is
+        // ([`crate::state::invalid_arn_message`]) rather than a detector this account happens
+        // not to hold.
+        if let Some(message) = crate::state::invalid_arn_message(&input.anomaly_detector_arn) {
+            return Err(invalid_parameter(message.to_string()));
+        }
+
         // "You must specify either anomalyId or patternId, but you can't specify both
         // parameters in the same operation." The pair is checked before anything is read,
         // so a request that names no finding at all is refused as the bad request it is

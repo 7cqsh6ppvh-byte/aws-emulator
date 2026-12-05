@@ -206,6 +206,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operation's limit error reports.
         crate::state::check_index_policy_quotas(&fields).map_err(invalid)?;
 
+        // The identifier is read as whichever of the two forms it is BEFORE anything is looked
+        // up: a NAME longer than a log group name may be names no log group, so it is refused
+        // with the sentence the service states that bound with rather than resolved and
+        // reported missing ([`crate::state::log_group_identifier_length_refusal`]).
+        if let Some(message) =
+            crate::state::log_group_identifier_length_refusal(&input.log_group_identifier)
+        {
+            return Err(PutIndexPolicyErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // `logGroupIdentifier` is "either the log group name or log group ARN", so an ARN
         // resolves to the name the store is keyed by.
         let log_group_name =

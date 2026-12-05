@@ -664,7 +664,6 @@ async fn an_anomaly_detector_arn_the_account_does_not_hold_is_refused_by_arn() {
             format!("arn:aws:logs:{REGION}:123456789012:anomaly-detector:{detector_id}"),
         ),
         ("an ARN of another resource kind", group_arn.clone()),
-        ("a value that is not an ARN at all", "detector-1".to_string()),
     ];
 
     for (case, arn) in &absent {
@@ -699,6 +698,41 @@ async fn an_anomaly_detector_arn_the_account_does_not_hold_is_refused_by_arn() {
             assert_eq!(
                 message, expected,
                 "case {case:?} ({operation}): expected {expected:?}, got {message:?}"
+            );
+        }
+    }
+
+    // A value that is not an ARN at all is refused by every one of those operations as the
+    // parameter it is: the member is read as an ARN before the detector is resolved, so the
+    // caller is told to fix its request rather than that a detector is missing. The blank
+    // value is one of them — it holds no ARN either.
+    for value in ["detector-1", "", "arn:aws:logs"] {
+        let requests: Vec<(&str, Value)> = vec![
+            (
+                "GetLogAnomalyDetector",
+                json!({"anomalyDetectorArn": value}),
+            ),
+            (
+                "DeleteLogAnomalyDetector",
+                json!({"anomalyDetectorArn": value}),
+            ),
+            (
+                "UpdateLogAnomalyDetector",
+                json!({"anomalyDetectorArn": value, "enabled": true}),
+            ),
+            (
+                "UpdateAnomaly",
+                json!({"anomalyDetectorArn": value, "anomalyId": "a".repeat(36)}),
+            ),
+            ("ListAnomalies", json!({"anomalyDetectorArn": value})),
+        ];
+        for (operation, body) in &requests {
+            let (code, message) = logs.refusal(operation, body).await;
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                ("InvalidParameterException", "Invalid ARN"),
+                "case {value:?} ({operation}): a value that is no ARN is a bad parameter, got \
+                 {code} {message:?}"
             );
         }
     }

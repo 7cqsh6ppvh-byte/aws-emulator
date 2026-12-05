@@ -483,8 +483,9 @@ async fn a_stopped_import_reports_the_status_each_batch_ended_in() {
 }
 
 /// `batchImportStatus` selects exactly the batches in the statuses it names — one value, several,
-/// a value no batch of the task is in, every status the filter takes, and none
-/// at all, which excludes nothing.
+/// a value no batch of the task is in, every status the filter takes, and none at all, which
+/// excludes nothing — while a value the filter does not take is refused before the import is
+/// resolved.
 #[tokio::test]
 async fn the_status_filter_selects_exactly_the_batches_in_those_statuses() {
     let logs = Logs::new();
@@ -565,6 +566,55 @@ async fn the_status_filter_selects_exactly_the_batches_in_those_statuses() {
             "case {case:?}: expected the batches {expected:?}, got {reported:?}"
         );
     }
+
+    // A status the filter does not take is refused where the filter is read: the one
+    // `ImportStatus` value a BATCH is never selected by is `CANCELLED`, and the sentence states
+    // the whole set the filter takes, whichever way the request names it.
+    let refused: Vec<(&str, Value)> = vec![
+        (
+            "CANCELLED alone",
+            json!({"batchImportStatus": [IMPORT_STATUS_CANCELLED]}),
+        ),
+        (
+            "CANCELLED beside statuses the filter takes",
+            json!({"batchImportStatus": [IMPORT_STATUS_IN_PROGRESS, IMPORT_STATUS_CANCELLED]}),
+        ),
+    ];
+    for (case, filter) in refused {
+        let mut body = filter;
+        body["importId"] = json!(id);
+        let (code, message) = logs.refusal("DescribeImportTaskBatches", &body).await;
+        assert_eq!(
+            code, "InvalidParameterException",
+            "case {case:?}: a status the filter does not take is a bad parameter, got \
+             {code} / {message}"
+        );
+        assert_eq!(
+            message, "BatchStatus must be one of: IN_PROGRESS, COMPLETED, FAILED",
+            "case {case:?}: the refusal states the set the filter takes, got {message:?}"
+        );
+    }
+
+    // The same refusal for an import this account does not hold: the filter is read before the
+    // id is resolved, so the caller is told which parameter is wrong rather than that the
+    // import is missing.
+    let (code, message) = logs
+        .refusal(
+            "DescribeImportTaskBatches",
+            &json!({
+                "importId": "e0000000-0000-4000-8000-00000000000e",
+                "batchImportStatus": [IMPORT_STATUS_CANCELLED],
+            }),
+        )
+        .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        (
+            "InvalidParameterException",
+            "BatchStatus must be one of: IN_PROGRESS, COMPLETED, FAILED"
+        ),
+        "case an unheld import with a status the filter does not take: got {code} / {message}"
+    );
 }
 
 /// Whatever the page size, paging walks the one enumeration exactly once: every page is at most

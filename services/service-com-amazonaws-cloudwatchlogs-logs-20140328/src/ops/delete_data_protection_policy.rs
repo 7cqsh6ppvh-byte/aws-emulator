@@ -171,17 +171,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // PRE-FLIGHTS it as whichever of the two it is before it looks anything up: a NAME
         // longer than the 512 characters a log group name may have names no log group, so it
         // is refused with the sentence the service states that bound with rather than looked
-        // up. The member itself is bounded wider (`LogGroupIdentifier` is `@length(1, 2048)`,
-        // which an ARN needs), so the modelled walk reports only a value past THAT bound —
-        // `crate::service` words the same two sentences for one it does report.
-        if !input.log_group_identifier.starts_with(crate::service::ARN_PREFIX)
-            && input.log_group_identifier.chars().count()
-                > ::service_common::cloudwatch_logs::MAX_LOG_GROUP_NAME_CHARS
+        // up ([`crate::state::log_group_identifier_length_refusal`], the one reading every
+        // operation that addresses a group by this member applies). The member itself is
+        // bounded wider (`LogGroupIdentifier` is `@length(1, 2048)`, which an ARN needs), so
+        // the modelled walk reports only a value past THAT bound — `crate::service` words the
+        // same two sentences for one it does report.
+        if let Some(message) =
+            crate::state::log_group_identifier_length_refusal(&input.log_group_identifier)
         {
             return Err(
                 DeleteDataProtectionPolicyErrorModeled::InvalidParameterException(
                     InvalidParameterException {
-                        message: Some(crate::service::log_name_length_message()),
+                        message: Some(message),
                     },
                 )
                 .into(),

@@ -230,13 +230,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .filter(|name| !name.trim().is_empty());
                 let Some(policy) = group.resource_policy.as_ref() else {
                     // Nothing is attached, so a policy the request names is not there;
-                    // with no name in the request there is no request member to build
-                    // the refusal from.
+                    // with no name in the request the policy has no identity but the
+                    // resource it would be attached to, which is what the sentence states.
                     return Err(match requested {
                         Some(name) => not_found(&crate::state::policy_not_found_message(name)),
-                        None => not_found(&crate::state::resource_not_found_message(
-                            "resource policy",
-                        )),
+                        None => not_found(crate::state::NO_POLICY_FOR_RESOURCE_ARN_MESSAGE),
                     });
                 };
                 // A `policyName` that names a different policy — or any name at all,

@@ -525,8 +525,9 @@ async fn a_key_association_with_a_bad_target_or_key_is_refused() {
     //
     // The two forms differ in WHAT is wrong: a request naming both target members, or
     // neither, breaks the rule relating the two members and is refused as a request
-    // validation; a resourceIdentifier that resolves to no resource is a bad value, which
-    // is the operation's own modelled parameter error.
+    // validation, and so is an identifier the surface cannot parse as an ARN at all; a
+    // well-formed ARN that resolves to no resource of either kind is a bad value, which is
+    // the operation's own modelled parameter error.
     let bad_targets = [
         ("neither parameter", json!({}), "ValidationException"),
         (
@@ -551,7 +552,7 @@ async fn a_key_association_with_a_bad_target_or_key_is_refused() {
         (
             "a resourceIdentifier that is no ARN at all",
             json!({"resourceIdentifier": group}),
-            "InvalidParameterException",
+            "ValidationException",
         ),
     ];
     for (case, target, expected) in bad_targets {

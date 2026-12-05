@@ -669,7 +669,6 @@ async fn reading_a_detector_the_account_does_not_hold_is_refused() {
             "an ARN naming another kind of resource entirely",
             log_group_arn(REGION, GROUP, false),
         ),
-        ("a value that is not an ARN at all", "detector-1".to_string()),
     ];
 
     for (case, arn) in cases {
@@ -686,6 +685,18 @@ async fn reading_a_detector_the_account_does_not_hold_is_refused() {
             "case {case:?}: expected the refusal to name the ARN that was not found, got {message:?}"
         );
     }
+
+    // A value that is not an ARN at all is not a detector the account does not hold: the
+    // member is read as an ARN before anything is resolved, so it is the parameter that is
+    // wrong.
+    let (code, message) = logs
+        .refusal(GET, &json!({"anomalyDetectorArn": "detector-1"}))
+        .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        ("InvalidParameterException", "Invalid ARN"),
+        "case a value that is not an ARN at all: got {code} {message:?}"
+    );
 
     // The detector the account DOES hold is still readable: a refused read removed nothing.
     let reported = logs.ok(GET, &json!({"anomalyDetectorArn": held})).await;

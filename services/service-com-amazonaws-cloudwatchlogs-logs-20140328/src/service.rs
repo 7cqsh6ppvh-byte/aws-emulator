@@ -61,13 +61,17 @@
 //! the operation's own modelled error set — every set is listed in the crate root's
 //! `OPERATIONS.md`, which is generated from the same Smithy model as the handlers.
 //!
-//! Two classes are answered under another code than the one the operation states for a
-//! modelled-constraint violation, because the recordings of those classes show it: an ARN the
-//! generic resource-tagging surface will not take ([`INVALID_RESOURCE_ARN_MESSAGE`]) and an
-//! identifier a pre-flighting operation read as an ARN and could not parse
-//! ([`preflighted_identifier_refusal`]) are both request-validation failures of a surface
+//! A request a surface PRE-FLIGHTS is refused by that pre-flight rather than by the modelled
+//! walk, so neither the code nor the sentence is the one the operation states for a
+//! modelled-constraint violation: a value the operation reads AS AN ARN and cannot
+//! ([`INVALID_RESOURCE_ARN_MESSAGE`] on the generic resource-tagging surface,
+//! [`preflighted_arn_message`] at a member parsed as an ARN, [`preflighted_identifier_refusal`] for
+//! an identifier read as a log group name or ARN) and a read whose required log groups were
+//! not named ([`required_identifiers_refusal`]) are request-validation failures of a surface
 //! rather than parameters of an operation, and each carries the code and the sentence that
-//! surface states.
+//! surface states. The same pre-flights run in the HANDLERS for a value the modelled walk
+//! admits, through the shared predicates in [`crate::state`], so one value is answered alike
+//! wherever it is refused.
 //!
 //! The framework refuses such a request BEFORE any handler runs — the centralized walk
 //! deserializes, validates, and only then calls `handle` — so [`Service::override_refusal`]
@@ -373,6 +377,31 @@ const VALIDATION_EXCEPTION_OPERATIONS: &[&str] = &[
 /// Sorted, as [`VALIDATION_EXCEPTION_OPERATIONS`] is.
 const NO_REFUSAL_ERROR_OPERATIONS: &[&str] = &["ListTagsLogGroup", "UntagLogGroup"];
 
+/// The operations of the generic resource-tagging surface: each carries the ARN of the
+/// resource it is about on [`TAGGING_RESOURCE_ARN_MEMBER`] and READS that member as an ARN
+/// before any modelled constraint of it is reported, which is why a value that surface will
+/// not take is answered with its own sentence ([`INVALID_RESOURCE_ARN_MESSAGE`]) whichever
+/// constraint the value broke.
+///
+/// Per OPERATION, because the member name alone does not identify the surface: `resourceArn`
+/// is also how the resource-policy operations carry the resource a policy is attached to, and
+/// their recorded refusals state that surface's own sentence instead.
+///
+/// Sorted, like [`VALIDATION_EXCEPTION_OPERATIONS`].
+const TAGGING_OPERATIONS: &[&str] = &["ListTagsForResource", "TagResource", "UntagResource"];
+
+/// The operations that REQUIRE the log groups they report on to be NAMED, and refuse a request
+/// naming none with the sentence that surface states ([`LOG_GROUP_IDENTIFIERS_REQUIRED_MESSAGE`]):
+/// the field-index reads, whose `logGroupIdentifiers` is `@required` with a `@length` minimum of
+/// one, so a list holding no identifier names nothing for the read to report on. The surface
+/// states it as the REQUEST-validation failure it is — the identifiers were not provided — under
+/// the code it answers such a failure with ([`VALIDATION_EXCEPTION`]) rather than as a parameter
+/// of the operation outside its bound.
+///
+/// Sorted, like [`VALIDATION_EXCEPTION_OPERATIONS`].
+const IDENTIFIERS_REQUIRED_OPERATIONS: &[&str] =
+    &["DescribeFieldIndexes", "DescribeIndexPolicies"];
+
 /// The operations that PRE-FLIGHT the log group name or ARN their `logGroupIdentifier`
 /// carries, before the modelled walk's clause is reported: the data-protection delete, whose
 /// recorded refusals of an over-long identifier state neither the member nor the modelled
@@ -437,6 +466,13 @@ struct RefusalWording {
     /// carries, which is worded before the modelled walk is reported
     /// ([`IDENTIFIER_PREFLIGHT_OPERATIONS`]).
     preflights_log_group_identifier: bool,
+    /// Whether this operation belongs to the generic resource-tagging surface, which reads its
+    /// `resourceArn` as an ARN before any modelled constraint of that member is reported
+    /// ([`TAGGING_OPERATIONS`]).
+    preflights_resource_arn: bool,
+    /// Whether this operation requires the log groups it reports on to be named, and states
+    /// that requirement itself for a request naming none ([`IDENTIFIERS_REQUIRED_OPERATIONS`]).
+    requires_log_group_identifiers: bool,
     /// This operation's own input shape, which the constraint set of a COLLECTION member's
     /// elements is read off ([`element_constraints`]); `None` for an operation whose input
     /// declares no collection of constrained scalars.
@@ -451,6 +487,10 @@ fn refusal_wording(operation: &str) -> RefusalWording {
         stated_member_name: stated_member_name(operation),
         words_query_id_bound: QUERY_ID_SENTENCE_OPERATIONS.binary_search(&operation).is_ok(),
         preflights_log_group_identifier: IDENTIFIER_PREFLIGHT_OPERATIONS
+            .binary_search(&operation)
+            .is_ok(),
+        preflights_resource_arn: TAGGING_OPERATIONS.binary_search(&operation).is_ok(),
+        requires_log_group_identifiers: IDENTIFIERS_REQUIRED_OPERATIONS
             .binary_search(&operation)
             .is_ok(),
         input_schema: element_constraints::collection_input_shape(operation),
@@ -591,7 +631,9 @@ fn served_refusal_wording() -> Option<RefusalWording> {
 
 /// The whole message a modelled-constraint refusal of the served operation states: the
 /// sentence the operation words that violation class with where it words one
-/// ([`BLANK_RESOURCE_ID_MESSAGE`], [`query_id_length_message`]), and otherwise the envelope of
+/// ([`BLANK_RESOURCE_ID_MESSAGE`], [`query_id_length_message`],
+/// [`preflighted_arn_message`]), and
+/// otherwise the envelope of
 /// clauses, stated at the positions that operation names ([`restated_at`]).
 ///
 /// `None` declines the refusal and keeps the framework's wording — see [`requirement`].
@@ -603,6 +645,9 @@ fn served_refusal_message(wording: &RefusalWording, violations: &[Violation]) ->
         {
             return Some(BLANK_RESOURCE_ID_MESSAGE.to_string());
         }
+    }
+    if let Some(message) = preflighted_arn_message(violations) {
+        return Some(message.to_string());
     }
     if wording.words_query_id_bound && violations.iter().any(is_query_id_length_breach) {
         return Some(query_id_length_message());
@@ -622,33 +667,101 @@ fn served_refusal_message(wording: &RefusalWording, violations: &[Violation]) ->
 /// `AmazonResourceName`.
 const TAGGING_RESOURCE_ARN_MEMBER: &str = "resourceArn";
 
-/// The `@pattern` the model declares on `AmazonResourceName`
-/// (`smithy_query(query="shape", shape="AmazonResourceName")`): the characters an ARN that
-/// surface takes is built from.
-const TAGGING_RESOURCE_ARN_PATTERN: &str = r"^[\w+=/:,.@-]*$";
-
-/// The whole message the resource-tagging surface refuses an ARN outside that form with:
-/// fixed text naming the member, with nothing of the value in it.
+/// The whole message the resource-tagging surface refuses an ARN it will not take with: fixed
+/// text naming the member, with nothing of the value in it.
 ///
-/// That surface reads the member as an ARN before it reports a modelled constraint, so a
-/// value carrying a character no ARN holds is refused as the ARN it is not — rather than with
-/// the clause naming the character class — and as a request-validation failure of the
-/// surface, which is the code it answers ([`VALIDATION_EXCEPTION`]).
-const INVALID_RESOURCE_ARN_MESSAGE: &str = "Invalid resourceArn";
+/// That surface reads the member as an ARN before it reports a modelled constraint, so a value
+/// it cannot read as one — longer than any ARN it takes, or carrying a character no ARN holds
+/// — is refused as the ARN it is not, rather than with the clause naming the bound or the
+/// character class, and as a request-validation failure of the surface rather than parameters
+/// of an operation, which is the code it answers ([`VALIDATION_EXCEPTION`]).
+///
+/// A member holding NO characters is not one of them: there is no ARN there to read, so the
+/// surface reports the empty value as the modelled minimum it failed, under the operation's own
+/// code — which is what the recorded refusal of a blank `resourceArn` states.
+///
+/// `pub(crate)` for that surface's HANDLERS, which answer the same sentence for a value the
+/// modelled walk admits and they cannot read as an ARN either
+/// ([`crate::ops::list_tags_for_resource`]).
+pub(crate) const INVALID_RESOURCE_ARN_MESSAGE: &str = "Invalid resourceArn";
 
 /// The refusal the resource-tagging surface states for an ARN it will not take, or `None`
-/// when no violation is about that member's form.
+/// when no violation is about that member or the only one is its empty value.
 fn tagging_resource_arn_refusal(violations: &[Violation]) -> Option<Refused> {
     violations
         .iter()
         .any(|violation| {
-            violation.path == TAGGING_RESOURCE_ARN_MEMBER
-                && matches!(&violation.kind, ViolationKind::Pattern(pattern)
-                    if pattern == TAGGING_RESOURCE_ARN_PATTERN)
+            violation.path == TAGGING_RESOURCE_ARN_MEMBER && !is_blank_value(violation)
         })
         .then(|| Refused {
             code: VALIDATION_EXCEPTION.to_string(),
             message: INVALID_RESOURCE_ARN_MESSAGE.to_string(),
+        })
+}
+
+/// Whether `violation` is a member holding NO characters at all: the `@length` minimum of one
+/// character, which only an empty value fails.
+fn is_blank_value(violation: &Violation) -> bool {
+    matches!(violation.kind, ViolationKind::MinLength(min) if min == BLANK_VALUE_MIN_CHARS)
+}
+
+/// The members an operation reads AS AN ARN, by the name a violation's path spells them.
+///
+/// `anomalyDetectorArn` — the ARN of the anomaly detector the detector operations address —
+/// and `filterLogGroupArn` — the ARN of the log group the detector enumeration filters by.
+/// Keyed on the member, so the reading holds wherever that member is carried: the value is
+/// parsed as an ARN by the operation itself ([`crate::state::is_arn`]), which is why a value
+/// whose LENGTH is no ARN's is refused as the ARN it is not rather than reported against the
+/// modelled bound it failed ([`preflighted_arn_message`]).
+const PREFLIGHTED_ARN_MEMBERS: &[&str] = &["anomalyDetectorArn", "filterLogGroupArn"];
+
+/// The sentence an operation states for a member it reads as an ARN whose LENGTH is not an
+/// ARN's, or `None` for a violation of another class, which keeps its clause.
+///
+/// A value holding NO characters holds no ARN, and one holding more characters than any ARN
+/// the member takes is no ARN either, so what refuses both is the operation's own ARN parse —
+/// with the sentence this service states for a member it cannot read as an ARN
+/// ([`crate::state::INVALID_ARN_MESSAGE`]) — before either modelled bound has anything to
+/// report. It is the reading the delivery surface applies to a blank identifier
+/// ([`BLANK_RESOURCE_ID_MESSAGE`]) and the tagging surface to a `resourceArn` it will not take
+/// ([`INVALID_RESOURCE_ARN_MESSAGE`]), worded as these members' own surfaces word it.
+///
+/// The CHARACTER CLASS is a different matter: that is what the service checks of the value's
+/// own text, and a value outside it is reported as the class it failed — the clause the
+/// modelled walk states.
+fn preflighted_arn_message(violations: &[Violation]) -> Option<&'static str> {
+    violations
+        .iter()
+        .any(|violation| {
+            PREFLIGHTED_ARN_MEMBERS.contains(&violation.path.as_str())
+                && matches!(
+                    violation.kind,
+                    ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+                )
+        })
+        .then_some(crate::state::INVALID_ARN_MESSAGE)
+}
+
+/// The member a read names the log groups it reports on by, as a violation's path spells it.
+/// Source: the model — `logGroupIdentifiers` of the field-index reads.
+const LOG_GROUP_IDENTIFIERS_MEMBER: &str = "logGroupIdentifiers";
+
+/// The whole message a read that requires the log groups it reports on to be named refuses a
+/// request naming none with ([`IDENTIFIERS_REQUIRED_OPERATIONS`]): fixed text stating what the
+/// request has to carry, with nothing of the request in it.
+const LOG_GROUP_IDENTIFIERS_REQUIRED_MESSAGE: &str = "LogGroupIdentifier(s) must be provided.";
+
+/// The refusal such a read states for a request whose identifier list holds NONE, or `None`
+/// for a violation of another class, which keeps its clause.
+fn required_identifiers_refusal(violations: &[Violation]) -> Option<Refused> {
+    violations
+        .iter()
+        .any(|violation| {
+            violation.path == LOG_GROUP_IDENTIFIERS_MEMBER && is_blank_value(violation)
+        })
+        .then(|| Refused {
+            code: VALIDATION_EXCEPTION.to_string(),
+            message: LOG_GROUP_IDENTIFIERS_REQUIRED_MESSAGE.to_string(),
         })
 }
 
@@ -711,6 +824,34 @@ fn preflighted_identifier_refusal(violations: &[Violation]) -> Option<Refused> {
     })
 }
 
+/// The whole message an operation that addresses a log group by a name-or-ARN identifier
+/// refuses a BLANK one with: fixed text naming the log group such a value identifies none of,
+/// carrying neither the member it arrived on nor the modelled minimum the empty value failed.
+///
+/// A blank identifier is no name and no ARN, so the surface that reads it as one of the two
+/// states that there is no log group there — the reading the delivery surface applies to a
+/// blank identifier ([`BLANK_RESOURCE_ID_MESSAGE`]) and the detector operations to an ARN
+/// whose length is no ARN's ([`preflighted_arn_message`]). It is a request-validation failure
+/// of that surface, which is the code it carries ([`VALIDATION_EXCEPTION`]) rather than the
+/// operation's own parameter error — as the recorded refusal of an index-policy delete whose
+/// `logGroupIdentifier` holds no characters states, in place of the modelled minimum that
+/// value failed.
+const BLANK_LOG_GROUP_IDENTIFIER_MESSAGE: &str = "LogGroup cannot be empty.";
+
+/// The refusal for a BLANK `logGroupIdentifier`, or `None` for a violation of another class,
+/// which keeps its clause.
+fn blank_log_group_identifier_refusal(violations: &[Violation]) -> Option<Refused> {
+    violations
+        .iter()
+        .any(|violation| {
+            violation.path == LOG_GROUP_IDENTIFIER_MEMBER && is_blank_value(violation)
+        })
+        .then(|| Refused {
+            code: VALIDATION_EXCEPTION.to_string(),
+            message: BLANK_LOG_GROUP_IDENTIFIER_MESSAGE.to_string(),
+        })
+}
+
 /// The code a pre-flighting operation answers the CLAUSE of an identifier violation under,
 /// where that is not the code it states for a parameter of its own: the character class of a
 /// name-or-ARN identifier is read by the surface, so a value outside it is that surface's
@@ -729,12 +870,23 @@ fn preflighted_identifier_code(
 }
 
 /// The whole refusal the served operation answers for `violations`: the code and the message,
-/// chosen together because the two classes a SURFACE words carry both halves of their own
-/// ([`tagging_resource_arn_refusal`], [`preflighted_identifier_refusal`]).
+/// chosen together because every class a SURFACE words carries both halves of its own
+/// ([`tagging_resource_arn_refusal`], [`required_identifiers_refusal`],
+/// [`blank_log_group_identifier_refusal`], [`preflighted_identifier_refusal`]).
 ///
 /// `None` declines the refusal and keeps the framework's wording — see [`requirement`].
 fn served_refusal(wording: &RefusalWording, violations: &[Violation]) -> Option<Refused> {
-    if let Some(refused) = tagging_resource_arn_refusal(violations) {
+    if wording.preflights_resource_arn {
+        if let Some(refused) = tagging_resource_arn_refusal(violations) {
+            return Some(refused);
+        }
+    }
+    if wording.requires_log_group_identifiers {
+        if let Some(refused) = required_identifiers_refusal(violations) {
+            return Some(refused);
+        }
+    }
+    if let Some(refused) = blank_log_group_identifier_refusal(violations) {
         return Some(refused);
     }
     if wording.preflights_log_group_identifier {
@@ -1937,11 +2089,13 @@ mod tests {
         published_enum_order, published_pattern, refusal_code, refusal_wording, served_refusal,
         served_refusal_message, served_refusal_wording, StatedClauses, SubmittedCollections,
         ADDRESSED_DELIVERY_RESOURCES, BLANK_AS_NULL_MEMBERS, BLANK_RESOURCE_ID_MESSAGE,
-        IDENTIFIER_PREFLIGHT_OPERATIONS, INVALID_PARAMETER_EXCEPTION, INVALID_RESOURCE_ARN_MESSAGE,
-        NO_REFUSAL_ERROR_OPERATIONS, PUBLISHED_ENUM_SETS, PUBLISHED_PATTERNS,
+        IDENTIFIERS_REQUIRED_OPERATIONS, IDENTIFIER_PREFLIGHT_OPERATIONS,
+        INVALID_PARAMETER_EXCEPTION, INVALID_RESOURCE_ARN_MESSAGE,
+        LOG_GROUP_IDENTIFIERS_REQUIRED_MESSAGE, NO_REFUSAL_ERROR_OPERATIONS,
+        PREFLIGHTED_ARN_MEMBERS, PUBLISHED_ENUM_SETS, PUBLISHED_PATTERNS,
         QUERY_ID_SENTENCE_OPERATIONS, SERVED_REFUSAL_WORDING, STATED_MEMBER_NAMES,
-        UNPARSABLE_ARN_MESSAGE, VALIDATION_EXCEPTION, VALIDATION_EXCEPTION_OPERATIONS,
-        VALUE_STATING_MEMBERS,
+        TAGGING_OPERATIONS, UNPARSABLE_ARN_MESSAGE, VALIDATION_EXCEPTION,
+        VALIDATION_EXCEPTION_OPERATIONS, VALUE_STATING_MEMBERS,
     };
     use smithy_server_runtime::{Violation, ViolationKind};
 
@@ -2013,7 +2167,12 @@ mod tests {
     /// consulted first.
     #[test]
     fn operation_tables_are_sorted_and_disjoint() {
-        for table in [VALIDATION_EXCEPTION_OPERATIONS, NO_REFUSAL_ERROR_OPERATIONS] {
+        for table in [
+            VALIDATION_EXCEPTION_OPERATIONS,
+            NO_REFUSAL_ERROR_OPERATIONS,
+            TAGGING_OPERATIONS,
+            IDENTIFIERS_REQUIRED_OPERATIONS,
+        ] {
             assert!(
                 table.windows(2).all(|pair| pair[0] < pair[1]),
                 "case {table:?}: the table must be sorted and hold no duplicate"
@@ -2827,6 +2986,183 @@ mod tests {
                  constraint: Member must have length less than or equal to 2048"
             )),
             "case an operation off the pre-flighting surface: got {stated:?}"
+        );
+    }
+
+    /// A value a surface reads AS AN ARN, or the identifiers a read requires, are refused by
+    /// that surface's own pre-flight — whichever modelled constraint the value happens to
+    /// break — while an operation off the surface keeps the clause and its own code.
+    #[test]
+    fn a_preflighted_value_is_refused_as_the_value_it_is_not() {
+        let violation = |member: &str, kind: ViolationKind, value: &str| Violation {
+            path: member.to_string(),
+            kind,
+            value: Some(value.to_string()),
+            sensitive: false,
+        };
+        let refused = |operation: &str, violations: &[Violation]| {
+            served_refusal(&refusal_wording(operation), violations)
+                .map(|refused| (refused.code.to_string(), refused.message.to_string()))
+        };
+
+        // The tagging surface reads `resourceArn` as an ARN first, so every constraint class
+        // of that member is answered with its one sentence — except an EMPTY value, which
+        // holds no ARN to read and keeps the modelled clause under the operation's own code.
+        for operation in TAGGING_OPERATIONS {
+            for (case, kind) in [
+                ("an ARN past the maximum", ViolationKind::MaxLength(1011)),
+                (
+                    "an ARN outside the class",
+                    ViolationKind::Pattern(r"^[\w+=/:,.@-]*$".to_string()),
+                ),
+            ] {
+                let stated = refused(operation, &[violation("resourceArn", kind, "x")]);
+                let expected = Some((
+                    VALIDATION_EXCEPTION.to_string(),
+                    INVALID_RESOURCE_ARN_MESSAGE.to_string(),
+                ));
+                assert_eq!(
+                    stated, expected,
+                    "case {operation} with {case}: expected {expected:?}, got {stated:?}"
+                );
+            }
+            let blank = refused(
+                operation,
+                &[violation("resourceArn", ViolationKind::MinLength(1), "")],
+            );
+            assert_eq!(
+                blank,
+                Some((
+                    INVALID_PARAMETER_EXCEPTION.to_string(),
+                    "1 validation error detected: Value at 'resourceArn' failed to satisfy \
+                     constraint: Member must have length greater than or equal to 1"
+                        .to_string()
+                )),
+                "case {operation} with a blank ARN: the empty value keeps its clause, got \
+                 {blank:?}"
+            );
+        }
+        // An operation that carries the same member OFF that surface keeps the clause: the
+        // resource-policy delete names the resource a policy is attached to by it.
+        let stated = refused(
+            "DeleteResourcePolicy",
+            &[violation(
+                "resourceArn",
+                ViolationKind::Pattern(r"^[\w+=/:,.@-]*$".to_string()),
+                "arn:aws:logs:::*",
+            )],
+        );
+        assert!(
+            stated
+                .as_ref()
+                .is_some_and(|(code, message)| code == INVALID_PARAMETER_EXCEPTION
+                    && message.contains("failed to satisfy")),
+            "case a resource-policy delete with a resourceArn outside the class: got {stated:?}"
+        );
+
+        // A BLANK `logGroupIdentifier` is no name and no ARN, wherever it is carried, while
+        // the same member outside another constraint keeps its clause.
+        for operation in ["DeleteIndexPolicy", "GetTransformer", "PutDataProtectionPolicy"] {
+            let stated = refused(
+                operation,
+                &[violation(
+                    "logGroupIdentifier",
+                    ViolationKind::MinLength(1),
+                    "",
+                )],
+            );
+            assert_eq!(
+                stated,
+                Some((
+                    VALIDATION_EXCEPTION.to_string(),
+                    "LogGroup cannot be empty.".to_string()
+                )),
+                "case {operation} with a blank logGroupIdentifier: got {stated:?}"
+            );
+        }
+
+        // A member read as an ARN whose LENGTH is no ARN's is refused as the ARN it is not,
+        // wherever that member is carried; the same member outside its character class keeps
+        // the clause, which is what the service checks of the value's own text.
+        for member in PREFLIGHTED_ARN_MEMBERS {
+            for (case, kind) in [
+                ("a blank ARN", ViolationKind::MinLength(1)),
+                ("an ARN past the maximum", ViolationKind::MaxLength(2048)),
+            ] {
+                let stated = refused("DeleteLogAnomalyDetector", &[violation(member, kind, "")]);
+                assert_eq!(
+                    stated,
+                    Some((
+                        INVALID_PARAMETER_EXCEPTION.to_string(),
+                        crate::state::INVALID_ARN_MESSAGE.to_string()
+                    )),
+                    "case {member} with {case}: got {stated:?}"
+                );
+            }
+            let outside_class = refused(
+                "ListLogAnomalyDetectors",
+                &[violation(
+                    member,
+                    ViolationKind::Pattern(r"^[\w#+=/:,.@-]*$".to_string()),
+                    "arn:aws:logs:::*",
+                )],
+            );
+            assert!(
+                outside_class
+                    .as_ref()
+                    .is_some_and(|(_code, message)| message.contains("failed to satisfy")),
+                "case {member} outside its class: the clause stands, got {outside_class:?}"
+            );
+        }
+
+        // A read that requires the log groups it reports on to be named states that
+        // requirement for a list holding none, and keeps the clause for one that is too long.
+        for operation in IDENTIFIERS_REQUIRED_OPERATIONS {
+            let stated = refused(
+                operation,
+                &[violation(
+                    "logGroupIdentifiers",
+                    ViolationKind::MinLength(1),
+                    "0 items",
+                )],
+            );
+            assert_eq!(
+                stated,
+                Some((
+                    VALIDATION_EXCEPTION.to_string(),
+                    LOG_GROUP_IDENTIFIERS_REQUIRED_MESSAGE.to_string()
+                )),
+                "case {operation} naming no log group: got {stated:?}"
+            );
+            let too_many = refused(
+                operation,
+                &[violation(
+                    "logGroupIdentifiers",
+                    ViolationKind::MaxLength(1),
+                    "2 items",
+                )],
+            );
+            assert!(
+                too_many
+                    .as_ref()
+                    .is_some_and(|(_code, message)| message.contains("failed to satisfy")),
+                "case {operation} naming too many log groups: the clause stands, got {too_many:?}"
+            );
+        }
+        // An operation off that surface keeps the clause for an empty identifier list.
+        let stated = refused(
+            "DescribeLogGroups",
+            &[violation(
+                "logGroupIdentifiers",
+                ViolationKind::MinLength(1),
+                "0 items",
+            )],
+        );
+        assert!(
+            stated
+                .as_ref()
+                .is_some_and(|(_code, message)| message.contains("failed to satisfy")),
+            "case an operation off the requiring surface: the clause stands, got {stated:?}"
         );
     }
 }
