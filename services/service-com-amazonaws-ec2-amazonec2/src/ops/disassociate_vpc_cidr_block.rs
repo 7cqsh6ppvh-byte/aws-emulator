@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateVpcCidrBlock
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateVpcCidrBlock`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: lets go of the VPC CIDR block association the request names, wherever in
+//! the account's VPCs it is held and whichever family of block it is an association of, and
+//! answers it in `disassociating` with the instant the clock owes it the terminal
+//! `disassociated` recorded beside it (see
+//! [`crate::state::ComAmazonawsEc2Amazonec2State::vpc_cidr_disassociated_at`]).
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateVpcCidrBlock::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -138,18 +136,106 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateVpcCidrBlock` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateVpcCidrBlockErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateVpcCidrBlock"))
+        use crate::state;
+
+        // `ctx` carries request metadata only, and this operation reads none of it: the
+        // association is named by the request, and the VPC holding it is a fact of the
+        // store. This operation models no `DryRun` member.
+        let _ = ctx;
+
+        // "The association ID for the CIDR block" (`AssociationId`) is `@required` but
+        // modelled `clientOptional`, so a request that left it out reaches this handler as
+        // an empty string rather than being refused at the boundary. A parameter the request
+        // did not carry is EC2's `MissingParameter`.
+        if input.association_id.is_empty() {
+            return Err(state::missing_parameter(
+                "The request must contain the parameter associationId",
+            ));
+        }
+
+        let store = state::require_service_state(&*self.engine)?;
+        let mut store = store.lock();
+        // The clock-owed moves every path that reads a VPC's associations applies: an
+        // association answered as `associating` is `associated`, and one answered as
+        // `disassociating` is `disassociated`, once the due instant has passed — whether or
+        // not anybody called.
+        store.materialize_due_transitions();
+
+        // "Disassociates a CIDR block from a VPC … you must specify its association ID":
+        // the request names the association and nothing else, so an id the account holds no
+        // association for is a refusal, not a no-op — a caller that disassociates twice has
+        // to be able to tell the call that did it from one that did not.
+        let Some((vpc_id, association)) = store.vpc_cidr_association(&input.association_id) else {
+            return Err(state::invalid_vpc_cidr_block_association_id_not_found(
+                &input.association_id,
+            ));
+        };
+
+        // "You cannot disassociate the CIDR block with which you originally created the VPC
+        // (the primary CIDR block)" (`DisassociateVpcCidrBlock`): the request is well formed
+        // and the account may make it, but this association is not one this action may be
+        // asked of — which is EC2's `OperationNotPermitted`. The sentence is AWS's own for
+        // this class: it names the association ID THE REQUEST NAMED, says the block may not
+        // be disassociated and then says why — the primary IPv4 block of a VPC is the one it
+        // was created with, so nothing else of the request or the VPC is part of it.
+        if store.is_primary_vpc_cidr_association(&vpc_id, &association) {
+            return Err(crate::scaffolded::Scaffolded::operation_not_permitted(
+                format!(
+                    "The vpc CIDR block with association ID {association_id} may not be \
+                     disassociated. It is the primary IPv4 CIDR block of the VPC",
+                    association_id = input.association_id,
+                ),
+            ));
+        }
+
+        // "You must detach or delete all gateways and resources that are associated with the
+        // CIDR block before you can disassociate it" (`DisassociateVpcCidrBlock`): while
+        // anything is still cut out of the block, the block cannot be let go of. Asked of
+        // the block THIS association names and of the VPC that holds it, so the same range
+        // in another VPC is not a dependency of this one. Asked only of an association that
+        // still HOLDS its block: one already on its way out is answered as it stands below,
+        // so a repeat of the call cannot be refused what the first call was granted.
+        if association.holds_its_block() {
+            let dependencies = store.vpc_cidr_block_dependencies(&vpc_id, &association);
+            if !dependencies.is_empty() {
+                // A range something is still cut out of is IN USE, which is the condition
+                // EC2 names in the code it answers here — not a missing block and not a bad
+                // request — and the sentence names the association THE REQUEST NAMED and
+                // nothing else: which subnet is still cut out of the block is not part of it.
+                return Err(state::vpc_cidr_block_in_use(
+                    &input.association_id,
+                    association.cidr_block().unwrap_or_default(),
+                ));
+            }
+        }
+
+        // The one writer of a disassociation, so this operation and `DescribeVpcs` cannot
+        // report the association differently: it records `disassociating` — the block is on
+        // its way out, so the VPC no longer holds it — and leaves the terminal
+        // `disassociated` to the clock. The association was read a moment ago under this
+        // same lock, so a `None` here is the store losing it between two reads.
+        let Some((vpc_id, association)) =
+            store.begin_vpc_cidr_disassociation(&input.association_id)
+        else {
+            return Err(state::internal_error(format!(
+                "the CIDR block association '{association_id}' of vpc '{vpc_id}' could not be \
+                 read back to disassociate it",
+                association_id = input.association_id,
+            )));
+        };
+        // The answer reports the association in the member of ITS OWN family: "information
+        // about the IPv4 CIDR block association" (`CidrBlockAssociation`) and "information
+        // about the IPv6 CIDR block association" (`Ipv6CidrBlockAssociation`) are separate
+        // output members, so the one the block does not belong to is left out rather than
+        // carried empty.
+        let (cidr_block_association, ipv6_cidr_block_association) = match association {
+            state::VpcCidrAssociation::Ipv4(association) => (Some(association), None),
+            state::VpcCidrAssociation::Ipv6(association) => (None, Some(association)),
+        };
+        Ok(DisassociateVpcCidrBlockOutput {
+            ipv6_cidr_block_association,
+            cidr_block_association,
+            vpc_id: Some(vpc_id),
+        })
     }
 }

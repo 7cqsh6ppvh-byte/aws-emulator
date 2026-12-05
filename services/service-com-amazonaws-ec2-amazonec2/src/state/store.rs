@@ -1134,6 +1134,25 @@ pub const INVALID_SUBNET_CIDR_RESERVATION_ID_NOT_FOUND: &str =
 pub const INVALID_SUBNET_CIDR_BLOCK_ASSOCIATION_ID_NOT_FOUND: &str =
     "InvalidSubnetCidrBlockAssociationID.NotFound";
 
+/// EC2's error code for a request that named a VPC CIDR block association id no association
+/// of the account has.
+///
+/// The VPC counterpart of the subnet code above, in the same
+/// `Invalid<Resource>ID.NotFound` spelling, built from the id member's own name
+/// (`DisassociateVpcCidrBlockRequest$AssociationId`, a `VpcCidrAssociationId`) — an
+/// association is part of a VPC and is named by one id, so it is reported absent the way
+/// its VPC is ([`INVALID_VPC_ID_NOT_FOUND`]).
+pub const INVALID_VPC_CIDR_BLOCK_ASSOCIATION_ID_NOT_FOUND: &str =
+    "InvalidVpcCidrBlockAssociationID.NotFound";
+
+/// EC2's error code for a request that asked a VPC to let go of a CIDR block something of
+/// the VPC is still cut out of.
+///
+/// The block is not missing and the request is not malformed: the range is IN USE, which is
+/// the condition EC2 names in this code — so a caller that reads the code alone knows it has
+/// to take the resources out of the range before asking again.
+pub const INVALID_CIDR_BLOCK_IN_USE: &str = "InvalidCidrBlock.InUse";
+
 /// EC2's error code for a request that named a DHCP options id no option set of the
 /// account has (EC2 API "Error codes": `InvalidDhcpOptionID.NotFound`).
 pub const INVALID_DHCP_OPTION_ID_NOT_FOUND: &str = "InvalidDhcpOptionID.NotFound";
@@ -1772,6 +1791,19 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// [`Self::materialize_due_transitions`] applies it once the clock has passed it; a VPC
     /// AWS returns ready (the account's default VPC) never has an entry here.
     pub vpc_available_at: BTreeMap<String, Instant>,
+    /// When each VPC CIDR block association that is on its way OUT reaches the terminal
+    /// [`CIDR_BLOCK_STATE_DISASSOCIATED`], for the associations that have such a move owed.
+    ///
+    /// `DisassociateVpcCidrBlock` answers an association in the non-terminal
+    /// [`CIDR_BLOCK_STATE_DISASSOCIATING`] state, so the clock owes it `disassociated` one
+    /// [`TRANSITION_DELAY`] later whether or not anybody calls again — the subnet
+    /// counterpart's arrangement ([`Self::subnet_ipv6_disassociated_at`]), for the two
+    /// association sets a VPC carries. Keyed by `AssociationId`, which is what the request
+    /// names and what the writers of a VPC's associations mint out of the store's own
+    /// counter, so one entry names one association of one VPC whichever family of block it
+    /// holds; [`Self::remove_vpc`] drops the entries of the associations that go with the
+    /// VPC.
+    pub vpc_cidr_disassociated_at: BTreeMap<String, Instant>,
     /// The per-VPC attributes `DescribeVpcAttribute` reports and `ModifyVpcAttribute`
     /// sets, by `VpcId`.
     ///
@@ -4387,6 +4419,7 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             // No VPC, so no Region holds one yet; `insert_vpc` records each VPC's Region.
             vpc_regions: BTreeMap::new(),
             vpc_available_at: BTreeMap::new(),
+            vpc_cidr_disassociated_at: BTreeMap::new(),
             vpc_attributes: BTreeMap::new(),
             // A fresh account has requested no VPC peering connection.
             vpc_peering_connections: BTreeMap::new(),

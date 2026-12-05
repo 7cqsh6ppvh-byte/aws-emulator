@@ -306,23 +306,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (None, false) => None,
         };
 
-        // One VPC holds at most [`MAX_CIDR_BLOCKS_PER_VPC`] blocks of each family, and the
-        // same range is not associated twice: a block that overlaps one the VPC already holds
-        // would leave two associations covering one address.
+        // One VPC holds at most [`crate::state::MAX_CIDR_BLOCKS_PER_VPC`] blocks of each
+        // family, and the same range is not associated twice: a block that overlaps one the
+        // VPC already holds would leave two associations covering one address. The OVERLAP is
+        // asked of the blocks the VPC still HOLDS
+        // ([`crate::state::cidr_association_holds_its_block`]) — a block it has let go of, or
+        // is letting go of, no longer covers its range, so that range may be associated
+        // again. The CEILING is asked of the stored LENGTH of the association set, after the
+        // records of the blocks the VPC has finished with are evicted to make room
+        // ([`crate::state::ComAmazonawsEc2Amazonec2State::evict_settled_vpc_cidr_associations`]):
+        // that is what bounds the set a VPC carries, however many times a caller associates
+        // and disassociates a block. So a block the VPC is still LETTING GO of goes on
+        // consuming the quota — the range is not free for another resource until that move is
+        // over, which is also why the record is not one the eviction above may drop — while
+        // the same range may already be associated again, as the overlap question is what
+        // decides that.
+        store.evict_settled_vpc_cidr_associations(&input.vpc_id);
         let vpc = store
             .vpcs
             .get_mut(&input.vpc_id)
             .ok_or_else(|| state::vpc_not_found_for_user(&input.vpc_id))?;
         if let Some(cidr_block) = ipv4_block.as_deref() {
-            let held = vpc.cidr_block_association_set.iter().flatten();
-            if held.clone().count() >= MAX_CIDR_BLOCKS_PER_VPC {
+            let associations = || vpc.cidr_block_association_set.iter().flatten();
+            if associations().count() >= MAX_CIDR_BLOCKS_PER_VPC {
                 return Err(state::cidr_limit_exceeded(format!(
                     "The vpc '{vpc_id}' already holds the maximum of \
                      {MAX_CIDR_BLOCKS_PER_VPC} IPv4 CIDR blocks",
                     vpc_id = input.vpc_id,
                 )));
             }
-            if held
+            if associations()
+                .filter(|association| {
+                    state::cidr_association_holds_its_block(
+                        association
+                            .cidr_block_state
+                            .as_ref()
+                            .and_then(|state| state.state.as_deref()),
+                    )
+                })
                 .filter_map(|association| association.cidr_block.as_deref())
                 .any(|associated| state::ipv4_cidr_blocks_overlap(associated, cidr_block))
             {
@@ -334,15 +355,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         if let Some(ipv6_cidr_block) = ipv6_block.as_deref() {
-            let held = vpc.ipv6_cidr_block_association_set.iter().flatten();
-            if held.clone().count() >= MAX_CIDR_BLOCKS_PER_VPC {
+            let associations = || vpc.ipv6_cidr_block_association_set.iter().flatten();
+            if associations().count() >= MAX_CIDR_BLOCKS_PER_VPC {
                 return Err(state::cidr_limit_exceeded(format!(
                     "The vpc '{vpc_id}' already holds the maximum of \
                      {MAX_CIDR_BLOCKS_PER_VPC} IPv6 CIDR blocks",
                     vpc_id = input.vpc_id,
                 )));
             }
-            if held
+            if associations()
+                .filter(|association| {
+                    state::cidr_association_holds_its_block(
+                        association
+                            .ipv6_cidr_block_state
+                            .as_ref()
+                            .and_then(|state| state.state.as_deref()),
+                    )
+                })
                 .filter_map(|association| association.ipv6_cidr_block.as_deref())
                 .any(|associated| state::ipv6_cidr_blocks_overlap(associated, ipv6_cidr_block))
             {
@@ -422,12 +451,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// block.
 const CIDR_ASSOCIATION_ID_PREFIX: &str = "vpc-cidr-assoc";
 
-/// How many CIDR blocks of one family a VPC holds.
-///
-/// Amazon VPC User Guide, "VPC CIDR blocks": a VPC has one primary IPv4 block and "you can
-/// add up to four secondary IPv4 CIDR blocks", and the same ceiling applies to its IPv6
-/// blocks — so five of each.
-const MAX_CIDR_BLOCKS_PER_VPC: usize = 5;
+// How many CIDR block association records of one family a VPC keeps, through the one
+// definition of that ceiling in this crate — the same number the store's own retention of
+// settled association records is bounded by, so the ceiling this handler enforces and the
+// length the store keeps cannot disagree.
+use crate::state::MAX_CIDR_BLOCKS_PER_VPC;
 
 /// A requested IPv4 block in the canonical form AWS stores it in ("we modify the specified
 /// CIDR block to its canonical form", `CidrBlock`), through the one reader this crate reads a

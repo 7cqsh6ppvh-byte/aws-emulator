@@ -547,6 +547,25 @@ impl ComAmazonawsEc2Amazonec2State {
     pub fn remove_vpc(&mut self, vpc_id: &str) -> Option<Vpc> {
         let vpc = self.vpcs.remove(vpc_id)?;
         self.vpc_available_at.remove(vpc_id);
+        // A move owed to a CIDR block association OF THIS VPC is owed no longer: the
+        // association went with the VPC, so a later materialisation cannot resurrect a
+        // deleted VPC's association state.
+        let associations = vpc
+            .cidr_block_association_set
+            .iter()
+            .flatten()
+            .filter_map(|association| association.association_id.as_deref())
+            .chain(
+                vpc.ipv6_cidr_block_association_set
+                    .iter()
+                    .flatten()
+                    .filter_map(|association| association.association_id.as_deref()),
+            )
+            .map(str::to_string)
+            .collect::<Vec<String>>();
+        for association_id in associations {
+            self.vpc_cidr_disassociated_at.remove(&association_id);
+        }
         // The Region index entry goes with the VPC as well, so the map cannot outlive the
         // VPCs it places and a VPC id this store no longer holds places nothing.
         self.vpc_regions.remove(vpc_id);

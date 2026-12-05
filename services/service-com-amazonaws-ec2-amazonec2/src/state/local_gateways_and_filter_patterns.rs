@@ -1231,6 +1231,47 @@ pub fn invalid_subnet_cidr_block_association_id_not_found<E>(
     )
 }
 
+/// Refuse a request that named a VPC CIDR block association id no association of the account
+/// has: HTTP 400 [`INVALID_VPC_CIDR_BLOCK_ASSOCIATION_ID_NOT_FOUND`], naming the id the
+/// REQUEST named.
+///
+/// The VPC counterpart of the subnet refusal above, worded on the same terms: EC2 words a
+/// missing association of this kind as the VPC CIDR BLOCK that the association id names, not
+/// as a missing id.
+pub fn invalid_vpc_cidr_block_association_id_not_found<E>(
+    association_id: &str,
+) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::service_error(
+        INVALID_VPC_CIDR_BLOCK_ASSOCIATION_ID_NOT_FOUND,
+        400,
+        format!("The vpc CIDR block association ID '{association_id}' does not exist"),
+    )
+}
+
+/// Refuse a disassociation of a VPC CIDR block one of the VPC's subnets is still cut out of:
+/// HTTP 400 [`INVALID_CIDR_BLOCK_IN_USE`], naming the association ID the REQUEST named and
+/// the block that is occupied.
+///
+/// The sentence is worded on the terms the primary-block refusal of the same operation is —
+/// "The vpc CIDR block with association ID <id> may not be disassociated." and then WHY —
+/// because both answer one question, whether this block may be let go of yet. What is in use
+/// is the RANGE, so the range is named too, and what occupies it is a SUBNET of the VPC: the
+/// caller has to delete that subnet before asking again, and the request carried only the
+/// association id.
+pub fn vpc_cidr_block_in_use<E>(
+    association_id: &str,
+    cidr_block: &str,
+) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::service_error(
+        INVALID_CIDR_BLOCK_IN_USE,
+        400,
+        format!(
+            "The vpc CIDR block with association ID {association_id} may not be disassociated. \
+             The CIDR block {cidr_block} is in use by a subnet"
+        ),
+    )
+}
+
 /// Refuse a request that named a DHCP options id no option set of the account has, the way
 /// EC2 does: HTTP 400 [`INVALID_DHCP_OPTION_ID_NOT_FOUND`], with the id at fault — the
 /// same shape of refusal as the VPC and subnet ones above.

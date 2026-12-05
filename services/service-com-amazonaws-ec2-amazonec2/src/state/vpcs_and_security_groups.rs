@@ -9,7 +9,7 @@
 //! other primitive there.
 
 use super::*;
-use crate::ops::types::NetworkInterfaceAssociation;
+use crate::ops::types::{NetworkInterfaceAssociation, VpcIpv6CidrBlockAssociation};
 
 /// How many lowercase hexadecimal digits an OPAQUE AWS identifier carries after its prefix:
 /// the width [`ComAmazonawsEc2Amazonec2State::mint_opaque_hex_id`] mints, which is the width
@@ -3601,6 +3601,375 @@ pub fn nth_subnet_cidr_block(
         "{}/{prefix_length}",
         ::std::net::Ipv4Addr::from(address)
     ))
+}
+
+// ---------------------------------------------------------------------------
+// The CIDR blocks a VPC holds: finding one association by its id, what still
+// depends on the block it names, and letting that block go
+// ---------------------------------------------------------------------------
+
+/// One of the CIDR block associations a VPC holds, as the family of block it is an
+/// association of.
+///
+/// A VPC carries its associations in TWO sets — `Vpc$CidrBlockAssociationSet` and
+/// `Vpc$Ipv6CidrBlockAssociationSet` — whose ids come out of the one store counter, so an
+/// `AssociationId` names at most one association in at most one of them
+/// (`DisassociateVpcCidrBlockRequest$AssociationId` names nothing else). This is what a
+/// lookup by id answers with, so a caller that found an association knows which of the two
+/// output members reports it without asking the store again.
+#[derive(Debug, Clone)]
+pub enum VpcCidrAssociation {
+    /// An IPv4 block association of the VPC (`Vpc$CidrBlockAssociationSet`).
+    Ipv4(VpcCidrBlockAssociation),
+    /// An IPv6 block association of the VPC (`Vpc$Ipv6CidrBlockAssociationSet`).
+    Ipv6(VpcIpv6CidrBlockAssociation),
+}
+
+impl VpcCidrAssociation {
+    /// The block the association names, whichever family it is of.
+    pub fn cidr_block(&self) -> Option<&str> {
+        match self {
+            Self::Ipv4(association) => association.cidr_block.as_deref(),
+            Self::Ipv6(association) => association.ipv6_cidr_block.as_deref(),
+        }
+    }
+
+    /// The `VpcCidrBlockStateCode` the association is in, whichever family it is of —
+    /// `None` for one carrying no state at all.
+    pub fn state(&self) -> Option<&str> {
+        match self {
+            Self::Ipv4(association) => association
+                .cidr_block_state
+                .as_ref()
+                .and_then(|state| state.state.as_deref()),
+            Self::Ipv6(association) => association
+                .ipv6_cidr_block_state
+                .as_ref()
+                .and_then(|state| state.state.as_deref()),
+        }
+    }
+
+    /// Whether this association still HOLDS the block it names, through the one reader of
+    /// that rule in this crate ([`cidr_association_holds_its_block`]).
+    pub fn holds_its_block(&self) -> bool {
+        cidr_association_holds_its_block(self.state())
+    }
+}
+
+impl ComAmazonawsEc2Amazonec2State {
+    /// The VPC CIDR block association `association_id` names, as the id of the VPC that
+    /// holds it and the association itself — or `None` when no VPC of the account holds one
+    /// with that id.
+    ///
+    /// An association of this kind is named by its own id and nothing else
+    /// (`DisassociateVpcCidrBlockRequest$AssociationId`), so the lookup walks the VPCs' two
+    /// association sets rather than asking for a VPC first — the subnet counterpart's
+    /// arrangement ([`Self::subnet_ipv6_association`]). The id is minted from the store's
+    /// own counter, so at most one association of one VPC carries it.
+    pub fn vpc_cidr_association(
+        &self,
+        association_id: &str,
+    ) -> Option<(String, VpcCidrAssociation)> {
+        self.vpcs.iter().find_map(|(vpc_id, vpc)| {
+            let ipv4 = vpc
+                .cidr_block_association_set
+                .iter()
+                .flatten()
+                .find(|association| association.association_id.as_deref() == Some(association_id))
+                .cloned()
+                .map(VpcCidrAssociation::Ipv4);
+            let found = ipv4.or_else(|| {
+                vpc.ipv6_cidr_block_association_set
+                    .iter()
+                    .flatten()
+                    .find(|association| {
+                        association.association_id.as_deref() == Some(association_id)
+                    })
+                    .cloned()
+                    .map(VpcCidrAssociation::Ipv6)
+            })?;
+            Some((vpc_id.clone(), found))
+        })
+    }
+
+    /// Whether `association` is the association of the PRIMARY block of the VPC `vpc_id` —
+    /// "the CIDR block with which you originally created the VPC"
+    /// (`DisassociateVpcCidrBlock`).
+    ///
+    /// That block is the one the VPC record itself carries (`Vpc$CidrBlock`), and its
+    /// association is one of the entries of `Vpc$CidrBlockAssociationSet` beside the
+    /// secondary ones, so the primary one is told from them by the block it names rather
+    /// than by a second record that could drift from the VPC's own. An IPv6 association is
+    /// never the primary one: a VPC is created with an IPv4 block, and every IPv6 block it
+    /// holds was associated afterwards.
+    pub fn is_primary_vpc_cidr_association(
+        &self,
+        vpc_id: &str,
+        association: &VpcCidrAssociation,
+    ) -> bool {
+        match association {
+            VpcCidrAssociation::Ipv6(_) => false,
+            VpcCidrAssociation::Ipv4(_) => {
+                let Some(primary) = self.vpcs.get(vpc_id).and_then(|vpc| vpc.cidr_block.as_deref())
+                else {
+                    return false;
+                };
+                association.cidr_block() == Some(primary)
+            }
+        }
+    }
+
+    /// What still depends on the block `association` names, OF THE VPC `vpc_id`, as the ids
+    /// of the depending resources.
+    ///
+    /// "You must detach or delete all gateways and resources that are associated with the
+    /// CIDR block before you can disassociate it" (`DisassociateVpcCidrBlock`) — and what is
+    /// associated with a block of a VPC is every SUBNET of that VPC cut out of it: a
+    /// subnet's block is a block of its VPC's ([`crate::ops::create_subnet`]), so a block
+    /// the VPC lets go of would leave those subnets' addresses coming from nothing. Asked of
+    /// the subnets' own blocks, which ARE where a subnet's range is held, so there is no
+    /// second copy of them to drift from; an address an interface holds is an address of its
+    /// SUBNET's block, so it is held through that subnet rather than counted again here.
+    ///
+    /// Scoped to the VPC and to the family of the block, because a block is a block OF A
+    /// VPC: two VPCs may hold the same range, and a subnet of one of them sits in nothing of
+    /// the other's — the same reading [`Self::subnet_ipv6_cidr_block_dependencies`] has, and
+    /// the same per-VPC scope `AssociateVpcCidrBlock` asks its overlap at. The containment
+    /// reader is the family-agnostic one ([`cidr_block_contains_block`]), so one sentence of
+    /// code answers for an IPv4 block and for an IPv6 one.
+    pub fn vpc_cidr_block_dependencies(
+        &self,
+        vpc_id: &str,
+        association: &VpcCidrAssociation,
+    ) -> Vec<String> {
+        let Some(cidr_block) = association.cidr_block() else {
+            return Vec::new();
+        };
+        let mut found: Vec<String> = self
+            .subnets
+            .iter()
+            .filter(|(_, subnet)| subnet.vpc_id.as_deref() == Some(vpc_id))
+            .filter(|(_, subnet)| match association {
+                VpcCidrAssociation::Ipv4(_) => subnet
+                    .cidr_block
+                    .as_deref()
+                    .is_some_and(|held| cidr_block_contains_block(cidr_block, held)),
+                VpcCidrAssociation::Ipv6(_) => subnet
+                    .ipv6_cidr_block_association_set
+                    .iter()
+                    .flatten()
+                    .filter(|association| {
+                        cidr_association_holds_its_block(
+                            association
+                                .ipv6_cidr_block_state
+                                .as_ref()
+                                .and_then(|state| state.state.as_deref()),
+                        )
+                    })
+                    .filter_map(|association| association.ipv6_cidr_block.as_deref())
+                    .any(|held| cidr_block_contains_block(cidr_block, held)),
+            })
+            .map(|(subnet_id, _)| subnet_id.clone())
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// Start the disassociation of the VPC CIDR block association `association_id`, and
+    /// answer the VPC that holds it with the association as it now stands — or `None` when
+    /// no VPC of the account holds one with that id.
+    ///
+    /// The one writer of a VPC disassociation, so `DisassociateVpcCidrBlock` and
+    /// `DescribeVpcs` cannot report one differently. The association is recorded
+    /// [`CIDR_BLOCK_STATE_DISASSOCIATING`], which is what the caller is answered: the block
+    /// is on its way out, so the VPC no longer HOLDS it
+    /// ([`cidr_association_holds_its_block`]) and may be given another one straight away.
+    /// The terminal [`CIDR_BLOCK_STATE_DISASSOCIATED`] is owed to the clock one
+    /// [`TRANSITION_DELAY`] out ([`Self::vpc_cidr_disassociated_at`]) — the arrangement the
+    /// subnet counterpart has ([`Self::begin_subnet_ipv6_disassociation`]). The record
+    /// itself STAYS in the VPC's association set, reporting the block the VPC let go of and
+    /// the state it ended in, which is what the `cidr-block-association.state` and
+    /// `ipv6-cidr-block-association.state` filters of `DescribeVpcs` select
+    /// `disassociating` and `disassociated` associations by.
+    ///
+    /// Idempotent: an association already on its way out keeps the instant already recorded
+    /// for it, so repeating the call cannot hold the move open indefinitely or walk a state
+    /// the clock has already settled backwards.
+    pub fn begin_vpc_cidr_disassociation(
+        &mut self,
+        association_id: &str,
+    ) -> Option<(String, VpcCidrAssociation)> {
+        let (vpc_id, found) = self.vpc_cidr_association(association_id)?;
+        let was_held = found.holds_its_block();
+        let disassociating = || {
+            Some(VpcCidrBlockState {
+                state: Some(CIDR_BLOCK_STATE_DISASSOCIATING.to_string()),
+                status_message: None,
+            })
+        };
+        let vpc = self.vpcs.get_mut(&vpc_id)?;
+        let found = match found {
+            VpcCidrAssociation::Ipv4(_) => {
+                let association = vpc
+                    .cidr_block_association_set
+                    .iter_mut()
+                    .flatten()
+                    .find(|association| {
+                        association.association_id.as_deref() == Some(association_id)
+                    })?;
+                if was_held {
+                    association.cidr_block_state = disassociating();
+                }
+                VpcCidrAssociation::Ipv4(association.clone())
+            }
+            VpcCidrAssociation::Ipv6(_) => {
+                let association = vpc
+                    .ipv6_cidr_block_association_set
+                    .iter_mut()
+                    .flatten()
+                    .find(|association| {
+                        association.association_id.as_deref() == Some(association_id)
+                    })?;
+                if was_held {
+                    association.ipv6_cidr_block_state = disassociating();
+                }
+                VpcCidrAssociation::Ipv6(association.clone())
+            }
+        };
+        if was_held {
+            self.vpc_cidr_disassociated_at
+                .insert(association_id.to_string(), Instant::now() + TRANSITION_DELAY);
+        }
+        Some((vpc_id, found))
+    }
+
+    /// Apply the `disassociating` -> [`CIDR_BLOCK_STATE_DISASSOCIATED`] move every VPC CIDR
+    /// block association whose due instant `now` has passed is owed.
+    ///
+    /// Called from [`Self::materialize_due_transitions`], the one sweep every reader of the
+    /// store runs first: the move was owed at the instant
+    /// [`Self::begin_vpc_cidr_disassociation`] recorded for it whether or not anybody called
+    /// again, so it is applied here rather than slept for.
+    pub(super) fn materialize_due_vpc_cidr_disassociations(&mut self, now: Instant) {
+        let vpcs = &mut self.vpcs;
+        self.vpc_cidr_disassociated_at.retain(|association_id, due_at| {
+            if now < *due_at {
+                return true;
+            }
+            for vpc in vpcs.values_mut() {
+                let ipv4 = vpc
+                    .cidr_block_association_set
+                    .iter_mut()
+                    .flatten()
+                    .find(|association| {
+                        association.association_id.as_deref() == Some(association_id.as_str())
+                    })
+                    .map(|association| &mut association.cidr_block_state);
+                let found = match ipv4 {
+                    Some(state) => Some(state),
+                    None => vpc
+                        .ipv6_cidr_block_association_set
+                        .iter_mut()
+                        .flatten()
+                        .find(|association| {
+                            association.association_id.as_deref() == Some(association_id.as_str())
+                        })
+                        .map(|association| &mut association.ipv6_cidr_block_state),
+                };
+                let Some(block_state) = found else {
+                    continue;
+                };
+                if let Some(state) = block_state.as_mut() {
+                    if state.state.as_deref() == Some(CIDR_BLOCK_STATE_DISASSOCIATING) {
+                        state.state = Some(CIDR_BLOCK_STATE_DISASSOCIATED.to_string());
+                    }
+                }
+                // An association id names ONE association of ONE VPC (it is minted from the
+                // store's own counter), so the walk stops at the one it found.
+                break;
+            }
+            // The transition is applied once; nothing is owed on this association any more.
+            false
+        });
+    }
+
+    /// Make room in the CIDR block association sets of the VPC `vpc_id` by dropping the
+    /// records of the blocks it has FINISHED letting go of, oldest first, until each family
+    /// is back inside [`MAX_CIDR_BLOCKS_PER_VPC`].
+    ///
+    /// This is the retention policy of those records. A settled record
+    /// ([`settled_cidr_association`]) reports a block the VPC has nothing more to do with, so
+    /// it is kept only while its set has room for it: without that, a caller that associates
+    /// and disassociates blocks in a loop would grow one VPC's association sets — and every
+    /// `DescribeVpcs` answer built from them — without bound, since a settled record occupies
+    /// neither the ceiling nor the range any more. A record whose block the VPC still HOLDS,
+    /// or is still letting go of, is never dropped: that record IS the association.
+    ///
+    /// Called by the one writer of a new association before it stores one, which is what
+    /// makes the ceiling that writer enforces a ceiling on the stored LENGTH of each set.
+    pub fn evict_settled_vpc_cidr_associations(&mut self, vpc_id: &str) {
+        let Some(vpc) = self.vpcs.get_mut(vpc_id) else {
+            return;
+        };
+        if let Some(associations) = vpc.cidr_block_association_set.as_mut() {
+            evict_settled_associations(associations, |association| {
+                association
+                    .cidr_block_state
+                    .as_ref()
+                    .and_then(|state| state.state.as_deref())
+            });
+        }
+        if let Some(associations) = vpc.ipv6_cidr_block_association_set.as_mut() {
+            evict_settled_associations(associations, |association| {
+                association
+                    .ipv6_cidr_block_state
+                    .as_ref()
+                    .and_then(|state| state.state.as_deref())
+            });
+        }
+    }
+}
+
+/// How many CIDR block association RECORDS a VPC keeps of one family.
+///
+/// Amazon VPC User Guide, "VPC CIDR blocks": a VPC has one primary IPv4 block and "you can
+/// add up to four secondary IPv4 CIDR blocks", and the same ceiling applies to its IPv6
+/// blocks — so five of each. It bounds the stored LENGTH of each association set, the
+/// records of settled blocks included ([`ComAmazonawsEc2Amazonec2State::evict_settled_vpc_cidr_associations`]),
+/// so the set a VPC carries cannot grow however many times a caller associates and
+/// disassociates a block.
+pub const MAX_CIDR_BLOCKS_PER_VPC: usize = 5;
+
+/// Is an association in this `VpcCidrBlockStateCode` state SETTLED — a record of a block the
+/// VPC has finished with, rather than one it holds or is still letting go of?
+///
+/// `disassociated`, `failed` and any other state that neither holds the block
+/// ([`cidr_association_holds_its_block`]) nor is the transient `disassociating` are settled;
+/// an association carrying no state at all is read as holding its block, so it is not.
+pub fn settled_cidr_association(state: Option<&str>) -> bool {
+    !cidr_association_holds_its_block(state) && state != Some(CIDR_BLOCK_STATE_DISASSOCIATING)
+}
+
+/// Drop settled records from `associations`, oldest first, until it is back inside
+/// [`MAX_CIDR_BLOCKS_PER_VPC`] with room for one more — or until it holds no settled record
+/// to drop, which is what leaves a VPC at its real ceiling refused rather than silently
+/// losing an association it still holds.
+///
+/// `state_of` reads one record's state code, which is the only thing the two association
+/// shapes of a VPC spell differently.
+fn evict_settled_associations<T>(
+    associations: &mut Vec<T>,
+    state_of: impl for<'a> Fn(&'a T) -> Option<&'a str>,
+) {
+    while associations.len() >= MAX_CIDR_BLOCKS_PER_VPC {
+        let Some(settled) = associations
+            .iter()
+            .position(|association| settled_cidr_association(state_of(association)))
+        else {
+            break;
+        };
+        associations.remove(settled);
+    }
 }
 
 /// `cidr_block` as its base address and prefix length, or `None` when it is not an IPv4

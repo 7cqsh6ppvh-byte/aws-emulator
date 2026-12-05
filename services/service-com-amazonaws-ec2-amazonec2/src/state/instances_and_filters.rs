@@ -1018,6 +1018,12 @@ impl ComAmazonawsEc2Amazonec2State {
                 // more.
                 false
             });
+        // And the same move for a block a VPC is letting go of: an association
+        // `DisassociateVpcCidrBlock` left `disassociating` has reached the terminal
+        // `disassociated` at the instant that write recorded for it, whether or not anybody
+        // called again — the subnet move just above, for the two association sets a VPC
+        // carries.
+        self.materialize_due_vpc_cidr_disassociations(now);
         // A VPN static route `CreateVpnConnectionRoute` answered as `pending` is
         // `available` once its due instant has passed, whether or not anybody called — the
         // same contract as a `pending` VPC's move above.

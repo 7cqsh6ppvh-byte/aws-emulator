@@ -339,12 +339,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(state::invalid_vpc_id_not_found(&input.vpc_id));
         };
         // A subnet's block is a block OF its VPC's, so it has to sit inside one of the
-        // IPv4 blocks associated with the VPC — the primary one or any block a later
-        // association added.
+        // IPv4 blocks the VPC still HOLDS — the primary one or any block a later
+        // association added, and never one the VPC is letting go of
+        // ([`crate::state::cidr_association_holds_its_block`]), which is the same reading
+        // the IPv6 side below has.
         let within_vpc = vpc
             .cidr_block_association_set
             .iter()
             .flatten()
+            .filter(|association| {
+                state::cidr_association_holds_its_block(
+                    association
+                        .cidr_block_state
+                        .as_ref()
+                        .and_then(|state| state.state.as_deref()),
+                )
+            })
             .filter_map(|association| association.cidr_block.as_deref())
             .any(|associated| state::ipv4_cidr_block_contains(associated, &cidr_block));
         if !within_vpc {
