@@ -38,7 +38,7 @@ fn page(rows: &[&str]) -> Ink {
             }
         }
     }
-    Ink::of(&gray)
+    Ink::within(&gray, None)
 }
 
 /// The band of rows that page's line of ink stands in.

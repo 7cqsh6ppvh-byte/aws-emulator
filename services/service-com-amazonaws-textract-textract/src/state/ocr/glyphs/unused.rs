@@ -73,7 +73,7 @@ fn drawn(ch: char, scale: usize) -> (Ink, Line, GlyphBox) {
             }
         }
     }
-    let ink = Ink::of(&page);
+    let ink = Ink::within(&page, None);
     let marks = ink.text_lines().expect("one line of ink");
     let band = marks.into_iter().next().expect("one line of ink");
     let line = line_of(&band.glyphs, band.top, band.bottom);

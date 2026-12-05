@@ -97,11 +97,34 @@ const SHEET_CARRIES_BAND: f32 = 0.35;
 const CORNER_PATCH: f32 = 0.01;
 
 /// A rectangle of the raster, in pixels, as `x0..=x1` by `y0..=y1`.
-struct Bounds {
-    x0: usize,
-    x1: usize,
-    y0: usize,
-    y1: usize,
+pub(super) struct Bounds {
+    pub(super) x0: usize,
+    pub(super) x1: usize,
+    pub(super) y0: usize,
+    pub(super) y1: usize,
+}
+
+impl Bounds {
+    /// Whether the pixel `(x, y)` of the raster lies in this rectangle.
+    pub(super) fn holds(&self, x: usize, y: usize) -> bool {
+        (self.x0..=self.x1).contains(&x) && (self.y0..=self.y1).contains(&y)
+    }
+}
+
+/// Where the PAGE was detected on a submitted raster: what a `PAGE` block reports of it,
+/// and which pixels of the raster it covers.
+///
+/// The pixels come back with the measurement because the page is where its CHARACTERS are
+/// read as well as what the `PAGE` block reports: what lies outside a detected sheet is the
+/// frame it was photographed in, no part of any page, so it takes no part in telling the
+/// page's ink from its ground ([`super::Ink::within`]).
+pub(super) struct DetectedPage {
+    /// The page's extent and its own outline, as a `PAGE` block reports them.
+    pub(super) marks: Marks,
+    /// The pixels the page covers, for a page covering PART of the raster; `None` where the
+    /// page is the whole of what was submitted, which is the whole of what was examined for
+    /// it.
+    pub(super) pixels: Option<Bounds>,
 }
 
 /// The one TONE a band of the raster carries, and how far its own pixels vary from it.
@@ -122,13 +145,17 @@ impl Band {
 
 /// Where the PAGE was detected on the submitted raster, as fractions of the raster's own
 /// width and height, measured in the frame the page was submitted in: the box around the
-/// sheet and the outline of the sheet's own corners.
-pub(super) fn detected_page(gray: &GrayImage) -> Marks {
+/// sheet and the outline of the sheet's own corners, with the pixels that sheet covers.
+pub(super) fn detected_page(gray: &GrayImage) -> DetectedPage {
+    let whole = DetectedPage {
+        marks: Marks::whole_page(),
+        pixels: None,
+    };
     let (width, height) = (gray.width() as usize, gray.height() as usize);
     if width == 0 || height == 0 {
-        return Marks::whole_page();
+        return whole;
     }
-    let whole = Bounds {
+    let everything = Bounds {
         x0: 0,
         x1: width - 1,
         y0: 0,
@@ -136,10 +163,14 @@ pub(super) fn detected_page(gray: &GrayImage) -> Marks {
     };
     // Nothing frames the raster: the page is the whole of what was examined for it, and the
     // corners of that page are the raster's own.
-    let Some((page, band)) = framed_page(gray, &whole) else {
-        return Marks::whole_page();
+    let Some((page, band)) = framed_page(gray, &everything) else {
+        return whole;
     };
-    sheet_marks(gray, &page, &band, width, height)
+    let marks = sheet_marks(gray, &page, &band, width, height);
+    DetectedPage {
+        marks,
+        pixels: Some(page),
+    }
 }
 
 /// The sheet inside `page`, as the box around it and the OUTLINE of its own corners.

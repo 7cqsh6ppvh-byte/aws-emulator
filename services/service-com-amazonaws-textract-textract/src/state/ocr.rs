@@ -15,14 +15,22 @@
 //!    magic bytes name, bounded by [`MAX_RASTER_SIDE`], [`MAX_RASTER_PIXELS`] and
 //!    [`MAX_RASTER_ALLOC`] so one request cannot turn a small compressed file into
 //!    unbounded work.
-//! 2. **Measure the ink** — Otsu's method (N. Otsu, 1979: the threshold that maximises
-//!    the between-class variance of the grey histogram) splits the page into ink and
+//! 2. **Detect the page, then measure its ink** — WHERE the page sits on the raster is
+//!    measured first ([`sheet`]): the sheet its marks stand on, which is the whole raster for
+//!    a page rendered or scanned as a page and the part of it the sheet covers for a page
+//!    photographed or scanned inside a larger frame. The page's ink is then measured INSIDE
+//!    that page ([`Ink::within`]): Otsu's method (N. Otsu, 1979: the threshold that maximises
+//!    the between-class variance of the grey histogram) splits it into ink and
 //!    ground. Ink is the SMALLER of the two classes, so a light page with dark text and a
 //!    dark page with light text are both read; two classes closer together than
 //!    [`MIN_INK_CONTRAST`] are sensor or compression noise on a blank page, not ink. Each
 //!    pixel then carries how far it lies from the ground's own level towards the ink's,
 //!    rather than a bit: the text of a page rendered at any ordinary size is
-//!    anti-aliased, and a stroke of a small glyph can be nothing but its own edges.
+//!    anti-aliased, and a stroke of a small glyph can be nothing but its own edges. The
+//!    frame around a photographed sheet is no part of the page, so it takes no part in that
+//!    split and carries no ink of its own: a page's marks are told from the ground THEY
+//!    stand on, and counting the frame's pixels in would decide which of the page's tones is
+//!    its ink by how much of the frame the sheet happens to cover.
 //! 3. **Segment** — a horizontal projection profile of the ink gives the page's text
 //!    lines; a vertical profile within one line gives its marks, and the way those marks
 //!    are spaced — against the cell a monospaced line sets them in, or against the pitch a
@@ -66,9 +74,7 @@
 //!    typographic grid. Each measurement is both the box around the ink and its
 //!    [`Outline`] — the four extreme marks themselves — so a block can report the
 //!    fine-grained polygon around its item as well as the coarse box. The PAGE those
-//!    fractions are of is measured too ([`sheet`]): the sheet the page's marks stand on,
-//!    which is the whole raster for a page rendered or scanned as a page and the part of it
-//!    the sheet covers for a page photographed inside a larger frame.
+//!    fractions are of is the one detected in step 2.
 //!
 //! No maintained Rust crate performs offline OCR: the ones that exist either bind to a
 //! C library or load neural-network weights from a file this emulator may not fetch, so
@@ -733,13 +739,16 @@ pub fn read_pixels(gray: &GrayImage) -> Result<Recognised, Unreadable> {
             gray.height()
         )));
     }
-    let ink = Ink::of(gray);
     // WHERE the PAGE itself was detected on what was submitted, measured once off the
     // raster as it arrived: the sheet the page's marks stand on ([`sheet`]), which is the
     // whole raster for a page rendered or scanned as a page and the part of it the sheet
     // covers for a page inside a larger frame. It does not depend on the reading below,
     // because the page is the same page whichever turn its characters are read at.
     let page = detected_page(gray);
+    // The page's characters are read INSIDE that page, against the page's own ground: the
+    // frame a photographed sheet lies in is no part of the page, so it decides nothing about
+    // what the page's ink is and nothing is read out of it ([`Ink::within`]).
+    let ink = Ink::within(gray, page.pixels.as_ref());
     // What this request may spend on NAMING marks, over every reading of the page below:
     // one budget for the whole of it, so the readings cannot multiply the work (see
     // [`MAX_NAMINGS_PER_PAGE`]).
@@ -782,7 +791,7 @@ pub fn read_pixels(gray: &GrayImage) -> Result<Recognised, Unreadable> {
         text: best.text,
         lines: best.lines,
         rotation: best.rotation,
-        page,
+        page: page.marks,
     })
 }
 
@@ -1187,47 +1196,67 @@ impl Extremes {
 }
 
 impl Ink {
-    /// Measure how much ink each pixel of a grey page carries.
+    /// Measure how much ink each pixel of a grey page carries, for a page DETECTED on part
+    /// of the raster it was submitted on: the pixels `page` covers are the page, and what
+    /// lies outside them is the frame that page was photographed or scanned inside. `None`
+    /// is a page that covers the whole of what was submitted.
     ///
     /// Otsu's method splits the page into its ink and its ground; the SMALLER class is the
     /// ink, so a light page with dark text and a dark page with light text are both read.
     /// Each pixel then carries the share of the way from the ground's own level to the
     /// ink's that it lies, which is `1` for a pixel as solid as the text's strokes and a
     /// fraction for the anti-aliased edge of one.
-    fn of(gray: &image::GrayImage) -> Self {
+    ///
+    /// Both steps are taken over the DETECTED PAGE alone. A page's marks are told from the
+    /// ground THEY stand on, which is the page's own ground, and the frame around a
+    /// photographed sheet is no part of the page: it stands on a tone of its own
+    /// ([`sheet`]), so counting its pixels into the split would decide what the page's ink
+    /// is by how much of the frame the sheet happens to cover — a page photographed inside a
+    /// wide frame would have its own sheet read as the darker class and its characters as the
+    /// ground they stand on. The frame itself carries no ink here for the same reason: it is
+    /// no part of any page, so nothing is read out of it.
+    fn within(gray: &image::GrayImage, page: Option<&sheet::Bounds>) -> Self {
         let width = gray.width() as usize;
         let height = gray.height() as usize;
+        let of_page = |x: usize, y: usize| page.is_none_or(|bounds| bounds.holds(x, y));
+        let level = |x: usize, y: usize| gray.get_pixel(x as u32, y as u32).0[0];
         let mut histogram = [0u64; 256];
-        for pixel in gray.pixels() {
-            histogram[pixel.0[0] as usize] += 1;
+        for y in 0..height {
+            for x in 0..width {
+                if of_page(x, y) {
+                    histogram[level(x, y) as usize] += 1;
+                }
+            }
         }
         let total: u64 = histogram.iter().sum();
-        let ink = match otsu(&histogram, total) {
-            // One tone plus noise: a blank page carries no ink at all.
-            None => vec![0u8; width * height],
-            Some(split) => {
-                let dark: u64 = histogram[..=split.threshold as usize].iter().sum();
-                let ink_is_dark = dark * 2 <= total;
-                let (darker, lighter) = levels(&histogram, split.threshold);
-                let (ground, ink_level) = if ink_is_dark {
-                    (lighter, darker)
-                } else {
-                    (darker, lighter)
-                };
-                let reach = if (ink_level - ground).abs() >= 1.0 {
-                    ink_level - ground
-                } else {
-                    1.0
-                };
-                gray.pixels()
-                    .map(|pixel| {
-                        let value = f32::from(pixel.0[0]);
-                        let strength = ((value - ground) / reach).clamp(0.0, 1.0);
-                        (strength * 255.0).round() as u8
-                    })
-                    .collect()
+        let mut ink = vec![0u8; width * height];
+        if let Some(split) = otsu(&histogram, total) {
+            // One tone plus noise is no split at all: a blank page carries no ink, which is
+            // what the zeroed measurement above already says.
+            let dark: u64 = histogram[..=split.threshold as usize].iter().sum();
+            let ink_is_dark = dark * 2 <= total;
+            let (darker, lighter) = levels(&histogram, split.threshold);
+            let (ground, ink_level) = if ink_is_dark {
+                (lighter, darker)
+            } else {
+                (darker, lighter)
+            };
+            let reach = if (ink_level - ground).abs() >= 1.0 {
+                ink_level - ground
+            } else {
+                1.0
+            };
+            for y in 0..height {
+                for x in 0..width {
+                    if !of_page(x, y) {
+                        continue;
+                    }
+                    let value = f32::from(level(x, y));
+                    let strength = ((value - ground) / reach).clamp(0.0, 1.0);
+                    ink[y * width + x] = (strength * 255.0).round() as u8;
+                }
             }
-        };
+        }
         Self {
             width,
             height,
