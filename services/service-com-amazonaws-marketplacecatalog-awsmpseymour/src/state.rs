@@ -2995,7 +2995,8 @@ pub enum DetailSyntax {
     /// not whitespace.
     NonBlankStart,
     /// `^\d{12}$`, the pattern of every account-id member: exactly that many
-    /// digits, the count being the `@length` of the shape that declares it.
+    /// digits, the count being the `@length` of the shape that declares it —
+    /// the count this form itself judges a value against ([`counted`]).
     Digits(usize),
     /// [`ENTITY_ID_PATTERN`], the pattern of every id member a seller or the
     /// catalog assigns.
@@ -3018,14 +3019,12 @@ impl DetailSyntax {
         match self {
             Self::OneLine => !value.is_empty() && !value.chars().any(is_line_break),
             Self::NonBlankStart => value.chars().next().is_some_and(|c| !c.is_whitespace()),
-            Self::Digits(_) => !value.is_empty() && value.chars().all(|c| c.is_ascii_digit()),
+            Self::Digits(count) => counted(value, count, |c| c.is_ascii_digit()),
             Self::Id => is_entity_id(value),
             Self::PrefixedId(prefix) => value.strip_prefix(prefix).is_some_and(is_entity_id),
             Self::PrefixedCode(prefix, count) => value
                 .strip_prefix(prefix)
-                .is_some_and(|code| {
-                    code.chars().count() == count && code.chars().all(|c| c.is_ascii_alphanumeric())
-                }),
+                .is_some_and(|code| counted(code, count, |c| c.is_ascii_alphanumeric())),
             Self::Instant => is_iso8601(value),
         }
     }
@@ -3048,6 +3047,14 @@ impl DetailSyntax {
             Self::Instant => DATE_TIME_PATTERN.to_string(),
         }
     }
+}
+
+/// Whether `value` is exactly `count` characters, each one `admitted`: the
+/// counted repetition every `{n}` quantifier of a [`DetailSyntax`] pattern
+/// states, which is what each form carrying a count is judged by — so the count
+/// a form reports in [`DetailSyntax::pattern`] is the count it enforces.
+fn counted(value: &str, count: usize, admitted: impl Fn(char) -> bool) -> bool {
+    value.chars().count() == count && value.chars().all(admitted)
 }
 
 /// Whether `c` is a line terminator — a character `.` does not match, which is
@@ -3240,7 +3247,7 @@ const ACCOUNT_ID: DetailContract = DetailContract {
 };
 
 /// The `@length(12, 12)` of every account-id member, which is also the count
-/// its `^\d{12}$` states.
+/// its `^\d{12}$` states and enforces ([`DetailSyntax::Digits`]).
 const ACCOUNT_ID_DIGITS: usize = 12;
 
 /// The contract of `OfferSummary$OfferSetId`: `OfferSetIdString`'s
