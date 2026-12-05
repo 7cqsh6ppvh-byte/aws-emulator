@@ -453,8 +453,11 @@ fn ml_arn(partition: &str, region: &str, account: &str, resource_path: &str) -> 
 /// the kind's sentence carries the identifier the request sent for it and nothing else.
 ///
 /// The configured-model-algorithm kind is reported `<kind>: <identifier> not found.`; the
-/// kinds recorded with the other wording are reported `<kind> <identifier> does not
-/// exist.`. The sentence follows the kind being RESOLVED rather than the operation doing
+/// kinds recorded with no colon after the kind are reported `<kind> <identifier> does not
+/// exist.`; and the colon and the closing clause are independent parts, so the
+/// trained-model-inference-job kind's recorded `<kind>: <identifier> does not exist.` is
+/// the third combination (pinned in the suite that owns that kind's cases).
+/// The sentence follows the kind being RESOLVED rather than the operation doing
 /// the resolving, so an audience-model create that refers to an absent training dataset
 /// words its refusal for the training-dataset kind, and a read of a sub-resource words it
 /// for the sub-resource's own kind.

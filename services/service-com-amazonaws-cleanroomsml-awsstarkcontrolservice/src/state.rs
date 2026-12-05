@@ -68,7 +68,7 @@ use crate::ops::types::{
     ConfiguredModelAlgorithmAssociationSummary, ConflictException, ContainerConfig, Dataset,
     IncrementalTrainingDataChannelOutput, InferenceContainerConfig, InferenceOutputConfiguration,
     MLOutputConfiguration, PayerConfiguration, PrivacyConfiguration, ResourceNotFoundException,
-    TrainingDatasetSummary,
+    TrainingDatasetSummary, ValidationException,
 };
 
 /// The region a minted ARN names when the request carries no SigV4 credential
@@ -1554,6 +1554,33 @@ fn is_membership_nested_arn(value: &str, kind: &str) -> bool {
     is_uuid(membership_identifier) && is_arn_resource_id(id)
 }
 
+/// The membership identifier a membership-nested ARN names, or `None` when `value` is not
+/// shaped like one of this service's membership-nested ARNs
+/// (`arn:…:cleanrooms-ml:…:membership/{uuid}/{kind}/{id}`).
+///
+/// Every membership-nested resource of this service carries the membership it belongs to
+/// INSIDE its ARN, so the membership a call addresses a resource under is readable from
+/// the ARN alone, without resolving the resource.
+pub fn arn_membership_identifier(value: &str) -> Option<&str> {
+    let nested = cleanrooms_ml_arn_resource(value)?.strip_prefix("membership/")?;
+    let (membership_identifier, rest) = nested.split_once('/')?;
+    (is_uuid(membership_identifier) && !rest.is_empty()).then_some(membership_identifier)
+}
+
+/// The `ValidationException` payload for a request whose membership-nested `arn` belongs to
+/// a membership other than the `membership_identifier` its route addresses.
+///
+/// A membership-nested resource is addressed by BOTH labels of its route, and the two must
+/// agree: an ARN that names another membership is not a resource this route could address
+/// at all, whether or not one exists for it, so the refusal is about the REQUEST (HTTP 400)
+/// rather than about a resource that could not be found. Both parts come from the request:
+/// the ARN it carried and the membership its path named.
+pub fn foreign_membership_resource(arn: &str, membership_identifier: &str) -> ValidationException {
+    ValidationException {
+        message: format!("Resource {arn} must belong to membership Id {membership_identifier}."),
+    }
+}
+
 /// True when `value` is shaped like an `MLInputChannelArn`
 /// (`^arn:aws[-a-z]*:cleanrooms-ml:[-a-z0-9]+:[0-9]{12}:membership/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/ml-input-channel/[-a-zA-Z0-9_/.]+$`).
 ///
@@ -1666,10 +1693,18 @@ pub fn resource_not_found(kind: &str, identifier: &str) -> ResourceNotFoundExcep
     let sentence = NOT_FOUND_SENTENCES
         .iter()
         .find_map(|(worded, sentence)| (*worded == kind).then_some(*sentence))
-        .unwrap_or(NotFoundSentence::KindBeforeIdentifier);
+        .unwrap_or(NotFoundSentence::KindBeforeIdentifier {
+            colon_after_kind: false,
+            closing: CLOSING_DOES_NOT_EXIST,
+        });
     let message = match sentence {
-        NotFoundSentence::KindBeforeIdentifier => format!("{kind} {identifier} does not exist."),
-        NotFoundSentence::KindColonIdentifier => format!("{kind}: {identifier} not found."),
+        NotFoundSentence::KindBeforeIdentifier {
+            colon_after_kind,
+            closing,
+        } => {
+            let separator = if colon_after_kind { ":" } else { "" };
+            format!("{kind}{separator} {identifier} {closing}.")
+        }
         NotFoundSentence::NotFoundForMembershipId => {
             format!("{kind} not found for membership ID: {identifier}.")
         }
@@ -1677,13 +1712,27 @@ pub fn resource_not_found(kind: &str, identifier: &str) -> ResourceNotFoundExcep
     ResourceNotFoundException { message }
 }
 
+/// The clause that closes a kind-first not-found sentence: the resource was looked for
+/// and is not there, stated as the kind's own control plane states it.
+const CLOSING_DOES_NOT_EXIST: &str = "does not exist";
+/// See [`CLOSING_DOES_NOT_EXIST`].
+const CLOSING_NOT_FOUND: &str = "not found";
+
 /// The sentence one kind's control plane states a not-found refusal in.
+///
+/// A kind-first sentence varies along TWO independent parts — whether a colon separates
+/// the kind from the identifier, and which clause closes the sentence — so a kind's
+/// recorded wording is any COMBINATION of the two rather than one of a fixed pair of
+/// whole sentences.
 #[derive(Debug, Clone, Copy)]
 enum NotFoundSentence {
-    /// `<kind> <identifier> does not exist.`
-    KindBeforeIdentifier,
-    /// `<kind>: <identifier> not found.`
-    KindColonIdentifier,
+    /// `<kind>[:] <identifier> <closing>.`
+    KindBeforeIdentifier {
+        /// Whether a colon follows the kind.
+        colon_after_kind: bool,
+        /// The clause between the identifier and the closing period.
+        closing: &'static str,
+    },
     /// `<kind> not found for membership ID: <identifier>.` — the wording of a kind whose
     /// resource is addressed by the MEMBERSHIP it belongs to rather than by an identifier
     /// of its own, so the refusal states that identifier as the membership id it is.
@@ -1695,13 +1744,25 @@ enum NotFoundSentence {
 ///
 /// Recorded behavior, kind by kind: the configured-model-algorithm resource answers
 /// `<kind>: <identifier> not found.` wherever one is resolved — both on a read of the
-/// algorithm itself and on a create that references one — and the ML configuration of a
-/// membership answers `<kind> not found for membership ID: <identifier>.` on both the read
-/// and the delete that resolve one.
-const NOT_FOUND_SENTENCES: [(&str, NotFoundSentence); 2] = [
+/// algorithm itself and on a create that references one — the trained model inference job
+/// answers `<kind>: <identifier> does not exist.`, which is the colon of the one kind with
+/// the closing clause of the other, and the ML configuration of a membership answers
+/// `<kind> not found for membership ID: <identifier>.` on both the read and the delete
+/// that resolve one.
+const NOT_FOUND_SENTENCES: [(&str, NotFoundSentence); 3] = [
     (
         KIND_CONFIGURED_MODEL_ALGORITHM,
-        NotFoundSentence::KindColonIdentifier,
+        NotFoundSentence::KindBeforeIdentifier {
+            colon_after_kind: true,
+            closing: CLOSING_NOT_FOUND,
+        },
+    ),
+    (
+        KIND_TRAINED_MODEL_INFERENCE_JOB,
+        NotFoundSentence::KindBeforeIdentifier {
+            colon_after_kind: true,
+            closing: CLOSING_DOES_NOT_EXIST,
+        },
     ),
     (
         KIND_ML_CONFIGURATION,

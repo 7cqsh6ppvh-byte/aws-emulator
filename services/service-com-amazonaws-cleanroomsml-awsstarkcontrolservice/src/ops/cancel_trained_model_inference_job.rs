@@ -207,6 +207,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // A membership-nested ARN names its own membership, and both labels of the route
+        // address the job: an ARN that names a membership other than the one in the path is
+        // not a resource this route can address at all, so the request itself is refused
+        // (`ValidationException`, 400) rather than answered as a resource that was looked
+        // for and not found.
+        if crate::state::arn_membership_identifier(&input.trained_model_inference_job_arn)
+            .is_some_and(|named| named != input.membership_identifier)
+        {
+            return Err(CancelTrainedModelInferenceJobErrorModeled::ValidationException(
+                crate::state::foreign_membership_resource(
+                    &input.trained_model_inference_job_arn,
+                    &input.membership_identifier,
+                ),
+            )
+            .into());
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // A job is a sub-resource of ONE membership, so the membership in the path is part
