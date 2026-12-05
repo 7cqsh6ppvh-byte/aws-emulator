@@ -5,10 +5,11 @@
 //! `X-Amz-Target: CodePipeline_20150709.ListActionTypes`.
 //!
 //! The rule under test: an action type the SERVICE publishes reports its provider's own
-//! catalog detail — every configuration parameter the provider documents, each as a key
-//! carrying the text a console displays for it and the secret flag of a credential the
-//! caller hands over, the provider's documented input- and output-artifact bounds, and
-//! the deep links the provider publishes, written for the Region the catalog is read for.
+//! catalog detail — every configuration parameter the provider documents, each carrying
+//! the text a console displays for it, the secret flag of a credential the caller hands
+//! over and the provider's own `key` flag for that one parameter; the provider's
+//! documented input- and output-artifact bounds; and every deep link the provider
+//! publishes, written for the Region the catalog is read for.
 //!
 //! Every read goes through the router, so nothing here can pass by reading a handler's
 //! internals.
@@ -21,6 +22,11 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_codepipeline_codepipeline_20150709::state::{
     BuiltInActionType, BUILT_IN_ACTION_TYPES, CATALOG_REGION_PLACEHOLDER,
 };
+
+/// `ActionConfigurationProperty$key`'s modelled `@default false`
+/// (`smithy_query query="shape" shape="ActionConfigurationProperty"`), which a property
+/// the provider does not define as a key reports.
+const KEY_DEFAULT: bool = false;
 
 /// The `X-Amz-Target` prefix OPERATIONS.md records for this service.
 const TARGET_PREFIX: &str = "CodePipeline_20150709";
@@ -116,16 +122,28 @@ impl Emulator {
 
 /// One configuration property as the catalog reports it: the wire form of
 /// `ActionConfigurationProperty` for a property of an action type the service publishes —
-/// always a key, never queryable, always described.
-fn described(name: &str, description: &str, required: bool, secret: bool) -> Value {
+/// never queryable, always described, and a key exactly when its provider defines it as
+/// one.
+fn property(name: &str, description: &str, required: bool, secret: bool, key: bool) -> Value {
     json!({
         "name": name,
         "required": required,
-        "key": true,
+        "key": key,
         "secret": secret,
         "queryable": false,
         "description": description,
     })
+}
+
+/// One configuration property the provider defines as a KEY of the action's configuration.
+fn described(name: &str, description: &str, required: bool, secret: bool) -> Value {
+    property(name, description, required, secret, true)
+}
+
+/// One configuration property the provider does NOT define as a key, which reports `key`
+/// at the member's modelled default.
+fn described_non_key(name: &str, description: &str, required: bool, secret: bool) -> Value {
+    property(name, description, required, secret, KEY_DEFAULT)
 }
 
 /// `(minimumCount, maximumCount)` as `ArtifactDetails` reports it.
@@ -144,11 +162,12 @@ struct Row {
 /// The catalog detail of a SET of published action types, in `region`.
 ///
 /// The rows differ along everything the rule generalises over: the category, the owner,
-/// how many parameters the provider documents and whether one of them is a secret, both
-/// artifact bounds, which `settings` members the provider publishes, whether its deep
-/// link substitutes a configuration property, and whether its links name a Region at all.
-/// Two of them are entries this issue's report did not cite (`Approval/AWS/Manual`,
-/// `Build/AWS/CodeBuild` and `Source/ThirdParty/GitHub`).
+/// how many parameters the provider documents, whether one of them is a secret, whether
+/// its provider defines them as keys of the action's configuration, both artifact bounds,
+/// which `settings` members the provider publishes, whether its deep link substitutes a
+/// configuration property, and whether its links name a Region at all. Two of them are
+/// entries this issue's report did not cite (`Approval/AWS/Manual`, `Build/AWS/CodeBuild`
+/// and `Source/ThirdParty/GitHub`).
 ///
 /// Source: the page `ActionTypeId$provider` links to, "Valid action types and providers in
 /// CodePipeline" (reference-pipeline-structure.html#actions-valid-providers), and each
@@ -243,6 +262,10 @@ fn catalog_detail(region: &str) -> Vec<Row> {
                         "https://console.aws.amazon.com/lambda/home?region={region}\
                          #/functions/{{Config:FunctionName}}"
                     ),
+                    "executionUrlTemplate": format!(
+                        "https://console.aws.amazon.com/cloudwatch/home?region={region}\
+                         #logStream:group=%252Faws%252Flambda%252F{{Config:FunctionName}}"
+                    ),
                 },
                 "actionConfigurationProperties": [
                     described("FunctionName", "The AWS Lambda function to invoke", true, false),
@@ -332,15 +355,15 @@ fn catalog_detail(region: &str) -> Vec<Row> {
                     "thirdPartyConfigurationUrl": "https://app.ghostinspector.com/code-pipeline",
                 },
                 "actionConfigurationProperties": [
-                    described("ClientId", "The user client id", true, false),
-                    described("ClientToken", "The user client token", true, true),
-                    described(
+                    described_non_key("ClientId", "The user client id", true, false),
+                    described_non_key("ClientToken", "The user client token", true, true),
+                    described_non_key(
                         "TestId",
                         "The test id used by the Ghost Inspector tests",
                         true,
                         false,
                     ),
-                    described(
+                    described_non_key(
                         "ExtraParams",
                         "A JSON-encoded string of extra parameters to provide to the test or \
                          suite at runtime.",
@@ -371,21 +394,31 @@ fn catalog_detail(region: &str) -> Vec<Row> {
                     "thirdPartyConfigurationUrl": "https://github.com/join",
                 },
                 "actionConfigurationProperties": [
-                    described(
+                    described_non_key(
                         "Owner",
                         "The GitHub account or organization that owns the repository",
                         true,
                         false,
                     ),
-                    described("Repo", "The repository source changes are detected in", true, false),
-                    described("Branch", "The branch source changes are detected on", true, false),
-                    described(
+                    described_non_key(
+                        "Repo",
+                        "The repository source changes are detected in",
+                        true,
+                        false,
+                    ),
+                    described_non_key(
+                        "Branch",
+                        "The branch source changes are detected on",
+                        true,
+                        false,
+                    ),
+                    described_non_key(
                         "OAuthToken",
                         "The token the pipeline reads the repository with",
                         true,
                         true,
                     ),
-                    described(
+                    described_non_key(
                         "PollForSourceChanges",
                         "The option to poll for source repository changes",
                         false,
@@ -521,9 +554,9 @@ impl BuiltInCatalog {
 }
 
 /// RULE as an INVARIANT over the WHOLE published catalog, so a provider added later cannot
-/// break it: every entry reports described key properties and URL-shaped settings, only a
-/// partner integration has a sign-up page, and no reported string carries the catalog's
-/// own Region placeholder.
+/// break it: every entry reports described properties whose `key` is the one its provider
+/// declares and URL-shaped settings, only a partner integration has a sign-up page, and no
+/// reported string carries the catalog's own Region placeholder.
 #[tokio::test]
 async fn every_published_entry_is_described_and_carries_no_placeholder_region() {
     let emulator = Emulator::new();
@@ -542,14 +575,40 @@ async fn every_published_entry_is_described_and_carries_no_placeholder_region() 
             id["category"], id["owner"], id["provider"], id["version"]
         );
 
-        for property in entry["actionConfigurationProperties"]
+        // `key` is the catalog's OWN per-property value rather than a constant, so the
+        // invariant is read off the table: the listing reports, for each property, what
+        // that entry declares for that one property.
+        let published = BUILT_IN_ACTION_TYPES
+            .iter()
+            .find(|candidate| {
+                [
+                    candidate.category,
+                    candidate.owner,
+                    candidate.provider,
+                    candidate.version,
+                ]
+                .map(|member| json!(member))
+                    == ["category", "owner", "provider", "version"]
+                        .map(|member| id[member].clone())
+            })
+            .unwrap_or_else(|| panic!("case {case}: the listing reports a published entry"));
+
+        let properties = entry["actionConfigurationProperties"]
             .as_array()
-            .unwrap_or_else(|| panic!("case {case}: properties are a list, got {entry}"))
-        {
+            .unwrap_or_else(|| panic!("case {case}: properties are a list, got {entry}"));
+        assert_eq!(
+            properties.len(),
+            published.configuration_properties.len(),
+            "case {case}: every declared property is reported, got {entry}"
+        );
+        for (property, declared) in properties.iter().zip(published.configuration_properties) {
             assert_eq!(
                 property["key"].as_bool(),
-                Some(true),
-                "case {case}: every published property is a key, got {property}"
+                Some(declared.key),
+                "case {case}: {} is a key exactly when the catalog declares it one \
+                 ({}), got {property}",
+                declared.name,
+                declared.key
             );
             assert_eq!(
                 property["queryable"].as_bool(),

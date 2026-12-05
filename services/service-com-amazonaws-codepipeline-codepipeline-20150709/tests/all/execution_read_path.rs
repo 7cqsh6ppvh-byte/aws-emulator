@@ -662,17 +662,16 @@ async fn a_missing_branch_fails_with_the_providers_configuration_error_sentence(
     }
 }
 
-/// RULE: `ActionState$entityUrl` is the deep link the action's type publishes
-/// (`ActionTypeSettings$entityUrlTemplate`) with every `{Config:<property>}` reference
-/// replaced by the action's configuration value for that property, and nothing else about
-/// the template rewritten; an action type that publishes no template reports no URL at
-/// all.
+/// RULE: `ActionState$entityUrl` names the resource the action's type publishes a deep
+/// link to (`ActionTypeSettings$entityUrlTemplate`) with every `{Config:<property>}`
+/// reference replaced by the action's configuration value for that property; an action
+/// type that publishes no template reports no URL at all.
 ///
 /// The template is read back from `ListActionTypes` rather than written out here, so the
 /// assertion is that the state resolves the PUBLISHED template for the action rather than
 /// that it equals one particular string. The rows differ along what the rule generalises
 /// over: the action type (one with a template, one without) and the configuration values
-/// the template's references resolve to. WHICH page the link names, over the endpoints a
+/// the template's references resolve to. WHERE the link is announced, over the endpoints a
 /// read can arrive at, is its own suite (`tests/all/reported_action_links.rs`).
 #[tokio::test]
 async fn an_action_state_reports_its_action_types_entity_url_resolved_for_the_action() {
@@ -732,18 +731,24 @@ async fn an_action_state_reports_its_action_types_entity_url_resolved_for_the_ac
             "case {case:?}: every reference of the template is resolved by the action's \
              configuration, got {resolved}"
         );
-        // The page the published template names for this action, which is what the state
-        // reports: the template names the console of the system the action acts on, and
-        // resolving it changes its references and nothing else.
+        // The resource the published template names for this action, which is what the
+        // state reports — announced on the address the read reached this emulator at, so
+        // what is compared is the resource below that address.
 
         let state = emulator
             .cp_ok("GetPipelineState", &json!({"name": pipeline}))
             .await;
+        let reported = state["stageStates"][0]["actionStates"][0]["entityUrl"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the action's state links its resource, got {state}")
+            })
+            .to_string();
         assert_eq!(
-            state["stageStates"][0]["actionStates"][0]["entityUrl"],
-            json!(resolved),
+            crate::reported_action_links::announced_resource(&reported),
+            crate::reported_action_links::announced_resource(&resolved),
             "case {case:?}: the action's state links the resource its configuration \
-             names, got {state}"
+             names ({resolved:?}), got {reported:?}"
         );
         assert_eq!(
             published("Approval", "Manual"),

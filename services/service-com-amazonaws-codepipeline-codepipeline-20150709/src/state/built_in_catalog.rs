@@ -25,7 +25,7 @@
 //!
 //! # What every entry of this catalog reports
 //!
-//! Three facts hold for every action type the SERVICE publishes, as against a custom
+//! Two facts hold for every action type the SERVICE publishes, as against a custom
 //! action type, whose every member is whatever the caller registered:
 //!
 //! * each configuration property carries a `description` — the text
@@ -35,13 +35,21 @@
 //!   parameter is (see the note below on which rows quote it and which paraphrase it). A
 //!   catalog entry without one tells a console nothing to display beside the field it
 //!   is asking a user to fill in;
-//! * each configuration property is reported as a `key` (`key: true`), as CodePipeline's
-//!   own catalog reports them: the properties of a published action type are the keys of
-//!   the `configuration` map an action declaration of it carries, required and optional
-//!   alike;
 //! * `queryable` is false on every entry, because `ActionConfigurationProperty$queryable`
 //!   documents it as the member that "is used with `PollForJobs`" "[w]hen creating a custom
 //!   action" — none of these action types is run by a job worker of the caller's account.
+//!
+//! `key` is NOT one of those facts. `ActionConfigurationProperty$key` ("[w]hether the
+//! configuration property is a key") is a `Boolean` with `@default false` that the shape
+//! declares `@required`, so it is an attribute of the ONE property it is declared on, and
+//! every row of the tables below states its own: [`key_property`] declares a property the
+//! provider defines as a key of the action's configuration, [`non_key_property`] one it
+//! does not. The two entries the service's own catalog is observed to publish sit at the
+//! ends of that — the properties of an action the SERVICE itself runs are keys of the
+//! configuration it is addressed by (`Source/AWS/S3` publishes all four of its properties
+//! as keys), and a partner integration's are not (`Test/ThirdParty/GhostInspector`
+//! publishes all four of its as non-keys) — but no code reads an entry's owner to decide
+//! it: the row the property is declared on says which it is.
 //!
 //! # This table IS the set the service publishes
 //!
@@ -129,8 +137,8 @@ pub const CATALOG_REGION_PLACEHOLDER: &str = "{region}";
 /// One configuration property of an action type the service provides: the members
 /// `ActionConfigurationProperty` carries that the provider's reference page states.
 ///
-/// `key` and `queryable` are not here — both are the same for every entry of this
-/// catalog; see this module's note on them.
+/// `queryable` is not here — it is the same for every entry of this catalog; see this
+/// module's note on it.
 #[derive(Debug, Clone, Copy)]
 pub struct BuiltInConfigurationProperty {
     /// `ActionConfigurationProperty$name`: the parameter's name, as an action's
@@ -144,11 +152,16 @@ pub struct BuiltInConfigurationProperty {
     /// Whether the value is a secret the API hides from a read of the pipeline — a
     /// credential the caller hands the provider.
     pub secret: bool,
+    /// `ActionConfigurationProperty$key`: whether the provider defines this parameter as
+    /// a key of the action's configuration. Declared per property
+    /// ([`key_property`] / [`non_key_property`]), never derived from the entry around it.
+    pub key: bool,
 }
 
-/// Declare one configuration property, in the order
+/// Declare one configuration property the provider defines as a KEY of the action's
+/// configuration (`ActionConfigurationProperty$key` true), in the order
 /// `ActionConfigurationProperty`'s members are declared.
-const fn property(
+const fn key_property(
     name: &'static str,
     description: &'static str,
     required: bool,
@@ -159,6 +172,22 @@ const fn property(
         description,
         required,
         secret,
+        key: true,
+    }
+}
+
+/// Declare one configuration property the provider does NOT define as a key
+/// (`ActionConfigurationProperty$key` at the `@default false` the shape declares), in the
+/// same member order as [`key_property`].
+const fn non_key_property(
+    name: &'static str,
+    description: &'static str,
+    required: bool,
+    secret: bool,
+) -> BuiltInConfigurationProperty {
+    BuiltInConfigurationProperty {
+        key: false,
+        ..key_property(name, description, required, secret)
     }
 }
 
@@ -248,9 +277,10 @@ impl BuiltInActionType {
                 .map(|property| ActionConfigurationProperty {
                     name: property.name.to_string(),
                     required: property.required,
-                    // See the module note on both members: every property of an action
-                    // type the service publishes is a key, and none of them is queryable.
-                    key: true,
+                    // `key` is this property's own (see the module note); `queryable` is
+                    // false for every entry, because none of these action types is run by
+                    // a job worker of the caller's account.
+                    key: property.key,
                     secret: property.secret,
                     queryable: false,
                     description: Some(property.description.to_string()),
@@ -311,15 +341,15 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
         // console reads from the pipeline rather than from the link.
         entity_url_template: Some("https://console.aws.amazon.com/s3/home?region={region}#"),
         configuration_properties: &[
-            property("S3Bucket", "The Amazon S3 Bucket", true, false),
-            property("S3ObjectKey", "The Amazon S3 object key", true, false),
-            property(
+            key_property("S3Bucket", "The Amazon S3 Bucket", true, false),
+            key_property("S3ObjectKey", "The Amazon S3 object key", true, false),
+            key_property(
                 "PollForSourceChanges",
                 "The option to poll for source repository changes",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "AllowOverrideForS3ObjectKey",
                 "Whether S3 Object Key can be overridden during StartPipelineExecution",
                 false,
@@ -329,12 +359,19 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
         ..entry("Source", "AWS", "S3", "1", (0, 0), (1, 1))
     },
     BuiltInActionType {
+        // The console page for the action's resource is the function's own, and the
+        // execution entity of a Lambda invoke is the function's log group in CloudWatch
+        // Logs — the group name is the function's, URL-encoded into the console's log-group
+        // fragment, which is why its slashes are written `%252F`.
         entity_url_template: Some(
             "https://console.aws.amazon.com/lambda/home?region={region}#/functions/{Config:FunctionName}",
         ),
+        execution_url_template: Some(
+            "https://console.aws.amazon.com/cloudwatch/home?region={region}#logStream:group=%252Faws%252Flambda%252F{Config:FunctionName}",
+        ),
         configuration_properties: &[
-            property("FunctionName", "The AWS Lambda function to invoke", true, false),
-            property(
+            key_property("FunctionName", "The AWS Lambda function to invoke", true, false),
+            key_property(
                 "UserParameters",
                 "Extra parameters for the AWS Lambda function",
                 false,
@@ -347,22 +384,23 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
         // A partner test integration: the account's pipeline calls the partner's service
         // with the caller's own credential for it, which is why the token is secret. The
         // partner's own pages are the deep links, and its sign-up page is where a user
-        // configures the integration.
+        // configures the integration. None of its parameters is a key: the partner's
+        // service, not this one, is addressed by them.
         entity_url_template: Some("https://app.ghostinspector.com/tests/{Config:TestId}"),
         execution_url_template: Some(
             "https://app.ghostinspector.com/results/{ExternalExecutionId}",
         ),
         third_party_configuration_url: Some("https://app.ghostinspector.com/code-pipeline"),
         configuration_properties: &[
-            property("ClientId", "The user client id", true, false),
-            property("ClientToken", "The user client token", true, true),
-            property(
+            non_key_property("ClientId", "The user client id", true, false),
+            non_key_property("ClientToken", "The user client token", true, true),
+            non_key_property(
                 "TestId",
                 "The test id used by the Ghost Inspector tests",
                 true,
                 false,
             ),
-            property(
+            non_key_property(
                 "ExtraParams",
                 "A JSON-encoded string of extra parameters to provide to the test or suite at runtime.",
                 false,
@@ -376,19 +414,19 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
         // The manual-approval action takes and produces no artifact, and its three
         // parameters are all optional: it carries the message a reviewer reads.
         configuration_properties: &[
-            property(
+            key_property(
                 "NotificationArn",
                 "The Amazon SNS topic the approval request is published to",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "CustomData",
                 "The message displayed to the reviewer with the approval request",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "ExternalEntityLink",
                 "The URL of the information the reviewer needs to approve or reject",
                 false,
@@ -417,31 +455,31 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
         // The deployment is made of a configuration the input artifact carries, into the
         // application, environment and configuration profile the parameters name.
         configuration_properties: &[
-            property(
+            key_property(
                 "Application",
                 "The AppConfig application the configuration is deployed in",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "Environment",
                 "The AppConfig environment the configuration is deployed to",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "ConfigurationProfile",
                 "The AppConfig configuration profile that is deployed",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "DeploymentStrategy",
                 "The AppConfig deployment strategy the deployment follows",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "InputArtifactConfigurationPath",
                 "The path to the configuration inside the input artifact",
                 true,
@@ -452,37 +490,37 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
     },
     BuiltInActionType {
         configuration_properties: &[
-            property(
+            key_property(
                 "StackSetName",
                 "The stack set the stack instances are created in",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "DeploymentTargets",
                 "The accounts or organizational units the instances are created in",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "Regions",
                 "The Regions the stack instances are created in",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "ParameterOverrides",
                 "The stack set parameters overridden for these instances",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "FailureTolerancePercentage",
                 "The percentage of instances that may fail before the operation stops",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "MaxConcurrentPercentage",
                 "The percentage of accounts the operation deploys to at once",
                 false,
@@ -516,13 +554,13 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
             "https://console.aws.amazon.com/codesuite/codedeploy/applications/{Config:ApplicationName}/deployment-groups/{Config:DeploymentGroupName}?region={region}",
         ),
         configuration_properties: &[
-            property(
+            key_property(
                 "ApplicationName",
                 "The CodeDeploy application the deployment is made with",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "DeploymentGroupName",
                 "The CodeDeploy deployment group the revision is deployed to",
                 true,
@@ -543,25 +581,25 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
             "https://console.aws.amazon.com/ecs/home?region={region}#/clusters/{Config:ClusterName}/services/{Config:ServiceName}/details",
         ),
         configuration_properties: &[
-            property(
+            key_property(
                 "ClusterName",
                 "The Amazon ECS cluster the service to update runs in",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "ServiceName",
                 "The Amazon ECS service whose task definition is updated",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "FileName",
                 "The name of the image definitions file in the input artifact",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "DeploymentTimeout",
                 "How many minutes the deployment is given to become stable",
                 false,
@@ -575,49 +613,49 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
         // artifact carries to a cluster; the network parameters are how it reaches a
         // cluster whose endpoint is private.
         configuration_properties: &[
-            property(
+            key_property(
                 "ClusterName",
                 "The Amazon EKS cluster the manifests or chart are applied to",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "Namespace",
                 "The Kubernetes namespace the resources are applied in",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "ManifestFilePaths",
                 "The paths to the Kubernetes manifests in the input artifact",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "HelmChartLocation",
                 "The path to the Helm chart in the input artifact",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "HelmReleaseName",
                 "The name of the Helm release the chart is installed as",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "HelmValuesFiles",
                 "The paths to the Helm values files in the input artifact",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "SubnetIds",
                 "The subnets the action reaches a private cluster through",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "SecurityGroupIds",
                 "The security groups the action reaches a private cluster with",
                 false,
@@ -631,13 +669,13 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
             "https://console.aws.amazon.com/elasticbeanstalk/home?region={region}#/environment/dashboard?applicationName={Config:ApplicationName}&environmentName={Config:EnvironmentName}",
         ),
         configuration_properties: &[
-            property(
+            key_property(
                 "ApplicationName",
                 "The Elastic Beanstalk application the revision is deployed to",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "EnvironmentName",
                 "The Elastic Beanstalk environment the revision is deployed to",
                 true,
@@ -651,14 +689,14 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
             "https://console.aws.amazon.com/opsworks/home?region={region}#/stack/{Config:Stack}",
         ),
         configuration_properties: &[
-            property(
+            key_property(
                 "Stack",
                 "The OpsWorks Stacks stack the app is deployed in",
                 true,
                 false,
             ),
-            property("App", "The OpsWorks Stacks app that is deployed", true, false),
-            property(
+            key_property("App", "The OpsWorks Stacks app that is deployed", true, false),
+            key_property(
                 "Layer",
                 "The OpsWorks Stacks layer whose instances the app is deployed to",
                 false,
@@ -672,37 +710,37 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
             "https://console.aws.amazon.com/s3/buckets/{Config:BucketName}?region={region}",
         ),
         configuration_properties: &[
-            property(
+            key_property(
                 "BucketName",
                 "The Amazon S3 bucket the input artifact is deployed to",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "Extract",
                 "Whether the input artifact's archive is extracted into the bucket",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "ObjectKey",
                 "The Amazon S3 object key the artifact is deployed under",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "KMSEncryptionKeyARN",
                 "The AWS KMS key the deployed object is encrypted with",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "CannedACL",
                 "The canned ACL applied to the deployed object",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "CacheControl",
                 "The cache control headers the deployed object is served with",
                 false,
@@ -716,37 +754,37 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
         // the input artifact carries, described either by the parameters below or by a
         // configuration file inside that artifact.
         configuration_properties: &[
-            property(
+            key_property(
                 "ProductId",
                 "The Service Catalog product the new version is created for",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "ProductType",
                 "The type of product the new version describes",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "ProductVersionName",
                 "The name the new product version is created under",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "ProductVersionDescription",
                 "The description the new product version carries",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "TemplateFilePath",
                 "The path to the product template in the input artifact",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "ConfigurationFilePath",
                 "The path to the product configuration file in the input artifact",
                 false,
@@ -769,25 +807,25 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
             "https://console.aws.amazon.com/states/home?region={region}#/statemachines/view/{Config:StateMachineArn}",
         ),
         configuration_properties: &[
-            property(
+            key_property(
                 "StateMachineArn",
                 "The state machine an execution is started of",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "ExecutionNamePrefix",
                 "The prefix the name of the started execution carries",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "InputType",
                 "Where the execution's input comes from: a literal value or a file",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "Input",
                 "The input the execution is started with",
                 false,
@@ -805,25 +843,25 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
             "https://console.aws.amazon.com/codesuite/codecommit/repositories/{Config:RepositoryName}/browse/{Config:BranchName}?region={region}",
         ),
         configuration_properties: &[
-            property(
+            key_property(
                 "RepositoryName",
                 "The CodeCommit repository source changes are detected in",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "BranchName",
                 "The branch source changes are detected on",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "PollForSourceChanges",
                 "The option to poll for source repository changes",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "OutputArtifactFormat",
                 "The output artifact format: the zipped source, or a clone reference",
                 false,
@@ -836,31 +874,31 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
         // The repository lives behind a connection to the external provider, so the
         // console links the connection rather than a resource of this account.
         configuration_properties: &[
-            property(
+            key_property(
                 "ConnectionArn",
                 "The connection to the external source provider",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "FullRepositoryId",
                 "The owner and name of the repository source changes are detected in",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "BranchName",
                 "The branch source changes are detected on",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "OutputArtifactFormat",
                 "The output artifact format: the zipped source, or a clone reference",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "DetectChanges",
                 "Whether a change to the branch starts the pipeline",
                 false,
@@ -881,13 +919,13 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
             "https://console.aws.amazon.com/ecr/repositories/{Config:RepositoryName}?region={region}",
         ),
         configuration_properties: &[
-            property(
+            key_property(
                 "RepositoryName",
                 "The Amazon ECR repository image pushes are detected in",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "ImageTag",
                 "The image tag a push is detected for",
                 false,
@@ -898,36 +936,38 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
     },
     BuiltInActionType {
         // The GitHub (OAuth) source action: the repository is the external system, so
-        // every link is a github.com one and the token the caller hands over is secret.
+        // every link is a github.com one, the token the caller hands over is secret, and —
+        // as for the other partner integration — none of the parameters is a key, because
+        // they address the partner's system rather than this one.
         entity_url_template: Some("https://github.com/{Config:Owner}/{Config:Repo}/tree/{Config:Branch}"),
         revision_url_template: Some("https://github.com/{Config:Owner}/{Config:Repo}/commits"),
         third_party_configuration_url: Some("https://github.com/join"),
         configuration_properties: &[
-            property(
+            non_key_property(
                 "Owner",
                 "The GitHub account or organization that owns the repository",
                 true,
                 false,
             ),
-            property(
+            non_key_property(
                 "Repo",
                 "The repository source changes are detected in",
                 true,
                 false,
             ),
-            property(
+            non_key_property(
                 "Branch",
                 "The branch source changes are detected on",
                 true,
                 false,
             ),
-            property(
+            non_key_property(
                 "OAuthToken",
                 "The token the pipeline reads the repository with",
                 true,
                 true,
             ),
-            property(
+            non_key_property(
                 "PollForSourceChanges",
                 "The option to poll for source repository changes",
                 false,
@@ -952,38 +992,38 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
             "https://console.aws.amazon.com/devicefarm/home?region={region}#/projects/{Config:ProjectId}/runs",
         ),
         configuration_properties: &[
-            property(
+            key_property(
                 "ProjectId",
                 "The Device Farm project the test run belongs to",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "DevicePoolArn",
                 "The device pool the test runs on",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "AppType",
                 "The type of application the test runs against",
                 true,
                 false,
             ),
-            property(
+            key_property(
                 "App",
                 "The path to the application in the input artifact",
                 true,
                 false,
             ),
-            property("TestType", "The type of test that is run", true, false),
-            property(
+            key_property("TestType", "The type of test that is run", true, false),
+            key_property(
                 "Test",
                 "The path to the test definition in the input artifact",
                 false,
                 false,
             ),
-            property(
+            key_property(
                 "TestSpec",
                 "The path to the test spec file in the input artifact",
                 false,
@@ -1001,31 +1041,31 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
 /// The CodeBuild action's configuration parameters, shared by the two categories it is
 /// published in (`Build` and `Test`): one provider, one documented parameter list.
 const CODEBUILD_PROPERTIES: &[BuiltInConfigurationProperty] = &[
-    property(
+    key_property(
         "ProjectName",
         "The CodeBuild build project that runs the action",
         true,
         false,
     ),
-    property(
+    key_property(
         "PrimarySource",
         "The input artifact whose source the build runs against",
         false,
         false,
     ),
-    property(
+    key_property(
         "BatchEnabled",
         "Whether the action runs the project as a batch build",
         false,
         false,
     ),
-    property(
+    key_property(
         "CombineArtifacts",
         "Whether a batch build combines its artifacts into one output artifact",
         false,
         false,
     ),
-    property(
+    key_property(
         "EnvironmentVariables",
         "The environment variables the build runs with, as a JSON array",
         false,
@@ -1037,25 +1077,25 @@ const CODEBUILD_PROPERTIES: &[BuiltInConfigurationProperty] = &[
 /// categories it is published in (`Build` and `Invoke`): one provider, one documented
 /// parameter list.
 const ECR_BUILD_AND_PUBLISH_PROPERTIES: &[BuiltInConfigurationProperty] = &[
-    property(
+    key_property(
         "ECRRepositoryName",
         "The Amazon ECR repository the built image is pushed to",
         true,
         false,
     ),
-    property(
+    key_property(
         "DockerFilePath",
         "The path to the Dockerfile in the input artifact",
         false,
         false,
     ),
-    property(
+    key_property(
         "ImageTags",
         "The tags the pushed image is published under",
         false,
         false,
     ),
-    property(
+    key_property(
         "RegistryType",
         "Whether the repository is a private or a public registry",
         false,
@@ -1070,43 +1110,43 @@ const ECR_BUILD_AND_PUBLISH_PROPERTIES: &[BuiltInConfigurationProperty] = &[
 /// The run mode decides what the scan reads, and the four thresholds how many findings of
 /// each severity fail the action.
 const INSPECTOR_SCAN_PROPERTIES: &[BuiltInConfigurationProperty] = &[
-    property(
+    key_property(
         "InspectorRunMode",
         "Whether the scan reads the source in the input artifact or a container image",
         true,
         false,
     ),
-    property(
+    key_property(
         "ECRRepositoryName",
         "The Amazon ECR repository holding the image a container scan reads",
         false,
         false,
     ),
-    property(
+    key_property(
         "ImageTag",
         "The tag of the image a container scan reads",
         false,
         false,
     ),
-    property(
+    key_property(
         "CriticalThreshold",
         "How many critical findings fail the action",
         false,
         false,
     ),
-    property(
+    key_property(
         "HighThreshold",
         "How many high findings fail the action",
         false,
         false,
     ),
-    property(
+    key_property(
         "MediumThreshold",
         "How many medium findings fail the action",
         false,
         false,
     ),
-    property(
+    key_property(
         "LowThreshold",
         "How many low findings fail the action",
         false,

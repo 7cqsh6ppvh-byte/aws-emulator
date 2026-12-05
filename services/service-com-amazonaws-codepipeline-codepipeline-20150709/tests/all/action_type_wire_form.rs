@@ -373,10 +373,10 @@ struct DocumentedEntry {
     /// `(minimumCount, maximumCount)` of its input and output artifacts.
     input: (i64, i64),
     output: (i64, i64),
-    /// Its configuration parameters, in order, as `(name, required, secret)`. Every
-    /// property of an action type the SERVICE publishes is reported as a key, so the
-    /// flag is an invariant of the catalog rather than a column here
-    /// (`every_catalog_entry_stays_inside_the_modelled_bounds` is where it is asserted).
+    /// Its configuration parameters, in order, as `(name, required, secret)`. Whether a
+    /// parameter is a `key` is the provider's own per-parameter fact, asserted against the
+    /// catalog's declaration rather than as a column here (`published_action_type_detail`
+    /// and `published_action_type_keys_and_links` are where it is asserted).
     properties: &'static [(&'static str, bool, bool)],
     /// The `settings` members it reports, by name.
     settings: &'static [&'static str],
@@ -441,7 +441,7 @@ const DOCUMENTED_ENTRIES: &[DocumentedEntry] = &[
         input: (0, 5),
         output: (0, 5),
         properties: &[("FunctionName", true, false), ("UserParameters", false, false)],
-        settings: &["entityUrlTemplate"],
+        settings: &["entityUrlTemplate", "executionUrlTemplate"],
     },
     DocumentedEntry {
         category: "Approval",
@@ -544,18 +544,15 @@ async fn the_catalog_reports_each_providers_documented_configuration() {
             "case {case:?}: unexpected configuration properties, got {found}"
         );
 
-        // The two facts that hold for every property of an action type the service
-        // publishes, whatever the provider: it is reported as a key, and it carries the
-        // text a console displays for it.
+        // The fact that holds for every property of an action type the service publishes,
+        // whatever the provider: it carries the text a console displays for it. (`key` is
+        // the provider's own per-property fact, so it is asserted against the catalog's
+        // declaration in `published_action_type_detail` and
+        // `published_action_type_keys_and_links`.)
         for property in found["actionConfigurationProperties"]
             .as_array()
             .unwrap_or_else(|| panic!("case {case:?}: properties are a list, got {found}"))
         {
-            assert_eq!(
-                property["key"].as_bool(),
-                Some(true),
-                "case {case:?}: every published property is a key, got {property}"
-            );
             let description = property["description"].as_str().unwrap_or_else(|| {
                 panic!("case {case:?}: a published property is described, got {property}")
             });
@@ -596,8 +593,7 @@ fn placeholders(template: &str) -> Vec<&str> {
 
 /// RULE 2 as an INVARIANT over the whole catalog, so a provider added later cannot break
 /// it: every entry stays inside the bounds the model declares for the members it reports,
-/// and every property a deep link substitutes is a property that entry declares and marks
-/// as a key.
+/// and every property a deep link substitutes is a property that entry declares.
 #[test]
 fn every_catalog_entry_stays_inside_the_modelled_bounds() {
     for entry in &BUILT_IN_ACTION_TYPES {

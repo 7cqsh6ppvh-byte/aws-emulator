@@ -20,22 +20,26 @@
 //!
 //! # Which HOST the reported URL names
 //!
-//! The host is the TEMPLATE's own, because the page the member promises belongs to the
-//! external system rather than to this service: `ActionTypeSettings$entityUrlTemplate` is
-//! "[t]he URL returned to the CodePipeline console that provides a deep link to the
-//! resources of the external system", so the action type's published template already names
-//! that system's console (the provider's own host for a partner integration, the AWS console
-//! host for a provider the service runs itself) and the resolved link names the same page
-//! for the one resource the action's configuration selects. A resolved link is therefore the
-//! published template with its references filled in and nothing else rewritten: the host is
-//! part of WHICH page is named, so replacing it reports a different page — one no component
-//! of this emulator serves either, since this emulator serves an API and no console.
+//! `ActionState$entityUrl` is a link a CALLER FOLLOWS ("[a] URL link for more information
+//! about the state of the action, such as a deployment group details page"), so it is
+//! announced on the address this emulator was reached at
+//! ([`super::announced_authority`]) — the only address a client of this emulator resolves.
+//! A link announced on any other host is one no component of this deployment serves: a
+//! client that follows it leaves the emulated environment altogether.
 //!
-//! This is the same reading the catalog's own `ActionTypeSettings` get
-//! ([`super::built_in_catalog`]): both members are the text of a modelled member this
-//! service PUBLISHES about another system, not an address of a resource this emulator serves
-//! (those are announced on [`super::announced_authority`], the address a request reached this
-//! emulator at, which is what a webhook URL carries).
+//! So a reported link is the published template with its `{Config:<property>}` references
+//! filled in and its scheme and authority replaced by this emulator's
+//! ([`announced_on`]): WHICH resource the link names — the path, the query and the
+//! fragment the template lays out, carrying the segments the action's own configuration
+//! gives — is the action type's and the action's, and WHERE it is served is this
+//! emulator's.
+//!
+//! That is not the reading for the TEXT of a modelled member this service PUBLISHES about
+//! another system. An action type's `entityUrlTemplate` is "[t]he URL returned to the
+//! CodePipeline console that provides a deep link to the resources of the external
+//! system", a template a console resolves rather than an address this service hands out,
+//! so the catalog reports it as that system publishes it
+//! ([`super::built_in_catalog`]) and only the link RESOLVED from it is announced here.
 //!
 //! Nothing here opens a connection or resolves a name: the template is a response string
 //! and the result is one too.
@@ -79,20 +83,76 @@ pub fn action_type_settings(
 /// ([`execution::resolved_configuration`]), so the link names the resource the action
 /// really acted on rather than the unresolved `#{namespace.key}` text.
 ///
-/// `region` is the Region the state is being read for — the Region whose console the action
-/// type's template names (see the module note on the host a reported link carries).
+/// `region` is the Region the state is being read for — the Region whose console page the
+/// action type's template lays out.
+///
+/// `authority` is the `host[:port]` this emulator was reached at
+/// ([`super::announced_authority`]), which the reported link is announced on (see the
+/// module note on the host a followed link carries).
 pub fn action_entity_url(
     store: &ComAmazonawsCodepipelineCodepipeline20150709State,
     action: &ActionDeclaration,
     execution: Option<&PipelineExecutionRecord>,
     region: &str,
+    authority: &str,
 ) -> Option<String> {
     let template = action_type_settings(store, &action.action_type_id, region)?.entity_url_template?;
     let variables = execution
         .map(PipelineExecutionRecord::resolution_variables)
         .unwrap_or_default();
     let configuration = execution::resolved_configuration(action, &variables);
-    resolve_url_template(&template, &configuration)
+    announced_on(authority, &resolve_url_template(&template, &configuration)?)
+}
+
+/// The scheme every address this emulator announces is reached over: every listener of
+/// this process presents the core's certificate, so a link it hands out is an HTTPS one
+/// ([`super::announced_authority`] answers an authority for exactly that reason).
+const ANNOUNCED_SCHEME: &str = "https://";
+
+/// `link` as this emulator announces it: the resource `link` names — its path, query and
+/// fragment — served on `authority`.
+///
+/// A published template names the external system's own console, which no component of
+/// this deployment serves, so the part of a FOLLOWED link that says WHERE is this
+/// emulator's and the part that says WHICH RESOURCE is the template's. `None` when the
+/// result would pass [`MAX_URL`], the length the member carrying it is modelled for.
+///
+/// `link`'s own authority is dropped when it has one — a scheme and authority
+/// (`https://host/path`), or an authority alone (`//host/path`) — and a reference that
+/// names none is a path of this emulator's as it stands. A `://` that appears only AFTER
+/// the path has begun is part of the path, the query or the fragment and names no
+/// authority, so a template carrying one in a query keeps it.
+pub fn announced_on(authority: &str, link: &str) -> Option<String> {
+    let resource = match link.split_once("://") {
+        // A scheme, which is the text before the separator, only when the separator comes
+        // before the path, the query and the fragment all begin.
+        Some((scheme, rest))
+            if !scheme.is_empty() && !scheme.contains(['/', '?', '#']) =>
+        {
+            after_authority(rest)
+        }
+        _ => match link.strip_prefix("//") {
+            Some(rest) => after_authority(rest),
+            None => link,
+        },
+    };
+    let announced = match resource.chars().next() {
+        None => format!("{ANNOUNCED_SCHEME}{authority}"),
+        Some('/') => format!("{ANNOUNCED_SCHEME}{authority}{resource}"),
+        // A relative reference, or one opening straight on a query or a fragment, is
+        // served at the root of this emulator.
+        Some(_) => format!("{ANNOUNCED_SCHEME}{authority}/{resource}"),
+    };
+    (announced.chars().count() <= MAX_URL).then_some(announced)
+}
+
+/// What follows the authority at the start of `rest`: its path, query and fragment, or the
+/// empty string for a reference that is an authority and nothing else.
+fn after_authority(rest: &str) -> &str {
+    match rest.find(['/', '?', '#']) {
+        Some(at) => &rest[at..],
+        None => "",
+    }
 }
 
 /// `template` with every `{Config:<property>}` reference replaced by `configuration`'s

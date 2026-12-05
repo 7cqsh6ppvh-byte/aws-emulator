@@ -191,9 +191,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .unwrap_or_default();
 
-        // The deep links a reported action carries name the console page of the Region
-        // the state is read in, as the action type's own template publishes it.
+        // The deep links a reported action carries lay out the console page of the Region
+        // the state is read in, as the action type's own template publishes it, and are
+        // announced on the address this request reached the emulator at.
         let region = crate::state::request_region(&ctx.parts().headers);
+        let authority = crate::state::announced_authority(ctx);
 
         Ok(GetPipelineStateOutput {
             pipeline_name: Some(pipeline.declaration.name.clone()),
@@ -209,6 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map(Vec::as_slice)
                     .unwrap_or_default(),
                 &region,
+                &authority,
             )),
             created: Some(crate::state::to_date_time(pipeline.created)),
             updated: Some(crate::state::to_date_time(pipeline.updated)),
