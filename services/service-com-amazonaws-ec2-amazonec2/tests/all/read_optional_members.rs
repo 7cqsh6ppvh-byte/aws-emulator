@@ -16,10 +16,11 @@
 //!    Tier covers, so it cannot be launched under those limits; an image carrying no such
 //!    code can, whoever published it.
 //! 3. A PUBLIC ADDRESS IS REPORTED AGAINST THE PRIVATE ADDRESS IT IS BOUND TO: the
-//!    association an instance reports against ONE private IPv4 address carries the same
-//!    members as the interface's own association — the public address, its owner and its
-//!    public DNS name — because one public address is mapped onto one private address of the
-//!    interface, and the instance reports that same hostname as its `dnsName`.
+//!    association an instance reports against ONE private IPv4 address carries the address and
+//!    its owner, because one public address is mapped onto one private address of the
+//!    interface — and, for an ELASTIC IP of the account's own, no public DNS name: that name
+//!    belongs to the address, so it is reported where the address is associated, on the
+//!    interface's own association and as the instance's `dnsName`.
 //!
 //! Every row is a distinct input along what its rule generalises over — how many devices the
 //! AMI maps, whether a device restores an encrypted snapshot, an unencrypted one or none at
@@ -389,7 +390,7 @@ async fn an_image_reports_the_free_tier_eligibility_its_billing_gives_it() {
 }
 
 // ---------------------------------------------------------------------------
-// Rule 3: the public DNS name belongs to the interface, not to a private address
+// Rule 3: the public DNS name belongs to the address, not to a private address
 // ---------------------------------------------------------------------------
 
 /// One association as an instance report carries it: the members the assertions below read,
@@ -517,9 +518,10 @@ async fn allocate(router: &MultiServiceRouter, case: &str) -> (String, String) {
 }
 
 /// Assert RULE 3 over one instance report: exactly ONE private address reports the public
-/// address `public_ip`, that association carries its owner and the public DNS name the
-/// INTERFACE holding the address reports for it, and the instance reports a public hostname of
-/// its own. Answers the private address the public one is bound to.
+/// address `public_ip`, that association carries its owner and NO public DNS name — the name of
+/// an Elastic IP is reported where the address itself is associated, on the interface holding it
+/// and on the instance's own `dnsName` — and the instance reports a public hostname of its own.
+/// Answers the private address the public one is bound to.
 fn assert_the_address_reports_the_whole_association(
     case: &str,
     account: &str,
@@ -562,10 +564,9 @@ fn assert_the_address_reports_the_whole_association(
         .as_ref()
         .unwrap_or_else(|| panic!("case {case:?}: {address} reports no association"));
     assert_eq!(
-        held.public_dns_name.as_deref(),
-        Some(held_name.as_str()),
-        "case {case:?}: the association of private address {address} reports the public DNS \
-         name its interface reports ({held_name:?}), got {held:?}"
+        held.public_dns_name, None,
+        "case {case:?}: the association of private address {address} reports the Elastic IP \
+         bound to it without a public DNS name, got {held:?}"
     );
     assert_eq!(
         held.ip_owner_id.as_deref(),
@@ -574,8 +575,8 @@ fn assert_the_address_reports_the_whole_association(
          owns the Elastic IP, got {held:?}"
     );
 
-    // These instances run in the account's DEFAULT VPC, which hands its instances public
-    // hostnames (`enableDnsHostnames`), so the name itself is reported everywhere it belongs.
+    // The name of the Elastic IP itself is reported where that address is associated: on the
+    // interface holding it, and as the instance's own `dnsName`.
     assert!(
         !held_name.is_empty(),
         "case {case:?}: the interface's own association reports the public DNS name of \
@@ -589,8 +590,9 @@ fn assert_the_address_reports_the_whole_association(
 }
 
 /// RULE 3: the association an instance reports against ONE private IPv4 address carries the
-/// whole association the interface holding it reports — the public address, its owner and its
-/// public DNS name — which the instance also reports as its `dnsName`.
+/// public address bound there and its owner, and — for an Elastic IP of the account's own — no
+/// public DNS name: that name is reported where the address is associated, on the interface's
+/// own association and as the instance's `dnsName`.
 ///
 /// The rows differ along how the address came to be associated: bound to the interface's
 /// primary private address, swapped for another Elastic IP on that same address, and bound to

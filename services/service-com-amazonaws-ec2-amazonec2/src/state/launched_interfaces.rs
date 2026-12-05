@@ -290,11 +290,11 @@ impl ComAmazonawsEc2Amazonec2State {
             .vpc_id
             .clone();
         let public_ip = public_ip.to_string();
-        // The hostname of a public address is the VPC's to give — "only available if you've
-        // enabled DNS hostnames for your VPC" — so it is read through the one place that
-        // attribute is applied ([`Self::public_dns_name_in_vpc`]) rather than built from the
-        // address alone.
-        let public_dns = self.public_dns_name_in_vpc(vpc_id.as_deref(), &public_ip, region);
+        // The hostname of an address AWS ASSIGNED a resource is the VPC's to give — "only
+        // available if you've enabled DNS hostnames for your VPC" — so it is read through the
+        // one reading of which kind of address names which hostname
+        // ([`Self::public_dns_name_of_held_address`]) rather than built from the address alone.
+        let public_dns = self.public_dns_name_of_held_address(vpc_id.as_deref(), &public_ip, region);
         let interface = self.network_interfaces.get_mut(network_interface_id)?;
         let association = NetworkInterfaceAssociation {
             allocation_id: None,

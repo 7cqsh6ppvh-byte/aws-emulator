@@ -485,14 +485,21 @@ async fn an_allocated_and_associated_address_reads_back_through_both_reports() {
         }
         assert!(
             on_interface.public_dns_name.is_some(),
-            "case {case:?}: the reported association must carry the public hostname its VPC \
-             gives the address, got {on_interface:?}"
+            "case {case:?}: the reported association must carry the public hostname of the \
+             Elastic IP bound to it, got {on_interface:?}"
         );
+        // The private address the Elastic IP is bound to reports the same association, minus
+        // the hostname: a public hostname is reported beside a private address for the address
+        // AWS ASSIGNED the interface, and an Elastic IP's name is reported where the address
+        // itself is associated — on the interface and on the instance holding it.
         assert_eq!(
             on_address.as_ref(),
-            Some(&on_interface),
+            Some(&ReportedAssociation {
+                public_dns_name: None,
+                ..on_interface.clone()
+            }),
             "case {case:?}: the private address the Elastic IP is bound to must report the \
-             same association as the interface, got {on_address:?}"
+             same association without a public hostname, got {on_address:?}"
         );
         assert!(
             interface_hostname.is_some(),

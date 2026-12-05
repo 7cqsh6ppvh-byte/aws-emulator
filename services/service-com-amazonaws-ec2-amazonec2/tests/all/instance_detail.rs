@@ -777,14 +777,15 @@ async fn describe_instances_reports_the_fixed_detail_derived_from_state() {
             reported.source_dest_check
         );
         // "The public DNS name assigned to the instance" (`Instance$PublicDnsName`)
-        // follows the public IPv4 address it holds: the Amazon public hostname of that
-        // address, and the EMPTY name for an instance holding none. The address itself is
-        // the subnet's doing — "indicates whether instances launched in this subnet receive
-        // a public IPv4 address" (`Subnet$MapPublicIpOnLaunch`) — so this row asserts the
-        // two members agree rather than which of them the launch got.
+        // follows the public IPv4 address it holds: the public hostname of that address —
+        // `ec2-<dash-separated address>` under the Region's compute domain, in the DNS zone
+        // this emulator answers on — and the EMPTY name for an instance holding none. The
+        // address itself is the subnet's doing — "indicates whether instances launched in this
+        // subnet receive a public IPv4 address" (`Subnet$MapPublicIpOnLaunch`) — so this row
+        // asserts the two members agree rather than which of them the launch got.
         let expected_public_dns_name = match reported.public_ip.as_deref() {
             Some(public_ip) if !public_ip.is_empty() => format!(
-                "ec2-{}.{REGION}.compute.amazonaws.com",
+                "ec2-{}.{REGION}.compute.localhost",
                 public_ip.replace('.', "-")
             ),
             _ => String::new(),

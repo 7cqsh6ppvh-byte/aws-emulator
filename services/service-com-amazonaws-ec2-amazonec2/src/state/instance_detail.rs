@@ -1442,25 +1442,45 @@ impl ComAmazonawsEc2Amazonec2State {
         view.secondary_interfaces = Some(Vec::new());
         // "The public DNS name assigned to the instance … only available if you've enabled
         // DNS hostnames for your VPC" (`Instance$PublicDnsName`): the hostname of the public
-        // address the instance holds, read through the one place that VPC attribute is
-        // applied ([`ComAmazonawsEc2Amazonec2State::public_dns_name_in_vpc`]) — so a VPC
-        // that hands out no public hostnames reports the EMPTY name, which is also what an
-        // instance holding no public address reports, and what one whose launch has not yet
-        // given it a name reports ([`Self::instance_holds_public_hostname`]). The member is
-        // reported either way.
+        // address the instance holds, read through the one reading of which kind of address
+        // names which hostname ([`ComAmazonawsEc2Amazonec2State::public_dns_name_of_held_address`])
+        // — so an address AWS assigned the instance has the EMPTY name in a VPC that hands out
+        // no public hostnames, while an Elastic IP of the account's own keeps the name of the
+        // address wherever it is associated. The EMPTY name is also what an instance holding
+        // no public address reports, and what one whose launch has not yet given it a name
+        // reports ([`Self::instance_holds_public_hostname`]). The member is reported either
+        // way.
+        let holds_hostname = self.instance_holds_public_hostname(&instance.instance_id);
         view.public_dns_name = Some(
             instance
                 .public_ip
                 .as_deref()
-                .filter(|_| self.instance_holds_public_hostname(&instance.instance_id))
+                .filter(|_| holds_hostname)
                 .map(|public_ip| {
-                    self.public_dns_name_in_vpc(
+                    self.public_dns_name_of_held_address(
                         self.instance_vpc_id(instance).as_deref(),
                         public_ip,
                         region_of_zone_name(&instance.placement_az),
                     )
                 })
                 .unwrap_or_default(),
+        );
+        // "Public hostname type options" (`PublicIpDnsNameOptions`) NAME the Amazon-provided
+        // public hostname of the interface the instance carries its public address through,
+        // which is the PRIMARY one — the same options that interface reports for itself
+        // ([`interface_public_ip_dns_name_options`], the one derivation of them) — so the two
+        // reports of one hostname cannot disagree, and an instance whose public address is an
+        // Elastic IP has no Amazon-provided hostname for options to name. The member is one
+        // this model declares no field for, so it is handed to the seam that renders an element
+        // the model does not declare, on the same terms as the interface's own.
+        crate::service::recorded_response_members::hold_instance_public_ip_dns_name_options(
+            &instance.instance_id,
+            holds_hostname
+                .then(|| {
+                    self.primary_network_interface_of_instance(&instance.instance_id)
+                        .and_then(crate::state::interface_public_ip_dns_name_options)
+                })
+                .flatten(),
         );
     }
 

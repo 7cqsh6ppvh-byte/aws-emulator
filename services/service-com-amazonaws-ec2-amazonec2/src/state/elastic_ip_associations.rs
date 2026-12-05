@@ -233,11 +233,17 @@ impl ComAmazonawsEc2Amazonec2State {
                 // address AWS assigned itself reports `amazon`
                 // (`NetworkInterfaceAssociation$IpOwnerId`).
                 ip_owner_id: Some(ip_owner_id),
-                // The hostname of a public address is the VPC's to give, whoever allocated
-                // the address: read through the one place that attribute is applied
-                // ([`Self::public_dns_name_in_vpc`]).
+                // The public hostname of an Elastic IP is the ADDRESS's own, read through the
+                // one reading of which kind of address names which hostname
+                // ([`Self::public_dns_name_of_held_address`]): the account holds the address
+                // whichever resource it is associated with, so the name follows the address
+                // here rather than being the VPC's to hand out.
                 public_dns_name: public_ip.as_deref().map(|public_ip| {
-                    self.public_dns_name_in_vpc(interface_vpc_id.as_deref(), public_ip, &region)
+                    self.public_dns_name_of_held_address(
+                        interface_vpc_id.as_deref(),
+                        public_ip,
+                        &region,
+                    )
                 }),
                 public_ip: public_ip.clone(),
                 // Both belong to address pools this emulator allocates no address out of:
@@ -256,9 +262,26 @@ impl ComAmazonawsEc2Amazonec2State {
                         .flatten()
                         .find(|held| held.private_ip_address.as_deref() == Some(bound_to))
                     {
-                        held.association = Some(association);
+                        held.association = Some(NetworkInterfaceAssociation {
+                            // An Elastic IP is reported against the private address it is
+                            // bound to WITHOUT a public hostname: the hostname of such an
+                            // address is reported where the address itself is associated —
+                            // the interface's own association above, and the instance's own
+                            // `dnsName` — and not a second time against each private address
+                            // under it.
+                            public_dns_name: None,
+                            ..association.clone()
+                        });
                     }
                 }
+                // "A public hostname" (`NetworkInterface$PublicDnsName`) is the name of the
+                // address AWS ASSIGNED the interface, read through the one reading of that
+                // member ([`amazon_assigned_public_hostname`]): the association just written
+                // replaced whatever the interface held, so the member names an Amazon-assigned
+                // address only while a private address of the interface still carries one —
+                // the case for an Elastic IP bound to a SECONDARY private address — and is the
+                // EMPTY name for an interface left holding none.
+                interface.public_dns_name = Some(amazon_assigned_public_hostname(interface));
             }
         }
 

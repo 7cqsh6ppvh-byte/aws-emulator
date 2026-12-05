@@ -709,11 +709,12 @@ async fn a_launch_reports_its_reservation_groups_and_every_instance_member() {
                  {instance:?}"
             );
             // The launch has finished, so the public hostname it assigns now names exactly
-            // the address the instance holds — and the EMPTY name is what an instance holding
-            // no public address reports.
+            // the address the instance holds — `ec2-<dash-separated address>` under the
+            // Region's compute domain, in the DNS zone this emulator answers on — and the
+            // EMPTY name is what an instance holding no public address reports.
             let expected_dns_name = match instance.public_ip.as_deref() {
                 Some(public_ip) if !public_ip.is_empty() => format!(
-                    "ec2-{}.{REGION}.compute.amazonaws.com",
+                    "ec2-{}.{REGION}.compute.localhost",
                     public_ip.replace('.', "-")
                 ),
                 _ => String::new(),

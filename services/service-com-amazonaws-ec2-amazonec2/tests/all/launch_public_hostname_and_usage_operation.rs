@@ -42,11 +42,13 @@ use super::wire::{Param, child, child_text, document, param};
 /// them.
 const REGION: &str = "us-east-1";
 
-/// The public DNS domain of [`REGION`]: AWS uses `compute-1.amazonaws.com` in `us-east-1` and
-/// `<region>.compute.amazonaws.com` in every other Region (Amazon EC2 User Guide, "Amazon EC2
-/// instance hostname types"). Written out here rather than read from the crate, so the test
-/// pins the name a client resolves rather than echoing the emulator's own derivation.
-const PUBLIC_DNS_DOMAIN: &str = "compute-1.amazonaws.com";
+/// The public DNS domain of [`REGION`]: AWS uses `compute-1` beside the zone in `us-east-1`
+/// and `<region>.compute` beneath it in every other Region (Amazon EC2 User Guide, "Amazon EC2
+/// instance hostname types"), and this emulator publishes those names in the DNS zone it
+/// answers on, so a name a client resolves leads back to this process. Written out here rather
+/// than read from the crate, so the test pins the name a client resolves rather than echoing
+/// the emulator's own derivation.
+const PUBLIC_DNS_DOMAIN: &str = "compute-1.localhost";
 
 /// A well-formed AMI id this emulator's catalog holds no image for: the launch is served all
 /// the same, and rule 2 holds for the instance it mints.

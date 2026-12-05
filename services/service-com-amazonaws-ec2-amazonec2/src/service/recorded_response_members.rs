@@ -212,6 +212,53 @@ pub fn forget_any_held_instance_interface_hostnames() {
     INSTANCE_INTERFACE_PUBLIC_HOSTNAMES.with(|slot| slot.borrow_mut().clear());
 }
 
+thread_local! {
+    /// The public-hostname options each INSTANCE this response reports carries, keyed by
+    /// `InstanceId`.
+    ///
+    /// Held for the same reason as [`INSTANCE_INTERFACE_PUBLIC_HOSTNAMES`], and resolved by the
+    /// same projection: the options NAME the Amazon-provided public hostname of the interface
+    /// the instance carries its public address through, which is a fact of that INTERFACE's
+    /// record rather than of the instance structure being written, and
+    /// `com.amazonaws.ec2#Instance` declares no member for them at all. An instance left out of
+    /// the slot is reported without the element.
+    static INSTANCE_PUBLIC_HOSTNAME_OPTIONS: RefCell<
+        BTreeMap<String, Option<crate::ops::types::PublicIpDnsNameOptions>>,
+    > = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// Hold the public-hostname options the instance `instance_id` reports, as its projection read
+/// them off the interface that carries its public address — `None` for an instance that holds no
+/// Amazon-provided public hostname for options to name.
+///
+/// Keyed by instance id and added to rather than replacing, for the same reason the interface
+/// hostnames are ([`hold_instance_interface_public_hostname`]): one response reports many
+/// instances, projected one at a time, and the run about to serve a call clears the slot
+/// ([`forget_any_held_instance_hostname_options`]).
+pub fn hold_instance_public_ip_dns_name_options(
+    instance_id: &str,
+    options: Option<crate::ops::types::PublicIpDnsNameOptions>,
+) {
+    INSTANCE_PUBLIC_HOSTNAME_OPTIONS
+        .with(|slot| slot.borrow_mut().insert(instance_id.to_string(), options));
+}
+
+/// Drop whatever instance hostname options this thread may still hold: they belong to no call
+/// the run about to start serves.
+pub fn forget_any_held_instance_hostname_options() {
+    INSTANCE_PUBLIC_HOSTNAME_OPTIONS.with(|slot| slot.borrow_mut().clear());
+}
+
+/// The public-hostname options held for the instance `instance_id`: `None` when the projection
+/// held none for it at all, and `Some(None)` when it held that the instance has no
+/// Amazon-provided hostname for options to name.
+#[allow(clippy::option_option)]
+fn held_instance_hostname_options(
+    instance_id: &str,
+) -> Option<Option<crate::ops::types::PublicIpDnsNameOptions>> {
+    INSTANCE_PUBLIC_HOSTNAME_OPTIONS.with(|slot| slot.borrow().get(instance_id).cloned())
+}
+
 /// The public hostname held for the interface `network_interface_id`, or `None` when the
 /// projection held none for it.
 fn held_instance_interface_public_hostname(
@@ -309,9 +356,10 @@ const BARE_METAL_MEMBER: &str = "BareMetal";
 /// under.
 const NETWORK_INTERFACE_ID_MEMBER: &str = "NetworkInterfaceId";
 
-/// The Smithy member name a public hostname is written under, on every shape that reports
-/// one — on a reported instance, the `dnsName` the public-hostname options below name.
-const PUBLIC_DNS_NAME_MEMBER: &str = "PublicDnsName";
+/// The Smithy member name an instance's own id is written under, which is what says WHICH
+/// instance a structure named after one is, and the key its public-hostname options were held
+/// under.
+const INSTANCE_ID_MEMBER: &str = "InstanceId";
 
 /// The Smithy member name an allocation id is written under, which on a reported association
 /// is what says the public address bound there is an Elastic IP address the account
@@ -810,10 +858,9 @@ struct WrittenMembers {
     /// what says the public address bound there is an Elastic IP address the account
     /// allocated.
     allocation_id: bool,
-    /// The public hostname the structure wrote for itself, which an instance's
-    /// public-hostname options NAME — and whose emptiness says the instance holds no public
-    /// address for them to name.
-    public_dns_name: Option<String>,
+    /// The instance id the structure wrote for itself, which is what says WHICH instance it is
+    /// and whose public-hostname options are written on it.
+    instance_id: Option<String>,
     /// The IPAM pool allocation id the structure wrote for itself, which is what says it IS a
     /// reported allocation and the value its `allocationId` element repeats.
     ipam_pool_allocation_id: Option<String>,
@@ -924,27 +971,30 @@ fn write_metadata_options_recorded_members(
     )
 }
 
-/// A reported INSTANCE's recorded elements: the public-hostname options naming the public
-/// hostname it reported.
+/// A reported INSTANCE's recorded elements: the public-hostname options of the interface it
+/// carries its public address through.
 ///
-/// "Public hostname type options" (`PublicIpDnsNameOptions`) name the public hostname a
-/// resource holds, so they are derived from the hostname the instance itself wrote
-/// (`Instance$PublicDnsName`, the `dnsName` element) through the one derivation this crate
-/// has ([`crate::state::public_ip_dns_name_options`]) — never resolved a second time, so the
-/// options and the hostname they name cannot disagree.
+/// "Public hostname type options" (`PublicIpDnsNameOptions`) name the AMAZON-PROVIDED public
+/// hostname of a network interface, which is a fact of that interface's record rather than of
+/// the instance structure being written, so the projection that reports the instance resolves
+/// them through the one derivation of an interface's options
+/// ([`crate::state::interface_public_ip_dns_name_options`]) and hands them here
+/// ([`hold_instance_public_ip_dns_name_options`]) — never resolved a second time, so the
+/// instance's options and the options the same interface reports under it cannot disagree.
 ///
-/// Written only for a structure that reported a public hostname of its own, and only when
-/// that hostname is not the EMPTY one an instance holding no public address reports: there is
-/// then no hostname for the options to name.
+/// Written only for a structure that reported an instance id the projection held options for,
+/// and only where it held some: an instance that holds no public address, one whose launch has
+/// not assigned its hostname yet, and one whose public address is an Elastic IP of the
+/// account's own all have no Amazon-provided hostname for options to name.
 fn write_instance_recorded_members(
     s: &mut dyn ShapeSerializer,
     written: &WrittenMembers,
     _zone: &EnclosingRecord,
 ) -> Result<(), SerdeError> {
-    let Some(public_dns_name) = written.public_dns_name.as_deref() else {
+    let Some(instance_id) = written.instance_id.as_deref() else {
         return Ok(());
     };
-    let Some(options) = crate::state::public_ip_dns_name_options(public_dns_name) else {
+    let Some(Some(options)) = held_instance_hostname_options(instance_id) else {
         return Ok(());
     };
     s.write_struct(&INSTANCE_PUBLIC_IP_DNS_NAME_OPTIONS, &options)
@@ -1424,7 +1474,7 @@ impl ShapeSerializer for RecordedMemberSerializer<'_> {
                     NETWORK_INTERFACE_ID_MEMBER => {
                         written.network_interface_id = Some(value.to_string());
                     }
-                    PUBLIC_DNS_NAME_MEMBER => written.public_dns_name = Some(value.to_string()),
+                    INSTANCE_ID_MEMBER => written.instance_id = Some(value.to_string()),
                     ALLOCATION_ID_MEMBER => written.allocation_id = true,
                     IPAM_POOL_ALLOCATION_ID_MEMBER => {
                         written.ipam_pool_allocation_id = Some(value.to_string());

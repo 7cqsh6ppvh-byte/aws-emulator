@@ -10,6 +10,36 @@
 use super::*;
 use crate::ops::types::{InstanceNetworkInterfaceAssociation, NetworkInterfaceAssociation};
 
+/// The AMAZON-PROVIDED public hostname the interface `interface` reports for ITSELF
+/// (`NetworkInterface$PublicDnsName`): the name of the public IPv4 address AWS ASSIGNED it,
+/// and the EMPTY name for an interface holding no such address.
+///
+/// The ONE reading of that member, so every writer that moves an address on or off an
+/// interface leaves the same answer behind. An Amazon-assigned address is the association
+/// whose owner is [`AMAZON_ASSIGNED_IP_OWNER_ID`] — the interface's own, or the one a private
+/// address of it carries, which is where it stays while an Elastic IP of the account's own is
+/// bound to ANOTHER private address of the same interface
+/// ([`ComAmazonawsEc2Amazonec2State::associate_elastic_ip`]). The name itself is the one
+/// already written into that association, so this chooses which address the member names and
+/// never derives a second name for it.
+pub fn amazon_assigned_public_hostname(interface: &NetworkInterface) -> String {
+    interface
+        .association
+        .iter()
+        .chain(
+            interface
+                .private_ip_addresses
+                .iter()
+                .flatten()
+                .filter_map(|held| held.association.as_ref()),
+        )
+        .find(|association| {
+            association.ip_owner_id.as_deref() == Some(AMAZON_ASSIGNED_IP_OWNER_ID)
+        })
+        .and_then(|association| association.public_dns_name.clone())
+        .unwrap_or_default()
+}
+
 /// Whether an interface of type `interface_type` has a source/destination check at all.
 ///
 /// The check is about the IP traffic an interface sends and receives — "source/destination

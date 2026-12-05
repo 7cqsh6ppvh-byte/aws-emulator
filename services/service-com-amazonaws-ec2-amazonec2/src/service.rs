@@ -950,6 +950,10 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for FinishedEnvelope<Eng> {
             // interfaces hands that renderer ([`recorded_response_members`]), cleared for the
             // same reason: one call's reported interfaces can never carry another call's.
             recorded_response_members::forget_any_held_instance_interface_hostnames();
+            // Same for the public-hostname options an instance's own projection hands it
+            // ([`recorded_response_members`]), cleared for the same reason: one call's
+            // reported instances can never carry another call's options.
+            recorded_response_members::forget_any_held_instance_hostname_options();
             // Same for the placement group a delete hands that renderer as its receipt
             // ([`recorded_response_members`]): cleared for the same reason, so one call's
             // receipt can never be answered on another call's response.

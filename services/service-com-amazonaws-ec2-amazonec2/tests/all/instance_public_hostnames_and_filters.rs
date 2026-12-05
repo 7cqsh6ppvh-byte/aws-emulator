@@ -263,10 +263,11 @@ async fn the_public_hostname_of_an_address_follows_its_vpcs_dns_hostnames_attrib
         .clone()
         .unwrap_or_else(|| panic!("case {case:?}: the launch assigned no public address: {held:?}"));
     // The name that address has in a VPC that hands out public hostnames: AWS builds it as
-    // `ec2-<dash-separated address>` under the Region's public DNS domain (Amazon EC2 User
-    // Guide, "Amazon EC2 instance hostname types").
+    // `ec2-<dash-separated address>` under the Region's compute domain (Amazon EC2 User Guide,
+    // "Amazon EC2 instance hostname types"), which this emulator publishes in the DNS zone it
+    // answers on.
     let hostname = format!(
-        "ec2-{}.{REGION}.compute.amazonaws.com",
+        "ec2-{}.{REGION}.compute.localhost",
         public_ip.replace('.', "-")
     );
 
@@ -646,19 +647,22 @@ async fn primary_interface(router: &MultiServiceRouter, case: &str, instance_id:
     .unwrap_or_else(|| panic!("case {case:?}: {instance_id} reports no interface: {body}"))
 }
 
-/// The Amazon public hostname of `public_ip` in the Region this suite signs for: AWS builds it
-/// as `ec2-<dash-separated address>` under the Region's public DNS domain (Amazon EC2 User
-/// Guide, "Amazon EC2 instance hostname types").
+/// The public hostname of `public_ip` in the Region this suite signs for: AWS builds it as
+/// `ec2-<dash-separated address>` under the Region's compute domain (Amazon EC2 User Guide,
+/// "Amazon EC2 instance hostname types"), which this emulator publishes in the DNS zone it
+/// answers on.
 fn hostname_of(public_ip: &str) -> String {
     format!(
-        "ec2-{}.{REGION}.compute.amazonaws.com",
+        "ec2-{}.{REGION}.compute.localhost",
         public_ip.replace('.', "-")
     )
 }
 
 /// RULE 1, where one interface holds TWO public addresses: each association names the address
 /// IT holds, so turning the VPC's attribute on gives each one its own hostname rather than one
-/// name to all of them.
+/// name to all of them — and the Elastic IP's association against the private address it is
+/// bound to carries the address and its owner with NO hostname, a public hostname being
+/// reported beside a private address only for the address AWS itself assigned the interface.
 ///
 /// An interface reaches that state through the two writers of an association: the launch
 /// assigns the address AWS owns to the interface's primary private address, and
@@ -743,23 +747,31 @@ async fn each_association_of_an_interface_names_the_public_address_it_holds() {
     let interface = child(instance, "networkInterfaceSet")
         .and_then(|set| child(set, "item"))
         .unwrap_or_else(|| panic!("case {case:?}: no interface in {body}"));
-    // Every association the interface reports, as `(publicIp, publicDnsName)`: its own, and
-    // one per private address bound to a public one.
-    let mut reported: Vec<(String, String)> = Vec::new();
-    if let Some(held) = child(interface, "association") {
-        reported.push((
+    // Every association the interface reports, as `(publicIp, ipOwnerId, publicDnsName)`: its
+    // own, and one per private address bound to a public one. The owner is what says whose
+    // address is bound there — `amazon` for one AWS assigned the interface, the account for an
+    // Elastic IP it allocated — and the hostname reads as `None` when the element is absent.
+    let mut reported: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+    let read = |held: roxmltree::Node<'_, '_>| {
+        (
             child_text(held, "publicIp").unwrap_or_default(),
-            child_text(held, "publicDnsName").unwrap_or_default(),
-        ));
+            child_text(held, "ipOwnerId"),
+            child_text(held, "publicDnsName"),
+        )
+    };
+    if let Some(held) = child(interface, "association") {
+        reported.push(read(held));
     }
+    let mut on_addresses: Vec<(String, Option<String>, Option<String>)> = Vec::new();
     for address in set_items(interface, "privateIpAddressesSet") {
         if let Some(held) = child(address, "association") {
-            reported.push((
-                child_text(held, "publicIp").unwrap_or_default(),
-                child_text(held, "publicDnsName").unwrap_or_default(),
-            ));
+            on_addresses.push(read(held));
         }
     }
+    reported.extend(on_addresses.iter().cloned());
+    // The interface's OWN public hostname, the Amazon-provided one: the name of the address
+    // AWS assigned it, which it still holds on its primary private address.
+    let interface_hostname = child_text(interface, "publicDnsName");
     drop(parsed);
     assert_eq!(
         reported.len(),
@@ -767,11 +779,26 @@ async fn each_association_of_an_interface_names_the_public_address_it_holds() {
         "case {case:?}: the interface reports its own association and one per bound address, \
          got {reported:?}"
     );
-    for (public_ip, name) in &reported {
+    // The interface's own association names the address it holds, whichever of the two that
+    // is: the hostname of an address is the name of THAT address and of no other.
+    let (public_ip, _, name) = &reported[0];
+    assert_eq!(
+        name.as_deref(),
+        Some(hostname_of(public_ip).as_str()),
+        "case {case:?}: the hostname on the interface's own association must name {public_ip}, \
+         got {reported:?}"
+    );
+    // And beside a private address, the hostname is the one the VPC gives the address AWS
+    // ASSIGNED the interface — the owner `amazon` on that association; an Elastic IP of the
+    // account's own is reported there without one.
+    for (public_ip, owner, name) in &on_addresses {
+        let expected = match owner.as_deref() {
+            Some("amazon") => Some(hostname_of(public_ip)),
+            _ => None,
+        };
         assert_eq!(
-            name,
-            &hostname_of(public_ip),
-            "case {case:?}: the hostname beside {public_ip} must name that address, got \
+            name, &expected,
+            "case {case:?}: expected {expected:?} beside the address bound to {public_ip}, got \
              {reported:?}"
         );
     }
@@ -779,10 +806,19 @@ async fn each_association_of_an_interface_names_the_public_address_it_holds() {
     // private address, and the Elastic IP bound to the secondary one.
     for address in [assigned.as_str(), elastic_ip.as_str()] {
         assert!(
-            reported.iter().any(|(public_ip, _)| public_ip == address),
+            reported.iter().any(|(public_ip, _, _)| public_ip == address),
             "case {case:?}: {address} must still be reported, got {reported:?}"
         );
     }
+    // And the interface's own hostname is still the Amazon-provided one: the Elastic IP bound
+    // to a SECONDARY private address takes nothing away from the address AWS assigned the
+    // interface, which it holds on its primary one.
+    assert_eq!(
+        interface_hostname.as_deref(),
+        Some(hostname_of(&assigned).as_str()),
+        "case {case:?}: expected the interface's own publicDnsName to name {assigned}, got \
+         {interface_hostname:?}"
+    );
 }
 
 /// RULES 1 and 2 through `ModifyNetworkInterfaceAttribute`: the attribute that assigns an

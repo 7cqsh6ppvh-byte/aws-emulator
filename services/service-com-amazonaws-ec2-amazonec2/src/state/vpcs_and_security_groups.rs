@@ -405,21 +405,27 @@ impl ComAmazonawsEc2Amazonec2State {
         })
     }
 
-    /// The public DNS name a resource in the VPC `vpc_id` has for the public IPv4 address
-    /// `public_ip`, as every report of such a name carries it.
+    /// The public DNS hostname a resource of the VPC `vpc_id` reports for the public IPv4
+    /// address `public_ip` it HOLDS — the ONE reading of that name, which every report of such
+    /// a name is answered from: the instance's own `dnsName`, its interface's `publicDnsName`,
+    /// the public-hostname options naming it and the association on the interface and on the
+    /// private address the public one is bound to.
     ///
-    /// [`Self::vpc_hands_out_public_hostnames`] applied to [`public_hostname`]: the hostname
-    /// of the address where that VPC hands out hostnames, and the empty name where it does
-    /// not. What the instance's own `dnsName`, its interface's `publicDnsName` and the
-    /// association on the interface and on the private address the public one is bound to are
-    /// all read through, so enabling the attribute shows the name through all of them at once.
-    pub fn public_dns_name_in_vpc(
+    /// [`held_public_hostname`] applied to one address of one VPC: whether the address is an
+    /// Elastic IP is read off the account's own allocations
+    /// ([`Self::allocation_id_for_public_ip`]) rather than from a second record of it, so a
+    /// reader cannot disagree with `DescribeAddresses` about whose address it is, and the VPC's
+    /// attribute is read through the one reading of it
+    /// ([`Self::vpc_hands_out_public_hostnames`]) — so enabling that attribute shows the names
+    /// it hands out through all of those members at once.
+    pub fn public_dns_name_of_held_address(
         &self,
         vpc_id: Option<&str>,
         public_ip: &str,
         region: &str,
     ) -> String {
-        public_hostname(
+        held_public_hostname(
+            self.allocation_id_for_public_ip(public_ip).is_some(),
             self.vpc_hands_out_public_hostnames(vpc_id),
             public_ip,
             region,
@@ -442,6 +448,11 @@ impl ComAmazonawsEc2Amazonec2State {
     /// ([`Self::associate_elastic_ip`]), and a hostname beside an address it does not name
     /// would be a name no reader could act on. An interface holding no public address keeps
     /// the EMPTY name it already reports.
+    ///
+    /// An Elastic IP the account allocated is NOT one of the names the attribute gives out
+    /// ([`held_public_hostname`]): its name is the address's own, so toggling the attribute
+    /// leaves it exactly as it stands — on the interface's own association, which is where that
+    /// address is reported, and nowhere else ([`Self::associate_elastic_ip`] gives the reason).
     pub fn apply_public_dns_names_of_vpc(&mut self, vpc_id: &str) {
         let hands_out = self.vpc_hands_out_public_hostnames(Some(vpc_id));
         for interface in self
@@ -455,25 +466,39 @@ impl ComAmazonawsEc2Amazonec2State {
                 .map(region_of_zone_name)
                 .unwrap_or_default()
                 .to_string();
-            let named = |association: &mut NetworkInterfaceAssociation| -> String {
+            let named = |association: &mut NetworkInterfaceAssociation| {
+                // Whose address it is, is read off the association itself: an Elastic IP's
+                // carries the allocation it was allocated under, and an address AWS assigned
+                // the interface carries none — the same reading the `natEnabled` element of a
+                // reported association takes.
+                let elastic = association.allocation_id.is_some();
                 let name = association
                     .public_ip
                     .as_deref()
                     .map_or_else(String::new, |public_ip| {
-                        public_hostname(hands_out, public_ip, &region)
+                        held_public_hostname(elastic, hands_out, public_ip, &region)
                     });
-                association.public_dns_name = Some(name.clone());
-                name
+                association.public_dns_name = Some(name);
             };
-            let held_by_the_interface = interface.association.as_mut().map(named);
+            if let Some(association) = interface.association.as_mut() {
+                named(association);
+            }
             for held in interface.private_ip_addresses.iter_mut().flatten() {
                 if let Some(association) = held.association.as_mut() {
-                    named(association);
+                    // An Elastic IP is reported against the private address it is bound to
+                    // without a public hostname at all, so there is none here to re-read
+                    // either.
+                    if association.allocation_id.is_none() {
+                        named(association);
+                    }
                 }
             }
-            // "A public hostname" (`NetworkInterface$PublicDnsName`) is the name of the
-            // address the INTERFACE holds, and the empty name for one holding none.
-            interface.public_dns_name = Some(held_by_the_interface.unwrap_or_default());
+            // "A public hostname" (`NetworkInterface$PublicDnsName`) is the name of the address
+            // AWS ASSIGNED the interface, read through the one reading of that member
+            // ([`amazon_assigned_public_hostname`]) off the associations just re-read — so an
+            // interface holding an Elastic IP and nothing of AWS's reports the EMPTY name, that
+            // address's name being the address's own rather than the interface's.
+            interface.public_dns_name = Some(amazon_assigned_public_hostname(interface));
         }
     }
 

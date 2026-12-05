@@ -869,15 +869,28 @@ pub const ARCHITECTURE_ARM64_MAC: &str = "arm64_mac";
 /// The public DNS domain of a Region: the suffix of every Amazon-provided PUBLIC hostname
 /// in it, the public counterpart of [`private_dns_domain`].
 ///
-/// AWS uses `compute-1.amazonaws.com` in `us-east-1` and `<region>.compute.amazonaws.com`
-/// in every other Region (Amazon EC2 User Guide, "Amazon EC2 instance hostname types").
+/// The SHAPE is AWS's: `compute-1` beside the zone in `us-east-1` and `<region>.compute`
+/// beneath it in every other Region (Amazon EC2 User Guide, "Amazon EC2 instance hostname
+/// types"), so a client reads the Region out of the name where it reads it on AWS.
+///
+/// The ZONE the name sits in is this emulator's own ([`PUBLIC_DNS_ZONE`]): a public hostname is
+/// a name a client RESOLVES AND DIALS to reach the instance, and the zone AWS publishes those
+/// names in resolves nowhere near this process or, worse, at genuine infrastructure — so the
+/// name leads to the interface this emulator answers on instead. The same reading the
+/// PrivateLink names this crate publishes take ([`ENDPOINT_DNS_SUFFIX`]).
 pub fn public_dns_domain(region: &str) -> String {
     if region == EC2_INTERNAL_REGION {
-        "compute-1.amazonaws.com".to_string()
+        format!("compute-1.{PUBLIC_DNS_ZONE}")
     } else {
-        format!("{region}.compute.amazonaws.com")
+        format!("{region}.compute.{PUBLIC_DNS_ZONE}")
     }
 }
+
+/// The DNS zone the public hostnames of this emulator's instances and interfaces sit in: the
+/// zone a resolver answers with the loopback interface, which is the interface the core binds
+/// its listeners on unless the operator names another address
+/// (`service_common::data_plane_addressing::LOOPBACK_ZONE`).
+pub const PUBLIC_DNS_ZONE: &str = ::service_common::data_plane_addressing::LOOPBACK_ZONE;
 
 /// The public IPv4 DNS hostname EC2 gives an instance for a public address it holds.
 ///
@@ -888,20 +901,50 @@ pub fn public_dns_name(public_ip: &str, region: &str) -> String {
     format!("ec2-{host}.{domain}", domain = public_dns_domain(region))
 }
 
-/// The public DNS name a public IPv4 address has where the VPC holding it hands out public
-/// hostnames (`hands_out`), and the EMPTY name where it does not.
+/// The public DNS name a public IPv4 address AWS ASSIGNED a resource has where the VPC
+/// holding it hands out public hostnames (`hands_out`), and the EMPTY name where it does not.
 ///
 /// The one place that choice is made, so every report of such a name — an instance's own
 /// `dnsName`, an interface's `publicDnsName` and the association on the interface and on the
 /// private address the public one is bound to — carries the same name for one address.
-/// [`ComAmazonawsEc2Amazonec2State::public_dns_name_in_vpc`] is this applied to one VPC's own
-/// attribute, which is how a caller asks for it.
+/// [`held_public_hostname`] is this beside the other kind of address, and
+/// [`ComAmazonawsEc2Amazonec2State::public_dns_name_of_held_address`] is that applied to one
+/// VPC's own attribute, which is how a caller asks for it.
 pub fn public_hostname(hands_out: bool, public_ip: &str, region: &str) -> String {
     if hands_out {
         public_dns_name(public_ip, region)
     } else {
         String::new()
     }
+}
+
+/// The public DNS name the resource HOLDING the public IPv4 address `public_ip` reports for
+/// it: `elastic` says the address is an Elastic IP the ACCOUNT allocated, and `hands_out`
+/// whether the VPC the resource is in hands out public hostnames.
+///
+/// The ONE place the two kinds of address are told apart, read by every writer and every
+/// report of such a name:
+///
+/// * an address AWS itself ASSIGNED the resource is given its hostname by the VPC —
+///   `enableDnsHostnames` "indicates whether the instances launched in the VPC get public DNS
+///   hostnames" — so a VPC that hands none out gives it the EMPTY name ([`public_hostname`]);
+/// * an ELASTIC IP is not a hostname the VPC gives a resource in it: the name belongs to the
+///   ADDRESS, which the account holds whichever resource it is associated with and wherever
+///   that resource runs, so it is the address's own name ([`public_dns_name`]) whatever that
+///   attribute says.
+///
+/// [`ComAmazonawsEc2Amazonec2State::public_dns_name_of_held_address`] is this applied to one
+/// address of one VPC, which is how a reader that holds the store asks for it.
+pub fn held_public_hostname(
+    elastic: bool,
+    hands_out: bool,
+    public_ip: &str,
+    region: &str,
+) -> String {
+    if elastic {
+        return public_dns_name(public_ip, region);
+    }
+    public_hostname(hands_out, public_ip, region)
 }
 
 /// `PublicIpDnsOption`'s `public-ipv4-dns-name` member — the public hostname type of an

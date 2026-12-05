@@ -71,12 +71,13 @@ fn p(name: &str, value: &str) -> (String, String) {
 }
 
 /// The public hostname AWS gives the public IPv4 address `public_ip` in `REGION`:
-/// `ec2-<dash-separated address>` under the Region's public DNS domain (Amazon EC2 User
-/// Guide, "Amazon EC2 instance hostname types"). Written out here rather than read from the
-/// crate, so the test pins the FORM a client resolves rather than echoing the emulator.
+/// `ec2-<dash-separated address>` under the Region's compute domain (Amazon EC2 User Guide,
+/// "Amazon EC2 instance hostname types"), in the DNS zone this emulator answers on — a name a
+/// client resolves has to lead back to this process. Written out here rather than read from
+/// the crate, so the test pins the FORM a client resolves rather than echoing the emulator.
 fn expected_hostname(public_ip: &str) -> String {
     format!(
-        "ec2-{host}.{REGION}.compute.amazonaws.com",
+        "ec2-{host}.{REGION}.compute.localhost",
         host = public_ip.replace('.', "-")
     )
 }
