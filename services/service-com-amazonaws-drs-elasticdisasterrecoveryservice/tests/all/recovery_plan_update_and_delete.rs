@@ -81,11 +81,8 @@ async fn delete(router: &MultiServiceRouter, region: &str, plan_arn: &str) -> An
 /// is read here all the same, so that what the assertion compares is the instant and
 /// not its rendering. Parsed with the same reader [`is_iso8601`] admits the value with.
 fn instant(value: &str) -> (i64, u32) {
-    let parsed = ::aws_smithy_types::DateTime::from_str(
-        value,
-        ::aws_smithy_types::date_time::Format::DateTime,
-    )
-    .unwrap_or_else(|error| panic!("expected {value:?} to be an ISO-8601 instant: {error}"));
+    let parsed = ::service_common::date_time_json::date_time_of(value)
+        .unwrap_or_else(|| panic!("expected {value:?} to be an ISO-8601 instant"));
     (parsed.secs(), parsed.subsec_nanos())
 }
 

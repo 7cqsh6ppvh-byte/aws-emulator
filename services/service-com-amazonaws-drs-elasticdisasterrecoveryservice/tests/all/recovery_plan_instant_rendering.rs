@@ -14,14 +14,16 @@
 //! recorded request:
 //!
 //! 1. Every `ISO8601DatetimeString` this service reports — `createdAt` and
-//!    `updatedAt` of a plan, wherever a plan is reported — is the UTC RFC-3339
-//!    date-time of the instant it names with a FIXED nine-digit fractional-second
-//!    field: one width for every instant, whatever the clock reading needed, so a
-//!    client reads every one of them with the same fixed-width reader.
-//! 2. That rendering keeps the two invariants a fixed width buys: it round-trips
-//!    through the reader the member is parsed with (the instant it names is the
-//!    instant it was rendered from), and two renderings order as TEXT the way the
-//!    instants they name order in time.
+//!    `updatedAt` of a plan, `startedAt` and `completedAt` of an execution, wherever
+//!    either is reported — is the RFC-3339 date-time of the instant it names in UTC,
+//!    with a fixed six-digit (microsecond) fractional-second field and the UTC zone
+//!    written as the numeric offset `+00:00`: one form for every instant, whatever
+//!    the clock reading held, so a client reads every one of them with the same
+//!    fixed-width reader.
+//! 2. That rendering keeps the two invariants a fixed form buys: it round-trips
+//!    through an RFC-3339 reader (the instant it names is the instant it was rendered
+//!    from, truncated to its microseconds), and two renderings order as TEXT the way
+//!    the instants they name order in time.
 //! 3. The ARN a create reports is the handle of the plan the account now holds: the
 //!    read of that ARN reports that plan, a repeat of the create (the same
 //!    `@idempotencyToken`) reports the SAME ARN and the same instants rather than a
@@ -33,6 +35,9 @@ use std::time::{Duration, UNIX_EPOCH};
 use serde_json::{json, Value};
 use service_com_amazonaws_drs_elasticdisasterrecoveryservice::state::recovery_plans::iso8601;
 
+use crate::recovery_plan_execution::{
+    add_server_step, create_plan, execution_of, get_execution, member, settle_now, start_plan,
+};
 use crate::recovery_plan_lifecycle::{arn_of, create, get, plan_of, stored_plans};
 use crate::recovery_plan_pagination::plans_of;
 use crate::recovery_plan_update_and_delete::update;
@@ -42,19 +47,24 @@ use crate::replication_configuration_template_lifecycle::{call_in, drs_with_engi
 const REGION: &str = "eu-west-1";
 
 /// How wide the fractional-second field of every instant this service reports is.
-/// The model's `ISO8601DatetimeString` admits any width (`(\.[0-9]+)?`); the service
-/// reports one — a nanosecond fraction.
-const FRACTION_DIGITS: usize = 9;
+/// The model's `ISO8601DatetimeString` admits any width (`(\.[0-9]+)?`); this service
+/// reports every instant at microsecond resolution.
+const FRACTION_DIGITS: usize = 6;
 
-/// `<10 characters of date>T<8 characters of time>.<FRACTION_DIGITS digits>Z`.
-const RENDERED_LENGTH: usize = 20 + FRACTION_DIGITS + 1;
+/// How a rendered instant spells the UTC zone it is in: the numeric offset the
+/// service's date-time strings carry, rather than the `Z` designator the model's
+/// pattern admits.
+const UTC_OFFSET: &str = "+00:00";
 
-/// Whether `value` is this service's rendering of an instant: a UTC RFC-3339
-/// date-time whose fractional-second field is exactly [`FRACTION_DIGITS`] digits
-/// wide, inside the member's modelled length 19..32 and matching its modelled
-/// pattern.
+/// `<19 characters of date and time>.<FRACTION_DIGITS digits><UTC_OFFSET>` — the 32
+/// characters the member's modelled length (19..32) tops out at.
+const RENDERED_LENGTH: usize = 19 + 1 + FRACTION_DIGITS + 6;
+
+/// Whether `value` is this service's rendering of an instant: an RFC-3339 date-time
+/// in UTC whose fractional-second field is exactly [`FRACTION_DIGITS`] digits wide
+/// and whose zone is [`UTC_OFFSET`], inside the member's modelled length 19..32.
 fn is_service_instant(value: &str) -> bool {
-    let Some(body) = value.strip_suffix('Z') else {
+    let Some(body) = value.strip_suffix(UTC_OFFSET) else {
         return false;
     };
     let Some((seconds, fraction)) = body.split_once('.') else {
@@ -64,38 +74,49 @@ fn is_service_instant(value: &str) -> bool {
         && fraction.chars().all(|digit| digit.is_ascii_digit())
         && seconds.len() == 19
         && (19..=32).contains(&value.len());
-    shaped
-        && ::aws_smithy_types::DateTime::from_str(
-            value,
-            ::aws_smithy_types::date_time::Format::DateTime,
-        )
-        .is_ok()
+    // The tree's RFC-3339 reading, which admits the numeric-offset form the `Z`-only
+    // library reader refuses — the reading a client of this member performs.
+    shaped && ::service_common::date_time_json::date_time_of(value).is_some()
 }
 
-/// The instant `value` names, as the reader this member is parsed with reads it.
+/// The instant `value` names, read at the resolution it carries.
+///
+/// The zone is the fixed [`UTC_OFFSET`], which names the same zone as `Z`, so the
+/// value is read through the library's `Z`-only date-time reader with that zone
+/// rewritten: that reader keeps the whole fractional-second field, where the tree's
+/// offset-aware reading (which [`is_service_instant`] admits the value with) shifts
+/// the civil instant in whole milliseconds and so cannot report a finer one.
 fn instant_of(case: &str, value: &str) -> (i64, u32) {
+    let utc = value
+        .strip_suffix(UTC_OFFSET)
+        .map(|civil| format!("{civil}Z"))
+        .unwrap_or_else(|| panic!("case {case}: {value:?} must carry the {UTC_OFFSET} offset"));
     let parsed = ::aws_smithy_types::DateTime::from_str(
-        value,
+        &utc,
         ::aws_smithy_types::date_time::Format::DateTime,
     )
     .unwrap_or_else(|error| panic!("case {case}: {value:?} must parse as an instant: {error}"));
     (parsed.secs(), parsed.subsec_nanos())
 }
 
+/// Assert that the named members of a reported structure carry the service's one
+/// rendering.
+fn assert_members_shaped(case: &str, reported: &Value, members: &[&str]) {
+    for name in members {
+        let value = reported.get(name).and_then(Value::as_str).unwrap_or_default();
+        assert!(
+            is_service_instant(value),
+            "case {case}: {name} must be an RFC-3339 UTC date-time with a \
+             {FRACTION_DIGITS}-digit fraction and the {UTC_OFFSET} offset \
+             ({RENDERED_LENGTH} characters), got {value:?} in {reported}"
+        );
+    }
+}
+
 /// Assert that both instants of a reported plan (or plan summary) carry the service's
 /// one rendering.
 fn assert_instants_shaped(case: &str, reported: &Value) {
-    for member in ["createdAt", "updatedAt"] {
-        let value = reported
-            .get(member)
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        assert!(
-            is_service_instant(value),
-            "case {case}: {member} must be a UTC date-time with a {FRACTION_DIGITS}-digit \
-             fraction ({RENDERED_LENGTH} characters), got {value:?} in {reported}"
-        );
-    }
+    assert_members_shaped(case, reported, &["createdAt", "updatedAt"]);
 }
 
 // ---------------------------------------------------------------------------
@@ -211,17 +232,17 @@ async fn every_reported_instant_carries_the_services_one_rendering() {
 }
 
 // ---------------------------------------------------------------------------
-// Rule 2 — what the one width buys: a round trip and an order
+// Rule 2 — what the one form buys: a round trip and an order
 // ---------------------------------------------------------------------------
 
 /// The renderer writes the service's one rendering for every instant, however many
-/// digits the clock reading needs, and the rendering names the instant it was
-/// rendered from. The rows walk the fractional-second widths a clock reading can
-/// have: a whole second, one nanosecond, a microsecond, a millisecond, the widest
-/// fraction there is, and readings whose fraction ends in zeroes (the ones a
-/// trailing-zero-trimming renderer narrows).
+/// digits the clock reading holds, and the rendering names the instant it was
+/// rendered from, truncated to the microsecond it reports. The rows walk the
+/// fractional-second widths a clock reading can have: a whole second, one nanosecond,
+/// a microsecond, a millisecond, the widest fraction there is, and readings whose
+/// fraction ends in zeroes (the ones a trailing-zero-trimming renderer narrows).
 #[test]
-fn the_renderer_writes_one_width_for_every_clock_reading() {
+fn the_renderer_writes_one_form_for_every_clock_reading() {
     let cases: Vec<(&str, Duration)> = vec![
         ("a whole second", Duration::new(1_700_000_000, 0)),
         ("one nanosecond past a second", Duration::new(1_700_000_000, 1)),
@@ -244,14 +265,16 @@ fn the_renderer_writes_one_width_for_every_clock_reading() {
         ("a second of another century", Duration::new(4_000_000_000, 7)),
     ];
 
-    let mut rendered: Vec<(&str, Duration, String)> = Vec::new();
+    // Each row's rendering, beside the instant it REPORTS: the reading's whole
+    // microseconds, which is what the rendered text names.
+    let mut rendered: Vec<(&str, u128, String)> = Vec::new();
     for (case, since_epoch) in &cases {
         let at = UNIX_EPOCH + *since_epoch;
         let text = iso8601(at);
         assert!(
             is_service_instant(&text),
-            "case {case}: expected a UTC date-time with a {FRACTION_DIGITS}-digit \
-             fraction, got {text:?}"
+            "case {case}: expected an RFC-3339 UTC date-time with a {FRACTION_DIGITS}-digit \
+             fraction and the {UTC_OFFSET} offset, got {text:?}"
         );
         assert_eq!(
             text.len(),
@@ -259,31 +282,70 @@ fn the_renderer_writes_one_width_for_every_clock_reading() {
             "case {case}: every rendering has the same width, got {text:?}"
         );
 
-        // It names the instant it was rendered from: the member round-trips through
-        // the reader a client parses it with.
+        // It names the instant it was rendered from, to the resolution the member
+        // carries: a finer reading is TRUNCATED to its microseconds rather than
+        // rounded or reported at the host clock's own resolution.
         let expected = (
             i64::try_from(since_epoch.as_secs()).expect("the case's second fits an i64"),
-            since_epoch.subsec_nanos(),
+            since_epoch.subsec_micros() * 1_000,
         );
         assert_eq!(
             instant_of(case, &text),
             expected,
-            "case {case}: {text:?} must name the instant it was rendered from"
+            "case {case}: {text:?} must name the instant it was rendered from, truncated \
+             to its microseconds"
         );
-        rendered.push((case, *since_epoch, text));
+        rendered.push((case, since_epoch.as_micros(), text));
     }
 
-    // One width means the TEXT of two renderings orders the way the instants do — the
-    // comparison a client that sorts or deduplicates these strings performs.
-    for (case, since_epoch, text) in &rendered {
-        for (other_case, other_since_epoch, other_text) in &rendered {
+    // One form means the TEXT of two renderings orders the way the instants they
+    // report do — the comparison a client that sorts or deduplicates these strings
+    // performs.
+    for (case, micros, text) in &rendered {
+        for (other_case, other_micros, other_text) in &rendered {
             assert_eq!(
                 text.cmp(other_text),
-                since_epoch.cmp(other_since_epoch),
+                micros.cmp(other_micros),
                 "case {case} against {other_case}: the text of {text:?} and {other_text:?} \
-                 must order the way the instants they name do"
+                 must order the way the instants they report do"
             );
         }
+    }
+}
+
+/// The same rendering reaches the OTHER members this service reports an
+/// `ISO8601DatetimeString` in: an execution's `startedAt`, which a start stamps, and
+/// its `completedAt`, which the clock's own transition stamps. The rows differ along
+/// the execution mode the model admits, which is what a start varies.
+#[tokio::test]
+async fn an_executions_instants_carry_the_same_rendering() {
+    // The modes of `RecoveryPlanExecutionMode` (smithy_query shape
+    // RecoveryPlanExecutionMode: "DRILL", "RECOVERY").
+    let cases = ["DRILL", "RECOVERY"];
+
+    let (router, engine) = drs_with_engine();
+    for (index, mode) in cases.iter().enumerate() {
+        let plan = create_plan(&router, REGION, &format!("Executed plan {index}")).await;
+        add_server_step(&router, &engine, REGION, &plan).await;
+
+        let started = start_plan(&router, REGION, &plan, mode, &[]).await;
+        assert_eq!(
+            started.status, 201,
+            "case {mode}: expected the start to be served, got {started:?}"
+        );
+        assert_members_shaped(mode, execution_of(&started), &["startedAt"]);
+        let execution_arn = member(execution_of(&started), "recoveryPlanExecutionArn");
+
+        // The instant the clock owes this execution is held in the store, so the
+        // terminal status — and the `completedAt` it carries — is reached by making it
+        // due rather than by waiting for the span to pass.
+        settle_now(&engine, &execution_arn);
+        let settled = get_execution(&router, REGION, &execution_arn).await;
+        assert_eq!(
+            settled.status, 200,
+            "case {mode}: expected the execution to read back, got {settled:?}"
+        );
+        assert_members_shaped(mode, execution_of(&settled), &["startedAt", "completedAt"]);
     }
 }
 

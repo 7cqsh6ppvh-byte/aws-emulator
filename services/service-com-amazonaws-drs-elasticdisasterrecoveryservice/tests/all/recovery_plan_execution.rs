@@ -105,7 +105,7 @@ fn settle_in(engine: &Arc<engine::InMemoryEngine>, execution_arn: &str, offset: 
 }
 
 /// The same, for an execution whose terminal status is already due.
-fn settle_now(engine: &Arc<engine::InMemoryEngine>, execution_arn: &str) {
+pub(crate) fn settle_now(engine: &Arc<engine::InMemoryEngine>, execution_arn: &str) {
     settle_in(engine, execution_arn, Duration::ZERO);
 }
 
@@ -151,7 +151,7 @@ fn execution_source_server(index: usize) -> Value {
 }
 
 /// Create a plan and answer the ARN it minted.
-async fn create_plan(router: &MultiServiceRouter, region: &str, name: &str) -> String {
+pub(crate) async fn create_plan(router: &MultiServiceRouter, region: &str, name: &str) -> String {
     let answer = call_in(router, region, "CreateRecoveryPlan", &json!({"name": name})).await;
     assert_eq!(
         answer.status, 201,
@@ -162,7 +162,7 @@ async fn create_plan(router: &MultiServiceRouter, region: &str, name: &str) -> S
 
 /// Add a `SERVER` step — the step type that recovers source servers — to `plan_arn`,
 /// recovering a source server this account holds.
-async fn add_server_step(
+pub(crate) async fn add_server_step(
     router: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
     region: &str,
@@ -245,7 +245,7 @@ async fn start(router: &MultiServiceRouter, region: &str, body: &Value) -> Answe
 }
 
 /// Start an execution of `plan_arn` in `mode`, with `extra` merged over the request.
-async fn start_plan(
+pub(crate) async fn start_plan(
     router: &MultiServiceRouter,
     region: &str,
     plan_arn: &str,
@@ -260,7 +260,11 @@ async fn start_plan(
 }
 
 /// Read an execution back by its ARN.
-async fn get_execution(router: &MultiServiceRouter, region: &str, execution_arn: &str) -> Answer {
+pub(crate) async fn get_execution(
+    router: &MultiServiceRouter,
+    region: &str,
+    execution_arn: &str,
+) -> Answer {
     call_in(
         router,
         region,
@@ -271,14 +275,14 @@ async fn get_execution(router: &MultiServiceRouter, region: &str, execution_arn:
 }
 
 /// The `recoveryPlanExecution` structure of a start or a read.
-fn execution_of(answer: &Answer) -> &Value {
+pub(crate) fn execution_of(answer: &Answer) -> &Value {
     answer
         .member("recoveryPlanExecution")
         .unwrap_or_else(|| panic!("expected a recoveryPlanExecution member, got {answer:?}"))
 }
 
 /// A string member of a reported execution.
-fn member(execution: &Value, name: &str) -> String {
+pub(crate) fn member(execution: &Value, name: &str) -> String {
     execution
         .get(name)
         .and_then(Value::as_str)

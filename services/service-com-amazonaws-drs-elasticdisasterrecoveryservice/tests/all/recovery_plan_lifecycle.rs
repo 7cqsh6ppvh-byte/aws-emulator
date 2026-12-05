@@ -124,15 +124,14 @@ fn is_plan_id(value: &str) -> bool {
     (17..=59).contains(&suffix.len()) && suffix.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
-/// Whether `value` is an `ISO8601DatetimeString` as the model constrains `createdAt`
-/// and `updatedAt`: an RFC-3339 date-time in UTC.
+/// Whether `value` is an `ISO8601DatetimeString` as this service reports `createdAt`
+/// and `updatedAt`: an RFC-3339 date-time naming an instant in UTC, whose zone is
+/// written as the numeric offset the recorded responses carry rather than as `Z`.
+///
+/// Read with the tree's RFC-3339 reading (`service_common::date_time_json`), which is
+/// what admits the numeric-offset form the `Z`-only library reader refuses.
 pub(crate) fn is_iso8601(value: &str) -> bool {
-    value.ends_with('Z')
-        && ::aws_smithy_types::DateTime::from_str(
-            value,
-            ::aws_smithy_types::date_time::Format::DateTime,
-        )
-        .is_ok()
+    value.ends_with("+00:00") && ::service_common::date_time_json::date_time_of(value).is_some()
 }
 
 /// Create a plan, failing the test on anything but the modelled 201.

@@ -328,45 +328,59 @@ impl ComAmazonawsDrsElasticdisasterrecoveryserviceState {
     }
 }
 
-/// How many digits the fractional-second field of a rendered instant carries.
-///
-/// The model's `ISO8601DatetimeString` leaves the fraction optional and of any width
-/// (`(\.[0-9]+)?`), so the width is the service's own: it reports one and the same
-/// rendering for every instant, a nine-digit (nanosecond) fraction — 30 characters
-/// in all, inside the member's modelled length 19..32.
-const FRACTION_DIGITS: usize = 9;
+/// How many digits the fractional-second field of a rendered instant carries: the
+/// microsecond resolution this service reports an instant at.
+const FRACTION_DIGITS: usize = 6;
 
-/// `at` as the model's `ISO8601DatetimeString` — the form `createdAt` and
-/// `updatedAt` are constrained to (`^[1-9][0-9]*-..T..:..:..(\.[0-9]+)?Z$`), which
-/// is the RFC-3339 date-time rendering in UTC, with the fixed [`FRACTION_DIGITS`]
-/// fraction this service reports every instant with.
+/// How a rendered instant spells the UTC zone it is in: the offset written out as a
+/// number, which is the designator this service's date-time strings carry.
+const UTC_OFFSET: &str = "+00:00";
+
+/// `at` as the form this service reports an `ISO8601DatetimeString` in — the
+/// date-time members of a Recovery Plan (`createdAt`, `updatedAt`) and of a Recovery
+/// Plan execution (`startedAt`, `completedAt`).
 ///
-/// One width for every instant is what lets a client read these members with a
-/// single fixed-width reader, and what makes two rendered instants order the way the
-/// instants they name do.
+/// The form is the RFC-3339 date-time of the instant in UTC, with a
+/// [`FRACTION_DIGITS`]-digit fractional-second field and the UTC zone spelled as the
+/// numeric offset [`UTC_OFFSET`] rather than as `Z`:
+/// `YYYY-MM-DDThh:mm:ss.ffffff+00:00`, the 32 characters the member's modelled length
+/// (19..32) tops out at. The modelled `@pattern` of `ISO8601DatetimeString` admits
+/// only the `Z` designator and leaves the fraction optional and of any width, so it
+/// is narrower than what the service serves: the recorded responses carry the
+/// numeric-offset form, which is the same instant written the other way RFC 3339
+/// allows, and that is what a client of this API reads.
 ///
-/// The calendar rendering fails only for an instant outside the four-digit years
-/// that form covers, which the host clock does not produce; such an instant falls
-/// back to [`EPOCH_SECOND`] rather than to an empty string, so what is stored and
-/// reported always has the member's modelled form.
+/// One width for every instant is what lets a client read these members with a single
+/// fixed-width reader, and what makes two rendered instants order as TEXT the way the
+/// instants they name order in time.
+///
+/// The calendar rendering fails only for an instant outside the years that form
+/// covers, which the host clock does not produce; such an instant falls back to
+/// [`EPOCH_INSTANT`] rather than to an empty string, so what is stored and reported
+/// always has this form.
 pub fn iso8601(at: std::time::SystemTime) -> String {
     let at = ::aws_smithy_types::DateTime::from(at);
-    // The calendar part is rendered from the WHOLE second, so the fraction the
-    // formatter writes for a sub-second reading — as wide as that reading happened to
-    // need, and narrower still once its trailing zeroes are trimmed — never reaches
+    // The calendar part is rendered from the WHOLE second, through the tree's one
+    // date-time rendering (`service_common::date_time_json`), so the fraction that
+    // renderer would write for a sub-second reading — as wide as that reading happened
+    // to need, and narrower still once its trailing zeroes are trimmed — never reaches
     // the member: the one fraction this service reports is written from the reading's
-    // nanoseconds instead.
-    let rendered = ::aws_smithy_types::DateTime::from_secs(at.secs())
-        .fmt(::aws_smithy_types::date_time::Format::DateTime)
-        .unwrap_or_else(|_| EPOCH_SECOND.to_string());
-    let seconds = rendered.trim_end_matches('Z');
-    let fraction = at.subsec_nanos();
-    format!("{seconds}.{fraction:0>FRACTION_DIGITS$}Z")
+    // own sub-second part instead, TRUNCATED to the resolution it reports rather than
+    // rounded, so the instant named is at or before the reading and never names a
+    // moment that has not happened yet.
+    let Some(whole_second) = ::service_common::date_time_json::date_time_text(
+        &::aws_smithy_types::DateTime::from_secs(at.secs()),
+    ) else {
+        return EPOCH_INSTANT.to_string();
+    };
+    let seconds = whole_second.trim_end_matches('Z');
+    let fraction = at.subsec_nanos() / 1_000;
+    format!("{seconds}.{fraction:0>FRACTION_DIGITS$}{UTC_OFFSET}")
 }
 
-/// The whole second an unrenderable clock reading is reported as: the start of the
-/// Unix epoch. [`iso8601`] pads its fraction like any other instant's.
-const EPOCH_SECOND: &str = "1970-01-01T00:00:00Z";
+/// The instant an unrenderable clock reading is reported as: the start of the Unix
+/// epoch, in the same form [`iso8601`] writes every instant with.
+const EPOCH_INSTANT: &str = "1970-01-01T00:00:00.000000+00:00";
 
 /// The instant of the call now being served, in that same form: what a create
 /// stamps both of a plan's timestamps with, and what a later change stamps
