@@ -605,19 +605,23 @@ async fn the_entity_tag_is_the_decimal_revision_and_advances_once_per_mutation()
                 body: |arn| json!({"arn": arn, "planTier": "BUSINESS"}),
             }],
         },
+        // An immediate move and a scheduled one, in that order: a change is never stacked
+        // on one the record already has pending, so the scheduled move is the row's last
+        // write. The token a cancellation mints is pinned by
+        // [`the_approve_and_cancel_publishers_use_the_same_wire_form`] below.
         Case {
-            label: "a scheduled downgrade, then its cancellation",
-            tier: "PREMIUM",
+            label: "an upgrade, then a scheduled downgrade",
+            tier: "PRO",
             approval: Some("IMMEDIATE"),
             activated_by_the_create: true,
             mutations: vec![
                 Mutation {
                     operation: "UpdateSubscription",
-                    body: |arn| json!({"arn": arn, "planTier": "PRO"}),
+                    body: |arn| json!({"arn": arn, "planTier": "PREMIUM"}),
                 },
                 Mutation {
-                    operation: "CancelSubscription",
-                    body: |arn| json!({"arn": arn}),
+                    operation: "UpdateSubscription",
+                    body: |arn| json!({"arn": arn, "planTier": "FREE"}),
                 },
             ],
         },
@@ -686,9 +690,9 @@ async fn the_entity_tag_is_the_decimal_revision_and_advances_once_per_mutation()
             );
         }
 
-        // The record survives every row's sequence here (a cancellation of an ACTIVE
-        // subscription schedules the termination rather than deleting the record), so the
-        // final token is still readable on both paths.
+        // The record survives every row's sequence here (a scheduled change leaves the
+        // record standing until its effective instant), so the final token is still
+        // readable on both paths.
         let read = call(&router, "GetSubscription", json!({"arn": arn.clone()}), None).await;
         assert_eq!(
             read.status, 200,

@@ -6,7 +6,9 @@
 //! gains a pending `CANCELLATION` change, still undated until the change is confirmed; a
 //! subscription still awaiting approval is deleted outright. A subscription in any other
 //! status — one applying a change, or a failed one — is in neither documented branch, so
-//! the request is refused and nothing is written.
+//! the request is refused and nothing is written, and so is one that already carries a
+//! scheduled change of its own: a change is never stacked on a pending one, which the
+//! caller drops with `CancelSubscriptionChange` first.
 //!
 //! ## Shape of an operation
 //!
@@ -222,6 +224,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &arn,
                     record.status,
                 ),
+            )
+            .into());
+        }
+
+        // A change is never stacked on one the record already has pending: "You cannot
+        // update a subscription while a scheduled change is pending. To make a new change,
+        // first cancel the pending change using CancelSubscriptionChange" — the rule every
+        // mutator of a subscription states through the one shared constructor, so a record
+        // already carrying a change answers this call the same conflict it answers the
+        // others with, and the change it carries (a downgrade's target tier and usage level
+        // live only there) is left for `CancelSubscriptionChange` to drop.
+        if record.scheduled_change.is_some() {
+            return Err(CancelSubscriptionErrorModeled::ConflictException(
+                crate::state::scheduled_change_pending(&arn),
             )
             .into());
         }

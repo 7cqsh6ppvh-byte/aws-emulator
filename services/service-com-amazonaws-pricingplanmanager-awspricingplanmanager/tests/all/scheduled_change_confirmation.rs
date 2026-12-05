@@ -84,8 +84,9 @@ const WELL_PAST_THE_TEST_SECONDS: i64 = 365 * 24 * 60 * 60;
 ///
 /// Both the confirmation and the instant the store applies the change at are pushed well
 /// past the end of the test, so what a read reports is the UNCONFIRMED form however long
-/// the host takes between two calls.
-fn hold_confirmation_off(engine: &Arc<engine::InMemoryEngine>, arn: &str, case: &str) {
+/// the host takes between two calls. Shared with the suites that need a pending change to
+/// stay exactly as it was attached for the length of a row.
+pub(crate) fn hold_confirmation_off(engine: &Arc<engine::InMemoryEngine>, arn: &str, case: &str) {
     let far_future = aws_smithy_types::DateTime::from_secs(
         state_now().secs() + WELL_PAST_THE_TEST_SECONDS,
     );
