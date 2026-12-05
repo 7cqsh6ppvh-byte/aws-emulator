@@ -50,6 +50,10 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 sha2 = { workspace = true }
 hex = { workspace = true }
+# Draws the endpoints and repository names the published-address invariants are checked over
+# (`tests/all/published_gallery_address.rs`), so the rule is driven by generated inputs and not
+# by a hand-written list alone.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 
 [lints]
 workspace = true

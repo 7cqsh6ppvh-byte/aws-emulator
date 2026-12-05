@@ -58,6 +58,13 @@
 //! over the page a registry holding several repositories answers with, over each page of a
 //! `maxResults` walk, over a named subset asked for in another order, and over what is left
 //! after one repository is deleted.
+//!
+//! The last two tests take the same rule to DRAWN inputs — endpoints over the host forms a
+//! caller reaches this emulator by crossed with the ports and the two places a request states
+//! one, and repository names drawn from the modelled `RepositoryName` pattern — and to the
+//! rule's FIXPOINT: the authority published is itself an endpoint this gallery answers at, so
+//! a client that dials what it was handed is published that very authority again rather than
+//! one universal prefix deeper.
 
 use std::sync::Arc;
 
@@ -1628,5 +1635,339 @@ async fn every_uri_published_at_a_served_address_leads_with_the_universal_prefix
     for served in served_addresses() {
         let (router, _engine) = emulator_served_at(served.base);
         assert_published_uris_name_a_public_registry(&router, served.case, None, None).await;
+    }
+}
+
+/// The seed the cases below are DRAWN with, named in every assertion they make so a failure
+/// is reproducible from its message alone. Thirty-two bytes, which is what the generator's
+/// RNG takes.
+const DRAWN_SEED: &str = "ecr-public gallery address seed.";
+
+/// How many drawn cases the composition property is driven over, and how many the re-dialling
+/// property is: bounded, because each case stands an emulator up and drives several calls
+/// through it.
+const DRAWN_COMPOSITION_CASES: usize = 16;
+const DRAWN_DIALLING_CASES: usize = 8;
+
+/// The hosts a drawn endpoint is built on: the loopback interface in each spelling the core
+/// binds, the unspecified address a wildcard bind answers on, a routable literal, the gallery
+/// AWS serves, a host AWS publishes an endpoint at, a host whose first label the front door
+/// reads as a service, names an operator may point a client at, and the public-registry form
+/// this registry itself publishes — written over this emulator's own zone once and twice, which
+/// is what a client that dials what it was handed arrives on.
+///
+/// Every one is URI-safe, because a drawn endpoint travels either on the `Host` field or as the
+/// authority of an absolute-form request target.
+const DRAWN_HOSTS: &[&str] = &[
+    "127.0.0.1",
+    "localhost",
+    "[::1]",
+    "0.0.0.0",
+    "10.1.2.3",
+    GALLERY_HOST,
+    "api.ecr-public.us-east-1.amazonaws.com",
+    "ecr.localhost",
+    "emulator.internal",
+    "gallery.example.test",
+    "public.ecr.localhost",
+    "public.ecr.public.ecr.localhost",
+];
+
+/// The ports a drawn endpoint may carry: the bounds of the port range, the port this suite's
+/// emulator is served on, and values either side of it. A drawn endpoint may also carry none,
+/// which is how a client that assumes the implicit HTTPS port states one.
+const DRAWN_PORTS: &[u16] = &[1, 443, 8443, 9297, 39355, 65535];
+
+/// The characters a drawn repository name is spelled with, and the separators it may carry
+/// inside a segment: a sample of the classes the modelled `RepositoryName` pattern
+/// `^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$` admits. Source: the
+/// model, via `smithy_query(query="shape", shape="Repository")`.
+const DRAWN_NAME_CHARACTERS: &[char] = &['a', 'm', 'z', '0', '7', '9'];
+const DRAWN_NAME_SEPARATORS: &[char] = &['.', '_', '-'];
+
+/// One drawn case: the endpoint a caller states, where that endpoint travels, and the name it
+/// asks a repository for.
+#[derive(Debug, Clone)]
+struct DrawnCase {
+    host: Option<String>,
+    uri_authority: Option<String>,
+    name: String,
+}
+
+impl DrawnCase {
+    /// How this case reads in an assertion: the seed it was drawn with and everything the
+    /// request states, so the case can be reproduced and told from its neighbours.
+    fn described(&self) -> String {
+        format!(
+            "seed {DRAWN_SEED:?}, Host {:?}, request-URI authority {:?}, repository {:?}",
+            self.host, self.uri_authority, self.name
+        )
+    }
+}
+
+/// Repository names the modelled `RepositoryName` pattern admits: one to three `/`-separated
+/// namespace segments, each one to three atoms of two to five characters joined by the
+/// separators the pattern allows. Every drawn name is therefore at least the two characters
+/// the modelled length floor asks for and far inside its 205-character ceiling.
+fn drawn_name_strategy() -> impl proptest::strategy::Strategy<Value = String> {
+    use proptest::strategy::Strategy;
+
+    let atom = proptest::collection::vec(proptest::sample::select(DRAWN_NAME_CHARACTERS), 2..=5)
+        .prop_map(|characters| characters.into_iter().collect::<String>());
+    let segment = (
+        atom.clone(),
+        proptest::collection::vec(
+            (proptest::sample::select(DRAWN_NAME_SEPARATORS), atom),
+            0..=2,
+        ),
+    )
+        .prop_map(|(head, tail)| {
+            let mut segment = head;
+            for (separator, atom) in tail {
+                segment.push(separator);
+                segment.push_str(&atom);
+            }
+            segment
+        });
+    proptest::collection::vec(segment, 1..=3).prop_map(|segments| segments.join("/"))
+}
+
+/// Cases over [`DRAWN_HOSTS`] crossed with [`DRAWN_PORTS`] (or no port), the two places a
+/// request states the endpoint it reached, and [`drawn_name_strategy`].
+fn drawn_case_strategy() -> impl proptest::strategy::Strategy<Value = DrawnCase> {
+    use proptest::strategy::Strategy;
+
+    (
+        proptest::sample::select(DRAWN_HOSTS),
+        proptest::option::of(proptest::sample::select(DRAWN_PORTS)),
+        proptest::bool::ANY,
+        drawn_name_strategy(),
+    )
+        .prop_map(|(host, port, on_the_request_uri, name)| {
+            let endpoint = match port {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_string(),
+            };
+            match on_the_request_uri {
+                true => DrawnCase {
+                    host: None,
+                    uri_authority: Some(endpoint),
+                    name,
+                },
+                false => DrawnCase {
+                    host: Some(endpoint),
+                    uri_authority: None,
+                    name,
+                },
+            }
+        })
+}
+
+/// `count` cases from [`drawn_case_strategy`], drawn with [`DRAWN_SEED`]. Nothing is written
+/// to disk: failure persistence is off and the drawn cases are values.
+fn drawn_cases(count: usize) -> Vec<DrawnCase> {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    assert_eq!(
+        DRAWN_SEED.len(),
+        32,
+        "the generator's seed is 32 bytes, got {}",
+        DRAWN_SEED.len()
+    );
+    let mut runner = TestRunner::new_with_rng(
+        Config {
+            cases: count as u32,
+            failure_persistence: None,
+            ..Config::default()
+        },
+        TestRng::from_seed(RngAlgorithm::ChaCha, DRAWN_SEED.as_bytes()),
+    );
+    let strategy = drawn_case_strategy();
+    (0..count)
+        .map(|case| {
+            strategy
+                .new_tree(&mut runner)
+                .unwrap_or_else(|error| {
+                    panic!("seed {DRAWN_SEED:?}: case {case} could not be drawn: {error}")
+                })
+                .current()
+        })
+        .collect()
+}
+
+/// The registry URI published to a call stating `host` and `uri_authority`, with the authority
+/// it names asserted to be a public registry's and the path to be the registry's own alias.
+async fn drawn_registry_uri(
+    router: &MultiServiceRouter,
+    case: &str,
+    host: Option<&str>,
+    uri_authority: Option<&str>,
+) -> String {
+    let registries = call_addressed(
+        router,
+        case,
+        host,
+        uri_authority,
+        "DescribeRegistries",
+        json!({}),
+    )
+    .await;
+    let uri = string_at(
+        case,
+        &registries["registries"][0]["registryUri"],
+        "registries[0].registryUri",
+    );
+    let (authority, path) = uri
+        .split_once('/')
+        .unwrap_or_else(|| panic!("case {case:?}: {uri:?} names no registry alias"));
+    assert!(
+        names_a_public_registry_authority(authority),
+        "case {case:?}: expected registryUri on public.{}.<domain>, got {uri:?}",
+        PUBLIC_REGISTRY_LABELS[1]
+    );
+    assert_eq!(
+        path,
+        registry_alias(),
+        "case {case:?}: expected the registry's own alias after the authority, got {uri:?}"
+    );
+    uri
+}
+
+#[tokio::test]
+async fn every_drawn_endpoint_and_repository_name_publishes_the_prefixed_composition() {
+    // RULE, over DRAWN inputs rather than a written list: whatever endpoint a caller states and
+    // whichever name the modelled `RepositoryName` pattern admits, `registryUri` is a
+    // public-registry authority — the two fixed labels of the universal prefix over a non-empty
+    // serving domain — scoped by the registry's alias, and every `repositoryUri` is that
+    // registryUri followed by that repository's own name, on the create, on both read shapes
+    // and on the delete. No drawn case is the recorded request.
+    for case in drawn_cases(DRAWN_COMPOSITION_CASES) {
+        let described = case.described();
+        let router = emulator();
+        let host = case.host.as_deref();
+        let uri_authority = case.uri_authority.as_deref();
+        let registry_uri = drawn_registry_uri(&router, &described, host, uri_authority).await;
+
+        let name = case.name.as_str();
+        let created = call_addressed(
+            &router,
+            &described,
+            host,
+            uri_authority,
+            "CreateRepository",
+            json!({"repositoryName": name}),
+        )
+        .await;
+        let listed = call_addressed(
+            &router,
+            &described,
+            host,
+            uri_authority,
+            "DescribeRepositories",
+            json!({"repositoryNames": [name]}),
+        )
+        .await;
+        let page = call_addressed(
+            &router,
+            &described,
+            host,
+            uri_authority,
+            "DescribeRepositories",
+            json!({}),
+        )
+        .await;
+        let deleted = call_addressed(
+            &router,
+            &described,
+            host,
+            uri_authority,
+            "DeleteRepository",
+            json!({"repositoryName": name}),
+        )
+        .await;
+        for (operation, repository) in [
+            ("CreateRepository", &created["repository"]),
+            ("DescribeRepositories by name", &listed["repositories"][0]),
+            ("DescribeRepositories", &page["repositories"][0]),
+            ("DeleteRepository", &deleted["repository"]),
+        ] {
+            let uri = string_at(&described, &repository["repositoryUri"], "repositoryUri");
+            assert_eq!(
+                uri,
+                format!("{registry_uri}/{name}"),
+                "case {described:?}: expected {operation} to publish the registry URI followed \
+                 by the repository name, got {uri:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn re_dialling_a_published_authority_publishes_that_very_authority() {
+    // The RULE's FIXPOINT, over drawn endpoints: the authority this registry publishes is
+    // itself an endpoint this gallery answers at, so a client that DIALS what it was handed —
+    // stating it on the `Host` field or as the authority of the request target, as a container
+    // client composing a pull on a published URI does — is published that same authority again
+    // rather than one universal prefix deeper, and the repository URI it is handed is unchanged.
+    // Without that, publishing and reading would disagree and a reference composed on a
+    // published URI would name an address this registry no longer recognises as its own.
+    for case in drawn_cases(DRAWN_DIALLING_CASES) {
+        let described = case.described();
+        let router = emulator();
+        let published = drawn_registry_uri(
+            &router,
+            &described,
+            case.host.as_deref(),
+            case.uri_authority.as_deref(),
+        )
+        .await;
+        let (authority, _alias) = published
+            .split_once('/')
+            .unwrap_or_else(|| panic!("case {described:?}: {published:?} names no alias"));
+
+        let name = case.name.as_str();
+        for (stated_on, host, uri_authority) in [
+            ("the Host field", Some(authority), None),
+            ("the request target", None, Some(authority)),
+        ] {
+            let case = format!("{described}, dialled on {stated_on}");
+            let again = drawn_registry_uri(&router, &case, host, uri_authority).await;
+            assert_eq!(
+                again, published,
+                "case {case:?}: expected a call that dialled {authority:?} to be published that \
+                 very authority again, got {again:?}"
+            );
+            let created = call_addressed(
+                &router,
+                &case,
+                host,
+                uri_authority,
+                "CreateRepository",
+                json!({"repositoryName": name}),
+            )
+            .await;
+            let uri = string_at(
+                &case,
+                &created["repository"]["repositoryUri"],
+                "repository.repositoryUri",
+            );
+            assert_eq!(
+                uri,
+                format!("{published}/{name}"),
+                "case {case:?}: expected the repository URI under the authority dialled, got \
+                 {uri:?}"
+            );
+            // Freed again, so the next statement of the same endpoint creates the same name.
+            call_addressed(
+                &router,
+                &case,
+                host,
+                uri_authority,
+                "DeleteRepository",
+                json!({"repositoryName": name}),
+            )
+            .await;
+        }
     }
 }
