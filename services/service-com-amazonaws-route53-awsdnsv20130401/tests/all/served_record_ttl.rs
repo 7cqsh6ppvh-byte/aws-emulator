@@ -320,7 +320,10 @@ const PROBES: &[Probe] = &[
 
 /// A router with just this service mounted, beside the engine it was mounted on —
 /// which is where the register of the name servers it answers for lives.
-fn served() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+///
+/// `pub(crate)` so a sibling suite exchanges its DNS messages with the SAME
+/// mounting rather than growing a second copy of it.
+pub(crate) fn served() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.register_service(
@@ -401,12 +404,16 @@ async fn write_seeds(
 }
 
 /// The register the service recorded its authoritative DNS in when it was mounted.
-fn name_servers(engine: &Arc<engine::InMemoryEngine>) -> AuthoritativeDnsPlane {
+///
+/// `pub(crate)` for the same reason [`served`] is.
+pub(crate) fn name_servers(engine: &Arc<engine::InMemoryEngine>) -> AuthoritativeDnsPlane {
     AuthoritativeDnsPlane::of(&**engine).expect("the engine vends the register")
 }
 
 /// One question, as a client frames it on the wire, with recursion NOT asked for.
-fn query(name: &str, kind: QTYPE) -> Vec<u8> {
+///
+/// `pub(crate)` for the same reason [`served`] is.
+pub(crate) fn query(name: &str, kind: QTYPE) -> Vec<u8> {
     let mut packet = Packet::new_query(QUERY_ID);
     packet.questions.push(Question::new(
         Name::new(name).expect("a test name"),
@@ -420,16 +427,22 @@ fn query(name: &str, kind: QTYPE) -> Vec<u8> {
 /// What one exchange came to: the response code, whether the server claimed
 /// authority, and each answer record as `(owner name, type code, TTL, value)`.
 #[derive(Debug, PartialEq, Eq)]
-struct Answered {
-    code: RCODE,
-    authoritative: bool,
-    records: Vec<(String, u16, i64, String)>,
+pub(crate) struct Answered {
+    pub(crate) code: RCODE,
+    pub(crate) authoritative: bool,
+    pub(crate) records: Vec<(String, u16, i64, String)>,
 }
 
 /// Ask the name server published under `host` about `name` of `kind`, exactly as a
 /// client following the zone's delegation does: resolve the published host, then
 /// exchange one DNS message with the server at the address it resolves to.
-fn asked(plane: &AuthoritativeDnsPlane, case: &str, host: &str, name: &str, kind: QTYPE) -> Answered {
+pub(crate) fn asked(
+    plane: &AuthoritativeDnsPlane,
+    case: &str,
+    host: &str,
+    name: &str,
+    kind: QTYPE,
+) -> Answered {
     let addresses = plane.name_server_addresses(host);
     let address = *addresses.first().unwrap_or_else(|| {
         panic!("case {case:?}: the published name server {host:?} must resolve to an address")
@@ -491,7 +504,9 @@ fn rendered(rdata: &RData<'_>) -> String {
 }
 
 /// The type a probe asks about, as a question spells one.
-fn asked_type(keyword: &str) -> QTYPE {
+///
+/// `pub(crate)` for the same reason [`served`] is.
+pub(crate) fn asked_type(keyword: &str) -> QTYPE {
     match keyword {
         "A" => QTYPE::TYPE(TYPE::A),
         "AAAA" => QTYPE::TYPE(TYPE::AAAA),
