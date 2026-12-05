@@ -15,7 +15,7 @@
 //! `skip_validation` (see `crate::ops::types::get_credentials_types`): the boundary walk
 //! no longer judges them, so the judging that IS correct for them happens here.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long the credentials a request that names no `durationSeconds` last.
 ///
@@ -58,6 +58,24 @@ pub const DB_NAME_MAX_LENGTH: usize = 64;
 
 /// The member name a `dbName` refusal names, as the API spells it.
 pub const DB_NAME_MEMBER: &str = "dbName";
+
+/// The name the GRAMMAR refusal of a database name spells that same member under.
+///
+/// AWS words the two classes of refusal with two namings of one member: the length refusal
+/// names the member as the wire spells it ([`DB_NAME_MEMBER`]), while the sentence that
+/// states the whole documented grammar names the parameter in the API's own capitalisation,
+/// the way the rest of the Amazon Redshift family states that class for a database object
+/// name. The message is what a caller matches on, so the naming is stated once here.
+pub const DB_NAME_PARAMETER: &str = "DbName";
+
+/// The characters the documented database-name grammar admits beside letters and digits.
+///
+/// Source: `smithy_query(query="doc", shape="GetCredentialsRequest", member="dbName")` —
+/// "Must contain only uppercase or lowercase letters, numbers, underscore, plus sign,
+/// period (dot), at symbol (@), or hyphen." The admitted set is the WHOLE of what the
+/// documentation allows, so the colon and the slash it calls out separately cannot pass it
+/// either.
+const DB_NAME_PUNCTUATION: [char; 5] = ['_', '+', '.', '@', '-'];
 
 /// The member name a `customDomainName` refusal names, as the API spells it.
 pub const CUSTOM_DOMAIN_NAME_MEMBER: &str = "customDomainName";
@@ -172,10 +190,9 @@ pub fn custom_domain_name_length_refusal(value: &str) -> Option<String> {
 /// Why the `dbName` a request carried is not a length this API accepts, or `None` when it
 /// is: [`invalid_parameter_length`] over the bounds the member's own documentation states.
 ///
-/// Only the LENGTH is applied here. The same documentation states a character class and a
-/// first-character rule for the member, and a value breaking one of those is refused by AWS
-/// naming the constraint it broke — which this emulator does not state, because the
-/// expression that refusal quotes is one no published model carries.
+/// Only the LENGTH is judged here, because AWS judges it first and words it as it words
+/// every other parameter length. What the value is MADE of is the grammar's business
+/// ([`db_name_grammar_holds`]), and [`db_name_refusal`] applies the two in that order.
 pub fn db_name_length_refusal(value: &str) -> Option<String> {
     invalid_parameter_length(
         DB_NAME_MEMBER,
@@ -183,6 +200,81 @@ pub fn db_name_length_refusal(value: &str) -> Option<String> {
         DB_NAME_MIN_LENGTH,
         DB_NAME_MAX_LENGTH,
     )
+}
+
+/// Whether `value` satisfies the grammar this API documents for the database a credential
+/// authorises logging on to.
+///
+/// Source: `smithy_query(query="doc", shape="GetCredentialsRequest", member="dbName")` —
+/// "Must contain only uppercase or lowercase letters, numbers, underscore, plus sign, period
+/// (dot), at symbol (@), or hyphen", "The first character must be a letter" and "Must not
+/// contain a colon ( : ) or slash ( / )": the admitted alphabet
+/// ([`DB_NAME_PUNCTUATION`]) is the whole of what is allowed, so the colon and the slash are
+/// outside it as well. The length is judged by [`db_name_length_refusal`] and the remaining
+/// documented constraint — the name cannot be a reserved word — is a list published in the
+/// Amazon Redshift Database Developer Guide rather than anything this API carries, so
+/// neither is judged here.
+pub fn db_name_grammar_holds(value: &str) -> bool {
+    let admitted = |character: char| {
+        character.is_ascii_alphanumeric() || DB_NAME_PUNCTUATION.contains(&character)
+    };
+    value
+        .chars()
+        .next()
+        .is_some_and(|character| character.is_ascii_alphabetic())
+        && value.chars().all(admitted)
+}
+
+/// What a database name outside its documented grammar is refused with.
+///
+/// One sentence stating the WHOLE grammar, whatever part of it the value broke, as AWS words
+/// this class for a database object name: it names the parameter
+/// ([`DB_NAME_PARAMETER`]) and the rule, and interpolates nothing from the request — the
+/// submitted value is not echoed, so a caller matching the sentence sees the same one
+/// whatever it sent. Its only other number is the documented length bound, a constant of
+/// this API ([`DB_NAME_MAX_LENGTH`]).
+///
+/// The sentence reads as excluding that bound ("less than") while the documented constraint
+/// is "Must be 1 to 64", so a name of exactly [`DB_NAME_MAX_LENGTH`] characters is ADMITTED:
+/// the bound this API enforces is the documented inclusive one and the wording is its own,
+/// which is why [`db_name_refusal`] admits what this sentence reads as excluding.
+pub fn db_name_grammar_refusal_message() -> String {
+    format!(
+        "The {DB_NAME_PARAMETER} parameter must begin with a letter, contain only alphanumeric \
+         characters, underscore ('_'), plus sign ('+'), dot ('.'), at ('@'), or hyphen ('-'), \
+         and be less than {DB_NAME_MAX_LENGTH} characters."
+    )
+}
+
+/// Why the `dbName` a request carried is not one this API accepts, or `None` when it is.
+///
+/// Both documented constraints of the member, in the order AWS applies them: the LENGTH
+/// first — a value of the wrong length is reported as that, with the length and the bounds —
+/// and then the grammar ([`db_name_grammar_holds`]), which a value of accepted length is
+/// held to whatever else the request names.
+pub fn db_name_refusal(value: &str) -> Option<String> {
+    db_name_length_refusal(value)
+        .or_else(|| (!db_name_grammar_holds(value)).then(db_name_grammar_refusal_message))
+}
+
+/// The instant a response's two `Timestamp` members are measured from: now, at the
+/// whole-second resolution this API reports them in.
+///
+/// `GetCredentialsResponse$expiration` and `$nextRefreshTime` both target `Timestamp` with
+/// no `@timestampFormat` of their own (`smithy_query(query="operation",
+/// operation="GetCredentials")`), so this service's awsJson1_1 wire carries each as an
+/// epoch-SECONDS number, and the recorded response carries both at whole-second resolution:
+/// a sub-second fraction is a shape this API does not emit. Dropping the fraction therefore
+/// belongs to the ISSUANCE reading both members are derived from, rather than to one of
+/// them, so the two can never disagree about which second the authorization belongs to.
+pub fn issuance_instant() -> SystemTime {
+    let now = SystemTime::now();
+    match now.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(since_epoch) => SystemTime::UNIX_EPOCH + Duration::from_secs(since_epoch.as_secs()),
+        // A clock reading before the epoch has no whole second to truncate towards; nothing
+        // is invented for it.
+        Err(_) => now,
+    }
 }
 
 /// Why `value` is not a value the modelled expression `pattern` admits for the parameter
@@ -446,6 +538,87 @@ mod tests {
             held.is_empty(),
             "expected every credential expired, got {held:?}"
         );
+    }
+
+    /// The database a credential authorises logging on to is judged by the whole documented
+    /// grammar, over the forms it generalises over: which character the name begins with,
+    /// which characters it is made of, and its length. The refusal states the rule and
+    /// echoes nothing of the value, and a value wrong in BOTH ways is refused for its
+    /// length, which is judged first.
+    #[test]
+    fn a_database_name_is_judged_by_the_whole_documented_grammar() {
+        let longest = format!("d{}", "e".repeat(DB_NAME_MAX_LENGTH - 1));
+        let too_long = format!("9{}", "d".repeat(DB_NAME_MAX_LENGTH));
+        let cases: [(&str, &str, bool); 13] = [
+            ("an ordinary name", "analytics", true),
+            ("mixed case", "Warehouse_1", true),
+            ("every admitted punctuation character", "d_e+f.g@h-i", true),
+            ("a single letter", "d", true),
+            ("at the documented maximum", longest.as_str(), true),
+            ("a leading digit", "9analytics", false),
+            ("only digits", "2026", false),
+            ("a leading underscore", "_analytics", false),
+            ("a leading hyphen", "-analytics", false),
+            ("a colon", "dev:main", false),
+            ("a slash", "dev/main", false),
+            ("a space", "data warehouse", false),
+            ("a non-ASCII letter", "dév", false),
+        ];
+        for (case, value, admitted) in cases {
+            let holds = db_name_grammar_holds(value);
+            assert_eq!(
+                holds, admitted,
+                "case {case:?} on {value:?}: expected admitted={admitted}, got {holds}"
+            );
+            let refusal = db_name_refusal(value);
+            if admitted {
+                assert_eq!(refusal, None, "case {case:?}: expected no refusal");
+            } else {
+                assert_eq!(
+                    refusal.as_deref(),
+                    Some(db_name_grammar_refusal_message().as_str()),
+                    "case {case:?} on {value:?}: expected the grammar sentence"
+                );
+                assert!(
+                    !refusal.unwrap_or_default().contains(value),
+                    "case {case:?}: the refusal must not echo the value"
+                );
+            }
+        }
+
+        for (case, value) in [
+            ("the empty value", String::new()),
+            ("one past the maximum, with a leading digit", too_long),
+        ] {
+            let refusal = db_name_refusal(&value);
+            assert_eq!(
+                refusal,
+                invalid_parameter_length(
+                    DB_NAME_MEMBER,
+                    &value,
+                    DB_NAME_MIN_LENGTH,
+                    DB_NAME_MAX_LENGTH
+                ),
+                "case {case:?}: a length this API will not take is refused as that first, got \
+                 {refusal:?}"
+            );
+        }
+    }
+
+    /// The reading both reported instants are derived from carries no sub-second fraction,
+    /// whenever it is taken.
+    #[test]
+    fn the_issuance_instant_carries_no_sub_second_fraction() {
+        for case in 0..8 {
+            let since_epoch = issuance_instant()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .expect("the clock is after the epoch");
+            assert_eq!(
+                since_epoch.subsec_nanos(),
+                0,
+                "case {case}: expected a whole second, got {since_epoch:?}"
+            );
+        }
     }
 
     /// The database user is the caller's identity under the prefix its kind carries, so it

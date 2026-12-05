@@ -4,7 +4,10 @@
 //! IMPLEMENTED: issues temporary credentials for logging on to the database of the
 //! workgroup the request names — the database user the calling IAM identity maps to, a
 //! temporary password minted by the emulator's credential store, and the instant that
-//! password expires.
+//! password expires, which is also the instant the authorization it carries next refreshes.
+//! Both instants are derived from one whole-second reading of the issuance clock
+//! ([`crate::state::temporary_credentials::issuance_instant`]), the resolution this API
+//! reports them at.
 //!
 //! The workgroup is resolved against this service's store first — by `workgroupName`, or by
 //! the `customDomainName` one of this account's workgroups serves — so a request naming no
@@ -12,7 +15,9 @@
 //! is issued. A `workgroupName` no workgroup HAS is reported that way whatever the name
 //! looks like, including one no workgroup could have, because a name outside the modelled
 //! length or character set is a name `CreateWorkgroup` refuses too. `customDomainName` is
-//! held to its own modelled constraints before it is used as a key: both members carry
+//! held to its own modelled constraints before it is used as a key, and `dbName` to the
+//! length and the grammar its documentation states
+//! ([`crate::state::temporary_credentials::db_name_refusal`]): both lookup members carry
 //! `skip_validation` (see [`super::types::get_credentials_types`]), so the request walk in
 //! front of this handler refuses neither, and the constraints AWS does apply here — that
 //! member's `@length` and `@pattern` — are applied below, each worded as AWS words that
@@ -191,18 +196,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        // The modelled constraints AWS applies to this input itself, before anything is
-        // looked up: `customDomainName`'s length and then its expression, and the length the
-        // documentation bounds `dbName` by. Each refusal names the member and either the
-        // LENGTH of what was submitted or the expression the model declares — never the
-        // value, whose size a caller controls.
+        // The constraints AWS applies to this input itself, before anything is looked up:
+        // `customDomainName`'s length and then its expression, and the length and then the
+        // grammar the documentation holds `dbName` to. Each refusal names the member and
+        // either the LENGTH of what was submitted, the expression the model declares or the
+        // whole documented grammar — never the value, whose size a caller controls.
         if let Some(custom_domain_name) = input.custom_domain_name.as_deref() {
             if let Some(message) = tc::custom_domain_name_refusal(custom_domain_name) {
                 return Err(invalid(message));
             }
         }
         if let Some(db_name) = input.db_name.as_deref() {
-            if let Some(message) = tc::db_name_length_refusal(db_name) {
+            if let Some(message) = tc::db_name_refusal(db_name) {
                 return Err(invalid(message));
             }
         }
@@ -212,8 +217,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // WHO the request speaks for, resolved before this service's store is locked.
         let db_user = tc::caller_database_user();
-        // The instant the credentials are issued at, which their expiry is measured from.
-        let issued_at = ::std::time::SystemTime::now();
+        // The instant the credentials are issued at, which both instants the response
+        // reports are measured from, at the resolution this API reports them in
+        // ([`crate::state::temporary_credentials::issuance_instant`]).
+        let issued_at = tc::issuance_instant();
 
         let mut store = state.lock();
         store.settle_due_transitions();
@@ -240,6 +247,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let expiration = ::aws_smithy_types::DateTime::from(issued_at + duration);
+        let next_refresh_time = expiration;
         if let Some(record) = store.workgroups.get_mut(&workgroup_name) {
             // Held against the workgroup: the endpoint it publishes authenticates this pair
             // until it expires, which is the authorization this operation answers with.
@@ -274,11 +282,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "The date and time the password in DbPassword expires."
             expiration: Some(expiration),
             // "The date and time of when the DbUser and DbPassword authorization
-            // refreshes": this call IS that refresh — the authorization it answers with is
-            // minted now and lasts until `expiration` — so the instant reported is the one
-            // these credentials were issued at, which is what the documented response
-            // carries one lifetime before the expiry it reports.
-            next_refresh_time: Some(::aws_smithy_types::DateTime::from(issued_at)),
+            // refreshes": the authorization this response carries holds until the password
+            // it carries expires, and nothing refreshes it before then — so the next
+            // refresh falls due at that expiry, an instant still ahead of the response, and
+            // a client that schedules its next call at it holds these credentials for their
+            // whole lifetime first. That the two members name ONE instant is an inference
+            // from what the documentation says each reports: the recorded response states
+            // the form of both members and not their ordering, so a recording that shows a
+            // refresh instant strictly inside the lifetime corrects this.
+            next_refresh_time: Some(next_refresh_time),
         })
     }
 }
