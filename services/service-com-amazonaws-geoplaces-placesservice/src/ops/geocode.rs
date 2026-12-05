@@ -6,6 +6,14 @@
 //! ReverseGeocode, SearchText and SearchNearby answer from, so a `PlaceId` or a
 //! `Position` this operation hands out resolves in those operations too.
 //!
+//! `AddressNamesMode` picks which of the names the catalog holds for an address
+//! component a result's `Address` carries ([`crate::state::AddressNaming`]): the
+//! normalized names by default, and under `Administrative` the official
+//! administrative name of a US county, its division word included. The member's
+//! other value, `Matched`, asks for names "based on the input query rather than
+//! official names" — a projection of the query onto a result rather than a choice
+//! among the names a record holds — and is answered under the default naming.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -352,6 +360,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let query_tokens = query.normalized();
         let language =
             crate::state::ResultLanguage::matched(input.language.as_deref(), &query_tokens);
+        // "Specifies how address names are returned": the naming the address
+        // components of every result come back under.
+        let naming = crate::state::AddressNaming::from(input.address_names_mode.as_deref());
         let result_items = page
             .iter()
             .map(|(place, candidate)| {
@@ -371,7 +382,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // falling back to the entry's own.
                     title: place.title_modeled_in(political_view.as_deref(), language),
                     address: Some(
-                        place.address_modeled_in(political_view.as_deref(), language),
+                        place.address_modeled_in(political_view.as_deref(), language, naming),
                     ),
                     position: Some(place.position_modeled()),
                     distance: candidate.distance,

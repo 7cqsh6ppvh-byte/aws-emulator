@@ -358,7 +358,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // The result text is rendered in the requested `Language`,
                     // falling back to the entry's own.
                     title: place.title_modeled_in(view, language),
-                    address: Some(place.address_modeled_in(view, language)),
+                    // SearchNearby models no `AddressNamesMode`, so its results
+                    // carry the normalized (default) address names.
+                    address: Some(place.address_modeled_in(
+                        view,
+                        language,
+                        crate::state::AddressNaming::Normalized,
+                    )),
                     position: Some(place.position_modeled()),
                     distance: candidate.distance,
                     map_view: Some(place.map_view_modeled()),

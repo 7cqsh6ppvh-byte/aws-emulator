@@ -371,7 +371,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // back to the entry's own, and the sections marked below are
                 // sections of THAT text.
                 let rendered = place.address_rendered_in(view, language);
-                let address = place.address_modeled_in(view, language);
+                // Autocomplete models no `AddressNamesMode`, so its completions
+                // carry the normalized (default) address names.
+                let address =
+                    place.address_modeled_in(view, language, crate::state::AddressNaming::Normalized);
                 // `AutocompleteResultItem$Title` is "a formatted string for
                 // display when presenting this result to an end user": the ONE
                 // LINE a completion is presented as, which is the assembled

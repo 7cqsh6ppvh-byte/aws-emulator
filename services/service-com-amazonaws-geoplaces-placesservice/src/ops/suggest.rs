@@ -370,7 +370,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The suggestion's text is rendered in the requested `Language`,
                 // falling back to the entry's own.
                 let title = place.title_modeled_in(view, language);
-                let address = place.address_modeled_in(view, language);
+                // Suggest models no `AddressNamesMode`, so its suggestions carry
+                // the normalized (default) address names.
+                let address =
+                    place.address_modeled_in(view, language, crate::state::AddressNaming::Normalized);
                 let label = address.label.clone().unwrap_or_default();
                 SuggestResultItem {
                     suggest_result_item_type: crate::state::SUGGEST_ITEM_PLACE.to_string(),

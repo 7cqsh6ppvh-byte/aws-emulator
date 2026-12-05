@@ -6,6 +6,11 @@
 //! yields that place, at a `Distance` of zero, and a position no place covers
 //! yields no result at all.
 //!
+//! `AddressNamesMode` picks which of the names the catalog holds for an address
+//! component a result's `Address` carries ([`crate::state::AddressNaming`]): the
+//! normalized names by default, and under `Administrative` the official
+//! administrative name of a US county, its division word included.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -253,6 +258,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // will be returned in the default language for the entry." A position names
         // no place by name, so there is no query to resolve a language from.
         let language = crate::state::ResultLanguage::from(input.language.as_deref());
+        // "Specifies how address names are returned": the naming the address
+        // components of every result come back under.
+        let naming = crate::state::AddressNaming::from(input.address_names_mode.as_deref());
         let political_view = match crate::state::resolve_political_view(
             input.political_view.as_deref(),
         ) {
@@ -276,7 +284,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // The result text is rendered in the requested `Language`,
                     // falling back to the entry's own.
                     title: place.title_modeled_in(view, language),
-                    address: Some(place.address_modeled_in(view, language)),
+                    address: Some(place.address_modeled_in(view, language, naming)),
                     position: Some(place.position_modeled()),
                     distance: candidate.distance,
                     map_view: Some(place.map_view_modeled()),
