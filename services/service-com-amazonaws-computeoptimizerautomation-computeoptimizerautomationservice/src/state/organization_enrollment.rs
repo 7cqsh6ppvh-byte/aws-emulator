@@ -704,22 +704,40 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
     /// FIRST because they "take precedence over settings made by
     /// `AssociateAccounts` and `DisassociateAccounts`"
     /// (`smithy_query(query="doc",shape="PutOrganizationEnrollmentConfiguration")`).
+    ///
+    /// No organization enrollment configuration applies to the organization's
+    /// MANAGEMENT account ([`OrganizationHierarchy::is_management_account`]), so
+    /// neither of the two configuration sources is resolved for it: one "can't be
+    /// created for the management account"
+    /// (`smithy_query(query="doc",shape="PutOrganizationEnrollmentConfiguration")`),
+    /// and one stored on a parent does not reach it through the hierarchy either
+    /// — "The rule doesn't apply to the management account when the account is
+    /// reached through an OU or the organization root"
+    /// (`smithy_query(query="doc",shape="OrganizationConfiguration",member="organizationalUnitIds")`)
+    /// — even though the organization places that account directly under its
+    /// root. Its mode is therefore the one set on the account itself, else the
+    /// default, which is the same answer the other readers of "does a
+    /// configuration apply to this account?" already give it
+    /// ([`Self::organization_enrollment_configuration_status`],
+    /// [`AccountScope::covers`]).
     pub fn effective_rule_mode_for_account(
         &self,
         hierarchy: &OrganizationHierarchy,
         account_id: &str,
     ) -> EffectiveRuleMode {
-        if let Some(stored) = self.organization_enrollment_configuration(account_id) {
-            return EffectiveRuleMode {
-                mode: stored.organization_rule_mode.clone(),
-                source: OrganizationRuleModeSource {
-                    source_type: RULE_MODE_SOURCE_APPLIED.to_string(),
-                    source_target_id: Some(account_id.to_string()),
-                },
-            };
-        }
-        if let Some(inherited) = self.inherited_rule_mode(hierarchy, account_id) {
-            return inherited;
+        if !hierarchy.is_management_account(account_id) {
+            if let Some(stored) = self.organization_enrollment_configuration(account_id) {
+                return EffectiveRuleMode {
+                    mode: stored.organization_rule_mode.clone(),
+                    source: OrganizationRuleModeSource {
+                        source_type: RULE_MODE_SOURCE_APPLIED.to_string(),
+                        source_target_id: Some(account_id.to_string()),
+                    },
+                };
+            }
+            if let Some(inherited) = self.inherited_rule_mode(hierarchy, account_id) {
+                return inherited;
+            }
         }
         match self.enrollment(account_id).organization_rule_mode {
             Some(mode) => EffectiveRuleMode {
@@ -745,6 +763,13 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
     /// account, organizational unit (OU), or organization root and enables
     /// Automation for affected member accounts", so these are the accounts
     /// affected by it.
+    ///
+    /// NEVER the organization's management account, for the reason
+    /// [`OrganizationHierarchy::member_accounts_affected_by`] excludes it from
+    /// the same sentence's other half: no configuration applies to that account
+    /// ([`Self::effective_rule_mode_for_account`]), so the mode an association
+    /// set on it is not one a configuration supplies from now on, and dropping
+    /// it would lose the association record itself.
     fn accounts_covered_by(
         &self,
         hierarchy: &OrganizationHierarchy,
@@ -752,6 +777,7 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
     ) -> Vec<String> {
         self.enrollments
             .keys()
+            .filter(|account_id| !hierarchy.is_management_account(account_id))
             .filter(|account_id| {
                 account_id.as_str() == target_id
                     || hierarchy

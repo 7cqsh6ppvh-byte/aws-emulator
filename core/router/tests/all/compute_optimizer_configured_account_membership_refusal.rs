@@ -21,12 +21,14 @@
 //! The rows span what the rule generalises over: both membership operations, both
 //! `OrganizationRuleMode` values, a configuration on the root above the account and one on
 //! an OU the account does not sit under, an account the organization holds and one it has no
-//! record of, and the life cycle put → refused → delete → served.
+//! record of, the organization's management account — the one account no configuration
+//! applies to — and the life cycle put → refused → delete → served.
 
 use std::sync::Arc;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
+use service_com_amazonaws_organizations_awsorganizationsv20161128::state as organizations_state;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The Region both control planes are addressed in. Organizations is global and the
@@ -59,6 +61,12 @@ const CONFIGURATION_TYPE: &str = "OrganizationRuleMode";
 /// An account id in the modelled `AccountId` form (`^[0-9]{12}$`) this organization holds no
 /// record of, so nothing above it can hand it a configuration.
 const OUTSIDE_ACCOUNT: &str = "444444444444";
+
+/// A MEMBER account id in the same form, which the organization places under the node each
+/// case configures. A member account is what inherits a configuration: the management
+/// account does not, one "can't be created for the management account" and one on a parent
+/// does not reach it through the hierarchy.
+const MEMBER_ACCOUNT: &str = "111111111111";
 
 /// What the emulator answered: the HTTP status and the parsed body.
 struct Answer {
@@ -99,6 +107,9 @@ impl Answer {
 /// Compute Optimizer Automation and AWS Organizations on one engine.
 struct Emulator {
     router: MultiServiceRouter,
+    /// The engine both services are mounted on, for the one PRECONDITION this suite
+    /// cannot establish over the wire ([`Emulator::record_member_account`]).
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -118,10 +129,10 @@ impl Emulator {
         );
         router.register_service(
             service_com_amazonaws_organizations_awsorganizationsv20161128::EmulatedService::new(
-                engine,
+                Arc::clone(&engine),
             ),
         );
-        let emulator = Self { router };
+        let emulator = Self { router, engine };
         emulator
             .automation_ok(
                 "UpdateEnrollmentConfiguration",
@@ -287,6 +298,52 @@ impl Emulator {
         .await;
     }
 
+    /// Record `account_id` as a member account the organization places under `parent_id`.
+    ///
+    /// A test PRECONDITION, written where the Organizations control plane writes it: the
+    /// operations that put an account under a node (`CreateAccount`, `MoveAccount`,
+    /// `InviteAccountToOrganization`) are not implemented yet, and the only account
+    /// `CreateOrganization` places in the hierarchy over the wire is the MANAGEMENT account,
+    /// which is exactly the account the rule under test does not reach. Everything the rule
+    /// is asserted on still goes over each service's own wire.
+    fn record_member_account(&self, parent_id: &str, account_id: &str) {
+        let organizations = organizations_state::service_state(&*self.engine)
+            .expect("the engine bears the Organizations store");
+        let mut guard = organizations.lock();
+        let organization_id = guard
+            .organization
+            .as_ref()
+            .expect("the organization has been created")
+            .id
+            .clone();
+        guard.accounts.insert(
+            account_id.to_string(),
+            organizations_state::AccountRecord {
+                arn: engine::emulator_arn(
+                    organizations_state::ARN_SERVICE,
+                    organizations_state::ARN_REGION,
+                    &format!("account/{organization_id}/{account_id}"),
+                ),
+                id: account_id.to_string(),
+                email: format!("{account_id}@example.com"),
+                name: format!("member-{account_id}"),
+                status: organizations_state::ACCOUNT_STATUS_ACTIVE.to_string(),
+                joined_method: organizations_state::ACCOUNT_JOINED_METHOD_CREATED.to_string(),
+                joined_timestamp: ::aws_smithy_types::DateTime::from(
+                    ::std::time::SystemTime::now(),
+                ),
+            },
+        );
+        guard
+            .children
+            .entry(parent_id.to_string())
+            .or_default()
+            .push(organizations_state::ChildRef {
+                id: account_id.to_string(),
+                child_type: organizations_state::CHILD_TYPE_ACCOUNT.to_string(),
+            });
+    }
+
     /// Associate `account_ids`, which is how a case reaches the state a disassociation acts
     /// on. Done before any configuration is stored, the only order in which an association
     /// can be recorded at all.
@@ -310,12 +367,13 @@ fn credential_scope(signing_name: &str) -> String {
     )
 }
 
-/// A configuration on the organization root is INHERITED by the account beneath it, so a
-/// membership request naming that account is refused with `InvalidParameterValueException`
-/// (400) naming it — whichever membership operation it is and whichever rule mode the
-/// configuration carries — while an account this organization holds no record of inherits
-/// nothing and is acted on. Once the configuration is deleted, nothing applies to the
-/// account any more and the same request is served.
+/// A configuration on the organization root is INHERITED by the member account beneath it,
+/// so a membership request naming that account is refused with
+/// `InvalidParameterValueException` (400) naming it — whichever membership operation it is
+/// and whichever rule mode the configuration carries — while an account this organization
+/// holds no record of inherits nothing and is acted on, and so is the management account,
+/// which no organization enrollment configuration applies to. Once the configuration is
+/// deleted, nothing applies to the member account any more and the same request is served.
 #[tokio::test]
 async fn an_inherited_configuration_refuses_a_membership_request_for_the_account_beneath_it() {
     for operation in MEMBERSHIP_OPERATIONS {
@@ -326,7 +384,9 @@ async fn an_inherited_configuration_refuses_a_membership_request_for_the_account
                 .organizations_ok("CreateOrganization", &json!({"FeatureSet": "ALL"}), &case)
                 .await;
             let root = emulator.root_id(&case).await;
-            let account = emulator.management_account_id(&case).await;
+            let management = emulator.management_account_id(&case).await;
+            let account = MEMBER_ACCOUNT.to_string();
+            emulator.record_member_account(&root, &account);
 
             if operation == "DisassociateAccounts" {
                 emulator
@@ -374,6 +434,26 @@ async fn an_inherited_configuration_refuses_a_membership_request_for_the_account
                 served.body
             );
 
+            // The management account sits under the same root, and no organization
+            // enrollment configuration applies to it — one "can't be created for the
+            // management account", and one on a parent does not reach it through the
+            // hierarchy — so the same request for that account is served.
+            let served_management = emulator
+                .automation(operation, &json!({"accountIds": [management.clone()]}))
+                .await;
+            assert_eq!(
+                served_management.status, 200,
+                "case {case:?}: no configuration applies to the management account, got {} with \
+                 {}",
+                served_management.status, served_management.body
+            );
+            assert_eq!(
+                served_management.reported_account_ids(),
+                vec![management.clone()],
+                "case {case:?}: the management account must be reported acted on, got {}",
+                served_management.body
+            );
+
             // Judged per call: with the configuration gone the account is acted on.
             emulator.delete_on_node(&root, &case).await;
             if operation == "DisassociateAccounts" {
@@ -410,7 +490,8 @@ async fn a_configuration_on_a_node_the_account_is_not_under_refuses_nothing() {
             .organizations_ok("CreateOrganization", &json!({"FeatureSet": "ALL"}), &case)
             .await;
         let root = emulator.root_id(&case).await;
-        let account = emulator.management_account_id(&case).await;
+        let account = MEMBER_ACCOUNT.to_string();
+        emulator.record_member_account(&root, &account);
         let sibling = emulator.create_organizational_unit(&root, "Sandbox").await;
 
         if operation == "DisassociateAccounts" {

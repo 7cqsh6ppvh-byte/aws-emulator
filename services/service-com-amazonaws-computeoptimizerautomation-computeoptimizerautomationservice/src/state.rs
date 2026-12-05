@@ -3714,7 +3714,11 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
     /// The caller's own account is nobody's associated MEMBER account, and what
     /// the restriction is about is reaching into another account, so an
     /// automation of the caller's own resources needs no association. The
-    /// caller's enrollment is a separate gate ([`Self::opt_in_required`]).
+    /// caller's enrollment is a separate gate ([`Self::opt_in_required`]). That
+    /// exemption agrees with what the mode of that account reports: no
+    /// organization enrollment configuration applies to the management account
+    /// ([`Self::effective_rule_mode_for_account`]), so none can supply a mode
+    /// for it that this standing then fails to honour.
     pub fn may_initiate_in(&self, hierarchy: &OrganizationHierarchy, account_id: &str) -> bool {
         account_id == caller_account_id()
             || self
