@@ -95,6 +95,7 @@ use super::kubernetes_audit::{AuditDelivery, AuditedRequest, ClusterAuditLog};
 use super::kubernetes_authentication::{self as authentication, ApiServerPrincipals, TokenVerdict};
 use super::kubernetes_autoscaling::{self as autoscaling, HORIZONTAL_POD_AUTOSCALERS_RESOURCE};
 use super::kubernetes_container_run;
+use super::kubernetes_endpoint_slices::{self as endpoint_slices, ENDPOINT_SLICES_RESOURCE};
 use super::kubernetes_endpoints::ENDPOINTS_RESOURCE;
 use super::kubernetes_events::EVENT_FIELD_SELECTORS;
 use super::kubernetes_image_pull;
@@ -1208,6 +1209,7 @@ fn route(
                     "groups": [
                         workloads::api_group_entry(),
                         autoscaling::api_group_entry(),
+                        endpoint_slices::api_group_entry(),
                         rbac::api_group_entry(),
                         self_review::api_group_entry(),
                         access_review::api_group_entry(),
@@ -1288,6 +1290,24 @@ fn route(
                 && *version == autoscaling::AUTOSCALING_GROUP_VERSION =>
         {
             return route_autoscaling(state, key, request, rest, now);
+        }
+        // The ENDPOINT SLICES of the cluster's Services, which is the resource a
+        // current client reads a Service's backends through
+        // ([`super::kubernetes_endpoint_slices`]).
+        ["apis", group] if *group == endpoint_slices::DISCOVERY_API_GROUP => {
+            return Ok((200, endpoint_slices::api_group_document()));
+        }
+        ["apis", group, version]
+            if *group == endpoint_slices::DISCOVERY_API_GROUP
+                && *version == endpoint_slices::DISCOVERY_GROUP_VERSION =>
+        {
+            return Ok((200, endpoint_slices::api_resource_list_document()));
+        }
+        ["apis", group, version, rest @ ..]
+            if *group == endpoint_slices::DISCOVERY_API_GROUP
+                && *version == endpoint_slices::DISCOVERY_GROUP_VERSION =>
+        {
+            return route_discovery(state, key, request, rest, now);
         }
         ["apis", group] if *group == rbac::RBAC_API_GROUP => {
             return Ok((200, rbac::api_group_document()));
@@ -1809,6 +1829,11 @@ fn settled(
     // each Service was created, and owes one a new revision whenever the addresses
     // behind it change ([`super::kubernetes_endpoints`]).
     objects.materialize_service_endpoints();
+    // The ENDPOINT SLICES of those same Services, computed from the same backends:
+    // the EndpointSlice controller owed them from the instant each Service was
+    // created, exactly as the endpoints controller owed its objects
+    // ([`super::kubernetes_endpoint_slices`]).
+    objects.materialize_service_endpoint_slices();
     // The capacity is re-read: placing the cluster's pods may have provisioned
     // Fargate capacity for them, which is capacity the cluster now holds.
     Ok(store.cluster_capacity(&key.0, &key.1))
@@ -1981,6 +2006,51 @@ fn route_autoscaling(
             Ok((200, objects.delete_autoscaler(namespace, name)?))
         }
         (method, _) => Err(ApiRefusal::method_not_allowed(method, path)),
+    }
+}
+
+/// Route one request to `discovery.k8s.io/v1`: the endpoint slices of the cluster's
+/// Services, each of them in a namespace.
+///
+/// `rest` is the path under the group version, so a slice is addressed as
+/// `["namespaces", ns, "endpointslices"]` or with its name after that. The slices are
+/// the EndpointSlice controller's objects rather than a client's, so the collection
+/// is READ: a verb that would write one is a verb this resource does not serve.
+fn route_discovery(
+    state: &::engine::ServiceState<ServiceStore>,
+    key: &(String, String),
+    request: &ApiRequest<'_>,
+    rest: &[&str],
+    now: SystemTime,
+) -> Result<(u16, ::serde_json::Value), ApiRefusal> {
+    let (method, path) = (request.method, request.path);
+    let (namespace, name) = match rest {
+        ["namespaces", namespace, resource] if *resource == ENDPOINT_SLICES_RESOURCE => {
+            (*namespace, None)
+        }
+        ["namespaces", namespace, resource, name] if *resource == ENDPOINT_SLICES_RESOURCE => {
+            (*namespace, Some(*name))
+        }
+        _ => return Err(ApiRefusal::no_such_path(path)),
+    };
+    if method != ::http::Method::GET.as_str() {
+        return Err(ApiRefusal::method_not_allowed(method, path));
+    }
+    let list_request = ListRequest::from_query(request.query);
+    let mut store = state.lock();
+    // Everything this cluster is owed first, the slices of its Services among them:
+    // what a read reports is the backends the controller last published.
+    settled(&mut store, key, now)?;
+    let objects = &plane_mut(&mut store, key)?.objects;
+    match name {
+        None => Ok((
+            200,
+            objects.endpoint_slice_list_json(
+                namespace,
+                &selected(list_request?, &NAMESPACED_FIELD_SELECTORS)?,
+            )?,
+        )),
+        Some(name) => Ok((200, objects.endpoint_slice_json(namespace, name)?)),
     }
 }
 

@@ -222,29 +222,65 @@ impl ClusterObjects {
 /// It is also what GROUPS the pods into subsets: two pods that resolve a Service's
 /// ports differently are endpoints of two subsets, which is how the controller holds
 /// them.
-type OfferedPorts = Vec<(Option<String>, i64, String)>;
+pub type OfferedPorts = Vec<(Option<String>, i64, String)>;
 
-/// The addresses of one subset: the ones whose pods report ready, and the ones whose
-/// pods do not.
-type SubsetAddresses = (Vec<::serde_json::Value>, Vec<::serde_json::Value>);
+/// ONE pod standing behind a Service: the address traffic for the Service reaches it
+/// at, and which pod that address belongs to.
+///
+/// It is the projection-free reading of a backend, so each resource that publishes
+/// the backends of a Service renders it in its own shape — an `EndpointAddress` of a
+/// subset here, an endpoint of a slice in
+/// [`super::kubernetes_endpoint_slices`] — off the one set of pods behind that
+/// Service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceBackend {
+    /// The namespace the pod lives in, which the reference to it names.
+    pub namespace: String,
+    /// The pod's own name.
+    pub pod: String,
+    /// The uid the API server minted for that pod.
+    pub uid: String,
+    /// The private address the cluster's networking plugin gave the pod.
+    pub address: String,
+    /// The node the pod runs on, and `None` for a pod placed on none.
+    pub node_name: Option<String>,
+}
 
-/// The subsets behind `service`: the pods of its namespace its selector names,
+/// The backends of a Service that offer ONE set of ports: the group a subset of its
+/// `Endpoints` object and a slice of its EndpointSlices each publish.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceBackends {
+    /// The ports every backend of this group offers, in the Service's own order.
+    pub ports: OfferedPorts,
+    /// The backends whose pods report READY.
+    pub ready: Vec<ServiceBackend>,
+    /// The backends whose pods do not.
+    pub not_ready: Vec<ServiceBackend>,
+}
+
+/// The backends behind `service`: the pods of its namespace its selector names,
 /// grouped by the ports each of them resolves the Service's own ports to.
 ///
 /// A pod is one of them only while it stands behind the Service: it carries every
 /// label the selector names, the cluster has given it an address, and it has not
-/// reached a terminal phase. Which list its address goes in is its own readiness,
-/// and the groups are ordered by the ports they offer so that two reads of one
-/// cluster report the subsets in one order.
-fn service_subsets(
+/// reached a terminal phase. Which list it goes in is its own readiness, and the
+/// groups are ordered by the ports they offer so that two reads of one cluster
+/// report them in one order.
+///
+/// The ONE reading of what a Service sends traffic to, which both resources that
+/// publish it are computed from ([`service_subsets`] and
+/// [`super::kubernetes_endpoint_slices`]), so the two cannot disagree.
+#[must_use]
+pub(super) fn service_backends(
     service: &ServiceObject,
     namespace: &str,
     pods: &BTreeMap<String, PodObject>,
-) -> Vec<::serde_json::Value> {
+) -> Vec<ServiceBackends> {
     // The pods behind the Service, by the ports they offer: `BTreeMap` so the
-    // subsets are reported in a stable order whatever order the pods were created
-    // in. Each group holds the ready and the not-ready addresses of that port set.
-    let mut grouped: BTreeMap<OfferedPorts, SubsetAddresses> = BTreeMap::new();
+    // groups are reported in a stable order whatever order the pods were created
+    // in. Each group holds the ready and the not-ready backends of that port set.
+    let mut grouped: BTreeMap<OfferedPorts, (Vec<ServiceBackend>, Vec<ServiceBackend>)> =
+        BTreeMap::new();
     for (name, pod) in pods {
         if pod.has_concluded() || !selects(service, pod) {
             continue;
@@ -252,32 +288,43 @@ fn service_subsets(
         let Some(address) = pod.address.as_ref() else {
             continue;
         };
-        let ports = resolved_ports(service, pod);
-        let mut endpoint = ::serde_json::json!({
-            "ip": address.address,
-            "targetRef": {
-                "kind": ENDPOINT_TARGET_KIND,
-                "namespace": namespace,
-                "name": name,
-                "uid": pod.uid,
-            },
-        });
-        // "Optional: Node hosting this endpoint. This can be used to determine
-        // endpoints local to a node": the node the cluster placed the pod on.
-        if let Some(node) = pod.node_name.as_deref() {
-            endpoint["nodeName"] = ::serde_json::json!(node);
-        }
-        let group = grouped.entry(ports).or_default();
+        let backend = ServiceBackend {
+            namespace: namespace.to_string(),
+            pod: name.clone(),
+            uid: pod.uid.clone(),
+            address: address.address.clone(),
+            node_name: pod.node_name.clone(),
+        };
+        let group = grouped.entry(resolved_ports(service, pod)).or_default();
         if pod.is_ready() {
-            group.0.push(endpoint);
+            group.0.push(backend);
         } else {
-            group.1.push(endpoint);
+            group.1.push(backend);
         }
     }
     grouped
         .into_iter()
-        .map(|(ports, (ready, not_ready))| {
-            let ports: Vec<::serde_json::Value> = ports
+        .map(|(ports, (ready, not_ready))| ServiceBackends {
+            ports,
+            ready,
+            not_ready,
+        })
+        .collect()
+}
+
+/// The subsets behind `service`, as the `Endpoints` object of that Service reports
+/// them: one per group of backends offering the same ports
+/// ([`service_backends`]).
+fn service_subsets(
+    service: &ServiceObject,
+    namespace: &str,
+    pods: &BTreeMap<String, PodObject>,
+) -> Vec<::serde_json::Value> {
+    service_backends(service, namespace, pods)
+        .into_iter()
+        .map(|group| {
+            let ports: Vec<::serde_json::Value> = group
+                .ports
                 .into_iter()
                 .map(|(name, port, protocol)| {
                     let mut reported = ::serde_json::json!({
@@ -291,19 +338,48 @@ fn service_subsets(
                 })
                 .collect();
             let mut subset = ::serde_json::Map::new();
-            if !ready.is_empty() {
-                subset.insert("addresses".to_string(), ::serde_json::json!(ready));
+            if !group.ready.is_empty() {
+                subset.insert(
+                    "addresses".to_string(),
+                    ::serde_json::json!(endpoint_addresses(&group.ready)),
+                );
             }
-            if !not_ready.is_empty() {
+            if !group.not_ready.is_empty() {
                 subset.insert(
                     "notReadyAddresses".to_string(),
-                    ::serde_json::json!(not_ready),
+                    ::serde_json::json!(endpoint_addresses(&group.not_ready)),
                 );
             }
             if !ports.is_empty() {
                 subset.insert("ports".to_string(), ::serde_json::json!(ports));
             }
             ::serde_json::Value::Object(subset)
+        })
+        .collect()
+}
+
+/// `backends` as the `EndpointAddress` list of a subset: "a single IP address of a
+/// network endpoint" with the reference to the pod it belongs to beside it.
+#[must_use]
+fn endpoint_addresses(backends: &[ServiceBackend]) -> Vec<::serde_json::Value> {
+    backends
+        .iter()
+        .map(|backend| {
+            let mut endpoint = ::serde_json::json!({
+                "ip": backend.address,
+                "targetRef": {
+                    "kind": ENDPOINT_TARGET_KIND,
+                    "namespace": backend.namespace,
+                    "name": backend.pod,
+                    "uid": backend.uid,
+                },
+            });
+            // "Optional: Node hosting this endpoint. This can be used to determine
+            // endpoints local to a node": the node the cluster placed the pod on.
+            if let Some(node) = backend.node_name.as_deref() {
+                endpoint["nodeName"] = ::serde_json::json!(node);
+            }
+            endpoint
         })
         .collect()
 }

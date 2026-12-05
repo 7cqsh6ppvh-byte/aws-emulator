@@ -4749,6 +4749,7 @@ pub mod kubernetes_cluster_dns;
 pub mod kubernetes_config_maps;
 pub mod kubernetes_container_run;
 pub mod kubernetes_deployment_rollout;
+pub mod kubernetes_endpoint_slices;
 pub mod kubernetes_endpoints;
 pub mod kubernetes_events;
 pub mod kubernetes_fargate;

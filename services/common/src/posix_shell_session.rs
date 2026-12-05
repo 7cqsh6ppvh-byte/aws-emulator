@@ -1056,6 +1056,43 @@ const TIMED_OUT_STATUS: i32 = 124;
 /// are values of that one run, so nothing of them is invented here.
 const TRANSIENT_UNIT_WRAPPER: &str = "systemd-run";
 
+/// The special built-in that REPLACES the session with the command it names: "the `exec`
+/// utility shall open, close, and/or copy file descriptors as specified by any redirections as
+/// part of the command. If `exec` is specified with command, it shall replace the shell with
+/// command without creating a new process."
+///
+/// So a command written with it IS the command performed, with the words after it as that
+/// command's own — the same reading the wrappers above are given
+/// ([`ShellSession::run_simple_command`]) — and what the program wrote AFTER it is not
+/// performed at all: the session WAS that command, so it ends with the status that command
+/// answered ([`ShellSession::exit_status`]). A container's or a script's own command uses it
+/// exactly for that, handing its one process to the program it ends on.
+///
+/// `exec` with NO command is the other form: "if `exec` is specified without command, any
+/// redirections shall take effect in the current shell execution environment" — a change to the
+/// streams of the session ITSELF, which this session performs nothing of, so such an invocation
+/// is reported as a command form that was not performed rather than silently dropping the
+/// redirections it was asked to make. With neither a command nor a redirection there is nothing
+/// to perform and nothing to drop, which is the no-op any shell answers.
+const EXEC_COMMAND: &str = "exec";
+
+/// The options of [`EXEC_COMMAND`] whose VALUE is the next word: `-a name` passes `name` as the
+/// zeroth argument of the command, which is the command's own argument vector rather than
+/// anything this session reads. The `-c` and `-l` options carry no value and are dropped with
+/// the wrapper's other words.
+const EXEC_VALUE_OPTIONS: &[&str] = &["-a"];
+
+/// Whether `redirections` asks for nothing at all, which is what tells a bare [`EXEC_COMMAND`]
+/// that performs nothing from one that was asked to change the session's own streams.
+fn redirects_nothing(redirections: &Redirections) -> bool {
+    redirections.out.is_none()
+        && redirections.error.is_none()
+        && redirections.input.is_none()
+        && redirections.input_text.is_none()
+        && !redirections.error_to_out
+        && !redirections.out_to_error
+}
+
 /// The options of [`TRANSIENT_UNIT_WRAPPER`] whose VALUE is the next word, so both words are
 /// the wrapper's own rather than the command's (`systemd-run(1)`: the unit, the properties, the
 /// description, the slice, the service type, the identity, the niceness, the working directory,
@@ -3164,9 +3201,42 @@ impl ShellSession {
         let mut transient = false;
         let mut waits = false;
         let mut connected = false;
+        // Whether the session was REPLACED by this command ([`EXEC_COMMAND`]), which is what
+        // ends it once the command has answered: nothing the program wrote after it runs.
+        let mut replaced = false;
         loop {
             match name.as_deref() {
                 Some(wrapper) if COMMAND_WRAPPERS.contains(&wrapper) => {}
+                // The special built-in that REPLACES the session with the command it names
+                // ([`EXEC_COMMAND`]): its own options are its words, and the command after
+                // them is the command performed.
+                Some(EXEC_COMMAND) => {
+                    replaced = true;
+                    while let Some(first) = words.first().cloned() {
+                        if !first.starts_with('-') {
+                            break;
+                        }
+                        words.remove(0);
+                        // `--` ends the built-in's own options: the word after it is the
+                        // command, whatever it starts with.
+                        if first == "--" {
+                            break;
+                        }
+                        if EXEC_VALUE_OPTIONS.contains(&first.as_str()) && !words.is_empty() {
+                            words.remove(0);
+                        }
+                    }
+                    // The form that names NO command changes the session's OWN streams, which
+                    // this session performs nothing of — and with no redirection either there
+                    // is nothing to perform at all.
+                    if words.is_empty() {
+                        return if redirects_nothing(&redirections) {
+                            self.config.statuses.success
+                        } else {
+                            self.not_performed(COMMAND_FORM_NOT_PERFORMED, &redirections)
+                        };
+                    }
+                }
                 // The duration wrapper carries OPTIONS and then the DURATION it bounds the
                 // command by ([`DURATION_WRAPPER`]), so those words are its own.
                 Some(DURATION_WRAPPER) => {
@@ -3382,7 +3452,8 @@ impl ShellSession {
             // wrote the file.
             self.said_why = outer_said;
             self.ran_a_program = outer_ran;
-            return self.config.statuses.could_not_run;
+            let status = self.config.statuses.could_not_run;
+            return self.ended_if_replaced(replaced, status);
         }
         // A command that could not be run and SAID NOTHING about it is still a command a
         // caller has to be able to tell from one that ran: the shell says what it was asked
@@ -3394,10 +3465,26 @@ impl ShellSession {
         let said = ::std::mem::replace(&mut self.said_why, outer_said);
         let ran = ::std::mem::replace(&mut self.ran_a_program, outer_ran);
         if status == self.config.statuses.could_not_run && !said && !ran {
-            return self.not_performed(
+            let status = self.not_performed(
                 &format!("{written}: {COMMAND_FORM_NOT_PERFORMED}"),
                 &redirections,
             );
+            return self.ended_if_replaced(replaced, status);
+        }
+        self.ended_if_replaced(replaced, status)
+    }
+
+    /// `status`, with the session ENDED on it where the command that answered it REPLACED the
+    /// session ([`EXEC_COMMAND`]).
+    ///
+    /// "It shall replace the shell with command", so there is no shell left to run what the
+    /// program wrote after it: the session ends with the status that command answered. A
+    /// command `exec` could not run ends it too, which is what a non-interactive shell does
+    /// with one — and a status an `exit` of the command itself already ended the session with
+    /// is the one it ends with.
+    fn ended_if_replaced(&mut self, replaced: bool, status: i32) -> i32 {
+        if replaced && self.exit_status.is_none() {
+            self.exit_status = Some(status);
         }
         status
     }

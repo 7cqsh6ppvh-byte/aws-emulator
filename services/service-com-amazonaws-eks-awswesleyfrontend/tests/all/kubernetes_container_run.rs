@@ -195,6 +195,19 @@ const ROWS: &[Row] = &[
         phase: Some("Succeeded"),
     },
     Row {
+        case: "a program that hands its one process to the command it ends on",
+        pod: "run-exec",
+        // `exec` replaces the session with the command it names, so the status the
+        // container terminates with is that command's and nothing written after it
+        // runs — which is what a container whose command ends on a long-running
+        // program does.
+        command: Some(&["sh", "-c", "echo serving; exec false; echo after"]),
+        args: None,
+        restart_policy: "Never",
+        ended: Ended::Exited(1),
+        phase: Some("Failed"),
+    },
+    Row {
         case: "a program this emulator provides none of",
         pod: "run-unknown",
         command: Some(&["/usr/local/bin/probe-agent", "--serve"]),

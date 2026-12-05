@@ -61,6 +61,7 @@ use super::kubernetes_autoscaling::{
     AUTOSCALING_API_GROUP, AUTOSCALING_GROUP_VERSION, DEFAULT_MIN_REPLICAS,
     HORIZONTAL_POD_AUTOSCALER_KIND,
 };
+use super::kubernetes_endpoint_slices::{DISCOVERY_API_GROUP, DISCOVERY_GROUP_VERSION};
 use super::kubernetes_openapi_protobuf::PROTOBUF_MEDIA_TYPE;
 use super::kubernetes_rbac::{RBAC_API_GROUP, RBAC_GROUP_VERSION};
 use super::kubernetes_self_subject_review::{
@@ -120,6 +121,11 @@ fn published_group_versions() -> Vec<(String, &'static str, &'static str)> {
             format!("apis/{AUTOSCALING_API_GROUP}/{AUTOSCALING_GROUP_VERSION}"),
             AUTOSCALING_API_GROUP,
             AUTOSCALING_GROUP_VERSION,
+        ),
+        (
+            format!("apis/{DISCOVERY_API_GROUP}/{DISCOVERY_GROUP_VERSION}"),
+            DISCOVERY_API_GROUP,
+            DISCOVERY_GROUP_VERSION,
         ),
         (
             format!("apis/{RBAC_API_GROUP}/{RBAC_GROUP_VERSION}"),
@@ -831,6 +837,26 @@ fn schemas_of(group: &str, version: &str) -> Vec<(String, ::serde_json::Value)> 
                     &["roleRef"],
                 ));
             }
+        }
+        // The slices a client reads a Service's backends through, which this server
+        // PUBLISHES rather than taking from a client
+        // ([`super::kubernetes_endpoint_slices`]): the members are the ones the
+        // `EndpointSlice` type declares.
+        (DISCOVERY_API_GROUP, _) => {
+            schemas.push(entry(
+                group,
+                version,
+                "EndpointSlice",
+                &[
+                    ("addressType", text_value()),
+                    ("endpoints", any_value()),
+                    ("ports", any_value()),
+                ],
+                // "addressType specifies the type of address carried by this
+                // EndpointSlice" and "endpoints is a list of unique endpoints in
+                // this slice": the two members a slice is never without.
+                &["addressType", "endpoints"],
+            ));
         }
         (AUTHENTICATION_API_GROUP, _) => {
             schemas.push(entry(

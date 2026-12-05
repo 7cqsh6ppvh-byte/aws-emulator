@@ -42,14 +42,14 @@ use crate::eks_wire::{cluster_body, ec2, eks, role_arn, Answer};
 use crate::query_wire::elements;
 
 /// Keep this at or above `boot_serve.rs`'s stack: the same assembly runs here.
-const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
+pub(crate) const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
 
 /// How often a clock-owed read is looked at again, and how many times in all:
 /// nothing inside the emulator sleeps for a due instant, so a condition is polled
 /// rather than waited for, with a deadline far above every span this emulator owes.
-const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+pub(crate) const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 /// See [`POLL_INTERVAL`]: 600 looks at 50ms is a 30-second deadline.
-const POLLS: usize = 600;
+pub(crate) const POLLS: usize = 600;
 
 /// The node group every pod of this suite is placed on.
 const NODEGROUP: &str = "serving";
@@ -67,15 +67,15 @@ const NUMBERED_TARGET_PORT: i64 = 8080;
 
 /// One answer from a cluster's published Kubernetes API address.
 #[derive(Debug)]
-struct ApiAnswer {
-    status: u16,
-    body: Value,
+pub(crate) struct ApiAnswer {
+    pub(crate) status: u16,
+    pub(crate) body: Value,
 }
 
 /// One request to that address, the way a kubeconfig-built client makes it: one
 /// HTTP/1.1 exchange on the port the cluster published, presenting the ACCOUNT's own
 /// credential — the principal that created the cluster.
-fn k8s(
+pub(crate) fn k8s(
     runtime: &tokio::runtime::Runtime,
     endpoint: &str,
     what: &str,
@@ -132,7 +132,7 @@ fn k8s(
 
 /// Poll `read` until `holds` answers true, and answer the last read; panic naming
 /// `what` when the deadline passes first.
-fn read_until(
+pub(crate) fn read_until(
     what: &str,
     mut read: impl FnMut() -> Answer,
     holds: impl Fn(&Answer) -> bool,
@@ -150,7 +150,7 @@ fn read_until(
 
 /// Poll the cluster's API server until `holds` answers true of what `path` reports,
 /// and answer that document; panic naming `what` when the deadline passes first.
-fn api_until(
+pub(crate) fn api_until(
     runtime: &tokio::runtime::Runtime,
     endpoint: &str,
     what: &str,
@@ -169,7 +169,7 @@ fn api_until(
 }
 
 /// The account's own default subnets, read from EC2 rather than invented.
-fn default_subnets(router: &MultiServiceRouter, runtime: &tokio::runtime::Runtime) -> Vec<String> {
+pub(crate) fn default_subnets(router: &MultiServiceRouter, runtime: &tokio::runtime::Runtime) -> Vec<String> {
     let defaults = ec2(
         router,
         runtime,
@@ -260,7 +260,7 @@ fn addressed(subset: &Value, member: &str) -> Vec<(String, String)> {
 
 /// The pods of the namespace whose name begins with `prefix`, each with the address
 /// and the phase it reports.
-fn pods(
+pub(crate) fn pods(
     runtime: &tokio::runtime::Runtime,
     endpoint: &str,
     what: &str,

@@ -231,6 +231,16 @@ pub struct NamespaceObject {
     /// bounded by the same
     /// [`super::kubernetes_services::MAX_SERVICES_PER_NAMESPACE`].
     pub endpoints: BTreeMap<String, super::kubernetes_endpoints::EndpointsObject>,
+    /// The `EndpointSlice` objects of this namespace, by the name the controller
+    /// generated for each — the slices of every Service that selects pods, each
+    /// holding the backends that offer one set of ports
+    /// ([`super::kubernetes_endpoint_slices`]). They are the EndpointSlice
+    /// controller's objects rather than a client's, so the map holds at most one
+    /// slice per Service and port set, and is bounded by the Services of the
+    /// namespace ([`super::kubernetes_services::MAX_SERVICES_PER_NAMESPACE`]) times
+    /// the port sets their pods resolve ([`MAX_PODS_PER_NAMESPACE`]).
+    pub endpoint_slices:
+        BTreeMap<String, super::kubernetes_endpoint_slices::EndpointSliceObject>,
     /// The events this namespace holds, by the name the cluster gave each — what
     /// the cluster's own components recorded about the objects above
     /// ([`super::kubernetes_events`]). Bounded by
@@ -294,6 +304,7 @@ impl NamespaceObject {
             config_maps: BTreeMap::new(),
             services: BTreeMap::new(),
             endpoints: BTreeMap::new(),
+            endpoint_slices: BTreeMap::new(),
             events: BTreeMap::new(),
             rbac: RbacScope::new(),
             workloads: WorkloadScope::new(),

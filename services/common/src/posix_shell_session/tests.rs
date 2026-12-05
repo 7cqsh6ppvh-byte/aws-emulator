@@ -81,6 +81,117 @@ fn a_wrapper_runs_the_command_it_names() {
     }
 }
 
+/// RULE: the special built-in that REPLACES the session performs the command it names and the
+/// session ENDS on what that command answered — "it shall replace the shell with command", so
+/// nothing the program wrote after it runs — while the form naming no command at all leaves the
+/// session running, performing nothing of a change to the session's own streams.
+#[test]
+fn an_exec_runs_the_command_it_names_in_place_of_the_session() {
+    let statuses = Statuses::default();
+    /// One row: the case, the program, the status it comes to, the lines it wrote, and
+    /// whether the session ENDED on it.
+    struct Row {
+        case: &'static str,
+        program: &'static str,
+        status: i32,
+        written: &'static [&'static str],
+        ended: bool,
+    }
+    let rows: &[Row] = &[
+        Row {
+            case: "a utility performed in place of the session",
+            program: "exec echo kept\necho after",
+            status: statuses.success,
+            written: &["kept"],
+            ended: true,
+        },
+        Row {
+            case: "the option that names the command's zeroth argument",
+            program: "exec -a web echo kept\necho after",
+            status: statuses.success,
+            written: &["kept"],
+            ended: true,
+        },
+        Row {
+            case: "the options ended before the command",
+            program: "exec -- echo kept",
+            status: statuses.success,
+            written: &["kept"],
+            ended: true,
+        },
+        Row {
+            case: "a command that answers a status of its own",
+            program: "exec false\necho after",
+            status: statuses.failure,
+            written: &[],
+            ended: true,
+        },
+        Row {
+            case: "a command this session cannot run",
+            program: "exec nothing-of-this-session\necho after",
+            status: statuses.could_not_run,
+            written: &[],
+            ended: true,
+        },
+        Row {
+            case: "a wrapper around the command it names",
+            program: "exec nohup echo kept\necho after",
+            status: statuses.success,
+            written: &["kept"],
+            ended: true,
+        },
+        Row {
+            case: "nothing named and nothing redirected",
+            program: "exec\necho after",
+            status: statuses.success,
+            written: &["after"],
+            ended: false,
+        },
+        Row {
+            case: "a redirection of the session's own streams",
+            program: "exec > kept.txt\necho after",
+            status: statuses.could_not_run,
+            written: &["after"],
+            ended: false,
+        },
+    ];
+    for Row {
+        case,
+        program,
+        status,
+        written,
+        ended,
+    } in rows
+    {
+        let mut held = session();
+        let mut lines = program.lines();
+        // The status under test is what the `exec` itself answered; the lines after it run
+        // only where the session is still there to run them.
+        let answered = held.run(lines.next().unwrap_or_default());
+        if held.exit_status().is_none() {
+            for line in lines {
+                held.run(line);
+            }
+        }
+        assert_eq!(
+            answered, *status,
+            "case {case:?}: expected status {status}, got {answered}"
+        );
+        assert_eq!(
+            held.output(),
+            *written,
+            "case {case:?}: expected {written:?}, got {:?}",
+            held.output()
+        );
+        assert_eq!(
+            held.exit_status().is_some(),
+            *ended,
+            "case {case:?}: expected the session to have ended: {ended}, got {:?}",
+            held.exit_status()
+        );
+    }
+}
+
 /// RULE: a command invoked through the wrapper that bounds how long it may run is that
 /// command — the duration and the wrapper's own options are not the command's words — and a
 /// command that ran out of that duration is reported as the wrapper having ended it.
