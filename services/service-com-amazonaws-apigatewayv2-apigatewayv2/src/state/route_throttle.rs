@@ -30,11 +30,14 @@
 //! arrives while the route has nothing in flight arrived ALONE — at the instant it is metered
 //! the gateway has nothing else of the route to serve it beside, and cannot know what has not
 //! arrived yet — so the bucket answers it, which is what meters a caller that waits for each
-//! answer before asking again. So at one instant a throttled route serves its burst and sheds
-//! the excess rather than all of it, and over time it serves its rate — a route whose bucket
-//! was full may serve the burst it held and then a burst drawn ahead of the rate before the
-//! rate has refilled either, which is the draw being repaid rather than a second burst being
-//! granted.
+//! answer before asking again. That caller is held to the RATE, over the span the shared
+//! reading holds a rate over ([`::service_common::token_bucket::RATE_HELD_OVER`]): a route
+//! nothing has been served on for that span serves the run of requests the rate refilled over
+//! it back to back and sheds the excess of a longer one, which is the excess of what arrives
+//! faster than the rate. So at one instant a throttled route serves its burst and sheds the
+//! excess rather than all of it, and over time it serves its rate — a route whose bucket was
+//! full may serve what it held and then a burst drawn ahead of the rate before the rate has
+//! refilled either, which is the draw being repaid rather than a second burst being granted.
 //!
 //! The buckets are DATA-PLANE state: how much of each route's capacity the requests already
 //! served have taken, and which submissions of it the gateway is still answering. A
@@ -215,8 +218,11 @@ mod tests {
     fn each_route_is_metered_against_its_own_settings() {
         let start = Instant::now();
         let mut throttles = RouteThrottles::default();
+        // A pair whose BURST is what the bucket holds — its rate refills no more over the span
+        // the rate is held over ([`::service_common::token_bucket`]) — so the requests the
+        // caller waits for really do spend the capacity.
         let limits = Limits {
-            rate: 2.0,
+            rate: 0.2,
             burst: 2.0,
         };
         // Rows differ along WHEN the request to the metered route arrives: inside the burst,
@@ -227,7 +233,7 @@ mod tests {
             ("the second request of the burst", Duration::ZERO, true),
             ("one past the burst", Duration::ZERO, false),
             ("still past it a moment later", Duration::from_millis(100), false),
-            ("once the rate refilled a request", Duration::from_millis(600), true),
+            ("once the rate refilled a request", Duration::from_millis(5_500), true),
         ];
         for (case, elapsed, expected) in cases {
             let actual = sequential(&mut throttles, "GET /orders", limits, start + elapsed);
@@ -293,44 +299,47 @@ mod tests {
         let start = Instant::now();
         // Rows differ along the pair the settings state, how much of the bucket is left when
         // the submissions arrive (nothing, and the whole burst), how many of them arrive
-        // (fewer than the burst, and far more), and a rate that never repays.
+        // (fewer than the burst, and far more), and a rate that never repays. Every pair here
+        // states a rate whose span's worth is the burst itself
+        // ([`::service_common::token_bucket`]), so what the bucket holds when the submissions
+        // arrive is what the requests before them left — which is what this table is about.
         let cases = [
             Together {
                 case: "a burst of one met by forty at once, its bucket spent",
-                rate: 1.0,
+                rate: 0.1,
                 burst: 1.0,
                 spent: 1,
                 submissions: 40,
                 served: 1,
                 first_served: false,
                 served_again: 0,
-                repaid: Duration::from_secs(2),
+                repaid: Duration::from_secs(20),
             },
             Together {
                 case: "a burst of one met by two at once, its bucket spent",
-                rate: 1.0,
+                rate: 0.1,
                 burst: 1.0,
                 spent: 1,
                 submissions: 2,
                 served: 1,
                 first_served: false,
                 served_again: 0,
-                repaid: Duration::from_secs(2),
+                repaid: Duration::from_secs(20),
             },
             Together {
                 case: "a burst of five met by forty at once, its bucket spent",
-                rate: 1.0,
+                rate: 0.5,
                 burst: 5.0,
                 spent: 5,
                 submissions: 40,
                 served: 5,
                 first_served: false,
                 served_again: 0,
-                repaid: Duration::from_secs(6),
+                repaid: Duration::from_secs(12),
             },
             Together {
                 case: "a burst of four met by forty at once, its bucket FULL",
-                rate: 1.0,
+                rate: 0.4,
                 burst: 4.0,
                 spent: 0,
                 submissions: 40,
@@ -339,29 +348,29 @@ mod tests {
                 // The four it served are charged, so the next set is served only what the
                 // draw the burst allows still leaves — and then nothing until the rate repays.
                 served_again: 4,
-                repaid: Duration::from_secs(5),
+                repaid: Duration::from_secs(13),
             },
             Together {
                 case: "a burst wider than the submissions that meet it",
-                rate: 1.0,
+                rate: 0.5,
                 burst: 5.0,
                 spent: 5,
                 submissions: 3,
                 served: 2,
                 first_served: false,
                 served_again: 2,
-                repaid: Duration::from_secs(5),
+                repaid: Duration::from_secs(10),
             },
             Together {
                 case: "a rate stated in fractions of a request",
-                rate: 0.5,
+                rate: 0.2,
                 burst: 2.0,
                 spent: 2,
                 submissions: 10,
                 served: 2,
                 first_served: false,
                 served_again: 0,
-                repaid: Duration::from_secs(6),
+                repaid: Duration::from_secs(15),
             },
             Together {
                 case: "a burst no rate ever repays",
@@ -511,19 +520,23 @@ mod tests {
                 throttles.answered("api", "$default", "GET /", answered);
             }
             // Over the span the load lasted, the route served what its rate refilled — the
-            // whole span's worth, give or take the burst it may hold at once and the burst it
-            // may draw ahead — and not the nothing a closed gate would serve.
+            // whole span's worth, give or take the capacity it held when the load started (the
+            // rate's worth of the span the rate is held over, or the burst where that is wider)
+            // and the burst it may draw ahead — and not the nothing a closed gate would serve.
             let span = row.every.as_secs_f64() * (row.arrivals - 1) as f64;
             let rate_worth = row.rate * span;
+            let held = row
+                .burst
+                .max(row.rate * ::service_common::token_bucket::RATE_HELD_OVER.as_secs_f64());
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let lower = rate_worth.floor() as usize;
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let upper = (rate_worth + 2.0 * row.burst).ceil() as usize;
+            let upper = (rate_worth + held + row.burst).ceil() as usize;
             assert!(
                 served >= lower && served <= upper,
                 "case {case:?}: expected the route served between {lower} and {upper} of its \
-                 {} requests (the rate's worth of the span, give or take the burst), got \
-                 {served}",
+                 {} requests (the rate's worth of the span, give or take what the bucket held \
+                 and the burst), got {served}",
                 row.arrivals
             );
         }

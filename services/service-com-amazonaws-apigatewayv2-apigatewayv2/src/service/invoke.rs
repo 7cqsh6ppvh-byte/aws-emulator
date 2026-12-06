@@ -801,30 +801,27 @@ fn addressed_endpoint_invoke_path<'r>(addressed: &Addressed<'r>) -> Option<&'r s
 /// this emulator — a deleted api's endpoint, and one whose id was never minted, which are the
 /// same fact to an endpoint space that reads nothing of an api for either.
 ///
-/// The space answers it ITSELF, and which of its two answers depends on whether the address
-/// names a STAGE to place:
+/// The space answers it ITSELF, and which of its two answers it gets depends on WHICH address
+/// of the space it is:
 ///
-/// * a path carrying a segment names one, and placing `(api, stage)` is what fails — so the
-///   space turns the request away with `403` `{"message":"Forbidden"}` ([`forbidden`]),
-///   saying nothing about whether either exists;
-/// * the endpoint's ROOT carries no segment at all, so it names no stage anywhere: what is
-///   addressed is the endpoint itself, which holds nothing, and that is the endpoint's own
-///   `404` `{"message":"Not Found"}` ([`not_found`]) — the same answer a LIVE api's root
-///   gives when no stage of it serves there ([`stage_of`]). It is what a client polling the
-///   invoke URL of an api it has just deleted is answered, since an HTTP api's url is that
-///   root.
-///
-/// An address that names no endpoint of the space at all (a stage-only path whose api was
-/// deleted between the claim and now) names a stage in its first segment like any invoke
-/// path, so it takes the first answer.
+/// * an api's OWN endpoint — the id is in the host AWS publishes it under or behind the
+///   reserved marker that rewrites that host here — holds nothing at any path once the api is
+///   gone, so every request made there is the endpoint's own `404`
+///   `{"message":"Not Found"}` ([`not_found`]): the same answer a LIVE api gives for a path no
+///   stage and no route of it serves ([`stage_of`]), and what a client polling the url of an api
+///   it has just deleted reads from then on, whether it keeps fetching that url or a route path
+///   under it. Recorded behaviour: a deleted api's invoke url answers `404`
+///   `{"message":"Not Found"}` and never the backend's body again;
+/// * a CUSTOM DOMAIN NAME of this account whose api mappings answer nothing at the path. That
+///   address names no api in itself — the mapping does — so what failed is placing the request
+///   on an api at all, which is the `403` `{"message":"Forbidden"}` that front door answers
+///   ([`forbidden`], `super::data_plane::FORBIDDEN_MESSAGE`), saying nothing about what the
+///   account holds behind the name.
 fn unresolved_endpoint_answer(addressed: &Addressed<'_>) -> RtResponse {
-    let names_a_stage = addressed_endpoint_invoke_path(addressed)
-        .map(|invoke_path| first_segment(invoke_path).is_some())
-        .unwrap_or(true);
-    if names_a_stage {
-        return forbidden();
+    if addressed_endpoint_invoke_path(addressed).is_some() {
+        return not_found();
     }
-    not_found()
+    forbidden()
 }
 
 /// Whether this data plane serves `addressed`.
@@ -1330,10 +1327,11 @@ fn resolved<Eng: Send + Sync + 'static>(
     // keeps calling after the api behind it was deleted, which this data plane owns
     // ([`claims_an_unresolved_endpoint`]) — or the api was deleted between the claim and
     // now, which is the same fact arriving a moment later. Such an address is answered by
-    // the endpoint space itself ([`unresolved_endpoint_answer`]): `403`
-    // `{"message":"Forbidden"}` for a path that names a stage to place, and `404`
-    // `{"message":"Not Found"}` for the endpoint's ROOT, which names none. An endpoint that
-    // resolves to nothing has no CORS configuration to decorate its answer with either.
+    // the endpoint space itself ([`unresolved_endpoint_answer`]): `404`
+    // `{"message":"Not Found"}` at every path of an api's own endpoint, and `403`
+    // `{"message":"Forbidden"}` for a custom domain name of the account whose mappings answer
+    // nothing. An endpoint that resolves to nothing has no CORS configuration to decorate its
+    // answer with either.
     let Some(resolved) = resolve(&store, &addressed) else {
         return Err(Box::new(unresolved_endpoint_answer(&addressed)));
     };

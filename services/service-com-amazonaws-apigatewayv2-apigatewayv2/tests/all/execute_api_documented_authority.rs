@@ -300,10 +300,13 @@ async fn the_published_address_serves_the_documented_execute_api_authority() {
             SERVED,
         ),
         (
+            // An api's own endpoint whose id names no api of the account holds nothing at any
+            // path, which is the endpoint's own `404` rather than a refusal about the caller
+            // (`service::invoke::unresolved_endpoint_answer`).
             "an api id the account does not hold".to_string(),
             format!("notthisapi0.execute-api.{REGION}.amazonaws.com"),
             ROUTE_PATH.to_string(),
-            FORBIDDEN,
+            NOT_FOUND,
         ),
         (
             "a host that is no execute-api endpoint at all".to_string(),
@@ -377,7 +380,7 @@ async fn the_front_door_serves_the_documented_execute_api_authority() {
             "an api id the account does not hold".to_string(),
             format!("notthisapi0.execute-api.{REGION}.amazonaws.com"),
             ROUTE_PATH.to_string(),
-            FORBIDDEN,
+            NOT_FOUND,
         ),
     ];
 

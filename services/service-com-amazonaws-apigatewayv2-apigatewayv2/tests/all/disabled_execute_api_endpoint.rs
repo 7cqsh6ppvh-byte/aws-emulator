@@ -754,10 +754,10 @@ async fn a_disabled_default_endpoint_answers_as_an_endpoint_that_serves_no_api()
 
         // The whole point of the member: a client probing the default endpoint cannot tell
         // the disabled api from a route the api does not carry, which the unmatched path
-        // below pins. An api id the endpoint space holds NO api for is a different fact —
-        // nothing of an api is read for it, so the space refuses it itself with its own
-        // `403` `{"message":"Forbidden"}` — and what is asserted here is that this service
-        // answers it rather than leaving it unclaimed.
+        // below pins. An api id the endpoint space holds NO api for is answered by the space
+        // itself — nothing of an api is read for it, and an api's own endpoint holds nothing
+        // at any path — which is the same `404` `{"message":"Not Found"}`, so what is asserted
+        // here is that this service answers it rather than leaving it unclaimed.
         let nothing = unheld(row.stage);
         let case = format!("{} [an api id nothing serves]", row.case);
         let unserved = send(
@@ -777,8 +777,8 @@ async fn a_disabled_default_endpoint_answers_as_an_endpoint_that_serves_no_api()
         );
         assert_eq!(
             (unserved.status, message(&unserved).as_str()),
-            (FORBIDDEN, FORBIDDEN_MESSAGE),
-            "case {case:?}: expected the endpoint space's own refusal, got {}",
+            (NOT_FOUND, NOT_FOUND_MESSAGE),
+            "case {case:?}: expected the endpoint space's own answer, got {}",
             unserved.summary()
         );
 

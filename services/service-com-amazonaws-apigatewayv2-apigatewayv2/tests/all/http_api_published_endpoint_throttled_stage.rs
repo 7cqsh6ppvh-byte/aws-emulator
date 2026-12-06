@@ -170,9 +170,17 @@ impl Row {
         }
     }
 
-    /// How many requests the burst admits before the bucket the rate refills is spent.
-    fn burst_admits(&self) -> usize {
-        usize::try_from(self.burst).expect("the row's burst is a count")
+    /// How many requests the bucket admits before it is spent: the capacity a route's pair
+    /// holds — the burst it states, or what its rate refills over the span the rate is held
+    /// over ([`::service_common::token_bucket::RATE_HELD_OVER`]) where that is wider, since
+    /// what the pair asks the gateway to shed is the excess of what arrives faster than the
+    /// rate.
+    fn capacity_admits(&self) -> usize {
+        let held = f64::from(self.burst)
+            .max(self.rate * ::service_common::token_bucket::RATE_HELD_OVER.as_secs_f64());
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let admits = held.floor() as usize;
+        admits
     }
 }
 
@@ -256,7 +264,7 @@ async fn the_published_invoke_address_serves_the_stage_its_settings_throttle() {
             let form = form.named();
 
             let mut answers = Vec::new();
-            for _ in 0..(row.burst_admits() + BEYOND_THE_BURST) {
+            for _ in 0..(row.capacity_admits() + BEYOND_THE_BURST) {
                 answers.push(send(&emulator, &authority, "GET", &path, &[]).await);
             }
 
@@ -280,9 +288,9 @@ async fn the_published_invoke_address_serves_the_stage_its_settings_throttle() {
                 );
             }
 
-            // The burst the settings state is served, and a served request is the
+            // The capacity the settings state is served, and a served request is the
             // INTEGRATION's answer: the route the published address resolved to was reached.
-            for (sent, answer) in answers.iter().take(row.burst_admits()).enumerate() {
+            for (sent, answer) in answers.iter().take(row.capacity_admits()).enumerate() {
                 assert_eq!(
                     answer.status,
                     SERVED,
@@ -301,7 +309,7 @@ async fn the_published_invoke_address_serves_the_stage_its_settings_throttle() {
 
             // And the requests beyond it meet the gateway's OWN refusal, in the envelope a
             // shed request carries, with the integration not reached for them.
-            let beyond: Vec<&Answer> = answers.iter().skip(row.burst_admits()).collect();
+            let beyond: Vec<&Answer> = answers.iter().skip(row.capacity_admits()).collect();
             let shed: Vec<&&Answer> = beyond
                 .iter()
                 .filter(|answer| answer.status == THROTTLED)

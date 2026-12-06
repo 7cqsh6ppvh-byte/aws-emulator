@@ -254,9 +254,12 @@ mod tests {
             },
             Burst {
                 // The same submissions against a SPENT bucket: the first arrived alone, so
-                // the spent bucket sheds it, and the rest draw ahead of the rate.
+                // the spent bucket sheds it, and the rest draw ahead of the rate. The pair's
+                // own burst is what the bucket holds here, since its rate refills no more over
+                // the span the rate is held over ([`::service_common::token_bucket`]), so the
+                // requests the caller waited for really do spend it.
                 case: "a burst wider than the submissions that meet it, its bucket spent",
-                rate: 10.0,
+                rate: 0.5,
                 burst: 5.0,
                 spent_alone: 5,
                 at_once: 3,
@@ -313,8 +316,11 @@ mod tests {
     fn a_method_drawn_ahead_of_its_rate_is_repaid_before_it_is_served_again() {
         let start = Instant::now();
         let key = metered_method();
+        // A pair whose BURST is what the bucket holds, so the one request below spends it:
+        // its rate refills no more over the span the rate is held over
+        // ([`::service_common::token_bucket`]).
         let limits = ThrottleLimits {
-            rate: 1.0,
+            rate: 0.1,
             burst: 1.0,
         };
         let mut state = State::default();
@@ -339,7 +345,7 @@ mod tests {
         let rows: [(&str, Duration, bool); 3] = [
             ("at once, with the draw unrepaid", Duration::ZERO, false),
             ("part of the draw repaid", Duration::from_millis(900), false),
-            ("the draw and one request repaid", Duration::from_secs(3), true),
+            ("the draw and one request repaid", Duration::from_secs(25), true),
         ];
         for (case, elapsed, expected) in rows {
             let served = state.stage_method_throttle_arrived(&key, limits, start + elapsed);

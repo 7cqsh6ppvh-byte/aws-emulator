@@ -169,10 +169,14 @@ async fn a_caller_that_waits_for_each_answer_is_served_what_the_methods_bucket_h
             capacity: Some(3),
         },
         Bucket {
+            // A rate that names MORE capacity than the burst does: what the bucket holds is
+            // the rate's own worth of the span the rate is held over
+            // ([`::service_common::token_bucket::RATE_HELD_OVER`]), since what the pair asks
+            // the stage to shed is the excess of what arrives faster than the rate.
             case: "a burst of one at a fractional rate",
             rate: "0.5",
             burst: "1",
-            capacity: Some(1),
+            capacity: Some(5),
         },
         Bucket {
             // `-1` is the one negative either member takes: it asks for NO throttle at all
@@ -339,11 +343,23 @@ async fn a_shed_method_is_served_again_once_its_rate_refills_the_bucket() {
         let api = deployed_mock_api(&gateway, "refill-throttle").await;
         throttled(&gateway, &api, rate, "1", &case).await;
 
-        assert_served(&sent(&gateway, &api).await, &format!("{case}: the first request"));
-        assert_shed(
-            &sent(&gateway, &api).await,
-            &format!("{case}: the request past the spent bucket"),
-        );
+        // The capacity the pair holds, spent by a caller that waits for each answer: these
+        // rates name more of it than the burst of one does, over the span the rate is held
+        // over, and the rate refills while the spend runs — so what the case looks for is the
+        // SHED that says the bucket is spent, not a count of requests.
+        let spending = Instant::now() + DEADLINE;
+        let mut spent = None;
+        while Instant::now() < spending {
+            let answer = sent(&gateway, &api).await;
+            if answer.status != 200 {
+                spent = Some(answer);
+                break;
+            }
+            assert_served(&answer, &format!("{case}: a request inside the capacity"));
+        }
+        let spent = spent
+            .unwrap_or_else(|| panic!("case {case}: the bucket was never spent by the caller"));
+        assert_shed(&spent, &format!("{case}: the request past the spent bucket"));
 
         // Look again until the refilled request is served, under a deadline far longer than
         // any of these rates needs.

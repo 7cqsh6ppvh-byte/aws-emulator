@@ -585,9 +585,8 @@ async fn a_deployed_http_api_serves_its_default_lambda_route_with_the_apis_cors_
     // 5. The stack is torn down, and the endpoint stops serving: an `execute-api` address
     // whose api id resolves to no api is answered by the endpoint space itself, whether the api
     // behind it was deleted or never existed at all — the gateway's own `404`
-    // `{"message": "Not Found"}` at the api's ROOT, which is the url an HTTP api publishes and
-    // which names no stage to place, and `403` `{"message": "Forbidden"}` for a path that does
-    // name one. (The rule over both, and over every addressing, is
+    // `{"message": "Not Found"}` at every path of that api's endpoint, the url an HTTP api
+    // publishes included. (The rule over every addressing is
     // `apigateway_unresolved_execute_api_endpoint.rs` and
     // `services/service-com-amazonaws-apigatewayv2-apigatewayv2/tests/all/\
     // http_api_unresolved_endpoint_root.rs`.)
@@ -627,11 +626,11 @@ async fn a_deployed_http_api_serves_its_default_lambda_route_with_the_apis_cors_
         ),
     ];
     for (case, gone_host, prefix) in gone {
-        // The ROOT of the endpoint names no stage at all, so it is the gateway's own
-        // not-found; a path that names one is the endpoint space's refusal.
+        // Every path of the endpoint holds nothing once the api is gone, the root and a path
+        // under it alike.
         for (path, expected) in [
             ("/", (404, "Not Found")),
-            ("/anything", (403, "Forbidden")),
+            ("/anything", (404, "Not Found")),
         ] {
             let (status, message) = expected;
             let addressed = format!("{prefix}{path}");

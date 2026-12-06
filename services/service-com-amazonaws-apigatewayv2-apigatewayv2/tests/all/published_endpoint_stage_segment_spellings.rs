@@ -70,9 +70,11 @@ const METERED_BURST: i64 = 1;
 const DEFAULT_RATE: f64 = 500.0;
 const DEFAULT_BURST: i64 = 200;
 
-/// How many requests each burst below sends at one route: more than the metered burst admits
-/// and well inside the stage's own defaults.
-const BURST_REQUESTS: usize = 8;
+/// How many requests each burst below sends at one route: more than the metered route's own
+/// capacity admits — the burst it states, or what its rate refills over the span the rate is
+/// held over ([`::service_common::token_bucket::RATE_HELD_OVER`]), whichever is wider — and
+/// well inside the stage's own defaults.
+const BURST_REQUESTS: usize = 24;
 
 /// RULE (the disabled endpoint): at every spelling of the stage segment, an api whose
 /// `DisableExecuteApiEndpoint` is set answers `404` `{"message":"Not Found"}` without reaching

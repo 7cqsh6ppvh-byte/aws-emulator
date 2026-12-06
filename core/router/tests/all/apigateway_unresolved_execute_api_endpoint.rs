@@ -8,13 +8,11 @@
 //! > AWS serves ONE `execute-api` endpoint space for both kinds of API Gateway api, and an
 //! > address in it whose api id names no api is answered by API Gateway itself — not by the
 //! > front door's "no service claimed this" refusal, and not by an api's own protocol, since
-//! > nothing of an api is read for it. WHICH answer it gets follows whether the address names
-//! > a STAGE to place: a path carrying a segment names one, and that request is turned away
-//! > with `403` `{"message":"Forbidden"}` whichever addressing carried the id and whether the
-//! > id was deleted or never minted, while the endpoint's ROOT names no stage anywhere and is
-//! > answered `404` `{"message":"Not Found"}`. An api the space DOES resolve keeps answering
-//! > from its own records, so a path that api serves nothing at is its own answer and not this
-//! > one.
+//! > nothing of an api is read for it. An api's endpoint holds NOTHING once its api is gone, at
+//! > any path and whichever addressing carried the id, so every request made there is the
+//! > endpoint's own `404` `{"message":"Not Found"}` — the answer a client polling the url of an
+//! > api it deleted reads from then on. An api the space DOES resolve keeps answering from its
+//! > own records, so a path that api serves nothing at is its own answer and not this one.
 //!
 //! Only a cross-service suite can pin it: the endpoint space is shared by API Gateway (REST)
 //! and API Gateway V2, each of which holds its own apis, so an id neither holds is claimed by
@@ -51,13 +49,10 @@ const LOCAL_ENDPOINT: &str = "127.0.0.1:9297";
 /// What the live api's `MOCK` method answers.
 const SERVED_BODY: &str = r#"{"at":"root"}"#;
 
-/// The answer the endpoint space owes an api id it resolves to nothing at an address that
-/// NAMES a stage to place.
-const FORBIDDEN: (u16, &str) = (403, "Forbidden");
-
-/// The answer it owes the ROOT of such an endpoint, which names no stage at all: an HTTP
-/// api's url is that root, so this is what a client polling the url of an api it deleted
-/// reads (`services/service-com-amazonaws-apigatewayv2-apigatewayv2/tests/all/
+/// The answer the endpoint space owes an api id it resolves to nothing, at every path of that
+/// api's own endpoint: the endpoint holds nothing at all. An HTTP api's url is that endpoint, so
+/// this is what a client polling the url of an api it deleted reads
+/// (`services/service-com-amazonaws-apigatewayv2-apigatewayv2/tests/all/
 /// http_api_unresolved_endpoint_root.rs` pins the rule over the addressings and methods).
 const NOT_FOUND: (u16, &str) = (404, "Not Found");
 
@@ -303,37 +298,37 @@ fn an_execute_api_address_whose_api_id_resolves_to_nothing_is_answered_by_the_sp
                         "a deleted REST api, on the reserved path prefix".to_string(),
                         LOCAL_ENDPOINT.to_string(),
                         prefixed_path(&gone, &stage_path),
-                        FORBIDDEN,
+                        NOT_FOUND,
                     ),
                     (
                         "a deleted REST api, on its own execute-api host".to_string(),
                         endpoint_host(&gone),
                         stage_path.clone(),
-                        FORBIDDEN,
+                        NOT_FOUND,
                     ),
                     (
                         "a deleted HTTP api, on the reserved path prefix".to_string(),
                         LOCAL_ENDPOINT.to_string(),
                         prefixed_path(&gone_http, &stage_path),
-                        FORBIDDEN,
+                        NOT_FOUND,
                     ),
                     (
                         "a deleted HTTP api, on its own execute-api host".to_string(),
                         endpoint_host(&gone_http),
                         stage_path.clone(),
-                        FORBIDDEN,
+                        NOT_FOUND,
                     ),
                     (
                         "an api id nothing ever minted, on the reserved path prefix".to_string(),
                         LOCAL_ENDPOINT.to_string(),
                         prefixed_path(never_minted, &stage_path),
-                        FORBIDDEN,
+                        NOT_FOUND,
                     ),
                     (
                         "an api id nothing ever minted, on an execute-api host".to_string(),
                         endpoint_host(never_minted),
                         stage_path.clone(),
-                        FORBIDDEN,
+                        NOT_FOUND,
                     ),
                     (
                         "the ROOT of a deleted REST api's endpoint".to_string(),

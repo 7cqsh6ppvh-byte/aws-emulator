@@ -86,20 +86,25 @@ impl Bucket {
     }
 
     /// Admit one request that may draw on the capacity the rate has NOT refilled yet — up to
-    /// one `limits.burst` AHEAD of it — and record it, or report that `limits` admit none even
+    /// `ahead` requests' worth of it — and record it, or report that `limits` admit none even
     /// that far ahead at `now`.
     ///
-    /// The same bucket as [`Self::admits`], with its floor one burst lower, and the same
-    /// charge: what is taken ahead of the rate is still spent, so the rate REPAYS it and what
-    /// a caller is served over time is still the steady-state rate. What this bounds is how far
-    /// ahead of the rate the bucket may be drawn — a BUDGET, not a count, and one that is lower
-    /// by a whole burst whatever the bucket already held, so a caller may take the capacity the
-    /// bucket holds and then draw a burst more before the rate has refilled it, and is held to
+    /// The same bucket as [`Self::admits`], with its floor `ahead` lower, and the same charge:
+    /// what is taken ahead of the rate is still spent, so the rate REPAYS it and what a caller
+    /// is served over time is still the steady-state rate. What this bounds is how far ahead of
+    /// the rate the bucket may be drawn — a BUDGET, not a count, and one that is lower by the
+    /// whole `ahead` whatever the bucket already held, so a caller may take the capacity the
+    /// bucket holds and then draw that much more before the rate has refilled it, and is held to
     /// the rate afterwards until the draw is repaid. How MANY requests are served at once is a
     /// different bound and the caller's own: the reading a pair gets whose burst is the number
     /// served together counts the requests it is serving and stops asking at the burst.
-    pub fn admits_ahead(&mut self, limits: Limits, now: ::std::time::Instant) -> bool {
-        if self.capacity_at(limits, now) < ONE_REQUEST - limits.burst {
+    ///
+    /// `ahead` is the PUBLISHED burst of the pair being metered — how far the requests that
+    /// arrive together may draw — which is not always the bucket's capacity: a pair whose rate
+    /// names more capacity than its burst holds the rate's own worth of the span it is held over
+    /// ([`Submissions`]) and still lets only the burst be drawn ahead of it.
+    pub fn admits_ahead(&mut self, limits: Limits, now: ::std::time::Instant, ahead: f64) -> bool {
+        if self.capacity_at(limits, now) < ONE_REQUEST - ahead {
             return false;
         }
         self.charge(ONE_REQUEST);
@@ -150,6 +155,12 @@ impl Bucket {
 /// as the rate refills it, so a metered thing under load that never lets up keeps being served
 /// rather than closing. What stays with the SERVICE is what its own model says — which members
 /// declare the pair, what an absent one means, and what the thing being metered is keyed by.
+///
+/// The SPAN the rate is held over is [`RATE_HELD_OVER`]: what the published pair asks the
+/// service to shed is the EXCESS of what arrives faster than the rate, and which arrivals are
+/// that excess is only answerable over a span. A thing that has been idle for the span is
+/// served what the rate refilled over it, back to back, and only what arrives beyond that is
+/// shed; over any span longer than it, what is served is the published rate.
 #[derive(Debug)]
 pub struct Submissions {
     /// The capacity the steady-state rate refills, which every admitted request takes one of.
@@ -170,7 +181,7 @@ impl Submissions {
     #[must_use]
     pub fn new(limits: Limits, now: ::std::time::Instant) -> Self {
         Self {
-            bucket: Bucket::full(limits, now),
+            bucket: Bucket::full(bucket_of(limits), now),
             in_flight: 0,
             served_in_flight: 0,
         }
@@ -187,10 +198,11 @@ impl Submissions {
         if !self.below_the_burst(limits) {
             return false;
         }
+        let bucket = bucket_of(limits);
         let admitted = if arrived_together {
-            self.bucket.admits_ahead(limits, now)
+            self.bucket.admits_ahead(bucket, now, limits.burst)
         } else {
-            self.bucket.admits(limits, now)
+            self.bucket.admits(bucket, now)
         };
         if admitted {
             self.served_in_flight += 1;
@@ -221,6 +233,38 @@ impl Submissions {
     fn below_the_burst(&self, limits: Limits) -> bool {
         let serving = u32::try_from(self.served_in_flight).unwrap_or(u32::MAX);
         f64::from(serving) < limits.burst
+    }
+}
+
+/// The span the steady-state rate of a published pair is held over.
+///
+/// A pair states a rate in requests per second and a burst in requests, and what it asks the
+/// service to shed is the EXCESS of what arrives faster than the rate — which is only
+/// answerable over a span, because the rate of a single arrival is not a quantity. A front door
+/// metering one request a second with a burst of one serves a client that asks again as soon as
+/// it is answered for a short run and sheds the excess of a run of two dozen, so the span the
+/// rate is held over is seconds rather than the one second in which the pair's own arithmetic
+/// would refuse the second arrival. Over any span longer than this one, what a metered thing is
+/// served is the published rate.
+///
+/// Public because it is part of the reading: a service whose own suites pin what a metered
+/// thing of theirs serves cites this span rather than restating it.
+pub const RATE_HELD_OVER: ::std::time::Duration = ::std::time::Duration::from_secs(10);
+
+/// The limits the BUCKET of a submission set is kept by: the published rate over a capacity of
+/// the published burst or one [`RATE_HELD_OVER`] span's worth of that rate, whichever is larger.
+///
+/// The burst stays what it is for everything else: how many requests are served AT ONCE is the
+/// published burst ([`Submissions::below_the_burst`]) whatever the bucket holds, so a wider
+/// capacity never serves a wider burst — it only decides how much of the rate a thing that has
+/// been IDLE is served before anything is shed. A pair that publishes no rate holds no capacity
+/// beyond its burst, so a pair admitting nothing still admits nothing.
+fn bucket_of(limits: Limits) -> Limits {
+    Limits {
+        rate: limits.rate,
+        burst: limits
+            .burst
+            .max(limits.rate * RATE_HELD_OVER.as_secs_f64()),
     }
 }
 
@@ -450,7 +494,7 @@ mod tests {
             // Then draw ahead: the burst is how far the bucket may be drawn before the rate
             // has refilled it.
             let mut ahead = 0usize;
-            while bucket.admits_ahead(limits, start) {
+            while bucket.admits_ahead(limits, start, row.burst) {
                 ahead += 1;
                 assert!(
                     ahead <= row.worth,
@@ -465,7 +509,7 @@ mod tests {
             );
             // What was drawn ahead is charged, so nothing is admitted at that instant.
             assert!(
-                !bucket.admits_ahead(limits, start),
+                !bucket.admits_ahead(limits, start, row.burst),
                 "case {case:?}: expected nothing admitted past the draw the burst bounds"
             );
             // Once the rate has repaid the draw, the bucket is the rate's again — and a rate
@@ -529,9 +573,12 @@ mod tests {
             },
             Together {
                 // The first of them arrives with nothing in flight, so a SPENT bucket sheds
-                // it and only the rest may draw ahead.
+                // it and only the rest may draw ahead. The pair's own burst is what the bucket
+                // holds here, since its rate names no more capacity than the burst does over
+                // the span the rate is held over ([`RATE_HELD_OVER`]), so the five requests
+                // the caller waited for really do spend it.
                 case: "fewer submissions than the burst, its bucket spent",
-                rate: 10.0,
+                rate: 0.5,
                 burst: 5.0,
                 spent_alone: 5,
                 at_once: 3,
@@ -597,6 +644,119 @@ mod tests {
             assert!(
                 !metered.answering(),
                 "case {case:?}: the whole burst is released once it is answered"
+            );
+        }
+    }
+
+    /// One row of the back-to-back table: the pair, how many requests a caller that waits for
+    /// each answer sends with no pause at all, and how many of them are served.
+    struct BackToBack {
+        case: &'static str,
+        rate: f64,
+        burst: f64,
+        requests: usize,
+        served: usize,
+    }
+
+    /// The span the RATE is held over: a caller that waits for each answer and then asks again
+    /// at once is served what the rate refills over [`RATE_HELD_OVER`] — never fewer, because
+    /// which arrivals are the excess of a rate is only answerable over a span — and the rest of
+    /// a longer run is shed; a pair whose BURST names more than that span's worth is served the
+    /// burst, and a pair that publishes no rate holds nothing beyond its burst.
+    #[test]
+    fn a_caller_asking_again_at_once_is_served_the_span_the_rate_is_held_over() {
+        let start = Instant::now();
+        // The rows span what the rule generalises over: a rate whose span's worth exceeds the
+        // published burst (the whole point), a rate in fractions of a request, a burst wider
+        // than the span's worth, a generous pair a run never reaches, a pair with no rate to
+        // refill anything, and one admitting nothing at all.
+        let rows = [
+            BackToBack {
+                case: "one request a second with a burst of one, met by two dozen back to back",
+                rate: 1.0,
+                burst: 1.0,
+                requests: 24,
+                served: 10,
+            },
+            BackToBack {
+                case: "half a request a second with a burst of one",
+                rate: 0.5,
+                burst: 1.0,
+                requests: 24,
+                served: 5,
+            },
+            BackToBack {
+                case: "a burst wider than the span's worth of the rate",
+                rate: 1.0,
+                burst: 20.0,
+                requests: 24,
+                served: 20,
+            },
+            BackToBack {
+                case: "a pair a run of two dozen never reaches",
+                rate: 500.0,
+                burst: 200.0,
+                requests: 24,
+                served: 24,
+            },
+            BackToBack {
+                case: "a burst no rate ever refills",
+                rate: 0.0,
+                burst: 1.0,
+                requests: 24,
+                served: 1,
+            },
+            BackToBack {
+                case: "a pair admitting nothing",
+                rate: 0.0,
+                burst: 0.0,
+                requests: 24,
+                served: 0,
+            },
+        ];
+        for row in rows {
+            let case = row.case;
+            let limits = Limits {
+                rate: row.rate,
+                burst: row.burst,
+            };
+            let mut metered = Submissions::new(limits, start);
+            // Each request is answered before the next arrives, so nothing arrives together
+            // and the bucket alone decides every one of them.
+            let decided: Vec<bool> = (0..row.requests)
+                .map(|_| {
+                    let served = metered.arrived(limits, start);
+                    metered.answered(served);
+                    served
+                })
+                .collect();
+            let served = decided.iter().filter(|served| **served).count();
+            assert_eq!(
+                served, row.served,
+                "case {case:?}: expected {} of {} back-to-back requests served, got {served} \
+                 ({decided:?})",
+                row.served, row.requests
+            );
+            // What was served is the run's PREFIX: the excess is shed once the span's worth is
+            // spent, rather than requests being served in and out.
+            let expected_each: Vec<bool> = (0..row.requests)
+                .map(|position| position < row.served)
+                .collect();
+            assert_eq!(
+                decided, expected_each,
+                "case {case:?}: expected the run served as {expected_each:?}, got {decided:?}"
+            );
+            // And over a span longer than the one the rate is held over, what the caller is
+            // served is the published rate: a whole span later the run starts again, and never
+            // for a pair whose rate refills nothing.
+            let later = start + RATE_HELD_OVER + RATE_HELD_OVER;
+            let after = metered.arrived(limits, later);
+            metered.answered(after);
+            assert_eq!(
+                after,
+                row.rate > 0.0,
+                "case {case:?}: expected the caller served again a span later only where the \
+                 rate refills the bucket at all, got {after}"
             );
         }
     }

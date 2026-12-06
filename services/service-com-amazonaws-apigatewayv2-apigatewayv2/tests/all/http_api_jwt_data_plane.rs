@@ -1235,11 +1235,10 @@ async fn an_api_this_service_does_not_serve_on_that_host_is_not_claimed() {
     // The one `execute-api` address this data plane DOES answer without holding the api:
     // an endpoint whose api id resolves to no api of this emulator — the address a client
     // keeps calling after the api behind it was deleted. Nothing of an api is read for it,
-    // so the shared `execute-api` endpoint space refuses it itself, with `403`
-    // `{"message":"Forbidden"}` rather than leaving it to nothing. The ROOT of such an
-    // endpoint, which names no stage to place at all, is the one address of it answered
-    // `404` `{"message":"Not Found"}` instead
-    // (`http_api_unresolved_endpoint_root.rs`).
+    // so the shared `execute-api` endpoint space answers it itself, and an api's own endpoint
+    // holds nothing at any path once the api is gone: `404` `{"message":"Not Found"}`, the
+    // answer a path of a live api that serves nothing gets too
+    // (`http_api_unresolved_endpoint_root.rs` states the rule over every addressing).
     answered(
         "an execute-api host whose api id no api of this emulator has",
         &send(
@@ -1250,8 +1249,8 @@ async fn an_api_this_service_does_not_serve_on_that_host_is_not_claimed() {
             &[],
         )
         .await,
-        FORBIDDEN,
-        FORBIDDEN_MESSAGE,
+        NOT_FOUND,
+        NOT_FOUND_MESSAGE,
     );
 }
 

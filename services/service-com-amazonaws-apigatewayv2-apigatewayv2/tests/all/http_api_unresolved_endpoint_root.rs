@@ -1,30 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What the `execute-api` endpoint space answers at the ROOT of an endpoint whose api id
-//! resolves to no api — the address a client keeps calling after the api behind it is gone.
+//! What the `execute-api` endpoint space answers at an endpoint whose api id resolves to no
+//! api — the address a client keeps calling after the api behind it is gone.
 //!
 //! The rule these cases assert, one level above the recorded case (a CloudFormation stack's
 //! HTTP api destroyed while a client kept polling the api's url):
 //!
 //! > An address of the `execute-api` endpoint space whose api id names no api is answered by
 //! > the space ITSELF — never by the front door's "no service claimed this" refusal, since
-//! > API Gateway published that address — and which of its two answers it gets depends on
-//! > whether the address names a STAGE to place: a path carrying a segment names one, and the
-//! > space turns that request away with `403` `{"message":"Forbidden"}` without saying whether
-//! > the api or the stage exists, while the endpoint's ROOT names no stage anywhere and is
-//! > answered `404` `{"message":"Not Found"}` — the same answer a LIVE api's root gives when
-//! > no stage of it serves there. An HTTP api's url IS that root (`Api$ApiEndpoint`, "the
-//! > stage name is typically appended to this URI"), so a client that deletes an api and keeps
-//! > fetching the url it was given reads the `404` from then on.
+//! > API Gateway published that address — and an api's OWN endpoint holds nothing at any path
+//! > once the api is gone, so every request made there is the endpoint's own `404`
+//! > `{"message":"Not Found"}`: the same answer a LIVE api gives for a path no stage and no
+//! > route of it serves. An HTTP api's url IS that endpoint (`Api$ApiEndpoint`, "the stage
+//! > name is typically appended to this URI"), so a client that deletes an api and keeps
+//! > fetching the url it was given — or a route path under it — reads the `404` from then on.
 //!
 //! The rows differ along what the rule generalises over: WHY the id resolves to nothing (an
 //! api that was created, served and then deleted, and an id nothing ever minted), the
 //! addressing that carried it (the `execute-api` host AWS documents, the emulator's own
 //! rewriting of it with the api id behind the reserved marker, and the rewriting that carries
-//! the endpoint HOST behind that marker), how the root is written (a bare `/` and the empty
-//! path), the method (a plain `GET` and the `OPTIONS` preflight a browser sends, which no
-//! `CorsConfiguration` of a deleted api is left to answer), and — as the contrast — the paths
-//! that DO name a stage and the live api's own root, which keeps serving.
+//! the endpoint HOST behind that marker), the path it carries (the root in both spellings, a
+//! path naming a stage, and a path naming a stage and a route beneath it), the method (a plain
+//! `GET` and the `OPTIONS` preflight a browser sends, which no `CorsConfiguration` of a deleted
+//! api is left to answer), and — as the contrast — the live api's own root and route, which
+//! keep serving.
 
 use serde_json::json;
 use smithy_server_runtime::MultiServiceRouter;
@@ -36,13 +35,9 @@ use crate::websocket_handshake_data_plane::{message, send, Answer};
 /// names no api, so such a client carries the endpoint in the path instead.
 const EMULATOR_ENDPOINT: &str = "127.0.0.1:9297";
 
-/// The answer the endpoint space owes the ROOT of an endpoint that resolves to no api: the
-/// endpoint holds nothing, and nothing in the address names a stage to place.
+/// The answer the endpoint space owes every path of an endpoint that resolves to no api: the
+/// endpoint holds nothing at all.
 const NOT_FOUND: (u16, &str) = (404, "Not Found");
-
-/// The answer it owes an address that DOES name a stage: placing `(api, stage)` is what
-/// failed, and the space says nothing about whether either exists.
-const FORBIDDEN: (u16, &str) = (403, "Forbidden");
 
 /// The status the live api's route answers: its `HTTP_PROXY` integration names "an endpoint
 /// over the network" (`Integration$IntegrationUri`) this emulator opens no connection to, so
@@ -241,19 +236,19 @@ const PATH_ROWS: &[PathRow] = &[
         method: "GET",
         path: "/orders",
         headers: &[],
-        expected: FORBIDDEN,
+        expected: NOT_FOUND,
     },
     PathRow {
         case: "a path naming a stage and a route beneath it",
         method: "GET",
         path: "/prod/orders",
         headers: &[],
-        expected: FORBIDDEN,
+        expected: NOT_FOUND,
     },
 ];
 
 #[tokio::test]
-async fn the_root_of_an_endpoint_that_resolves_to_no_api_is_not_found() {
+async fn every_path_of_an_endpoint_that_resolves_to_no_api_is_not_found() {
     let emulator = emulator();
 
     // The id of an api that existed: it is created, its root is SERVED, and then it is

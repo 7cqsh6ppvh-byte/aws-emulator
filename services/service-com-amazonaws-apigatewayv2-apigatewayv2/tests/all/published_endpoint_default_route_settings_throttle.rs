@@ -131,9 +131,16 @@ impl Row {
         }
     }
 
-    /// How many requests the burst admits before the bucket the rate refills is spent.
+    /// How many requests the bucket admits before it is spent: the capacity the defaults hold
+    /// — the burst they state, or what their rate refills over the span the rate is held over
+    /// ([`::service_common::token_bucket::RATE_HELD_OVER`]) where that is wider, since what the
+    /// pair asks the gateway to shed is the excess of what arrives faster than the rate.
     fn burst_admits(&self) -> usize {
-        usize::try_from(self.burst).expect("the row's burst is a count")
+        let held = f64::from(self.burst)
+            .max(self.rate * ::service_common::token_bucket::RATE_HELD_OVER.as_secs_f64());
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let admits = held.floor() as usize;
+        admits
     }
 
     /// Whether this row's rate repays a request's capacity while the case runs, which is what
