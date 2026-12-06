@@ -393,14 +393,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 };
                 hosted
             }
-            // A profile pointing at another store is served the content THAT store holds
-            // for the version the deployment named, with the media type describing it, and
+            // A profile pointing at another store is served the content THAT store holds for
+            // the version the deployment named, with the media type describing it, and
             // through the profile's own projection of those bytes — the same projection the
             // hosted branch serves, because a profile's `Type` decides what its content
-            // means wherever that content lives. The deployed version stays pinned, because
-            // a later write at the source mints a new version and leaves the deployed one
-            // where it was. A source holding no such version has nothing in force to report,
+            // means wherever that content lives. What the deployment recorded is the
+            // SOURCE's own selector of a version: one naming a version keeps the deployment
+            // pinned to it, because a later write at the source mints a new version and
+            // leaves the named one where it was, and one the source lets a caller move
+            // between versions (a Parameter Store label) resolves to the version holding it
+            // now. A source holding no such version has nothing in force to report,
             // which is the same deployment-level refusal.
+            //
+            // `ConfigurationVersion` identifies the version this answer carries, and the
+            // caller sends it back as `ClientConfigurationVersion` for the comparison
+            // below, so it is the version of the source that answered — as that source
+            // identifies it — rather than the selector: a selector a caller can move names
+            // different content at different instants, so a client echoing it would be told
+            // it already holds content this read never served it.
             Some((location_uri, projection)) => {
                 let Ok(source) = crate::state::configuration_sources::source_configuration(
                     &*self.engine,
@@ -415,7 +425,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ));
                 };
                 (
-                    deployed_version.clone(),
+                    source.version,
                     source.content_type,
                     projection.served_content(&source.content),
                 )

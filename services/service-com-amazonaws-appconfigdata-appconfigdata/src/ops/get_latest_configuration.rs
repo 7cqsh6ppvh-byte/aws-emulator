@@ -476,11 +476,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let resolution: Resolution = match deployed {
                 // The control plane answered, so the session is re-bound to what it reports.
-                // A configuration VERSION is immutable once written — it is what a deployment
-                // names, and no operation rewrites its bytes, its content type or its label —
-                // so a live answer naming the version this session is already bound to IS that
+                // A configuration is identified by the VERSION it is, and a version is
+                // immutable once written — neither AppConfig nor the source a profile points
+                // at rewrites one version's bytes, its content type or its label — so a live
+                // answer naming the version this session is already bound to IS that
                 // configuration, and the existing binding is kept rather than a second copy of
-                // the same bytes held for every token in the poll chain.
+                // the same bytes held for every token in the poll chain. What the deployment
+                // recorded is a SELECTOR of that version, which a source may let a caller move
+                // (a Parameter Store label), so it is the version the selector resolved to
+                // that is compared here (`crate::state::ServedConfiguration::version`) — a
+                // poll of a moved selector is served the content it now resolves to.
                 Ok(live) => Resolution::Live(match &session.bound_configuration {
                     Some(bound) if bound.version == live.version => std::sync::Arc::clone(bound),
                     _ => std::sync::Arc::new(live),
@@ -519,7 +524,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // STEP 3 — content is returned ONLY when the deployed version differs from
         // the one this session was last served. Both values are read out of state,
-        // so "unchanged" is a comparison, never an assumption.
+        // so "unchanged" is a comparison, never an assumption — and the value compared
+        // identifies the configuration's CONTENT (the hosted version number, or the version
+        // of the external source the deployment's selector resolves to), so a selector that
+        // has been moved to another version of its source is a change like any other.
         let already_has_latest = session.last_served_version.as_deref() == Some(&deployed.version);
 
         // STEP 4 — rotate the token. The model's own doc for this operation says "the

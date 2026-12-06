@@ -19,10 +19,16 @@
 //! is that version's content AT THE SOURCE, and not something out of the hosted store the
 //! profile never used.
 //!
-//! The content is resolved per READ, out of the source's own store and for the version the
-//! deployment recorded, which is what pins a deployment to the version it named: a later
-//! write at the source mints a NEW version and leaves the deployed one where it was, so
-//! nothing a client is served changes until a deployment names the new version.
+//! The content is resolved per READ, out of the source's own store and for the SELECTOR the
+//! deployment recorded, which is what pins a deployment to a version the selector names: a
+//! later write at the source mints a NEW version and leaves the selected one where it was, so
+//! nothing a client is served changes until a deployment names the new version. A selector a
+//! source documents as MOVABLE — a Parameter Store label, which "you can move ... from one
+//! version of a parameter to another" (`LabelParameterVersion`) — names whichever version
+//! holds it at the instant of the read instead, so the read answers with the source's own
+//! version of the content it served ([`SourceConfiguration::version`]) beside the bytes: that
+//! is what IDENTIFIES the configuration to a reader deciding whether the client already holds
+//! it, which a movable selector cannot.
 //!
 //! One resolver, so every reader of a deployed configuration — this service's own
 //! `GetConfiguration` and the `appconfigdata` poll — serves one answer for one deployment.
@@ -128,6 +134,16 @@ pub struct SourceConfiguration {
     pub content: Vec<u8>,
     /// The standard MIME type describing those bytes.
     pub content_type: String,
+    /// WHICH version of the source these bytes are: the identity that source's own store
+    /// gives the version the deployment's selector resolved to — a Parameter Store version
+    /// number, an Amazon S3 `VersionId` — and not the selector itself, which a source may
+    /// let a caller move between versions.
+    ///
+    /// A version of a source is immutable once written, so this value changes exactly when
+    /// the content a reader serves for the deployment changes. That is what a reader
+    /// compares to decide whether the client already holds the configuration in force, and
+    /// what it reports as that configuration's version.
+    pub version: String,
 }
 
 /// Why the source `location_uri` names has no content for the version a deployment
@@ -162,7 +178,12 @@ impl SourceUnavailable {
 }
 
 /// The content the version `configuration_version` names at the external source
-/// `location_uri`.
+/// `location_uri`, with the identity that source gives the version it resolved to
+/// ([`SourceConfiguration::version`]).
+///
+/// `configuration_version` is read as the SOURCE's own selector of a version, so what it
+/// resolves to is decided by that source — and a source that lets a selector be moved
+/// between versions resolves it afresh on every read.
 ///
 /// `region` is the Region the reading request was signed for, which is the endpoint the
 /// source is resolved through: a configuration profile and the source it points at live at
@@ -262,6 +283,10 @@ fn parameter_version<Eng: Send + Sync + 'static>(
     Ok(SourceConfiguration {
         content: version.value.clone().into_bytes(),
         content_type: PARAMETER_CONTENT_TYPE.to_string(),
+        // WHICH version of the parameter answered: the number Parameter Store holds it
+        // under, which is the version the selector resolved to and not the selector — a
+        // label selector names whichever version carries the label now.
+        version: version.version.to_string(),
     })
 }
 
@@ -315,6 +340,10 @@ fn s3_object_version<Eng: Send + Sync + 'static>(
             .content_type
             .clone()
             .unwrap_or_else(|| object_store::DEFAULT_CONTENT_TYPE.to_string()),
+        // WHICH version of the object answered: an S3 `VersionId` names one stored version
+        // of a key for as long as that version is held, so the selector a deployment of an
+        // object names IS that version's own identity.
+        version: configuration_version.to_string(),
     })
 }
 

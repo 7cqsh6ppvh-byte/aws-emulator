@@ -918,9 +918,13 @@ pub struct ServedConfiguration {
     /// The hosted version's label, when it carries one.
     pub version_label: Option<String>,
     /// Which configuration version this is, as [`Session::last_served_version`]
-    /// records it: the hosted version number the in-force deployment names. Comparing
-    /// it with what the session was last served is what makes "the client already has
-    /// the latest version" a comparison of two stored values.
+    /// records it: the hosted version number the in-force deployment names, and for a
+    /// profile whose configuration lives at an external source the version of THAT source
+    /// the deployment's selector resolved to. Either is immutable once written, so the
+    /// value changes exactly when the content served changes — which is what makes "the
+    /// client already has the latest version" a comparison of two stored values, and why
+    /// the selector a deployment recorded is not what this carries: a source may let a
+    /// caller move one (a Parameter Store label) from one version to another.
     pub version: String,
 }
 
@@ -1181,12 +1185,21 @@ enum PendingConfiguration {
 /// The configuration a reader serves for `pending`, reading the external source when the
 /// profile's configuration lives in one.
 ///
-/// A deployment of a profile whose `LocationUri` is not the hosted store names a version of
-/// that SOURCE, so the content served is the content that source holds for that version,
-/// described by that source's own media type — and the deployed version stays pinned, since
-/// a later write at the source mints a new version and leaves the deployed one where it
-/// was. A source that holds no such version has nothing for this read to serve, which is
-/// the same `Configuration` refusal a hosted version the store does not hold answers with.
+/// A deployment of a profile whose `LocationUri` is not the hosted store names a SELECTOR of
+/// a version of that source, so the content served is the content that source holds for the
+/// version the selector resolves to NOW, described by that source's own media type — a
+/// selector that names a version pins it, since a later write at the source mints a new
+/// version and leaves the named one where it was, and one a source lets a caller move
+/// between versions (a Parameter Store label) follows the version it has been moved to. A
+/// source that holds no such version has nothing for this read to serve, which is the same
+/// `Configuration` refusal a hosted version the store does not hold answers with.
+///
+/// WHICH version answered is what identifies the served configuration
+/// ([`ServedConfiguration::version`]), so it is the source's own identity of that version
+/// ([`configuration_sources::SourceConfiguration::version`]) rather than the selector the
+/// deployment recorded: a movable selector stays the same while the content behind it
+/// changes, and a reader comparing it would report content it never served as the content
+/// the client already has.
 ///
 /// What those bytes MEAN is still the configuration profile's `Type`, which is a property of
 /// the PROFILE and not of the store its bytes live in, so the source's content is served
@@ -1226,11 +1239,14 @@ fn source_content<Eng: Send + Sync + 'static>(
             // shape="GetLatestConfigurationResponse")`), so a version of another store
             // carries none.
             version_label: None,
-            // Which configuration version this is: the SOURCE version the deployment
-            // named, which is what a later deployment naming another version changes —
-            // and so what makes "the client already has the latest version" a comparison
-            // of two stored values for an external source too.
-            version: configuration_version,
+            // Which configuration version this is: the version of the SOURCE that answered
+            // this read, as that source identifies it — the version a deployment naming
+            // another selector resolves to, and the version a MOVED selector resolves to
+            // once it has been moved. A version of a source is immutable, so this value
+            // changes exactly when the content served changes, which is what makes "the
+            // client already has the latest version" a comparison of two stored values for
+            // an external source too.
+            version: source.version,
         }),
         Err(unavailable) => Err(UnresolvedResource::configuration(
             unavailable.refusal_message(
