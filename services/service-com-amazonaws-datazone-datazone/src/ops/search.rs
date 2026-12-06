@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op Search
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `Search`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`Search::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What this operation answers
+//!
+//! The domain's INVENTORY of one kind of resource — `searchScope` is ASSET | GLOSSARY |
+//! GLOSSARY_TERM | DATA_PRODUCT — narrowed to the entries that satisfy the request, in one
+//! total order, one page at a time:
+//!
+//! * every entry of that scope the domain stores, projected out of the same stored record
+//!   its own reader reports ([`crate::state::inventory_entries`]);
+//! * kept when it is owned by `owningProjectIdentifier` (if named), satisfies `filters`,
+//!   and every term of `searchText` is found in some attribute the search looks at
+//!   (`searchIn`, else the scope's searchable text attributes);
+//! * ordered by the attribute `sort` names, ascending unless the request says
+//!   `DESCENDING`, with the resource's id as the tiebreak so the order is total, and by
+//!   that id alone when the request sorts on nothing;
+//! * cut to `maxResults`, with a `nextToken` that resumes after the entry this page ended
+//!   on, and `totalMatchCount` reporting every match rather than only this page's.
 //!
 //! ## Shape of an operation
 //!
@@ -186,6 +194,13 @@ impl<Eng> Search<Eng> {
     }
 }
 
+/// The `maxResults` range the model declares for this operation (`@range` min 1, max 50
+/// on `MaxResults`). A request naming no `maxResults` gets the top of the range, and a
+/// value is clamped into it rather than trusted: a 0 would otherwise answer an empty page
+/// while the domain's inventory has matches.
+const MIN_MAX_RESULTS: usize = 1;
+const MAX_MAX_RESULTS: usize = 50;
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for Search<Eng>
 {
@@ -203,18 +218,214 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `Search` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SearchErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("Search"))
+        let _ = ctx;
+        use crate::state::{
+            clause_matches, decode_page_token, encode_page_token, filter_clause_depth,
+            inventory_entries, now_ms, scope_attributes, set_match_rationale, text_match_rationale,
+            unknown_filter_operator, ADDITIONAL_ATTRIBUTE_TEXT_MATCH_RATIONALE,
+            ATTRIBUTE_OWNING_PROJECT_ID, MAX_FILTER_CLAUSE_DEPTH, SORT_ORDER_DESCENDING,
+        };
+
+        // `searchScope`, `sort.order` and each `additionalAttributes` entry target enum
+        // SHAPES, whose member sets the request walk does not check, so they are checked
+        // here rather than taken: a scope this service searches nothing of is bad input,
+        // not an inventory with no matches.
+        if !INVENTORY_SEARCH_SCOPE_VALUES.contains(&input.search_scope.as_str()) {
+            return Err(validation(format!(
+                "searchScope must be one of {}",
+                INVENTORY_SEARCH_SCOPE_VALUES.join(", ")
+            )));
+        }
+        for named in input.additional_attributes.iter().flatten() {
+            if !SEARCH_OUTPUT_ADDITIONAL_ATTRIBUTE_VALUES.contains(&named.as_str()) {
+                return Err(validation(format!(
+                    "additionalAttributes must each be one of {}",
+                    SEARCH_OUTPUT_ADDITIONAL_ATTRIBUTE_VALUES.join(", ")
+                )));
+            }
+        }
+        // A sort names the attribute to order on, so one no entry of this scope carries is
+        // bad input: there is no such value to order by.
+        let sortable = scope_attributes(&input.search_scope);
+        if let Some(sort) = input.sort.as_ref() {
+            if let Some(order) = sort.order.as_deref() {
+                if !SORT_ORDER_VALUES.contains(&order) {
+                    return Err(validation(format!(
+                        "sort.order must be one of {}",
+                        SORT_ORDER_VALUES.join(", ")
+                    )));
+                }
+            }
+            if !sortable.contains(&sort.attribute.as_str()) {
+                return Err(validation(format!(
+                    "sort.attribute {} is not an attribute of {}; it must be one of {}",
+                    sort.attribute,
+                    input.search_scope,
+                    sortable.join(", ")
+                )));
+            }
+        }
+        // And a filter clause tree is walked to evaluate it, so one nested deeper than
+        // this service walks is refused before anything walks it; then a filter whose
+        // operator names no `FilterOperator` member asks nothing answerable, so the whole
+        // request is refused rather than quietly answered as if the clause had been
+        // equality.
+        if let Some(clause) = input.filters.as_ref() {
+            if filter_clause_depth(clause, MAX_FILTER_CLAUSE_DEPTH) > MAX_FILTER_CLAUSE_DEPTH {
+                return Err(validation(format!(
+                    "filters nests clauses more than {MAX_FILTER_CLAUSE_DEPTH} deep"
+                )));
+            }
+            if let Some(unknown) = unknown_filter_operator(clause) {
+                return Err(validation(format!(
+                    "filters names the operator {unknown}, which must be one of {}",
+                    FILTER_OPERATOR_VALUES.join(", ")
+                )));
+            }
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            SearchErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        // The only write a reporting operation makes: materialise the domain lifecycle
+        // steps the clock already owed at this instant.
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, before this handler inspects anything else the
+        // request carries: a DataZone permission is held on a domain, so a caller holds
+        // none on an identifier this store serves no domain for, and the search is denied
+        // before any pagination token is decoded or any resource looked up, rather than
+        // reported as a miss or as bad input.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(SearchErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: crate::state::not_permitted_message(Self::NAME),
+            })
+            .into());
+        }
+
+        // A token this service never issued satisfies `PaginationToken`'s modelled
+        // length, so it is refused HERE — by the handler, after authorization — and not
+        // by the validation stage.
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(decode_page_token(token).ok_or_else(|| {
+                validation(crate::state::MALFORMED_PAGINATION_TOKEN_MESSAGE.to_string())
+            })?),
+            None => None,
+        };
+        let page_size = input
+            .max_results
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(MAX_MAX_RESULTS)
+            .clamp(MIN_MAX_RESULTS, MAX_MAX_RESULTS);
+        let sort_attribute = input.sort.as_ref().map(|sort| sort.attribute.as_str());
+        let descending = input
+            .sort
+            .as_ref()
+            .and_then(|sort| sort.order.as_deref())
+            .is_some_and(|order| order == SORT_ORDER_DESCENDING);
+        let wants_rationale = input
+            .additional_attributes
+            .iter()
+            .flatten()
+            .any(|named| named == ADDITIONAL_ATTRIBUTE_TEXT_MATCH_RATIONALE);
+        // `searchIn` names the attributes a free text is looked for in; a request naming
+        // none leaves each entry's own searchable attributes.
+        let search_in: Option<Vec<String>> = input
+            .search_in
+            .as_ref()
+            .map(|named| named.iter().map(|item| item.attribute.clone()).collect());
+
+        // What is left for the lookup is a domain on its way out, which no longer holds
+        // its contents. This operation models no `ResourceNotFoundException`, so that is
+        // refused as bad input naming the member to fix rather than answered as a domain
+        // with an empty inventory.
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            validation(format!(
+                "domainIdentifier {} does not identify a domain",
+                input.domain_identifier
+            ))
+        })?;
+
+        let additional = input.additional_attributes.clone().unwrap_or_default();
+        // One total order over the matches: the sort key each entry takes, with the
+        // resource's id as its tiebreak, which is also what a page's token carries — so
+        // the next page resumes exactly after the entry this one ended on however the
+        // stored inventory has changed in between.
+        let mut matched: Vec<(String, SearchInventoryResultItem)> = Vec::new();
+        for entry in inventory_entries(domain, &input.search_scope, &additional) {
+            if let Some(project) = input.owning_project_identifier.as_deref() {
+                if !entry.holds(ATTRIBUTE_OWNING_PROJECT_ID, project) {
+                    continue;
+                }
+            }
+            if let Some(clause) = input.filters.as_ref() {
+                if !clause_matches(&entry, clause) {
+                    continue;
+                }
+            }
+            let rationale = match input.search_text.as_deref() {
+                Some(text) => {
+                    match text_match_rationale(&entry, text, search_in.as_deref(), wants_rationale)
+                    {
+                        Some(rationale) => rationale,
+                        None => continue,
+                    }
+                }
+                None => Vec::new(),
+            };
+            let key = entry.sort_key(sort_attribute);
+            let mut item = entry.item;
+            if wants_rationale && !rationale.is_empty() {
+                set_match_rationale(&mut item, rationale);
+            }
+            matched.push((key, item));
+        }
+        matched.sort_by(|left, right| left.0.cmp(&right.0));
+        // `DESCENDING` walks the same sequence backwards.
+        if descending {
+            matched.reverse();
+        }
+        // Every match, not just this page's: that is what `totalMatchCount` reports.
+        let total_match_count = i32::try_from(matched.len()).unwrap_or(i32::MAX);
+
+        // Resume AFTER the key the previous page ended on, in whichever direction this
+        // page runs — located by comparison, so an entry created or deleted between two
+        // pages cannot make the next page skip or repeat a different one.
+        let start = match resume_after.as_deref() {
+            Some(after) => matched.partition_point(|(key, _)| {
+                if descending {
+                    key.as_str() >= after
+                } else {
+                    key.as_str() <= after
+                }
+            }),
+            None => 0,
+        };
+        let remaining = &matched[start..];
+        let items: Vec<SearchInventoryResultItem> = remaining
+            .iter()
+            .take(page_size)
+            .map(|(_, item)| item.clone())
+            .collect();
+        // A token only when a match is left over, and it names the key this page ended on.
+        let next_token = remaining
+            .get(page_size)
+            .and(remaining.get(page_size - 1))
+            .map(|(key, _)| encode_page_token(key));
+
+        Ok(SearchOutput {
+            items: Some(items),
+            next_token,
+            total_match_count: Some(total_match_count),
+        })
     }
+}
+
+/// A bad request this operation's model has no more specific error for: the 400
+/// `ValidationException` it does model, worded with the member to fix.
+fn validation(message: String) -> SearchError {
+    SearchErrorModeled::ValidationException(ValidationException { message }).into()
 }

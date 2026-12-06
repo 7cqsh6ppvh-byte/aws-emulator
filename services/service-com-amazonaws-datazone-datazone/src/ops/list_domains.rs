@@ -184,7 +184,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resume_after = match input.next_token.as_deref() {
             Some(token) => Some(decode_page_token(token).ok_or_else(|| {
                 ListDomainsErrorModeled::ValidationException(ValidationException {
-                    message: "nextToken is not a token this service issued".to_string(),
+                    message: crate::state::MALFORMED_PAGINATION_TOKEN_MESSAGE.to_string(),
                 })
             })?),
             None => None,

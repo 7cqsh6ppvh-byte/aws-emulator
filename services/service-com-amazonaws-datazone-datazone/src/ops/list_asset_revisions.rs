@@ -214,7 +214,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .and_then(|key| key.parse::<u32>().ok())
                     .ok_or_else(|| {
                         ListAssetRevisionsErrorModeled::ValidationException(ValidationException {
-                            message: "nextToken is not a token this service issued".to_string(),
+                            message: crate::state::MALFORMED_PAGINATION_TOKEN_MESSAGE.to_string(),
                         })
                     })?,
             ),

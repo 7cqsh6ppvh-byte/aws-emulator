@@ -125,6 +125,14 @@ pub use data_source_runs::*;
 mod notebooks;
 pub use notebooks::*;
 
+/// The searchable inventory of a domain: the entries an inventory search reports, the
+/// attributes it matches, filters and sorts them on, and the evaluation of one query over
+/// them. A concern of its own, so it lives in its own module beside this one; everything it
+/// declares is re-exported here, so a handler reaches it as `crate::state::…` like the rest
+/// of the store.
+mod inventory_search;
+pub use inventory_search::*;
+
 /// The span the emulator takes to finish a domain lifecycle step AWS reports as
 /// in-progress (`CREATING` -> `AVAILABLE`, `DELETING` -> gone).
 ///
@@ -4107,6 +4115,15 @@ pub fn encode_page_token(last_key: &str) -> String {
 pub fn decode_page_token(token: &str) -> Option<String> {
     String::from_utf8(hex::decode(token).ok()?).ok()
 }
+
+/// The `ValidationException` message DataZone answers a `nextToken` it did not issue.
+///
+/// Recorded behaviour, and fixed text: a pagination token is opaque to the client, so the
+/// service says only that the token cannot be read and nothing about the request, the
+/// caller or where the page would have resumed. Shared by every paginated operation of
+/// this service — one token codec ([`decode_page_token`]) refuses them all for one
+/// reason — so the wording cannot drift between them.
+pub const MALFORMED_PAGINATION_TOKEN_MESSAGE: &str = "The token is malformed";
 
 /// The ordering key a listing sorted by [`SORT_FIELD_NAME`] uses: the resource's name,
 /// then its id.
