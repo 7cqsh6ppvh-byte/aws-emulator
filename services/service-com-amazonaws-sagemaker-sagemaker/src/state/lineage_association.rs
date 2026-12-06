@@ -121,76 +121,30 @@ impl ComAmazonawsSagemakerSagemakerState {
     /// may point at.
     ///
     /// `AssociationEntityArn`'s modelled pattern admits five entity kinds — experiment,
-    /// experiment-trial-component, artifact, action and context. Each is resolved against
-    /// the store the matching create writes to, through
-    /// [`entity_name_from_name_or_arn`], so an ARN naming another partition, service,
-    /// Region or account names no entity here. All five kinds now have an implemented
-    /// create, so each is decided by whether its own store holds the ARN rather than by
-    /// the kind being unreachable.
+    /// experiment-trial-component, artifact, action and context — and the ONE walk over
+    /// them is [`ComAmazonawsSagemakerSagemakerState::lineage_entity`], so an ARN naming
+    /// another partition, service, Region or account names no entity here. All five kinds
+    /// have an implemented create, so each is decided by whether its own store holds the
+    /// ARN rather than by the kind being unreachable.
     pub fn lineage_entity_exists(&self, region: &str, arn: &str) -> bool {
-        self.lineage_entity_end(region, arn).is_some()
+        self.lineage_entity(region, arn).is_some()
     }
 
     /// The name and type of the lineage entity `arn` names, or `None` when it names none
     /// this service holds.
     ///
     /// The resolution side of [`Self::lineage_entity_exists`], which is this returning
-    /// `Some`: one walk over the five entity kinds, so "is this an end an association may
-    /// have" and "what does a reader report about that end" can never disagree.
+    /// `Some`: both read the shared
+    /// [`ComAmazonawsSagemakerSagemakerState::lineage_entity`], so "is this an end an
+    /// association may have", "what does a reader report about that end" and what a
+    /// lineage query reports about the same entity can never disagree. An association
+    /// reports the two members of the entity an `AssociationSummary` models — its name
+    /// and its own type — and nothing else the entity holds.
     pub fn lineage_entity_end(&self, region: &str, arn: &str) -> Option<LineageEntityEnd> {
-        // Every `AssociationEntityArn` IS an ARN (its pattern starts `^arn:`), so the
-        // bare-name branch of `entity_name_from_name_or_arn` is unreachable from an
-        // association request; guarded rather than assumed, so a bare name can never
-        // resolve to an entity through this helper.
-        if !arn.starts_with("arn:") {
-            return None;
-        }
-        if entity_name_from_name_or_arn(arn, region, ARTIFACT_KIND).is_some() {
-            // Both lineage stores are keyed by the WHOLE ARN the create minted, which
-            // already carries this request's Region and the emulator's account.
-            return self.artifacts.get(arn).map(|artifact| LineageEntityEnd {
-                name: artifact.name.clone(),
-                entity_type: Some(artifact.artifact_type.clone()),
-            });
-        }
-        if entity_name_from_name_or_arn(arn, region, ACTION_KIND).is_some() {
-            return self.actions.get(arn).map(|action| LineageEntityEnd {
-                name: Some(action.name.clone()),
-                entity_type: Some(action.action_type.clone()),
-            });
-        }
-        if entity_name_from_name_or_arn(arn, region, CONTEXT_KIND).is_some() {
-            // The context store is keyed by the whole ARN too (see [`context_key`]), so a
-            // context `CreateContext` really stored is an end an association may point at.
-            return self.contexts.get(arn).map(|context| LineageEntityEnd {
-                name: Some(context.name.clone()),
-                entity_type: Some(context.context_type.clone()),
-            });
-        }
-        if let Some(name) = entity_name_from_name_or_arn(arn, region, TRIAL_COMPONENT_KIND) {
-            // The trial-component store is keyed by the case-folded NAME (the name "is
-            // not case-sensitive" per its model doc), so the lookup goes through the same
-            // key `CreateTrialComponent` stored the record under.
-            return self
-                .trial_components
-                .get(&entity_key(name))
-                .map(|component| LineageEntityEnd {
-                    name: Some(component.name.clone()),
-                    entity_type: None,
-                });
-        }
-        if let Some(name) = entity_name_from_name_or_arn(arn, region, EXPERIMENT_KIND) {
-            // Same keying as the trial-component store, and for the same reason: an
-            // `ExperimentEntityName` is unique per account and not case-sensitive, so
-            // `CreateExperiment` filed the record under [`entity_key`] of the name.
-            return self
-                .experiments
-                .get(&entity_key(name))
-                .map(|experiment| LineageEntityEnd {
-                    name: Some(experiment.name.clone()),
-                    entity_type: None,
-                });
-        }
-        None
+        let entity = self.lineage_entity(region, arn)?;
+        Some(LineageEntityEnd {
+            name: entity.name,
+            entity_type: entity.entity_type,
+        })
     }
 }

@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op QueryLineage
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `QueryLineage`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: walks the lineage graph `AddAssociation` records in `crate::state` from the
+//! request's `StartArns`, in the requested direction and no further than `MaxDepth`
+//! associations, and reports the entities it reached as `Vertices` — narrowed by `Filters`,
+//! with the traversed `Associations` as `Edges` when `IncludeEdges` asks for them — a page at
+//! a time. A pure READ: nothing is written. This is the ONLY file to touch for this
+//! operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`QueryLineage::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The SCAFFOLDED marker line this file used to carry is gone, because the stub census
+//! (the grep over those lines) must not count this operation as unwritten any more.
 //!
 //! ## Shape of an operation
 //!
@@ -142,6 +142,112 @@ impl<Eng> QueryLineage<Eng> {
     }
 }
 
+/// `Direction`'s members, as the modelled `Direction` enum spells them. `Both` is what a
+/// request naming no direction traverses: the member doc says the parameter "determines the
+/// direction from the StartArn(s) that the query traverses", and with none named the query
+/// is not restricted to either side of the start. The accepted SET is still the generated
+/// `DIRECTION_VALUES` slice, so a refusal stays in step with the model rather than with a
+/// transcription of it.
+const DEFAULT_DIRECTION: &str = "Both";
+/// See [`DEFAULT_DIRECTION`]: the member that follows an association only from its
+/// destination back to its source, i.e. towards what the start entity came from.
+const DIRECTION_ASCENDANTS: &str = "Ascendants";
+/// See [`DEFAULT_DIRECTION`]: the member that follows an association from its source to its
+/// destination, i.e. towards what came from the start entity.
+const DIRECTION_DESCENDANTS: &str = "Descendants";
+
+/// How many associations from a `StartArn` the walk follows when the request names no
+/// `MaxDepth`: the ceiling the model puts on that member (`QueryLineageMaxDepth`,
+/// `range ..10`), so a request that names none is answered over the deepest walk this
+/// operation can be asked for.
+const DEFAULT_MAX_DEPTH: i32 = 10;
+
+/// What this query refuses a `NextToken` it never issued, and one it issued for a boundary
+/// the result set no longer holds, with: the two are the same fact to the caller — the token
+/// resolves to no page of this result set.
+///
+/// FIXED text carrying nothing of the value presented, and naming the MEMBER the request
+/// could not be served on. `QueryLineage` words this refusal in its own terms rather than in
+/// the ones this service's paginated LISTINGS use (`crate::state::STALE_PAGE_TOKEN`), the
+/// way `Search` words its own: the wording belongs to the operation that answers it.
+const UNUSABLE_NEXT_TOKEN: &str = "Invalid parameter: NextToken.";
+
+/// One entity the walk reached: the ARN it is addressed by, the fewest associations from a
+/// `StartArn` it was reached in, and what the store holds about it.
+///
+/// The depth is the BFS depth, i.e. "the number of `Associations` from the `StartArn` entity"
+/// the `MaxDepth` member is measured in, and it is what the result set is ordered by, so a
+/// page reports the entities nearest the start first.
+struct ReachedEntity {
+    depth: usize,
+    arn: String,
+    entity: crate::state::LineageEntity,
+}
+
+/// One association the walk traversed, as an `Edge` reports it: the stored edge's own two
+/// ends — never the direction the walk happened to cross it in — and its type.
+#[derive(Clone)]
+struct TraversedEdge {
+    source_arn: String,
+    destination_arn: String,
+    association_type: Option<String>,
+}
+
+/// Whether `Filters` selects `entity`, with the four timestamp bounds already converted to
+/// comparable keys.
+///
+/// Each member of `QueryFilters` narrows the entities the walk reached by one property of the
+/// ENTITY, so an absent member selects everything and a present one keeps only the entities
+/// whose own property satisfies it. `Types` and `LineageTypes` are membership tests — an
+/// entity whose kind carries no type of its own satisfies neither — while `Properties` is an
+/// ANY test, as its model doc states: "If multiple pairs are provided, an entity is included
+/// in the results if it matches any of the provided pairs". The timestamp bounds are
+/// inclusive, the way every other bound in this service is, so an instant copied straight out
+/// of a prior read still selects the entity it was read from.
+fn selected(
+    filters: &QueryFilters,
+    bounds: &TimeBounds,
+    entity: &crate::state::LineageEntity,
+) -> bool {
+    let by_type = filters.types.as_ref().is_none_or(|wanted| {
+        entity
+            .entity_type
+            .as_ref()
+            .is_some_and(|held| wanted.contains(held))
+    });
+    let by_lineage_type = filters.lineage_types.as_ref().is_none_or(|wanted| {
+        entity
+            .lineage_type
+            .as_ref()
+            .is_some_and(|held| wanted.contains(held))
+    });
+    let by_properties = filters.properties.as_ref().is_none_or(|wanted| {
+        wanted
+            .iter()
+            .any(|(key, value)| entity.properties.get(key) == Some(value))
+    });
+    let created = crate::state::timestamp_key(crate::state::timestamp(entity.creation_time));
+    let modified =
+        crate::state::timestamp_key(crate::state::timestamp(entity.last_modified_time));
+    by_type
+        && by_lineage_type
+        && by_properties
+        && bounds.created_after.is_none_or(|bound| created >= bound)
+        && bounds.created_before.is_none_or(|bound| created <= bound)
+        && bounds.modified_after.is_none_or(|bound| modified >= bound)
+        && bounds.modified_before.is_none_or(|bound| modified <= bound)
+}
+
+/// The four timestamp bounds of `QueryFilters`, each converted ONCE per request rather than
+/// per entity compared against it.
+#[derive(Debug, Default)]
+struct TimeBounds {
+    created_after: Option<(i64, u32)>,
+    created_before: Option<(i64, u32)>,
+    modified_after: Option<(i64, u32)>,
+    modified_before: Option<(i64, u32)>,
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for QueryLineage<Eng>
 {
@@ -159,18 +265,294 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `QueryLineage` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(QueryLineageErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("QueryLineage"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // WHO is asking is settled before the store is read: a principal IAM does not allow
+        // to perform this action is told that and nothing about what the account holds (see
+        // `crate::service::authorization`). The IAM action for this query is scoped to no
+        // resource type of its own, so it is judged against the resource IAM writes for such
+        // a request.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            crate::service::authorization::ANY_RESOURCE,
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
+
+        // `Direction` and each member of the `LineageTypes` filter select exactly one member
+        // of a modelled enum, which the boundary validator does not enforce, so anything else
+        // is refused here rather than silently ignored. The accepted sets are the generated
+        // `*_VALUES` slices, so each refusal stays in step with the model.
+        let direction = input.direction.as_deref().unwrap_or(DEFAULT_DIRECTION);
+        if !DIRECTION_VALUES.contains(&direction) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "Direction must be one of {}; got \"{direction}\".",
+                DIRECTION_VALUES.join(", ")
+            )));
+        }
+        let filters = input.filters.clone().unwrap_or_default();
+        for lineage_type in filters.lineage_types.iter().flatten() {
+            if !LINEAGE_TYPE_VALUES.contains(&lineage_type.as_str()) {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "Filters.LineageTypes must each be one of {}; got \"{lineage_type}\".",
+                    LINEAGE_TYPE_VALUES.join(", ")
+                )));
+            }
+        }
+        let bounds = TimeBounds {
+            created_after: filters.created_after.map(crate::state::timestamp_key),
+            created_before: filters.created_before.map(crate::state::timestamp_key),
+            modified_after: filters.modified_after.map(crate::state::timestamp_key),
+            modified_before: filters.modified_before.map(crate::state::timestamp_key),
+        };
+
+        // `Ascendants` walks an association backwards (destination -> source) and
+        // `Descendants` forwards (source -> destination); `Both` walks either way, so each
+        // side is a question about the direction asked for rather than a branch per member.
+        let follow_descendants = direction != DIRECTION_ASCENDANTS;
+        let follow_ascendants = direction != DIRECTION_DESCENDANTS;
+        // "Depth is a measure of the number of `Associations` from the `StartArn` entity to
+        // the matched results", so the walk follows at most this many associations; the
+        // modelled range bounds it above and a request cannot ask for a negative walk.
+        let max_depth = input
+            .max_depth
+            .unwrap_or(DEFAULT_MAX_DEPTH)
+            .clamp(0, DEFAULT_MAX_DEPTH)
+            .unsigned_abs() as usize;
+        // "Limits the number of vertices in the results": capped by the service's own page
+        // ceiling, which is this member's modelled maximum too, so one call can never
+        // serialise the whole graph and a caller that wants the rest follows `NextToken`.
+        let page_size = input
+            .max_results
+            .map_or(crate::state::MAX_PAGE_SIZE, |max| {
+                max.clamp(1, crate::state::MAX_PAGE_SIZE)
+            })
+            .unsigned_abs() as usize;
+        // A lineage entity is a REGIONAL resource — its ARN names the Region it was created
+        // in — so the graph this query walks is the one of the Region the request signed for.
+        let region = crate::state::request_region(ctx);
+
+        // A read: the guard is taken, the graph is walked over copies and NOTHING is written
+        // back, so a query never changes what a later caller sees.
+        let store = state.lock();
+
+        // The starting point has to BE an entity the account holds: an ARN naming none gets
+        // the not-found failure this operation models, never a 200 reporting an empty graph.
+        // The refusal is the lineage family's recorded sentence
+        // (`crate::state::does_not_exist`), naming the entity generically — an
+        // `AssociationEntityArn` admits five entity kinds and an ARN that resolves to none of
+        // them names no kind to report.
+        let start_arns = input.start_arns.clone().unwrap_or_default();
+        for arn in &start_arns {
+            if store.lineage_entity(&region, arn).is_none() {
+                return Err(QueryLineageErrorModeled::ResourceNotFound(ResourceNotFound {
+                    message: Some(crate::state::does_not_exist(
+                        crate::state::ASSOCIATION_END_ENTITY,
+                        arn,
+                    )),
+                })
+                .into());
+            }
+        }
+
+        // Breadth first from the start entities, so each entity is reached at the FEWEST
+        // associations from a start and the walk visits each of them once however many edges
+        // lead to it.
+        let (reached, traversed) = {
+            // The Region's edges, indexed by each END once ahead of the walk, so a step looks
+            // up the associations incident to ONE entity instead of scanning every edge the
+            // account holds: the work of answering a query stays proportional to the edges it
+            // crosses rather than to the stored edges times the entities it reaches.
+            let mut from_source: ::std::collections::BTreeMap<&str, Vec<&crate::state::Association>> =
+                ::std::collections::BTreeMap::new();
+            let mut from_destination: ::std::collections::BTreeMap<
+                &str,
+                Vec<&crate::state::Association>,
+            > = ::std::collections::BTreeMap::new();
+            for association in store
+                .associations
+                .values()
+                .filter(|association| association.in_region(&region))
+            {
+                from_source
+                    .entry(association.source_arn.as_str())
+                    .or_default()
+                    .push(association);
+                from_destination
+                    .entry(association.destination_arn.as_str())
+                    .or_default()
+                    .push(association);
+            }
+
+            let mut reached: ::std::collections::BTreeMap<String, usize> =
+                ::std::collections::BTreeMap::new();
+            let mut frontier: Vec<String> = Vec::new();
+            for arn in &start_arns {
+                if reached.insert(arn.clone(), 0).is_none() {
+                    frontier.push(arn.clone());
+                }
+            }
+            // Every association the walk CROSSED, keyed by the pair that is an edge's whole
+            // identity, so an edge reachable two ways is reported once.
+            let mut traversed: ::std::collections::BTreeMap<(String, String), TraversedEdge> =
+                ::std::collections::BTreeMap::new();
+            for depth in 1..=max_depth {
+                let mut next: Vec<String> = Vec::new();
+                for arn in &frontier {
+                    // An edge is crossed from the end that IS this entity towards the other
+                    // one, in whichever direction this request asked for: forwards along the
+                    // edges this entity is the source of, backwards along the ones it is the
+                    // destination of.
+                    let incident = [
+                        (follow_descendants, from_source.get(arn.as_str()), true),
+                        (follow_ascendants, from_destination.get(arn.as_str()), false),
+                    ];
+                    for (follow, edges, forwards) in incident {
+                        if !follow {
+                            continue;
+                        }
+                        for association in edges.into_iter().flatten() {
+                            let neighbour = if forwards {
+                                &association.destination_arn
+                            } else {
+                                &association.source_arn
+                            };
+                            // An edge to an entity the account no longer holds leads to no
+                            // vertex this query can report, so the walk does not cross it: a
+                            // lineage query reports the entities the account holds and the
+                            // associations between them.
+                            if store.lineage_entity(&region, neighbour).is_none() {
+                                continue;
+                            }
+                            traversed.insert(
+                                (
+                                    association.source_arn.clone(),
+                                    association.destination_arn.clone(),
+                                ),
+                                TraversedEdge {
+                                    source_arn: association.source_arn.clone(),
+                                    destination_arn: association.destination_arn.clone(),
+                                    association_type: association.association_type.clone(),
+                                },
+                            );
+                            if !reached.contains_key(neighbour) {
+                                reached.insert(neighbour.clone(), depth);
+                                next.push(neighbour.clone());
+                            }
+                        }
+                    }
+                }
+                if next.is_empty() {
+                    break;
+                }
+                frontier = next;
+            }
+            (reached, traversed)
+        };
+
+        // What the walk reached, resolved to the entity each ARN names. The start entities are
+        // among them at depth 0: `Edges` are documented as the edges that "connect vertices in
+        // the response", and the first association off a start connects the start itself, so
+        // the response reports the connected subgraph it walked rather than that subgraph with
+        // its origin cut out.
+        let mut walked: Vec<ReachedEntity> = reached
+            .iter()
+            .filter_map(|(arn, depth)| {
+                store
+                    .lineage_entity(&region, arn)
+                    .map(|entity| ReachedEntity {
+                        depth: *depth,
+                        arn: arn.clone(),
+                        entity,
+                    })
+            })
+            .collect();
+        drop(store);
+
+        // `IncludeEdges` decides what a vertex has to be to be reported: with it set, "not
+        // only the entities of interest but also the Associations and lineage entities on the
+        // path", i.e. every entity the walk reached; without it, "only lineage entities that
+        // match your query", i.e. the ones `Filters` selects.
+        let include_edges = input.include_edges.unwrap_or_default();
+        if !include_edges {
+            walked.retain(|reached| selected(&filters, &bounds, &reached.entity));
+        }
+        // Nearest the start first, and by ARN among the entities one walk reached in the same
+        // number of associations: one total order over the result set, so a `NextToken`
+        // resolved against a freshly computed one lands on the same boundary.
+        walked.sort_by(|left, right| {
+            left.depth
+                .cmp(&right.depth)
+                .then_with(|| left.arn.cmp(&right.arn))
+        });
+
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                let resumed_after = crate::state::decode_page_token(token)
+                    .and_then(|arn| walked.iter().position(|reached| reached.arn == arn))
+                    .ok_or_else(|| {
+                        // One wording for both unusable tokens, stated once above.
+                        crate::scaffolded::Scaffolded::validation(UNUSABLE_NEXT_TOKEN)
+                    })?;
+                resumed_after + 1
+            }
+        };
+        let start = start.min(walked.len());
+        let end = start.saturating_add(page_size).min(walked.len());
+        let page = &walked[start..end];
+
+        // A token only where a further page exists, so a paginating client stops.
+        let next_token = page
+            .last()
+            .filter(|_| end < walked.len())
+            .map(|last| crate::state::encode_page_token(&last.arn));
+
+        let reported: ::std::collections::BTreeSet<&str> =
+            page.iter().map(|reached| reached.arn.as_str()).collect();
+        Ok(QueryLineageOutput {
+            // Both collections are always present, the empty one included: a query that
+            // reaches nothing answers empty lists rather than omitting the members.
+            vertices: Some(
+                page.iter()
+                    .map(|reached| Vertex {
+                        arn: Some(reached.arn.clone()),
+                        r#type: reached.entity.entity_type.clone(),
+                        lineage_type: reached.entity.lineage_type.clone(),
+                        // "Set to `True` to include the `Source` of each lineage entity in
+                        // the response. The default is `False`."
+                        source: input
+                            .include_source
+                            .unwrap_or_default()
+                            .then(|| VertexSource {
+                                source_uri: reached.entity.source_uri.clone(),
+                            }),
+                    })
+                    .collect(),
+            ),
+            // "A list of edges that connect vertices in the response", and only where the
+            // request asked for the associations at all.
+            edges: Some(if include_edges {
+                traversed
+                    .values()
+                    .filter(|edge| {
+                        reported.contains(edge.source_arn.as_str())
+                            && reported.contains(edge.destination_arn.as_str())
+                    })
+                    .map(|edge| Edge {
+                        source_arn: Some(edge.source_arn.clone()),
+                        destination_arn: Some(edge.destination_arn.clone()),
+                        // Replayed as stored, so an edge added without an `AssociationType`
+                        // reports none rather than a default.
+                        association_type: edge.association_type.clone(),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            }),
+            next_token,
+        })
     }
 }

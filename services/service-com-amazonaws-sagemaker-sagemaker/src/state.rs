@@ -1428,6 +1428,11 @@ pub use lineage_context::*;
 pub mod lineage_group;
 pub use lineage_group::*;
 
+/// The lineage-GRAPH slice — one lineage entity as a VERTEX of the graph the associations
+/// join: see `state/lineage_vertex.rs`.
+pub mod lineage_vertex;
+pub use lineage_vertex::*;
+
 /// Every lineage slice under one name, the way `state/lineage.rs` gathers them.
 pub mod lineage;
 
