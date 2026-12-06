@@ -795,15 +795,16 @@ mod tests {
     /// refused by that handler, naming the property the template carried; a read-only property
     /// the handler IGNORES, and every other member, pass this stage.
     ///
-    /// The rows span what the rule generalises over: which read-only property the declaration
-    /// states, the form of its value, a declaration stating the ignored one instead, one
-    /// stating neither, a document that is no object at all, and a type with no such property.
-    /// The declarations are the ones the deployment really hands a handler, so the ignored
-    /// property is already gone from them
+    /// The rows span what the rule generalises over: which type the declaration is of, which
+    /// read-only property it states, the form of its value, a declaration stating the ignored one
+    /// instead, one stating neither, a document that is no object at all, and a type with no such
+    /// property. The declarations are the ones the deployment really hands a handler, so the
+    /// ignored property is already gone from them
     /// ([`crate::state::template::without_read_only`] does that).
     #[test]
     fn a_read_only_property_the_handler_refuses_fails_the_resource() {
         let queue = crate::state::template::SQS_QUEUE;
+        let api_key = crate::state::template::APPSYNC_API_KEY;
         // (case, resource type, the declaration, the property the handler must name).
         let cases: &[(&str, &str, Value, Option<&str>)] = &[
             (
@@ -831,6 +832,28 @@ mod tests {
                 None,
             ),
             (
+                "an api key stating the id AWS AppSync mints for it",
+                api_key,
+                ::serde_json::json!({
+                    "ApiId": "anapiid",
+                    "Description": "second",
+                    "ApiKeyId": "da2-0123456789abcdefghijkl",
+                }),
+                Some("ApiKeyId"),
+            ),
+            (
+                "an api key stating that id as something other than text",
+                api_key,
+                ::serde_json::json!({"ApiId": "anapiid", "ApiKeyId": 7}),
+                Some("ApiKeyId"),
+            ),
+            (
+                "an api key stating only what its create takes",
+                api_key,
+                ::serde_json::json!({"ApiId": "anapiid", "Description": "first"}),
+                None,
+            ),
+            (
                 "a type whose handler refuses no read-only property",
                 "AWS::SNS::Topic",
                 ::serde_json::json!({"TopicArn": "arn:aws:sns:us-east-1:000000000000:t"}),
@@ -852,8 +875,11 @@ mod tests {
             }
         }
         assert_eq!(
-            read_only_reason("QueueUrl"),
-            "QueueUrl is a read-only property.",
+            (read_only_reason("QueueUrl"), read_only_reason("ApiKeyId")),
+            (
+                "QueueUrl is a read-only property.".to_string(),
+                "ApiKeyId is a read-only property.".to_string()
+            ),
             "expected the handler's own wording for a read-only property"
         );
     }

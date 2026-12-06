@@ -21,9 +21,9 @@
 //! full).
 //!
 //! What a type's own HANDLER then does about a read-only property it was handed is that
-//! handler's, and the two answers are both recorded: most ignore it, and one that REFUSES the
-//! declaration for carrying it is named in [`REFUSED_READ_ONLY_PROPERTIES`] — such a property
-//! is left in the document so the handler has it to refuse
+//! handler's, and the two answers are both recorded: most ignore it, and the ones that REFUSE
+//! the declaration for carrying it are named in [`REFUSED_READ_ONLY_PROPERTIES`] — such a
+//! property is left in the document so the handler has it to refuse
 //! ([`crate::state::provisioning::model_validation`] words that refusal), since dropping it
 //! would deploy a declaration the real service does not.
 
@@ -122,10 +122,13 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
     },
     // An API KEY publishes the key AppSync GENERATED — which is both the value a caller
     // presents and the key's own id — and the ARN built on it; what a declaration states is the
-    // API, the description and the expiry.
+    // API, the description and the expiry. The key's own ID is the one of the three this
+    // emulator records this type's handler REFUSING a declaration for
+    // ([`REFUSED_READ_ONLY_PROPERTIES`]), so it stays in the document for that refusal to be
+    // made of; the key and the ARN beside it are ignored.
     ReadOnlyProperties {
         resource_type: super::APPSYNC_API_KEY,
-        read_only: &["ApiKey", "ApiKeyId", "Arn"],
+        read_only: &["ApiKey", APPSYNC_API_KEY_ID, "Arn"],
     },
     // One TYPE of an API's schema publishes its ARN and the `Name` and `Description` AppSync
     // reads off the definition the declaration states, which is why neither of those two is an
@@ -178,7 +181,7 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
     // from it. Neither is a member of `CreateQueue` or `SetQueueAttributes`: a queue's
     // properties ARE its settable attributes, and these two are answered by a read of the
     // queue instead ([`crate::state::provisioner::application_services`] maps the rest).
-    // `QueueUrl` is the one this emulator records a handler REFUSING
+    // `QueueUrl` is one of the two properties this emulator records a handler REFUSING
     // ([`REFUSED_READ_ONLY_PROPERTIES`]), so it stays in the document for that refusal to be
     // made of; the ARN is ignored, and the queue is created as though the declaration had not
     // carried it.
@@ -250,6 +253,11 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
 /// The one read-only property the `AWS::SecretsManager::*` types above publish.
 const SECRETSMANAGER_ID: &str = "Id";
 
+/// The id AWS AppSync mints for an API key, which `AWS::AppSync::ApiKey` publishes as a
+/// read-only property and its handler refuses a declaration for
+/// ([`REFUSED_READ_ONLY_PROPERTIES`]).
+const APPSYNC_API_KEY_ID: &str = "ApiKeyId";
+
 /// The two values Amazon SQS computes for a queue, which `AWS::SQS::Queue` publishes as its
 /// read-only properties: the url that service serves the queue at and the ARN built from it.
 const SQS_QUEUE_URL: &str = "QueueUrl";
@@ -262,14 +270,19 @@ const SQS_QUEUE_ARN: &str = "Arn";
 /// why), so whether the handler validates the model it was handed for one is the HANDLER's
 /// own behaviour and cannot be derived from the schema: `AWS::SQS::Queue`'s handler refuses a
 /// declaration that states the queue's own `QueueUrl` — the identity of a queue its create
-/// would mint — while it ignores the `Arn` beside it. So this is stated per type, the same way
-/// every other per-type fact about a provider is, and a type with no row ignores every
-/// read-only property it carries.
+/// would mint — while it ignores the `Arn` beside it, and `AWS::AppSync::ApiKey`'s refuses one
+/// that states the `ApiKeyId` AWS AppSync mints while it ignores the key and the ARN beside it,
+/// where the read-only properties of every other `AWS::AppSync::*` type are ignored. So this is
+/// stated per type, the same way every other per-type fact about a provider is, and a type with
+/// no row ignores every read-only property it carries.
 ///
 /// A property named here must be one its type's row above carries: it is read-only first, and
 /// refused second, which `a_refused_read_only_property_is_one_the_type_publishes` holds the
 /// rows to.
-pub const REFUSED_READ_ONLY_PROPERTIES: &[(&str, &[&str])] = &[(super::SQS_QUEUE, &[SQS_QUEUE_URL])];
+pub const REFUSED_READ_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
+    (super::APPSYNC_API_KEY, &[APPSYNC_API_KEY_ID]),
+    (super::SQS_QUEUE, &[SQS_QUEUE_URL]),
+];
 
 /// The properties of `resource_type` its schema marks read-only ([`READ_ONLY_PROPERTIES`]),
 /// and the empty set for a type with no row.
@@ -393,9 +406,9 @@ mod tests {
     /// the document that handler validates, while every other read-only member of the same
     /// type is dropped from it.
     ///
-    /// The rows span what the rule generalises over: which of the type's read-only members the
-    /// declaration carries, both of them at once, the form of the value, and a declaration
-    /// carrying neither.
+    /// The rows span what the rule generalises over: which type the declaration is of, which of
+    /// that type's read-only members it carries, several of them at once, the form of the value,
+    /// and a declaration carrying only the ones its handler ignores.
     #[test]
     fn a_read_only_property_a_handler_refuses_is_kept_for_that_refusal() {
         // (case, resource type, the declaration, the document the handler is handed).
@@ -423,6 +436,30 @@ mod tests {
                 super::super::SQS_QUEUE,
                 json!({"QueueName": "q.fifo", "FifoQueue": true}),
                 json!({"QueueName": "q.fifo", "FifoQueue": true}),
+            ),
+            (
+                "an api key carrying the id AWS AppSync mints for it",
+                super::super::APPSYNC_API_KEY,
+                json!({"ApiId": "anapiid", "ApiKeyId": "da2-0123456789abcdefghijkl"}),
+                json!({"ApiId": "anapiid", "ApiKeyId": "da2-0123456789abcdefghijkl"}),
+            ),
+            (
+                "an api key carrying all three, the two ignored ones dropped",
+                super::super::APPSYNC_API_KEY,
+                json!({
+                    "ApiId": "anapiid",
+                    "Description": "d",
+                    "ApiKey": "da2-0123456789abcdefghijkl",
+                    "ApiKeyId": 7,
+                    "Arn": {"Ref": "Other"},
+                }),
+                json!({"ApiId": "anapiid", "Description": "d", "ApiKeyId": 7}),
+            ),
+            (
+                "an api key carrying only the two its handler ignores",
+                super::super::APPSYNC_API_KEY,
+                json!({"ApiId": "anapiid", "ApiKey": "da2-x", "Arn": "arn:aws:appsync:::x"}),
+                json!({"ApiId": "anapiid"}),
             ),
         ];
         for (case, resource_type, declared, handled) in rows {

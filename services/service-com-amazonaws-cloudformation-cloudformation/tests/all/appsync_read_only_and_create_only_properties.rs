@@ -20,6 +20,10 @@
 //! would address a resource that does not exist. And a stack that cannot move a namespace to
 //! another API leaves the deployment on the previous one.
 //!
+//! The one read-only property of these types whose own handler REFUSES the declaration instead
+//! is the `ApiKeyId` of `AWS::AppSync::ApiKey`, which is why no row here states it:
+//! `appsync_api_key_read_only_id.rs` is the suite over that answer.
+//!
 //! The rows differ along what the rule generalises over: which `AWS::AppSync::*` type the
 //! declaration is of, which read-only property it states (an id, an ARN, the endpoint map, the
 //! key a caller presents), how many at once, the form of the stated value (plain text, an
@@ -170,7 +174,7 @@ fn rows() -> Vec<Row> {
             template: data_source_template(Some(SPELLED_DATA_SOURCE_ARN)),
         },
         Row {
-            case: "an API key stating the key, its id and its ARN",
+            case: "an API key stating the key a caller presents and its ARN",
             stack: "appsync-read-only-api-key",
             estate: Estate::ApiKey,
             template: json!({
@@ -188,7 +192,6 @@ fn rows() -> Vec<Row> {
                             "ApiId": { "Fn::GetAtt": ["Api", "ApiId"] },
                             "Description": "the publisher's key",
                             "ApiKey": SPELLED_KEY,
-                            "ApiKeyId": SPELLED_KEY,
                             "Arn": format!("{SPELLED_API_ARN}/apikeys/{SPELLED_KEY}")
                         }
                     }
