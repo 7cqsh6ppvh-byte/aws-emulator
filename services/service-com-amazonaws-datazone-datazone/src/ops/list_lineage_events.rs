@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListLineageEvents
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListLineageEvents`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListLineageEvents::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the data lineage events a domain holds (`crate::state::LineageEvent`), each as
+//! the modelled `LineageEventSummary` the stored record renders
+//! ([`crate::state::LineageEvent::item`]), so this listing and `GetLineageEvent` cannot
+//! describe one stored event differently.
+//!
+//! The listing is a WINDOW over the instant each event states: `timestampAfter` and
+//! `timestampBefore` bound it, `processingStatus` narrows it to the processing an event has
+//! reached, and `sortOrder` picks which way the one total order over that window runs
+//! ([`crate::state::LineageEvent::order_key`]). A page carries at most `maxResults` rows
+//! and a `nextToken` only while a selected event is left over, so walking the pages reports
+//! each selected event exactly once.
 //!
 //! ## Shape of an operation
 //!
@@ -148,6 +151,18 @@ impl<Eng> ListLineageEvents<Eng> {
     }
 }
 
+/// The `maxResults` range the model declares for this operation (`@range` min 1, max 50 on
+/// `MaxResults`, smithy_query operation="ListLineageEvents"). A request naming no
+/// `maxResults` gets the top of the range.
+///
+/// A value OUTSIDE the range never reaches this handler — the generated boundary validator
+/// refuses it against the modelled `@range` first — so the clamp below is not a live
+/// defence against `maxResults=0`; it is what lets the page token be computed from
+/// `page_size - 1` without that subtraction ever underflowing.
+const MIN_MAX_RESULTS: usize = 1;
+/// The top of that same range, which is also the page size a request naming none gets.
+const MAX_MAX_RESULTS: usize = 50;
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListLineageEvents<Eng>
 {
@@ -165,18 +180,142 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListLineageEvents` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListLineageEventsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListLineageEvents"))
+        use crate::state::{
+            decode_page_token, encode_page_token, now_ms, LineageEvent, SORT_ORDER_DESCENDING,
+        };
+        use std::collections::BTreeMap;
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListLineageEventsErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        // The only write a reporting operation makes: materialise what the clock already
+        // owed at this instant, which for a lineage event is the processing step a post
+        // left due (`crate::state::settle_lineage_events`).
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, before this handler inspects anything else the
+        // request carries: a DataZone permission is held on a domain, so a caller holds
+        // none on an identifier this store serves no domain for, and the listing is denied
+        // before any filter is read, any pagination token is decoded or any resource
+        // looked up, rather than reported as a miss or as invalid input.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(ListLineageEventsErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // A token this service never issued satisfies `PaginationToken`'s modelled length,
+        // so it is refused HERE — by the handler, after authorization — and not by the
+        // validation stage.
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(decode_page_token(token).ok_or_else(|| {
+                ListLineageEventsErrorModeled::ValidationException(ValidationException {
+                    message: "nextToken is not a token this service issued".to_string(),
+                })
+            })?),
+            None => None,
+        };
+        let page_size = input
+            .max_results
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(MAX_MAX_RESULTS)
+            .clamp(MIN_MAX_RESULTS, MAX_MAX_RESULTS);
+        let descending = input.sort_order.as_deref() == Some(SORT_ORDER_DESCENDING);
+
+        // The window the request selects, as the instants the stored events are compared
+        // against: a bound the request leaves out does not bound the listing at all, and an
+        // event stating exactly a named bound is inside the window — the reading the other
+        // timestamp-windowed listing of this service applies (`ListTimeSeriesDataPoints`).
+        let timestamp_after = match input.timestamp_after {
+            Some(at) => Some(at.to_millis().map_err(|_| {
+                ListLineageEventsErrorModeled::ValidationException(ValidationException {
+                    message: "timestampAfter is not an instant this service can compare"
+                        .to_string(),
+                })
+            })?),
+            None => None,
+        };
+        let timestamp_before = match input.timestamp_before {
+            Some(at) => Some(at.to_millis().map_err(|_| {
+                ListLineageEventsErrorModeled::ValidationException(ValidationException {
+                    message: "timestampBefore is not an instant this service can compare"
+                        .to_string(),
+                })
+            })?),
+            None => None,
+        };
+
+        // What is left for the lookup is a domain on its way out. This operation models no
+        // `ResourceNotFoundException`, so that one is refused as invalid input naming the
+        // member to fix, rather than answered as a domain with no events. The liveness
+        // notion is `GetLineageEvent`'s, so the listing and the reader agree on which
+        // domains still hold events.
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            ListLineageEventsErrorModeled::ValidationException(ValidationException {
+                message: "domainIdentifier does not name a domain in this account".to_string(),
+            })
+        })?;
+
+        // One total order over the events every filter keeps: by the key
+        // `LineageEvent::order_key` states, the instant the event itself reports. Collecting
+        // into a `BTreeMap` is what sorts it, and the key is what a page's token carries, so
+        // the next page resumes exactly after the event this one ended on however the stored
+        // map has changed.
+        let ordered: BTreeMap<String, &LineageEvent> = domain
+            .lineage_events
+            .values()
+            .filter(|event| {
+                input
+                    .processing_status
+                    .as_deref()
+                    .is_none_or(|status| event.processing_status == status)
+            })
+            .filter(|event| timestamp_after.is_none_or(|from| event.event_time_ms >= from))
+            .filter(|event| timestamp_before.is_none_or(|until| event.event_time_ms <= until))
+            .map(|event| (event.order_key(), event))
+            .collect();
+        let mut ordered: Vec<(String, &LineageEvent)> = ordered.into_iter().collect();
+        // `DESCENDING` walks the same sequence backwards.
+        if descending {
+            ordered.reverse();
+        }
+        // Resume AFTER the key the previous page ended on, in whichever direction this page
+        // runs — located by comparison, so an event posted or deleted between two pages
+        // cannot make the next page skip or repeat a different one.
+        let start = match resume_after.as_deref() {
+            Some(after) => ordered.partition_point(|(key, _)| {
+                if descending {
+                    key.as_str() >= after
+                } else {
+                    key.as_str() <= after
+                }
+            }),
+            None => 0,
+        };
+        let remaining = &ordered[start..];
+
+        // Rendered through the one view every operation that reports a stored event uses,
+        // so this listing cannot describe an event differently from its own reader.
+        let items: Vec<LineageEventSummary> = remaining
+            .iter()
+            .take(page_size)
+            .map(|(_, event)| event.item())
+            .collect();
+        // A token only when a selected event is left over, and it names the key this page
+        // ended on, so the next call resumes exactly after it.
+        let next_token = (remaining.len() > page_size)
+            .then(|| encode_page_token(&remaining[page_size - 1].0));
+
+        Ok(ListLineageEventsOutput {
+            items: Some(items),
+            next_token,
+        })
     }
 }

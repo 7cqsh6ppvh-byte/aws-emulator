@@ -116,15 +116,12 @@ impl Subscription {
     /// operation="ListSubscriptions") — so the field is not the caller's to pick; only
     /// `sortOrder` is. Two subscriptions changed in the same millisecond are ordered by
     /// id after it, which is what makes the key TOTAL, so a page's token (which carries
-    /// this key) resumes after exactly one of them. The separator is a NUL, which no
-    /// `SubscriptionId` admits.
+    /// this key) resumes after exactly one of them.
     ///
-    /// The instant is biased into the unsigned range and zero-padded, so the TEXT order
-    /// of the key is the NUMERIC order of the instant over the whole of `i64` rather
-    /// than over the non-negative instants a clock happens to produce.
+    /// Formed by [`super::instant_order_key`], the one place the bias and padding that
+    /// make the text order of such a key its numeric order are written.
     pub fn order_key(&self) -> String {
-        let position = i128::from(self.updated_at_ms) - i128::from(i64::MIN);
-        format!("{position:020}\u{0}{}", self.id)
+        super::instant_order_key(self.updated_at_ms, &self.id)
     }
 }
 

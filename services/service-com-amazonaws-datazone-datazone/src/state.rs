@@ -4137,6 +4137,26 @@ pub fn name_sort_key(name: &str, id: &str) -> String {
     format!("{name}\u{0}{id}")
 }
 
+/// The ordering key a listing sorted by an INSTANT uses: the instant `ms` stands at,
+/// then the resource's id.
+///
+/// Two resources carrying the same instant still have one stable position each, so the
+/// key is a TOTAL order and a page's token (which carries this key) resumes after
+/// exactly one of them. The separator is a NUL, which no identifier shape this service
+/// stores admits, so the key cannot be ambiguous between the two parts.
+///
+/// The instant is biased into the unsigned range and zero-padded, so the TEXT order of
+/// the key is the NUMERIC order of the instant over the whole of `i64` rather than over
+/// the non-negative instants a clock happens to produce.
+///
+/// The one place that bias and that padding width are written, so two listings ordered
+/// by an instant cannot drift apart ([`Subscription::order_key`],
+/// [`LineageEvent::order_key`]).
+pub fn instant_order_key(ms: i64, id: &str) -> String {
+    let position = i128::from(ms) - i128::from(i64::MIN);
+    format!("{position:020}\u{0}{id}")
+}
+
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
 ///
 /// Answer `None` with a modelled server error, never with a fresh engine.

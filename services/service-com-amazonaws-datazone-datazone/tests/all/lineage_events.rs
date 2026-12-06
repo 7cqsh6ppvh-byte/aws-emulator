@@ -54,18 +54,23 @@ const TOKEN_CONFLICT: &str = "Conflict exception occurred while processing Linea
 
 /// The path `PostLineageEvent` and `ListLineageEvents` are bound to (smithy_query
 /// operation="PostLineageEvent").
-fn events_path(domain: &str) -> String {
+pub(crate) fn events_path(domain: &str) -> String {
     format!("/v2/domains/{domain}/lineage/events")
 }
 
 /// The path one event is addressed at (smithy_query operation="GetLineageEvent").
-fn event_path(domain: &str, event: &str) -> String {
+pub(crate) fn event_path(domain: &str, event: &str) -> String {
     format!("/v2/domains/{domain}/lineage/events/{event}")
 }
 
 /// One OpenLineage run event, as a producer sends it: the members a run event states, plus
 /// the `producer` and `schemaURL` the OpenLineage envelope carries.
-fn run_event(event_type: Option<&str>, run_id: &str, job: Value, event_time: &str) -> Value {
+pub(crate) fn run_event(
+    event_type: Option<&str>,
+    run_id: &str,
+    job: Value,
+    event_time: &str,
+) -> Value {
     let mut event = json!({
         "eventTime": event_time,
         "producer": "https://github.com/OpenLineage/OpenLineage/tree/1.9.0/integration/airflow",
@@ -80,12 +85,12 @@ fn run_event(event_type: Option<&str>, run_id: &str, job: Value, event_time: &st
 }
 
 /// A dataset an OpenLineage event lists as a run's input or output.
-fn dataset(namespace: &str, name: &str) -> Value {
+pub(crate) fn dataset(namespace: &str, name: &str) -> Value {
     json!({ "namespace": namespace, "name": name })
 }
 
 /// `event` with the datasets a run read and wrote added to it.
-fn with_datasets(mut event: Value, inputs: Vec<Value>, outputs: Vec<Value>) -> Value {
+pub(crate) fn with_datasets(mut event: Value, inputs: Vec<Value>, outputs: Vec<Value>) -> Value {
     if let Some(object) = event.as_object_mut() {
         object.insert("inputs".to_string(), json!(inputs));
         object.insert("outputs".to_string(), json!(outputs));
@@ -346,7 +351,12 @@ fn refused_payloads() -> Vec<Refused> {
 
 /// Post `payload` to `domain`, with `token` as the request's `Client-Token` when it names
 /// one.
-async fn post_event(dz: &Emulator, domain: &str, payload: &[u8], token: Option<&str>) -> Answer {
+pub(crate) async fn post_event(
+    dz: &Emulator,
+    domain: &str,
+    payload: &[u8],
+    token: Option<&str>,
+) -> Answer {
     let headers: Vec<(&str, &str)> = token
         .map(|token| vec![("client-token", token)])
         .unwrap_or_default();
@@ -357,7 +367,7 @@ async fn post_event(dz: &Emulator, domain: &str, payload: &[u8], token: Option<&
 /// The epoch SECOND an instant the service reported stands at, whichever rendering the
 /// protocol binds it in: a header-bound timestamp is an HTTP date, a body-bound one is
 /// epoch seconds, and both name one instant.
-fn reported_second(rendered: &str) -> i64 {
+pub(crate) fn reported_second(rendered: &str) -> i64 {
     for format in [Format::HttpDate, Format::DateTime, Format::DateTimeWithOffset] {
         if let Ok(instant) = DateTime::from_str(rendered, format) {
             return instant.secs();
@@ -372,7 +382,7 @@ fn reported_second(rendered: &str) -> i64 {
 
 /// The epoch SECOND an OpenLineage `eventTime` stands at: what the service must report
 /// back for an event that stated it.
-fn stated_second(event_time: &str) -> i64 {
+pub(crate) fn stated_second(event_time: &str) -> i64 {
     for format in [Format::DateTime, Format::DateTimeWithOffset] {
         if let Ok(instant) = DateTime::from_str(event_time, format) {
             return instant.secs();

@@ -196,6 +196,26 @@ impl LineageEvent {
         self.event == payload
     }
 
+    /// This event's position in the one total order a listing of lineage events pages
+    /// over: the instant the event itself states, then its own id.
+    ///
+    /// The instant is the ordering a listing of lineage events is windowed and sorted by
+    /// — `timestampAfter`/`timestampBefore` bound "the after timestamp of a lineage
+    /// event" and "the before timestamp of a lineage event", and `sortOrder` is the only
+    /// ordering member the operation takes (smithy_query
+    /// operation="ListLineageEvents") — so the field is not the caller's to pick. Two
+    /// events stating the same millisecond are ordered by id after it, which is what
+    /// makes the key TOTAL, so a page's token (which carries this key) resumes after
+    /// exactly one of them.
+    ///
+    /// Formed by [`super::instant_order_key`], the one place the bias and padding that
+    /// make the text order of such a key its numeric order are written — a run event may
+    /// state an instant before the epoch, which is what that bias is for.
+    #[must_use]
+    pub fn order_key(&self) -> String {
+        super::instant_order_key(self.event_time_ms, &self.id)
+    }
+
     /// This event as the modelled `LineageEventSummary` a listing reports it with.
     ///
     /// Every member is read off the stored record, so a listing and `GetLineageEvent`
