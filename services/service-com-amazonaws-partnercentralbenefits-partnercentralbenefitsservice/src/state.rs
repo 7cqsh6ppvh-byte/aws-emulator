@@ -3447,6 +3447,25 @@ pub fn revision_conflict_message(id: &str, current: &str, requested: &str) -> St
     format!("benefit application {id} is at revision {current}, not {requested}")
 }
 
+/// The refusal a write is answered with when it names a revision the stored application
+/// is not at, or `None` when it is building on the record's current revision.
+///
+/// The optimistic-concurrency gate: a write carrying any revision other than the stored
+/// one ([`BenefitApplication::revision_text`]) is refused rather than overwriting a newer
+/// write, whichever operation checks a revision (`UpdateBenefitApplication`,
+/// `AmendBenefitApplication`) — so, exactly as for the state gate above
+/// ([`terminal_change_refusal`]), the comparison and the refusal it is answered with are
+/// one construction every such operation reaches, worded by [`revision_conflict_message`].
+pub fn revision_conflict_refusal(
+    application: &BenefitApplication,
+    requested: &str,
+) -> Option<crate::ops::types::ConflictException> {
+    let current = application.revision_text();
+    (current != requested).then(|| crate::ops::types::ConflictException {
+        message: revision_conflict_message(&application.id, &current, requested),
+    })
+}
+
 /// The entitlement gate: `Some(..)` when the calling account holds no active AWS partner
 /// benefit, and the request must be refused with the modelled `AccessDeniedException`
 /// (served with [`ACCESS_DENIED_STATUS`]) instead of being served.

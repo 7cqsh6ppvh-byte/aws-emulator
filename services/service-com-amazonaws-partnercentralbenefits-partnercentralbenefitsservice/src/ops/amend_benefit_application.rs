@@ -973,17 +973,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(AmendBenefitApplicationErrorModeled::ConflictException(refusal).into());
         }
 
-        if application.revision_text() != input.revision {
-            return Err(AmendBenefitApplicationErrorModeled::ConflictException(
-                ConflictException {
-                    message: crate::state::revision_conflict_message(
-                        &application.id,
-                        &application.revision_text(),
-                        &input.revision,
-                    ),
-                },
-            )
-            .into());
+        // Optimistic concurrency: the request must name the revision the stored record is
+        // at, or the amendment is refused rather than overwriting a newer write. The
+        // comparison and the refusal it is answered with are the one construction
+        // [`crate::state::revision_conflict_refusal`], which both revision-checking
+        // operations of this service reach.
+        if let Some(refusal) = crate::state::revision_conflict_refusal(application, &input.revision)
+        {
+            return Err(AmendBenefitApplicationErrorModeled::ConflictException(refusal).into());
         }
 
         // How many amendments one request may carry is a bound this service puts on a

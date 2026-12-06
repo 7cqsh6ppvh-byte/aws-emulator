@@ -410,17 +410,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        if application.revision_text() != input.revision {
-            return Err(UpdateBenefitApplicationErrorModeled::ConflictException(
-                ConflictException {
-                    message: crate::state::revision_conflict_message(
-                        &application.id,
-                        &application.revision_text(),
-                        &input.revision,
-                    ),
-                },
-            )
-            .into());
+        // Optimistic concurrency: the request must name the revision the stored record is
+        // at, or the write is refused rather than overwriting a newer one. The comparison
+        // and the refusal it is answered with are the one construction
+        // [`crate::state::revision_conflict_refusal`], which both revision-checking
+        // operations of this service reach.
+        if let Some(refusal) = crate::state::revision_conflict_refusal(application, &input.revision)
+        {
+            return Err(UpdateBenefitApplicationErrorModeled::ConflictException(refusal).into());
         }
 
         // `BenefitApplicationDetails` is an unconstrained `Document`, so the bounds on a
