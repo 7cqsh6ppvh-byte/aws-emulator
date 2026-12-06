@@ -521,6 +521,19 @@ const PUBLISHED_CONTROLS: &[PublishedControl] = &[
         governed_resources: &["AWS::EC2::SecurityGroup"],
         implementation: (CONFIG_RULE, "VPC_SG_OPEN_ONLY_TO_AUTHORIZED_PORTS"),
     },
+    // The first of the catalog's detective controls over Secrets Manager secrets: it
+    // governs one resource type, and the implementing rule's own KMS key parameter makes
+    // its parameter summary OPTIONAL.
+    PublishedControl {
+        alias: "CONFIG.SECRETSMANAGER.DT.1",
+        identifier: "cvyb00yl82opa9octif63s9b1",
+        name: "Checks if all secrets in AWS Secrets Manager are encrypted using an AWS Key \
+               Management Service (AWS KMS) customer master key (CMK)",
+        severity: "MEDIUM",
+        parameter_requirement_summary: "OPTIONAL",
+        governed_resources: &["AWS::SecretsManager::Secret"],
+        implementation: (CONFIG_RULE, "SECRETSMANAGER_USING_CMK"),
+    },
     PublishedControl {
         alias: "CONFIG.WAFV2.DT.1",
         identifier: "e2295tj5r7h3b8s220ma33bxd",
@@ -554,6 +567,9 @@ const PUBLISHED_RELEASE_INSTANTS: &[(&str, i64)] = &[
     ("24izmu4k16gv9tvd7sexnyrfy", 1_542_240_000),
     // The proactive control published under the `CT.EC2.PR.4` designator.
     ("39o509cq5imkyls30q7qc6ynd", 1_669_593_600),
+    // The detective control over Secrets Manager secrets encrypted with a customer master
+    // key, released with the control over API Gateway stage SSL certificates.
+    ("cvyb00yl82opa9octif63s9b1", 1_594_771_200),
 ];
 
 /// Page sizes the filtered walks below are driven with: the service's own default, one
@@ -1385,6 +1401,89 @@ async fn a_published_control_of_any_behavior_resolves_through_get_control() {
             "case {case}: GetControl must report the designator the control is published \
              under, got {:?}",
             aliases(&control)
+        );
+    }
+}
+
+/// Every reader of a published control reports the SAME designators, and they are the ones
+/// the catalog publishes the control under: the unfiltered listing, the
+/// `Implementations.Identifiers` page a client walks one implementing surface with, and
+/// the `GetControl` read of the published ARN.
+///
+/// `Aliases` is "[a] list of alternative identifiers for the control ... human-readable
+/// designators" (`smithy_query(query="shape", shape="ControlSummary")`), so it is the key
+/// a client joins a designator onto a control by. A control served under its published ARN
+/// with that list emptied leaves the join unanswerable, and one whose designators appear on
+/// a single reader leaves a client that harvested the ARN from a filtered page unable to
+/// re-read them — which is why the agreement BETWEEN the readers is asserted here and not
+/// only the per-reader content.
+///
+/// The rows are the identity table, so they span every designator family the catalog
+/// publishes controls under (`CONFIG.…`, `AWS-GR_…`, `SH.…`), both implementing surfaces,
+/// and both members of each pair of controls that share one implementation.
+#[tokio::test]
+async fn every_reader_of_a_published_control_reports_the_same_designators() {
+    let emulator = Emulator::new();
+    let listed: BTreeMap<String, Value> =
+        drain(&emulator, "/list-controls", "Controls", None, "{}")
+            .await
+            .into_iter()
+            .filter_map(|control| {
+                control["Arn"]
+                    .as_str()
+                    .map(|arn| (arn.to_string(), control.clone()))
+            })
+            .collect();
+    assert!(
+        !listed.is_empty(),
+        "case catalog: ListControls must publish the catalog's controls"
+    );
+
+    for row in PUBLISHED_CONTROLS {
+        let arn = catalog_arn(row.identifier);
+        let summary = listed
+            .get(&arn)
+            .unwrap_or_else(|| panic!("case {}: the catalog must publish {arn}", row.alias));
+        let published = aliases(summary);
+        assert!(
+            published.contains(&row.alias.to_string()),
+            "case {}: expected the listing to report the designator the catalog publishes \
+             this control under, got {published:?}",
+            row.alias
+        );
+
+        // The filtered page a client walks the implementing surface with, over the whole
+        // selection and then one control per page.
+        let body = format!(
+            r#"{{"Filter":{{"Implementations":{{"Identifiers":["{}"]}}}}}}"#,
+            row.implementation.1
+        );
+        for page_size in [None, Some(1u32)] {
+            let case = format!("{} maxResults={page_size:?}", row.alias);
+            let selected =
+                drain(&emulator, "/list-controls", "Controls", page_size, &body).await;
+            let filtered = selected
+                .iter()
+                .find(|control| control["Arn"].as_str() == Some(arn.as_str()))
+                .unwrap_or_else(|| panic!("case {case}: the filter must select {arn}"));
+            assert_eq!(
+                aliases(filtered),
+                published,
+                "case {case}: the filtered page must report the designators the listing \
+                 reports, got {:?}",
+                aliases(filtered)
+            );
+        }
+
+        let read_back = emulator
+            .ok("/get-control", &format!(r#"{{"ControlArn":"{arn}"}}"#))
+            .await;
+        assert_eq!(
+            aliases(&read_back),
+            published,
+            "case {}: GetControl must report the designators the listing reports, got {:?}",
+            row.alias,
+            aliases(&read_back)
         );
     }
 }

@@ -190,18 +190,23 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "secretsmanager-using-cmk",
-        name: "Checks if all secrets in AWS Secrets Manager are encrypted using a customer \
-               managed key that was created in AWS Key Management Service (AWS KMS)",
-        description: "Checks if all secrets in AWS Secrets Manager are encrypted using a \
-                      customer managed key that was created in AWS Key Management Service \
-                      (AWS KMS). The rule is NON_COMPLIANT if a secret is encrypted using \
-                      the AWS managed key aws/secretsmanager.",
+        // The implementing rule's own published text, which states the criterion against the
+        // customer master key (CMK) the secret has to be encrypted with and names the
+        // default AWS KMS key as the non-compliant case.
+        name: "Checks if all secrets in AWS Secrets Manager are encrypted using an AWS Key \
+               Management Service (AWS KMS) customer master key (CMK)",
+        description: "Checks if all secrets in AWS Secrets Manager are encrypted using an \
+                      AWS Key Management Service (AWS KMS) customer master key (CMK). This \
+                      rule is NON_COMPLIANT if a secret is encrypted using the default AWS \
+                      KMS key",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("SECRETSMANAGER_USING_CMK"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the first of its detective controls over
+        // Secrets Manager, beside `CONFIG.SECRETSMANAGER.DT.5`.
+        designators: &["CONFIG.SECRETSMANAGER.DT.1"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -780,5 +785,12 @@ pub(super) const PUBLISHED_CONFIG_RULE_CATALOG_RECORDS: &[PublishedCatalogRecord
         slug: "alb-waf-enabled",
         identifier: "cbjkljv39xm9pnuitpntsm4xd",
         release_time: Some(1_594_166_400),
+    },
+    // Released together with the control over API Gateway stage SSL certificates above,
+    // which carries the same instant: one release, one instant.
+    PublishedCatalogRecord {
+        slug: "secretsmanager-using-cmk",
+        identifier: "cvyb00yl82opa9octif63s9b1",
+        release_time: Some(1_594_771_200),
     },
 ];

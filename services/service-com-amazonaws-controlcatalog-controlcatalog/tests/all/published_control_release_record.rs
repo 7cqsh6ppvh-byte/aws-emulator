@@ -448,6 +448,20 @@ const PUBLISHED_RECORDS: &[PublishedRecord] = &[
                       top of a user name and password.",
         release_time: 1_542_240_000,
     },
+    // A control over the key a Secrets Manager secret is encrypted with: its description
+    // restates the name and closes with the implementing rule's own criterion, left
+    // unpunctuated as the catalog publishes it, and its release instant is shared with the
+    // control over API Gateway stage SSL certificates released beside it.
+    PublishedRecord {
+        identifier: "cvyb00yl82opa9octif63s9b1",
+        name: "Checks if all secrets in AWS Secrets Manager are encrypted using an AWS Key \
+               Management Service (AWS KMS) customer master key (CMK)",
+        description: "Checks if all secrets in AWS Secrets Manager are encrypted using an \
+                      AWS Key Management Service (AWS KMS) customer master key (CMK). This \
+                      rule is NON_COMPLIANT if a secret is encrypted using the default AWS \
+                      KMS key",
+        release_time: 1_594_771_200,
+    },
 ];
 
 /// The implementation type the catalog publishes for a control an AWS Config managed rule
