@@ -66,12 +66,14 @@
 //!
 //! The same rule governs a video, over media this process really reads: a `Start…` operation
 //! establishes with this emulator's own Amazon S3 that the object it was given is served and
-//! takes the media in ([`video_source`]), MEASURES it — the codec, the container, the geometry,
-//! the rate and the duration its own container declares, and, where the analysis has a detector
-//! in this process, the labels its decoded frames carry, the faces located in them, or how each
-//! of them is lit ([`video_media`]) — records the request
-//! and that measurement as a job of [`video_jobs`], and hands back the identifier the matching
-//! `Get…` operation reads that job by, with the job's status owed by the clock. That start is
+//! takes the media in ([`video_source`]), records the request as a job of [`video_jobs`] and
+//! hands back the identifier the matching `Get…` operation reads that job by. The analysis it
+//! starts is ASYNCHRONOUS, as the API documents it, so the media is MEASURED off that request —
+//! the codec, the container, the geometry, the rate and the duration its own container
+//! declares, and, where the analysis has a detector in this process, the labels its decoded
+//! frames carry, the faces located in them, or how each of them is lit ([`video_media`]) — and
+//! what it measured is written onto the job it was started for, which the job's status waits
+//! for beside the span the clock owes it. That start is
 //! one sequence for the whole family, so it lives once in [`video_analysis`], and REPORTING the
 //! job a start recorded is one sequence too, so it lives once in [`video_report`]: a `Get…`
 //! operation resolves the identifier to a job of its own analysis, reports the status the

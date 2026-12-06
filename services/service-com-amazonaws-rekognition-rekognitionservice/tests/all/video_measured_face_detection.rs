@@ -37,11 +37,11 @@ use crate::face_collections::{bytes_image, call, Reply};
 use crate::face_detection::{harness_with_object_store, s3, Portrait};
 
 /// The bucket the videos of this suite live in.
-const BUCKET: &str = "rekognition-measured-face-videos";
+pub(crate) const BUCKET: &str = "rekognition-measured-face-videos";
 
 /// The keys this suite stages its media at: a real MP4 carrying a drawn face, and an object
 /// that is not a container at all.
-const CLIP_KEY: &str = "faces/clip.mp4";
+pub(crate) const CLIP_KEY: &str = "faces/clip.mp4";
 const OPAQUE_KEY: &str = "faces/not-a-video.mp4";
 
 /// The clip's own length and rate. The geometry is the drawn portrait's own.
@@ -137,7 +137,10 @@ pub(crate) fn fixture_clip() -> Vec<u8> {
 }
 
 /// The emulator with the fixture clip and the opaque object staged in [`BUCKET`].
-async fn seeded() -> MultiServiceRouter {
+///
+/// Shared with the suites that read what a face analysis of this clip reports, so the staged
+/// media is staged one way.
+pub(crate) async fn seeded() -> MultiServiceRouter {
     let router = harness_with_object_store();
     assert_eq!(
         s3(&router, &format!("/{BUCKET}"), &[]).await,
@@ -163,7 +166,7 @@ async fn seeded() -> MultiServiceRouter {
 }
 
 /// Start a face analysis on `key`, with the attribute set `attributes` asks for.
-async fn start_faces(
+pub(crate) async fn start_faces(
     router: &MultiServiceRouter,
     case: &str,
     key: &str,
@@ -187,7 +190,11 @@ async fn start_faces(
 }
 
 /// One `GetFaceDetection` read of `job_id`, with the choices `extra` makes.
-async fn get_faces(router: &MultiServiceRouter, job_id: &str, extra: Value) -> Reply {
+pub(crate) async fn get_faces(
+    router: &MultiServiceRouter,
+    job_id: &str,
+    extra: Value,
+) -> Reply {
     let mut body = extra;
     body.as_object_mut()
         .expect("the extra members are an object")
@@ -197,7 +204,12 @@ async fn get_faces(router: &MultiServiceRouter, job_id: &str, extra: Value) -> R
 
 /// Read the job until it reports its terminal status, or until [`SETTLE_DEADLINE`] has passed
 /// without it doing so.
-async fn finished(router: &MultiServiceRouter, case: &str, job_id: &str, extra: Value) -> Reply {
+pub(crate) async fn finished(
+    router: &MultiServiceRouter,
+    case: &str,
+    job_id: &str,
+    extra: Value,
+) -> Reply {
     let deadline = Instant::now() + SETTLE_DEADLINE;
     loop {
         let reply = get_faces(router, job_id, extra.clone()).await;

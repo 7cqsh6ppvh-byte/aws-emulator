@@ -276,8 +276,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this analysis minted is refused either way.
         let detected: Vec<LabelDetection> = reported
             .job
-            .media
-            .as_ref()
+            .media()
             .map(|media| reported_detections(media, &aggregate_by, &sort_by))
             .unwrap_or_default();
         let page = crate::state::video_report::results_page(
@@ -293,7 +292,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that is still running are not reported, and neither is a cursor into them, what was
         // measured of the media, or the model that measured it.
         let measured = match reported.status {
-            JobStatus::Succeeded => reported.job.media.as_ref(),
+            JobStatus::Succeeded => reported.job.media(),
             JobStatus::InProgress => None,
         };
         let (labels, next_token) = match reported.status {

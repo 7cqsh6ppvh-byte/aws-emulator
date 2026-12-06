@@ -251,8 +251,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let held = state.lock();
             reported
                 .job
-                .media
-                .as_ref()
+                .media()
                 .map(|media| recognised_celebrities(&held.celebrities, media))
                 .unwrap_or_default()
         };
@@ -274,7 +273,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is still running are not reported, and neither is a cursor into them or what was
         // measured of the media.
         let measured = match reported.status {
-            JobStatus::Succeeded => reported.job.media.as_ref(),
+            JobStatus::Succeeded => reported.job.media(),
             JobStatus::InProgress => None,
         };
         let (celebrities, next_token) = match reported.status {

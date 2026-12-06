@@ -12,11 +12,17 @@
 //! on, the request it was started with and when it was started, and its status is a function
 //! of the clock and nothing else.
 //!
-//! WHAT A JOB CARRIES OF THE MEDIA: the start that minted it measures the video it was given
-//! ([`super::video_media`]) and the job keeps what was measured, so the `Get…` operation that
-//! reports the job reports that one analysis rather than measuring the media again on every
-//! poll. Media this process cannot read leaves the job with nothing measured, which is what
-//! the reporting operations then leave absent.
+//! WHAT A JOB CARRIES OF THE MEDIA: the start that minted it has the video it was given
+//! measured ([`super::video_media`]) and the job keeps what was measured, so the `Get…`
+//! operation that reports the job reports that one analysis rather than measuring the media
+//! again on every poll. Media this process cannot read leaves the job with nothing measured,
+//! which is what the reporting operations then leave absent.
+//!
+//! The analysis is ASYNCHRONOUS — a `Start…` call "starts asynchronous detection … in a stored
+//! video" and answers with the identifier — so the measurement runs OFF the request that
+//! started it and the record says whether it has landed yet ([`Measured`]): a job is reported
+//! running until its own analysis has finished and the span the clock owes the transition has
+//! passed, and never finished with a result some other call measured.
 //!
 //! The store lives in this process's memory, so it is BOUNDED twice: by how many jobs may be
 //! running at one instant ([`MAX_CONCURRENT_JOBS`], the condition the modelled
@@ -77,6 +83,37 @@ impl JobStatus {
     }
 }
 
+/// What the analysis a job records has measured off its media.
+///
+/// The measurement runs off the request that started the job (see this module's docs), so the
+/// record carries the two states it can be in: still running, or landed with what it measured.
+/// The distinction is what keeps a job's results ITS OWN analysis's — a job is not reported
+/// finished before the work it was started for has finished — and it tells media this process
+/// could not read, which measures nothing at all, from a measurement that has not happened yet.
+#[derive(Debug, Clone)]
+pub enum Measured {
+    /// The analysis started with the job is still measuring the media.
+    Running,
+    /// It has finished: what it measured, or `None` for media this process could not read.
+    Landed(Option<super::video_media::MeasuredMedia>),
+}
+
+impl Measured {
+    /// What the analysis measured, or `None` while it is still measuring and for media this
+    /// process could not read.
+    pub fn media(&self) -> Option<&super::video_media::MeasuredMedia> {
+        match self {
+            Self::Running => None,
+            Self::Landed(measured) => measured.as_ref(),
+        }
+    }
+
+    /// Whether the measurement has finished, whatever it measured.
+    pub fn has_landed(&self) -> bool {
+        matches!(self, Self::Landed(_))
+    }
+}
+
 /// One stored-video analysis job, as the `Start…` call that minted it recorded it.
 #[derive(Debug, Clone)]
 pub struct VideoJob {
@@ -107,15 +144,18 @@ pub struct VideoJob {
     /// instant is STORED rather than waited for: nothing sleeps, and the status below is
     /// computed from the clock whenever it is asked for.
     pub completes_at: SystemTime,
-    /// What the start measured off the media this job runs on, or `None` for media this
-    /// process could not read. It is the job's RESULT, which the matching `Get…` operation
-    /// reports.
-    pub media: Option<super::video_media::MeasuredMedia>,
+    /// What the analysis started with this job measured off the media it runs on: the job's
+    /// RESULT, which the matching `Get…` operation reports once it has landed.
+    pub measured: Measured,
 }
 
 impl VideoJob {
     /// The job `analysis` starts at `started_at` on `video`, due to finish one
     /// [`COMPLETION_SPAN`] later.
+    ///
+    /// It is recorded with NOTHING measured and nothing left to measure: a start that has an
+    /// analysis running over the job's media says so ([`Measured::Running`]), which is what
+    /// holds the job's status back until that analysis has landed.
     pub fn new(
         job_id: String,
         analysis: &str,
@@ -132,14 +172,23 @@ impl VideoJob {
             parameters: Vec::new(),
             started_at,
             completes_at: started_at + COMPLETION_SPAN,
-            media: None,
+            measured: Measured::Landed(None),
         }
     }
 
-    /// The job's status at `now`: still running until the instant its analysis is due, and
-    /// finished from that instant on.
+    /// What this job's own analysis measured off its media, once it has — see [`Measured`].
+    pub fn media(&self) -> Option<&super::video_media::MeasuredMedia> {
+        self.measured.media()
+    }
+
+    /// The job's status at `now`: still running until the instant its analysis is due AND the
+    /// measurement it was started for has landed, and finished from then on.
+    ///
+    /// Both have to hold: the span is what a caller polling straight after the start observes,
+    /// and the landed measurement is what makes a finished job's results the ones its own
+    /// analysis measured rather than the empty answer of work still running.
     pub fn status_at(&self, now: SystemTime) -> JobStatus {
-        if now < self.completes_at {
+        if now < self.completes_at || !self.measured.has_landed() {
             JobStatus::InProgress
         } else {
             JobStatus::Succeeded
@@ -211,6 +260,21 @@ impl VideoJobs {
     /// [`MAX_CONCURRENT_JOBS`].
     pub fn at_concurrency_limit(&self, now: SystemTime) -> bool {
         self.running_at(now) >= MAX_CONCURRENT_JOBS
+    }
+
+    /// Land what the analysis of the job `job_id` measured, as the measurement started with it
+    /// finishes.
+    ///
+    /// A job the bounded store has since forgotten has nothing to land, and a job whose
+    /// measurement has already landed keeps it: one start's analysis is measured once.
+    pub fn landed(&mut self, job_id: &str, measured: Option<super::video_media::MeasuredMedia>) {
+        if let Some(job) = self
+            .jobs
+            .get_mut(job_id)
+            .filter(|job| !job.measured.has_landed())
+        {
+            job.measured = Measured::Landed(measured);
+        }
     }
 
     /// Record `job`, forgetting the oldest remembered job once the store is full.

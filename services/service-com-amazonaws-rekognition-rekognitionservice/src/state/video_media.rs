@@ -46,11 +46,12 @@
 //! before any work starts: how many frames are measured ([`MAX_ANALYSED_FRAMES`]), how many
 //! samples are decoded to reach them ([`MAX_DECODED_SAMPLES`]), how many pixels one frame and
 //! one start may hold ([`MAX_FRAME_PIXELS`], [`MAX_ANALYSED_PIXELS`]) and how long the whole
-//! measurement may run ([`MAX_ANALYSIS_TIME`]). The work is CPU-bound, so a request path
-//! reaches it through [`measured_media`] on tokio's blocking pool; media past a ceiling, media
-//! this process cannot decode and media that is not a container at all are all measured as far
-//! as they can be and no further — a job starts either way, since the object exists and the
-//! start only reports that the analysis began.
+//! measurement may run ([`MAX_ANALYSIS_TIME`]). The work is CPU-bound and is not the work of
+//! the request that started it: [`super::video_analysis::start`] runs [`measured_bytes`] on
+//! tokio's blocking pool and the job it was started for reports it once it has landed. Media
+//! past a ceiling, media this process cannot decode and media that is not a container at all
+//! are all measured as far as they can be and no further — a job starts either way, since the
+//! object exists and the start only reports that the analysis began.
 
 use std::io::Cursor;
 use std::time::{Duration, Instant};
@@ -219,28 +220,17 @@ pub struct MeasuredFrame {
     pub appearance: Option<super::video_segments::FrameAppearance>,
 }
 
-/// What the media a start was given carries, measured OFF the async worker.
-///
-/// `None` for bytes that are not a container this process reads, or that carry no video
-/// track: there is nothing measured to report, which is a different thing from a measurement
-/// that found nothing.
-pub async fn measured_media(media: Vec<u8>, measurement: Measurement) -> Option<MeasuredMedia> {
-    match ::tokio::task::spawn_blocking(move || measured_bytes(&media, &measurement)).await {
-        Ok(measured) => measured,
-        Err(error) => {
-            ::tracing::error!(error = %error, "measuring a stored video did not complete");
-            None
-        }
-    }
-}
-
 /// What one video's bytes carry, inside a PANIC BARRIER, as every read of a caller's container
 /// in this workspace is: a demuxer that trips an assertion on a file nobody wrote by the book
 /// must leave the analysis with nothing measured rather than take the process down. The start
 /// still mints its job, and a job that measured nothing is an answer this service already has.
 ///
-/// CPU-bound: a request path reaches it through [`measured_media`], which runs it on the
-/// blocking pool.
+/// `None` for bytes that are not a container this process reads, or that carry no video track:
+/// there is nothing measured to report, which is a different thing from a measurement that
+/// found nothing.
+///
+/// CPU-bound, and not a request's work: [`super::video_analysis::start`] runs it on tokio's
+/// BLOCKING pool, off the request that started the analysis.
 pub fn measured_bytes(media: &[u8], measurement: &Measurement) -> Option<MeasuredMedia> {
     match ::std::panic::catch_unwind(|| measured_container(media, measurement)) {
         Ok(measured) => measured,

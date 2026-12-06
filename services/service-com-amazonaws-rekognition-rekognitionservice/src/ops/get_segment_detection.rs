@@ -259,8 +259,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .stated_list(crate::ops::start_segment_detection::SEGMENT_TYPES_MEMBER);
         let detected: Vec<SegmentDetection> = reported
             .job
-            .media
-            .as_ref()
+            .media()
             .map(|media| {
                 crate::state::video_segments::detected_segments(
                     media,
@@ -282,7 +281,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that is still running are not reported, and neither is a cursor into them or what was
         // measured of the media.
         let measured = match reported.status {
-            JobStatus::Succeeded => reported.job.media.as_ref(),
+            JobStatus::Succeeded => reported.job.media(),
             JobStatus::InProgress => None,
         };
         let (segments, next_token) = match reported.status {

@@ -41,7 +41,7 @@
 //! `video_label_detection_results`).
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_rekognition_rekognitionservice::state::video_jobs::{
@@ -148,6 +148,33 @@ fn recorded_job(engine: &engine::InMemoryEngine, case: &str, job_id: &str) -> Vi
         .get(job_id)
         .cloned()
         .unwrap_or_else(|| panic!("case {case:?}: no job was recorded under {job_id:?}"))
+}
+
+/// How long the analysis a start began is given to finish, and how often the record is looked
+/// at while it has not. The deadline is generous because what is waited for is the CONDITION
+/// and not an elapsed time.
+const ANALYSIS_DEADLINE: Duration = Duration::from_secs(120);
+const LOOK_AGAIN: Duration = Duration::from_millis(25);
+
+/// The same record, once the analysis started with the job has LANDED.
+///
+/// A start answers while its analysis is still running, so the record is read again until that
+/// analysis has finished — the condition the job's completion waits for beside the span the
+/// clock owes it — or until [`ANALYSIS_DEADLINE`] has passed without it finishing.
+async fn analysed_job(engine: &engine::InMemoryEngine, case: &str, job_id: &str) -> VideoJob {
+    let deadline = Instant::now() + ANALYSIS_DEADLINE;
+    loop {
+        let job = recorded_job(engine, case, job_id);
+        if job.measured.has_landed() {
+            return job;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the analysis the start began must finish, {job_id:?} is still \
+             measuring"
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
 }
 
 /// `Video` naming the staged object `key`.
@@ -819,7 +846,7 @@ async fn a_label_detection_start_records_the_request_under_the_job_it_answers_wi
         );
         handed_out.push(job_id.clone());
 
-        let job = recorded_job(&engine, &case, &job_id);
+        let job = analysed_job(&engine, &case, &job_id).await;
         assert_eq!(
             job.analysis, LABEL_ANALYSIS,
             "case {case:?}: the job records the analysis that started it, got {:?}",
@@ -863,8 +890,8 @@ async fn a_label_detection_start_records_the_request_under_the_job_it_answers_wi
             "case {case:?}: expected the stated members {expected:?}, got {recorded:?}"
         );
 
-        // The start answered while its analysis is still running, and the clock owes the
-        // completion: the instants are handed to the record, so nothing here waits.
+        // The start answered while its analysis was still running, and the clock owes the
+        // completion: the instants are handed to the record, so nothing here waits on one.
         assert_eq!(
             job.status_at(job.started_at),
             JobStatus::InProgress,

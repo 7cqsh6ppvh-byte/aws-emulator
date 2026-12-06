@@ -6,10 +6,10 @@
 //! is confirmed against this emulator's own Amazon S3, the request is written to this
 //! service's video-job store ([`crate::state::video_jobs`]) and the `JobId` that store keyed
 //! it by is what the caller gets back, so the same token sent again answers with that same
-//! job rather than starting a second one. The faces the analysis finds are the business of
-//! `GetFaceDetection`, which is a scaffold stub of its own; nothing in this process decodes
-//! video, so this handler establishes nothing about the media beyond the object store
-//! serving the object it was given.
+//! job rather than starting a second one. The analysis itself is ASYNCHRONOUS — "starts
+//! asynchronous detection of faces in a stored video" — so the media is measured off this
+//! request ([`crate::state::video_analysis`]) and the faces it locates in the media's frames
+//! are the business of `GetFaceDetection`, which reports them once that analysis has landed.
 //!
 //! ## Shape of an operation
 //!

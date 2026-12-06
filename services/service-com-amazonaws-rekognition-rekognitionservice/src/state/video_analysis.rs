@@ -11,13 +11,23 @@
 //! 1. a `ClientRequestToken` the SAME operation already committed decides the answer before
 //!    anything else is looked at: the same request again is the job it already started, and a
 //!    token naming a different request is refused ([`super::idempotency`]);
-//! 2. the object store is asked for the video the request names, and the media it serves is
-//!    MEASURED — the properties the container declares, and, for an analysis this process has
-//!    a detector for, what its frames carry ([`super::video_source`],
-//!    [`super::video_media`]);
+//! 2. the object store is asked for the video the request names ([`super::video_source`]), so
+//!    a start over an object nothing staged is refused before a job exists;
 //! 3. a start past the ceiling on concurrently running jobs is refused, the condition
 //!    `LimitExceededException` is modelled for ([`super::video_jobs::MAX_CONCURRENT_JOBS`]);
-//! 4. the job is recorded with a freshly minted `JobId`, which is the answer.
+//! 4. the job is recorded with a freshly minted `JobId`, which is the answer;
+//! 5. the media is MEASURED — the properties the container declares, and, for an analysis this
+//!    process has a detector for, what its frames carry ([`super::video_media`]) — from a task
+//!    of its own, and what it measured is written back onto the job it was started for.
+//!
+//! Step 5 is OFF the request: each of these operations "starts asynchronous detection … in a
+//! stored video" and its whole answer is the identifier, so the caller gets that identifier as
+//! soon as the job exists and spends its own time polling the `Get…` operation rather than
+//! waiting inside the start for an analysis it was told was asynchronous. The job is reported
+//! running until that measurement has landed ([`super::video_jobs::Measured`]), so nothing is
+//! ever reported finished before the work it was started for finished; how many such
+//! measurements can be in flight at once is bounded by the ceiling of step 3, since a job
+//! whose analysis is still running is a job that is running.
 //!
 //! A refused start records nothing and commits no token, so a caller may send the same
 //! request again; the steps that write run under one lock, and no lock is held across the
@@ -32,7 +42,7 @@ use std::time::SystemTime;
 
 use crate::ops::types::{NotificationChannel, Video};
 
-use super::video_jobs::{self, VideoJob};
+use super::video_jobs::{self, Measured, VideoJob};
 use super::video_media::{self, Measurement};
 use super::video_source::{self, UnreachableVideo};
 use super::ComAmazonawsRekognitionRekognitionserviceState;
@@ -63,7 +73,8 @@ pub struct StartRequest<'a> {
     pub notification_channel: Option<&'a NotificationChannel>,
     /// What THIS analysis measures off the media: every analysis measures the video's own
     /// properties, and one with a detector in this process also measures what its frames
-    /// carry (see [`Measurement`]).
+    /// carry (see [`Measurement`]). It is measured from a task of its own, so the start
+    /// answers as soon as the job it records exists.
     pub measurement: Measurement,
     /// The members that configure THIS analysis, by their modelled member names; see
     /// [`StatedMember`].
@@ -159,23 +170,15 @@ pub async fn start(
         .await
         .map_err(NotStarted::Unreachable)?;
 
-    // What the analysis MEASURED off that media, which is the job's result. It is measured on
-    // the blocking pool, bounded before any of it starts, and media this process cannot read
-    // leaves the job with nothing measured.
-    let measured = match stored.media {
-        Some(media) => video_media::measured_media(media, request.measurement).await,
-        None => None,
-    };
-
     let started_at = SystemTime::now();
-    let mut state = state.lock();
+    let mut held = state.lock();
 
     // The jobs live in this process's memory and an analysis runs for a span, so there is a
     // ceiling on how many may run at once: past it a start is refused with the modelled limit
     // error — the condition that error is modelled for — rather than allowed to grow the
     // process without limit. The check precedes the write, so a refused request records
     // nothing and commits no token.
-    if state.video_jobs.at_concurrency_limit(started_at) {
+    if held.video_jobs.at_concurrency_limit(started_at) {
         return Err(NotStarted::ConcurrencyLimitReached(
             super::modeled_error::video_job_concurrency_limit_message(),
         ));
@@ -186,8 +189,13 @@ pub async fn start(
     job.client_request_token = request.client_request_token.map(str::to_string);
     job.job_tag = request.job_tag.map(str::to_string);
     job.notification_channel = request.notification_channel.cloned();
-    // What the analysis measured off the media, which is what the matching `Get…` reports.
-    job.media = measured;
+    // The analysis runs off this request, so the job is recorded as one whose measurement is
+    // still running — unless there is no media for it to measure, which is a measurement that
+    // has already landed having measured nothing.
+    job.measured = match stored.media {
+        Some(_) => Measured::Running,
+        None => Measured::Landed(None),
+    };
     // The analysis's own parameters, kept as the request STATED them: a member the request
     // left out is left off the record rather than recorded at whatever the service would
     // apply for it.
@@ -196,12 +204,46 @@ pub async fn start(
         .iter()
         .filter_map(|(member, value)| value.clone().map(|value| (member.clone(), value)))
         .collect();
-    state.video_jobs.record(job);
+    held.video_jobs.record(job);
 
     if let Some(token) = request.client_request_token {
-        state
-            .client_request_tokens
+        held.client_request_tokens
             .commit(request.analysis, token, &compared);
+    }
+    // The guard is released before the measurement is started, so nothing of this service's
+    // store is held while the analysis runs.
+    drop(held);
+
+    // What the analysis MEASURES off that media, which is the job's result: it runs on tokio's
+    // BLOCKING pool rather than on this request, so the start answers as soon as the job exists
+    // rather than when the analysis it began has run, and the measurement occupies no async
+    // worker while it runs. It is CPU-bound and bounded before any of it begins
+    // ([`video_media`]), and it writes what it measured onto the job it was started for, which
+    // is what that job's status waits for
+    // ([`super::video_jobs::VideoJob::status_at`]).
+    //
+    // The landing happens on EVERY path out of the measurement, including a panic the read's
+    // own barrier did not catch: a job whose analysis never landed would be reported running
+    // for as long as the store remembers it and would hold a slot of the concurrency ceiling
+    // with it, so a measurement that did not complete lands as one that measured nothing —
+    // which is the same answer as media this process could not read.
+    if let Some(media) = stored.media {
+        let store = state.clone();
+        let measuring = job_id.clone();
+        let measurement = request.measurement;
+        ::tokio::task::spawn_blocking(move || {
+            let measured = ::std::panic::catch_unwind(|| {
+                video_media::measured_bytes(&media, &measurement)
+            })
+            .unwrap_or_else(|_| {
+                ::tracing::error!(
+                    job = ?measuring,
+                    "measuring a stored video did not complete; its job measured nothing"
+                );
+                None
+            });
+            store.lock().video_jobs.landed(&measuring, measured);
+        });
     }
 
     Ok(job_id)
