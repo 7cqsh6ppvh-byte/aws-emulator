@@ -117,6 +117,7 @@ mod tests {
             endpoint_port: 3306,
             promotion_tier: DEFAULT_PROMOTION_TIER,
             served_endpoint: None,
+            vpc_interface: None,
             multi_az: false,
             secondary_availability_zone: None,
             pending_failover: false,

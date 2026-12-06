@@ -294,7 +294,8 @@ pub use export_tasks::{
     export_source_cluster_not_found_message, export_source_snapshot_not_found_message,
     export_task_already_exists_message, export_task_not_cancelable_message,
     export_task_not_found_message, export_task_quota_message,
-    invalid_export_only_message, invalid_export_source_arn_message,
+    invalid_export_only_message, invalid_export_only_table_name_message,
+    invalid_export_source_arn_message,
     invalid_export_source_state_message, invalid_s3_bucket_message, kms_key_not_accessible_message,
     partial_export_warning, target_kms_key_not_accessible_message, ExportTaskRecord,
     COMPLETE_PERCENT_PROGRESS, EXPORT_SOURCE_DB_CLUSTER, EXPORT_SOURCE_DB_CLUSTER_SNAPSHOT,
@@ -341,6 +342,14 @@ pub use document_plane::{
 // The subnets a request NAMES, resolved against the service that owns them: a subnet's
 // Availability Zone is Amazon EC2's fact, and this is the one place this crate asks for it.
 pub mod ec2_subnets;
+// The elastic network interface a DB instance answers on inside its DB subnet group's VPC,
+// placed in the service that OWNS network interfaces, and the endpoint names those instances
+// answer at inside that VPC — recorded in the register the components that carry an in-VPC DNS
+// query ask.
+pub mod instance_interfaces;
+pub mod vpc_instance_names;
+pub use instance_interfaces::*;
+pub use vpc_instance_names::register_as_the_vpc_instance_names;
 // Whether the role a proxy reads its `Auth` secrets with may read them, asked of IAM: what
 // decides whether a proxy target can authenticate to the database behind it.
 pub mod proxy_secret_access;

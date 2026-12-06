@@ -234,7 +234,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // block, and the lock is released at the end of it: retiring the managed master
         // user secret below is Secrets Manager's work, reached asynchronously, and a state
         // guard cannot be held across an await.
-        let (db_instance, managed_secret) = {
+        let (db_instance, managed_secret, released_interface) = {
         let mut store = state.lock();
         store.settle_due_transitions(&region);
 
@@ -481,6 +481,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it is the instance's own, so it goes with the instance (deleted below, with the
         // store unlocked) — see [`crate::state::owned_master_user_secret`].
         let managed_secret = crate::state::owned_master_user_secret(record);
+        // And the elastic network interface Amazon EC2 created for the instance: it exists for
+        // this instance alone, so it is released with it (below, with the store unlocked) —
+        // one left behind would go on occupying an address of the caller's subnet
+        // ([`crate::state::release_instance_interface`]).
+        let released_interface = record
+            .vpc_interface
+            .as_ref()
+            .map(|placed| placed.interface_id.clone());
         let replicated_source = record.read_replica_source_db_instance_identifier.clone();
         let replicas = record.read_replica_db_instance_identifiers.clone();
         let db_instance = record.to_wire(
@@ -543,7 +551,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             samples.lock().forget(&dbi_resource_id);
         }
 
-        (db_instance, managed_secret)
+        (db_instance, managed_secret, released_interface)
         };
         // The delete is accepted, so the Secrets Manager secret RDS manages for the
         // instance's master user password is deleted with it: that secret exists for this
@@ -563,6 +571,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &secret_arn,
             )
             .await;
+        }
+        // The same for the network interface the instance answered on inside its VPC: the
+        // instance is on its way out, so the address it held in the caller's subnet is given
+        // back to the service that owns network interfaces. Carried out with the store
+        // UNLOCKED, for the reason the secret above is, and a release the owner refuses does
+        // not undo the delete either.
+        if let Some(interface_id) = released_interface {
+            crate::state::release_instance_interface(ctx, &region, &interface_id).await;
         }
 
         Ok(DeleteDBInstanceOutput {

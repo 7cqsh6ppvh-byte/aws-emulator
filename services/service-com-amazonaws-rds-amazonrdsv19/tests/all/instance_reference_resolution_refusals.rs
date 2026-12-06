@@ -444,7 +444,7 @@ async fn a_storage_type_the_engine_does_not_publish_is_refused_wherever_a_reques
 
 /// The sentence Amazon RDS refuses a DB security group on a VPC DB instance with.
 const DB_SECURITY_GROUPS_IN_VPC: &str = "DB Security Groups can only be associated with VPC \
-     DB Instances using API versions 2012-01-15 through 2012-04-23.";
+     DB Instances using API versions 2012-01-15 through 2012-09-17.";
 
 #[tokio::test]
 async fn a_db_security_group_is_refused_for_every_db_instance_a_create_places_in_a_vpc() {

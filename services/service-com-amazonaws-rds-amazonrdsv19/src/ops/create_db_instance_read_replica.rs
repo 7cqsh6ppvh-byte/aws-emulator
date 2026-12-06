@@ -770,6 +770,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .filter(|_| crate::state::replica_mode_is_supported_for(&source.engine)),
                 // Filled in below, once the core has assigned the engine listener its port.
                 served_endpoint: None,
+                // And the interface the replica answers on inside its DB subnet group's VPC,
+                // placed by Amazon EC2 once this scope has released the store's guard.
+                vpc_interface: None,
                 endpoint_port: input.port.unwrap_or(source.endpoint_port),
                 availability_zone: input
                     .availability_zone
@@ -1020,6 +1023,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             endpoint.as_ref(),
         )
         .await;
+        // And the INTERFACE the replica answers on inside the VPC its DB subnet group sits in,
+        // placed in the service that OWNS network interfaces, exactly as an instance's own
+        // create places one ([`crate::state::place_instance_interface`]): a DB instance placed
+        // in a DB subnet group holds an address of one of that group's subnets, and that
+        // address is what the DNS of that VPC answers its published endpoint name with.
+        record.vpc_interface = crate::state::place_instance_interface(&state, ctx, &record).await;
 
         let mut store = state.lock();
         // Another request may have created this identifier, or deleted the source, while
@@ -1486,6 +1495,9 @@ fn resolve_source_cluster(
         master_user_secret: None,
         endpoint_port: cluster.port,
         served_endpoint: None,
+        // The interface a member answers on inside the cluster's VPC is placed for the stored
+        // instance, so these settings carry none.
+        vpc_interface: None,
         // "By default, the read replica is created as a Single-AZ deployment"; `MultiAZ` is
         // what asks for the other one.
         multi_az: false,

@@ -1033,7 +1033,7 @@ pub fn option_group_not_found_message(named: &str) -> String {
 /// whether or not the account has a group of that name.
 pub const DB_SECURITY_GROUPS_NOT_SUPPORTED_IN_VPC_MESSAGE: &str =
     "DB Security Groups can only be associated with VPC DB Instances using API versions \
-     2012-01-15 through 2012-04-23.";
+     2012-01-15 through 2012-09-17.";
 
 /// Whether the Availability Zone `zone` is one the DB subnet group `group` covers.
 ///
@@ -1060,17 +1060,30 @@ pub fn db_subnet_group_zones(group: &DbSubnetGroupRecord) -> BTreeSet<String> {
 ///
 /// Amazon RDS words it as a statement about the DB instance that cannot be created: the class
 /// it would have run, the zone the request asked for — which the group holds no subnet in, so
-/// there is no address in it to give the instance — and the two ways out, a subnet in that
-/// zone or a request that leaves the zone to the service.
+/// there is no address in it to give the instance — and the three ways out, a subnet in that
+/// zone, a request that leaves the zone to the service, or one of the zones the group DOES
+/// cover.
+///
+/// `covered` is that last clause's variable part: the zones the DB subnet group the instance
+/// would be placed in holds subnets in ([`db_subnet_group_zones`], read off the records the
+/// service that owns subnets answered with), named in zone order and comma-separated — the
+/// remediation the sentence closes with, which is what tells a caller where the instance CAN
+/// be created without going and reading the group's subnets itself.
 pub fn availability_zone_not_in_db_subnet_group_message(
     db_instance_class: &str,
     zone: &str,
+    covered: &BTreeSet<String>,
 ) -> String {
     format!(
         "You can't create a {db_instance_class} database instance because there are no \
          subnets with available IP addresses in the specified Availability Zone {zone}. \
          Create a new subnet in {zone} and target that Availability Zone again, or retry \
-         the launch with no availability zone specified."
+         the launch with no availability zone, or choose from these Availability Zones: {}.",
+        covered
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<&str>>()
+            .join(", ")
     )
 }
 

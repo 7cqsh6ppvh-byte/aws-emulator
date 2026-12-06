@@ -852,6 +852,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 crate::state::availability_zone_not_in_db_subnet_group_message(
                                     &input.db_instance_class,
                                     zone,
+                                    // The zones the group DOES cover, which the sentence
+                                    // closes by naming: read off the same record the gate
+                                    // above read, so the refusal and the gate cannot
+                                    // disagree about which zones the group holds subnets in.
+                                    &crate::state::db_subnet_group_zones(&group),
                                 ),
                             ),
                         },
@@ -1045,6 +1050,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             endpoint_port,
             // Filled in below, once the core has assigned the engine listener its port.
             served_endpoint: None,
+            // And the interface the instance answers on inside its DB subnet group's VPC,
+            // placed once this scope has released the store's guard: it is Amazon EC2's to
+            // create, and a record built here holds none yet
+            // ([`crate::state::provision_instance_interface`]).
+            vpc_interface: None,
             multi_az: input.multi_az.unwrap_or(false),
             // The standby of a Multi-AZ deployment, placed below once the record carries the
             // zone its primary is in; a reboot is what asks for a failover, so a newly
@@ -1431,6 +1441,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .await;
         }
+        // And the INTERFACE the instance answers on inside the VPC its DB subnet group sits
+        // in, placed in the service that OWNS network interfaces: a DB instance placed in a DB
+        // subnet group holds an address of one of that group's subnets, and that address is
+        // what the DNS of that VPC answers this instance's own endpoint name with
+        // ([`crate::state::instance_interfaces`], [`crate::state::vpc_instance_names`]). Asked
+        // for once the group the instance is placed in is known — the account's `default`
+        // group's own network is resolved just above — and before the record is stored, so the
+        // instance carries its address from the moment it exists. With no guard held, as every
+        // in-process hop of this handler is; a hop that could not be made leaves the instance
+        // holding no address of the account's network rather than one this service chose.
+        record.vpc_interface = crate::state::place_instance_interface(&state, ctx, &record).await;
         let mut store = state.lock();
 
         let db_instance = store.instance_to_wire(&record);

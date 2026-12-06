@@ -129,6 +129,22 @@ pub fn invalid_export_only_message(entry: &str) -> String {
     )
 }
 
+/// What an `ExportOnly` entry naming an object with a character outside the set Amazon RDS
+/// admits is refused with ([`super::export_only_entry_names_are_in_the_allowed_charset`]).
+///
+/// Recorded behavior: the call is refused `InvalidParameterValue` with this sentence pair,
+/// which states the set of characters a name an export selector carries may be written out of
+/// — "basic Latin letters, digits 0-9, dollar symbols ($), and underscores (_)" — and whose
+/// one variable part is the offending entry, reproduced exactly as the request wrote it. Its
+/// fixed text is Amazon RDS's own, doubled "valid valid" included, and no export task is
+/// created.
+pub fn invalid_export_only_table_name_message(entry: &str) -> String {
+    format!(
+        "{entry} isn't a valid valid table name for the export table task. Table names can \
+         contain only basic Latin letters, digits 0-9, dollar symbols ($), and underscores (_)."
+    )
+}
+
 /// What an `InvalidExportSourceStateFault` carries: the one sentence the model states for
 /// that error class, which states the single fact and has no variable part — the state the
 /// source is in is reported by the read of the source itself, not spliced into this sentence.

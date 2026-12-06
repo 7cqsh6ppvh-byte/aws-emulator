@@ -917,6 +917,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .unwrap_or_else(|| crate::state::default_port(&input.engine)),
                 // Filled in below, once the core has assigned the engine listener its port.
                 served_endpoint: None,
+                // And the interface the restored instance answers on inside its DB subnet
+                // group's VPC, placed by Amazon EC2 once this scope has released the guard.
+                vpc_interface: None,
                 // "By default, the new DB instance is created as a Single-AZ deployment."
                 multi_az: input.multi_az.unwrap_or(false),
                 // The standby of a Multi-AZ deployment, placed below from the zone the
@@ -1221,6 +1224,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .master_user_secret
             .as_ref()
             .map(|secret| secret.secret_arn.clone());
+        // The INTERFACE the restored instance answers on inside the VPC its DB subnet group
+        // sits in, placed in the service that OWNS network interfaces, exactly as an
+        // instance's own create places one ([`crate::state::place_instance_interface`]).
+        record.vpc_interface = crate::state::place_instance_interface(&state, ctx, &record).await;
         let created = {
             let mut store = state.lock();
             store.settle_due_transitions(&region);

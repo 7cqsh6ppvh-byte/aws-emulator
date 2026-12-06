@@ -279,6 +279,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // And each NAME the entry carries is written out of the characters Amazon RDS
+            // admits in one — the basic Latin letters, the digits, `$` and `_`
+            // ([`crate::state::export_only_entry_names_are_in_the_allowed_charset`]): a
+            // selector naming an object no source could hold selects nothing, so it is
+            // refused as the parameter value it is, in the sentence recorded behaviour
+            // answers it with, and no export task is created.
+            if !crate::state::export_only_entry_names_are_in_the_allowed_charset(entry) {
+                return Err(StartExportTaskError::invalid_parameter_value(
+                    crate::state::invalid_export_only_table_name_message(entry),
+                ));
+            }
         }
 
         // Amazon RDS is regional, and `SourceArn` is "the Amazon Resource Name (ARN) of the

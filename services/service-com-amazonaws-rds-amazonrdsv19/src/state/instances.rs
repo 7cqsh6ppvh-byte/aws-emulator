@@ -211,6 +211,17 @@ pub struct DbInstanceRecord {
     /// engine on. `None` for an engine this emulator serves no data plane for, which keeps
     /// the DNS-form endpoint and the configured port.
     pub served_endpoint: Option<ServedEndpoint>,
+    /// The elastic network interface this instance answers on INSIDE the VPC its DB subnet
+    /// group sits in, as Amazon EC2 — the service that owns network interfaces — reported it
+    /// when the instance was created ([`super::instance_interfaces`]).
+    ///
+    /// It is what puts the instance on the account's own network: the address it carries is the
+    /// one the DNS of that VPC answers this instance's endpoint name with
+    /// ([`super::vpc_instance_names`]), and the id is what the delete releases again. `None`
+    /// for an instance EC2 placed none for — one whose DB subnet group this service holds no
+    /// subnet of, and one created where EC2 could not be asked — which holds no address of the
+    /// account's network rather than one this service chose.
+    pub vpc_interface: Option<VpcNetworkInterface>,
     pub multi_az: bool,
     /// Whether the instance owes a Multi-AZ FAILOVER: a reboot was conducted "through a
     /// Multi-AZ failover" (`RebootDBInstanceMessage$ForceFailover`), so the standby is
@@ -886,6 +897,11 @@ impl DbInstanceRecord {
     /// The DNS name this instance's endpoint resolves to:
     /// `<identifier>.<minted host>.<region>.<domain>`, with the domain of the control plane
     /// that owns the instance's engine — see [`endpoint_domain`].
+    ///
+    /// `Endpoint$Address` is "the DNS address of the DB instance" — ONE name per instance,
+    /// derived from the instance's own identifier — and inside the VPC the instance is placed
+    /// in that name is answered with the address the instance holds there
+    /// ([`super::vpc_instance_names`], which reads this very projection).
     ///
     /// An instance whose engine this emulator SERVES publishes the host its own listener
     /// is bound to instead: that is the address a client connects to, and a name this

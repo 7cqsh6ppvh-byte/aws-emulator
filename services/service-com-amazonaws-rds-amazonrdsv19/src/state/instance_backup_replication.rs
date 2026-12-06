@@ -96,6 +96,46 @@ pub fn invalid_source_db_instance_arn_message(source_arn: &str) -> String {
     )
 }
 
+/// Whether a DB instance running `engine` can have its automated backups replicated to
+/// another Amazon Web Services Region at all.
+///
+/// The feature is a property of the ENGINE rather than of one instance: the backups it
+/// replicates are the per-instance automated backups this control plane keeps, which the
+/// Aurora engines and the engines of the two sibling control planes this front door serves
+/// ([`is_sibling_control_plane_engine`]) do not have — their data lives on a DB cluster's
+/// volume, and a member of such a cluster "keeps no automated backup of its own"
+/// ([`DbInstanceRecord::has_automated_backup`]) — and which Amazon RDS Custom, whose
+/// automation this service does not run, does not offer either.
+///
+/// So the engines that offer it are the RDS engines outside those families, and a request
+/// naming an instance of any other engine asks for something the endpoint it was made to does
+/// not offer at all ([`feature_not_available_message`]).
+pub fn engine_replicates_automated_backups(engine: &str) -> bool {
+    let engine = engine.to_ascii_lowercase();
+    !is_aurora(&engine)
+        && !is_sibling_control_plane_engine(&engine)
+        && !engine.starts_with(RDS_CUSTOM_ENGINE_PREFIX)
+}
+
+/// The engine prefix Amazon RDS Custom engines carry (`custom-oracle-ee`,
+/// `custom-sqlserver-se`, … of [`DB_INSTANCE_ENGINES`]), whose automation is the customer's
+/// rather than this control plane's.
+const RDS_CUSTOM_ENGINE_PREFIX: &str = "custom-";
+
+/// What a call asking for a FEATURE the endpoint it was made to does not offer is refused
+/// with: the feature is not available in the Region of the call, which is the sentence's one
+/// variable part.
+///
+/// Recorded behavior for `StartDBInstanceAutomatedBackupsReplication` on a source whose engine
+/// does not offer cross-Region replication of automated backups
+/// ([`engine_replicates_automated_backups`]): the call is refused `InvalidParameterValue` with
+/// this sentence — a statement that the feature does not exist here at all, which is terminal,
+/// rather than the same-Region sentence ([`same_region_backup_replication_message`]), which
+/// tells the caller to retry against another destination Region.
+pub fn feature_not_available_message(region: &str) -> String {
+    format!("Feature is not available in region {region}.")
+}
+
 /// What a request that would replicate a source instance's automated backups INTO the Region
 /// that instance is already in is refused with.
 ///

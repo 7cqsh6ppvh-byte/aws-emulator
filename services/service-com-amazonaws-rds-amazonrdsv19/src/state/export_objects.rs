@@ -105,6 +105,28 @@ pub fn export_only_entry_is_well_formed(entry: &str) -> bool {
     (1..=3).contains(&segments.len()) && segments.iter().all(|segment| !segment.is_empty())
 }
 
+/// Whether every name `entry` — one `ExportOnly` value — is written out of the characters
+/// Amazon RDS admits in a name an export selector carries: the basic Latin letters, the digits
+/// `0`-`9`, the dollar symbol and the underscore, with the `.` that separates the names of a
+/// multi-part entry.
+///
+/// A selector names the database, schema and table objects the export reads out of the source,
+/// and a name outside that set names no such object: it is refused as the parameter value it is
+/// ([`super::invalid_export_only_table_name_message`], the sentence recorded behavior answers
+/// it with) rather than carried into a task whose selector could match nothing.
+///
+/// Asked of each segment, so the separator itself is admitted exactly where the forms the
+/// member publishes put it ([`export_only_entry_is_well_formed`], which decides how many
+/// segments an entry may have).
+#[must_use]
+pub fn export_only_entry_names_are_in_the_allowed_charset(entry: &str) -> bool {
+    entry.split('.').all(|segment| {
+        segment
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '$' | '_'))
+    })
+}
+
 /// Whether an export limited to `export_only` includes the table `(database, schema, table)`.
 ///
 /// An empty list exports everything ("If this parameter isn't provided, all of the data is

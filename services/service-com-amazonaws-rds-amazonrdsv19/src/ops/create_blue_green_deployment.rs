@@ -463,6 +463,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             green.dbi_resource_id = crate::state::mint_dbi_resource_id(mint);
             green.endpoint_host = crate::state::mint_endpoint_host(mint);
             green.status = crate::state::DB_INSTANCE_STATUS_CREATING.to_string();
+            // The interface the BLUE database answers on inside its VPC is the blue
+            // database's: Amazon EC2 created it for that instance, nothing else of the
+            // account holds it, and the address it carries is answered for that instance's
+            // own published name ([`crate::state::vpc_instance_names`]). So the green
+            // database starts with none rather than with a copy of it — an address EC2 never
+            // assigned it, which the delete of the green database would then release out from
+            // under the blue one.
+            green.vpc_interface = None;
             // The green environment is provisioned FROM the blue one, which is already
             // there, so the span it owes runs from the instant that source became ready
             // (`crate::state::provisioning_to`).

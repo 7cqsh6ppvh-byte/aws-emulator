@@ -276,6 +276,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
+        // WHAT the request asks for, before anything about WHERE the source is: cross-Region
+        // replication of automated backups is a feature of the source instance's ENGINE
+        // ([`crate::state::engine_replicates_automated_backups`]), and an engine that does not
+        // offer it offers it in no Region — so a source running one is refused as a feature
+        // this endpoint does not have, the sentence that says so being terminal. The
+        // same-Region sentence below tells a caller to retry against another destination
+        // Region, which for such an engine could never succeed, so it is kept for a source
+        // whose engine DOES offer the feature.
+        if !crate::state::engine_replicates_automated_backups(&instance.engine) {
+            return Err(
+                StartDBInstanceAutomatedBackupsReplicationError::invalid_parameter_value(
+                    crate::state::feature_not_available_message(&destination),
+                ),
+            );
+        }
         // Backups are replicated "to a DIFFERENT Amazon Web Services Region", so a source in
         // the Region of the call has nowhere to be replicated to — the backup it keeps there
         // is already the one that Region reports.

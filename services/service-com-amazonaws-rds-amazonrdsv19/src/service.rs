@@ -203,6 +203,13 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        // The names this service's DB instances answer at inside the VPC they are placed in
+        // are recorded in the register the components that carry an in-VPC DNS query ask, so
+        // the DNS of that VPC answers an instance's published endpoint name with the address
+        // this service had Amazon EC2 assign it ([`crate::state::vpc_instance_names`]). The
+        // reading is taken off this very store per query, so nothing is copied and nothing
+        // goes stale.
+        crate::state::register_as_the_vpc_instance_names(&*engine);
         Self {
             // Every modelled operation, each constructed from this same shared engine and
             // served behind the audit recorder, so each call this front door serves is
