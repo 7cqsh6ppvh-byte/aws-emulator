@@ -60,6 +60,7 @@ use control_plane::state::{StoredPaymentProviderConfiguration, StoredPaymentSecr
 use crate::ops::types::{
     CoinbaseCdpTokenRequestInput, CoinbaseCdpTokenResponseOutput, PaymentTokenRequestInput,
     PaymentTokenResponseOutput, StripePrivyTokenRequestInput, StripePrivyTokenResponseOutput,
+    StripeTokenResponseOutput,
 };
 
 use super::{ApiKeySecretLocation, ResourceApiKeyProblem};
@@ -252,22 +253,72 @@ pub async fn payment_token_for(
             )
             .await
         }
+        (
+            PaymentTokenRequestInput::stripeTokenRequest(_),
+            StoredPaymentProviderConfiguration::Stripe {
+                publishable_key,
+                restricted_key,
+            },
+        ) => {
+            // The restricted key IS the bearer credential a Stripe REST call carries:
+            // "a restricted key the merchant creates in the Stripe Dashboard", read out of
+            // the secret the owning plane keeps it in. The publishable key is public by
+            // Stripe's design and is reported as it was stored.
+            let restricted_key_value = credential_value(
+                ctx,
+                region,
+                restricted_key,
+                control_plane::state::PAYMENT_RESTRICTED_KEY_MEMBER,
+            )
+            .await?;
+            Ok(PaymentTokenResponseOutput::stripeTokenResponse(
+                StripeTokenResponseOutput {
+                    bearer_token: restricted_key_value,
+                    publishable_key: publishable_key.clone(),
+                },
+            ))
+        }
         (_other_vendor, held) => Err(ResourcePaymentTokenProblem::VendorMismatch(
-            payment_token_request_vendor_mismatch(held.vendor(), required_member(held)),
+            match required_member(held) {
+                // The request carries another vendor's member than the provider the
+                // account holds under that name.
+                Some(member) if member != requested_member(request) => {
+                    payment_token_request_vendor_mismatch(held.vendor(), member)
+                }
+                // The request and the provider name the same vendor, and no token of it
+                // is produced from the credentials the owning plane keeps: PayPal's
+                // bearer token is an access token PayPal's own authorization server
+                // issues, and this model declares no token request for Amazon Pay at all.
+                _ => payment_token_vendor_not_minted(held.vendor()),
+            },
         )),
     }
 }
 
-/// The `PaymentTokenRequestInput` member a token of the provider `held` is asked for in.
-fn required_member(held: &StoredPaymentProviderConfiguration) -> &'static str {
+/// The `PaymentTokenRequestInput` member a token of the provider `held` is asked for in,
+/// and `None` for a vendor this model declares no token request for.
+fn required_member(held: &StoredPaymentProviderConfiguration) -> Option<&'static str> {
     match held {
         StoredPaymentProviderConfiguration::CoinbaseCdp { .. } => {
-            COINBASE_CDP_TOKEN_REQUEST_MEMBER
+            Some(COINBASE_CDP_TOKEN_REQUEST_MEMBER)
         }
         StoredPaymentProviderConfiguration::StripePrivy { .. } => {
-            STRIPE_PRIVY_TOKEN_REQUEST_MEMBER
+            Some(STRIPE_PRIVY_TOKEN_REQUEST_MEMBER)
         }
+        StoredPaymentProviderConfiguration::Stripe { .. } => Some(STRIPE_TOKEN_REQUEST_MEMBER),
+        StoredPaymentProviderConfiguration::PayPal { .. } => Some(PAYPAL_TOKEN_REQUEST_MEMBER),
+        StoredPaymentProviderConfiguration::AmazonPay { .. } => None,
     }
+}
+
+/// How this plane words the refusal of a token of a vendor whose credentials the account
+/// holds and whose token nothing here produces.
+#[must_use]
+pub fn payment_token_vendor_not_minted(vendor: &str) -> String {
+    format!(
+        "{PAYMENT_TOKEN_REQUEST_MEMBER} names a credentialProviderVendor of {vendor}, whose \
+         payment token is not produced from the credentials this account holds"
+    )
 }
 
 /// The member a token request carries, named as the wire spells it.

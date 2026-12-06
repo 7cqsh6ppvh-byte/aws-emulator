@@ -175,7 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = &input.view;
 
         Ok(GetMemoryOutput {
-            memory: record.memory_read(now),
+            memory: record.memory(now),
         })
     }
 }

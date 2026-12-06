@@ -103,11 +103,13 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
-    AgentRuntime, AgentRuntimeArtifact, AgentRuntimeVersionSummary, ApprovalConfiguration,
+    AgentRuntime, AgentRuntimeArtifact, AgentRuntimeVersionSummary, AllowedPort,
+    ApprovalConfiguration,
     AuthorizerConfiguration,
     BrowserEnterprisePolicy, BrowserNetworkConfiguration, BrowserSigningConfigOutput,
     CapacityProviderConfiguration, Certificate, CertificateConfiguration, Code,
-    ComponentConfiguration, ConflictException,
+    ComponentConfiguration, ConflictException, CpuConfiguration, DomainOverride,
+    ResourceConfiguration, RuntimeHooksConfiguration,
     CodeInterpreterNetworkConfiguration, CreateCodeInterpreterOutput, DeleteCodeInterpreterOutput,
     GetCodeInterpreterOutput,
     CreateBrowserOutput, CreateGatewayOutput, DeleteBrowserOutput, GetBrowserOutput,
@@ -121,12 +123,9 @@ use crate::ops::types::{
     FilesystemConfiguration, GatewayInterceptorConfiguration, GatewayPolicyEngineConfiguration,
     GatewayProtocolConfiguration, GatewaySummary, GetGatewayOutput, GetGatewayTargetOutput,
     GetConfigurationBundleOutput, GetConfigurationBundleVersionOutput, GetRegistryOutput,
-    Harness, HarnessAgentCoreRuntimeEnvironment, HarnessAgentCoreRuntimeEnvironmentRequest,
     HarnessEndpoint,
-    HarnessEnvironmentArtifact, HarnessEnvironmentProvider, HarnessEnvironmentProviderRequest,
-    HarnessHook, HarnessMemoryConfiguration, HarnessModelConfiguration, HarnessSkill,
     HarnessSummary,
-    HarnessSystemContentBlock, HarnessTool, HarnessTruncationConfiguration, HarnessVersionSummary,
+    HarnessVersionSummary,
     HttpTargetConfiguration, IndexedKey, InferenceTargetConfiguration, KmsConfiguration,
     LifecycleConfiguration,
     McpTargetConfiguration, Memory, MemoryStrategy, MetadataConfiguration,
@@ -141,6 +140,15 @@ use crate::ops::types::{
     UpdateGatewayOutput, UpdateGatewayTargetOutput, ValidationException, ValidationExceptionField,
     WafConfiguration,
     WorkloadIdentityDetails, WorkloadIdentityType,
+};
+
+// The harness shapes the scaffold's generator declined, so they are hand-authored and
+// declared outside the rendered `types/` module tree. See `crate::ops::types_local`.
+use crate::ops::types_local::harness_types::{
+    Harness, HarnessAgentCoreRuntimeEnvironment, HarnessAgentCoreRuntimeEnvironmentRequest,
+    HarnessEnvironmentArtifact, HarnessEnvironmentProvider, HarnessEnvironmentProviderRequest,
+    HarnessHook, HarnessMemoryConfiguration, HarnessModelConfiguration, HarnessSkill,
+    HarnessSystemContentBlock, HarnessTool, HarnessTruncationConfiguration,
 };
 
 /// The ARN namespace (and sigv4 signing name) this service stamps on its
@@ -672,6 +680,21 @@ pub struct AgentRuntimeVersionRecord {
     pub filesystem_configurations: Vec<FilesystemConfiguration>,
     pub capacity_provider_configuration: Option<CapacityProviderConfiguration>,
     pub platform_version: Option<String>,
+    /// The lifecycle hooks the caller configured for this version, when any.
+    pub hooks_configuration: Option<RuntimeHooksConfiguration>,
+    /// The CPU configuration the caller supplied (`cpuConfigurations`, at most
+    /// one entry), empty when none was.
+    pub cpu_configurations: Vec<CpuConfiguration>,
+    /// The additional ports the caller opened on the runtime's session URL
+    /// (`allowedPorts`), empty when none were.
+    pub allowed_ports: Vec<AllowedPort>,
+    /// The resource configuration the caller supplied (`resourceConfigurations`,
+    /// at most one entry), empty when none was.
+    pub resource_configurations: Vec<ResourceConfiguration>,
+    /// The workload-identity template the caller configured for this version, when
+    /// one was supplied. Caller-supplied configuration like `role_arn`, so every
+    /// read of the runtime reports the value its newest version stored.
+    pub workload_identity_template_arn: Option<String>,
     pub failure_reason: Option<String>,
 }
 
@@ -999,6 +1022,13 @@ pub struct GatewayRecord {
     /// The WAF configuration, carried by `UpdateGateway` only, for the same
     /// reason as [`custom_transform_configuration`](Self::custom_transform_configuration).
     pub waf_configuration: Option<WafConfiguration>,
+    /// The public domain names clients reach this gateway through, when the
+    /// caller configured an override; `None` for a gateway that advertises the
+    /// address its own request arrived on.
+    pub domain_override: Option<DomainOverride>,
+    /// The workload-identity template the caller configured for this gateway,
+    /// when one was supplied.
+    pub workload_identity_template_arn: Option<String>,
     /// The instant an accepted deletion removes this record, once `DeleteGateway`
     /// has accepted one; `None` for a gateway nobody has deleted. Stored, never
     /// slept on: the removal is the clock's, materialised by
@@ -1136,6 +1166,8 @@ impl GatewayRecord {
             // gateway is associated with none.
             web_acl_arn: None,
             waf_configuration: self.waf_configuration.clone(),
+            domain_override: self.domain_override.clone(),
+            workload_identity_template_arn: self.workload_identity_template_arn.clone(),
         }
     }
 
@@ -1171,6 +1203,8 @@ impl GatewayRecord {
             exception_level: created.exception_level,
             web_acl_arn: created.web_acl_arn,
             waf_configuration: created.waf_configuration,
+            domain_override: created.domain_override,
+            workload_identity_template_arn: created.workload_identity_template_arn,
         }
     }
 
@@ -1207,6 +1241,8 @@ impl GatewayRecord {
             exception_level: created.exception_level,
             web_acl_arn: created.web_acl_arn,
             waf_configuration: created.waf_configuration,
+            domain_override: created.domain_override,
+            workload_identity_template_arn: created.workload_identity_template_arn,
         }
     }
 
@@ -1223,6 +1259,7 @@ impl GatewayRecord {
             updated_at: timestamp(self.updated_at),
             authorizer_type: self.authorizer_type.clone(),
             protocol_type: self.protocol_type.clone(),
+            workload_identity_template_arn: self.workload_identity_template_arn.clone(),
         }
     }
 }
@@ -1638,26 +1675,7 @@ impl MemoryRecord {
             // Set only on a memory another resource (a harness) manages, and no
             // operation of this service creates one, so a memory carries none.
             managed_by_resource_arn: None,
-            // Carried only by a READ of the memory ([`Self::memory_read`]).
-            extraction_health: None,
         }
-    }
-
-    /// This memory as a READ of it reports it ([`Self::memory`]), plus the
-    /// extraction health such a read carries at BOTH levels: on the memory and
-    /// inside every strategy it reports.
-    ///
-    /// The model declares no member for it; the recorded service answers a
-    /// memory read with one at each level, so a client can ask whether
-    /// long-term extraction is succeeding for the memory as a whole and for one
-    /// strategy of it.
-    pub fn memory_read(&self, now: SystemTime) -> Memory {
-        let mut memory = self.memory(now);
-        for strategy in memory.strategies.iter_mut().flatten() {
-            strategy.extraction_health = Some(extraction_health());
-        }
-        memory.extraction_health = Some(extraction_health());
-        memory
     }
 
     /// Whether a deletion has been accepted for this memory: it reports

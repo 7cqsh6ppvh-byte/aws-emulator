@@ -59,8 +59,10 @@ pub struct RegisteredTool {
 /// its input takes (`HarnessInlineFunctionConfig$inputSchema`, `@required`); the other tool
 /// types carry a reference to the resource serving them and declare no schema here, so a
 /// request for one carries the empty argument object.
-pub fn registered_tools(tools: &[control_plane::ops::types::HarnessTool]) -> Vec<RegisteredTool> {
-    use control_plane::ops::types::HarnessToolConfiguration as Configured;
+pub fn registered_tools(
+    tools: &[control_plane::ops::types_local::harness_types::HarnessTool],
+) -> Vec<RegisteredTool> {
+    use control_plane::ops::types_local::harness_types::HarnessToolConfiguration as Configured;
     tools
         .iter()
         .filter_map(|tool| {
@@ -441,7 +443,7 @@ mod tests {
     /// every kind the model declares, and the request the turn makes carries that kind.
     #[test]
     fn the_kind_a_tool_is_configured_as_is_what_the_loop_reads() {
-        use control_plane::ops::types::{
+        use control_plane::ops::types_local::harness_types::{
             HarnessAgentCoreBrowserConfig, HarnessAgentCoreCodeInterpreterConfig,
             HarnessAgentCoreGatewayConfig, HarnessInlineFunctionConfig, HarnessRemoteMcpConfig,
             HarnessTool, HarnessToolConfiguration,
@@ -455,6 +457,7 @@ mod tests {
                 Some(HarnessToolConfiguration::remoteMcp(HarnessRemoteMcpConfig {
                     url: "https://mcp.example.test/mcp".to_string(),
                     headers: None,
+                    outbound_auth: None,
                 })),
             ),
             (

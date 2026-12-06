@@ -432,7 +432,7 @@ async fn a_supplied_namespace_is_kept_and_only_an_absent_one_is_defaulted() {
 /// `eventExpiryDuration` is accepted on each published bound of its range and refused one
 /// past either of them.
 ///
-/// Source for the range: `CreateMemoryInput$eventExpiryDuration`, `range 3..365`
+/// Source for the range: `CreateMemoryInput$eventExpiryDuration`, `range 3..3650`
 /// (`smithy_query operation=CreateMemory`).
 #[tokio::test]
 async fn event_expiry_duration_is_accepted_inside_its_range_and_refused_outside_it() {
@@ -443,8 +443,8 @@ async fn event_expiry_duration_is_accepted_inside_its_range_and_refused_outside_
         ("one below the minimum", 2, 400),
         ("the published minimum", 3, 202),
         ("a value in the middle", 90, 202),
-        ("the published maximum", 365, 202),
-        ("one past the maximum", 366, 400),
+        ("the published maximum", 3650, 202),
+        ("one past the maximum", 3651, 400),
     ];
 
     for (index, (case, duration, expected_status)) in rows.into_iter().enumerate() {

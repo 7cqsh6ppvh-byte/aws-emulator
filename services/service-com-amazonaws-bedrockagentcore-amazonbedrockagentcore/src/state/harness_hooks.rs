@@ -130,8 +130,10 @@ pub fn any_hook_denies(applied: &[AppliedHookDecision]) -> bool {
 
 /// The hooks a stored harness is configured with, normalised, in the order the harness
 /// holds them.
-pub fn configured_hooks(hooks: &[control_plane::ops::types::HarnessHook]) -> Vec<ConfiguredHook> {
-    use control_plane::ops::types::HarnessHook as Configured;
+pub fn configured_hooks(
+    hooks: &[control_plane::ops::types_local::harness_types::HarnessHook],
+) -> Vec<ConfiguredHook> {
+    use control_plane::ops::types_local::harness_types::HarnessHook as Configured;
     hooks
         .iter()
         .map(|hook| {
@@ -160,9 +162,9 @@ pub fn configured_hooks(hooks: &[control_plane::ops::types::HarnessHook]) -> Vec
 
 /// One hook target, normalised.
 fn configured_target(
-    target: &control_plane::ops::types::HarnessHookTarget,
+    target: &control_plane::ops::types_local::harness_types::HarnessHookTarget,
 ) -> ConfiguredHookTarget {
-    use control_plane::ops::types::HarnessHookTarget as Configured;
+    use control_plane::ops::types_local::harness_types::HarnessHookTarget as Configured;
     match target {
         Configured::Lambda(lambda) => ConfiguredHookTarget::Lambda {
             arn: lambda.arn.clone(),

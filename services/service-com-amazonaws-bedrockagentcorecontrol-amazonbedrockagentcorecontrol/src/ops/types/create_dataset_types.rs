@@ -12,13 +12,13 @@ use super::*;
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-bedrockagentcorecontrol-amazonbedrockagentcorecontrol.json");
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#CreateDatasetRequest")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CreateDatasetInput {
     pub client_token: Option<String>,
     pub dataset_name: String,
     pub description: Option<String>,
-    pub source: DataSourceType,
-    pub schema_type: String,
+    pub source: Option<DataSourceType>,
+    pub schema_type: Option<String>,
     pub kms_key_arn: Option<String>,
     pub tags: Option<std::collections::HashMap<String, String>>,
 }

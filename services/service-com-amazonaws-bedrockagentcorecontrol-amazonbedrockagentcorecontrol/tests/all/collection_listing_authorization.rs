@@ -378,10 +378,10 @@ const LISTINGS: &[Listing] = &[
     },
     Listing {
         operation: "ListDatasets",
-        method: "GET",
-        uri: "/datasets",
+        method: "POST",
+        uri: "/datasets/list",
         resource_type: "dataset",
-        body: false,
+        body: true,
     },
     Listing {
         operation: "ListHarnesses",

@@ -298,6 +298,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             delete_registry_record::DeleteRegistryRecord,
             delete_resource_policy::DeleteResourcePolicy,
             delete_workload_identity::DeleteWorkloadIdentity,
+            get_agent_insight_store::GetAgentInsightStore,
             get_agent_runtime::GetAgentRuntime,
             get_agent_runtime_endpoint::GetAgentRuntimeEndpoint,
             get_api_key_credential_provider::GetApiKeyCredentialProvider,
@@ -333,6 +334,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             get_resource_policy::GetResourcePolicy,
             get_token_vault::GetTokenVault,
             get_workload_identity::GetWorkloadIdentity,
+            list_agent_insight_stores::ListAgentInsightStores,
             list_agent_runtime_endpoints::ListAgentRuntimeEndpoints,
             list_agent_runtime_versions::ListAgentRuntimeVersions,
             list_agent_runtime_versions_by_capacity_provider::ListAgentRuntimeVersionsByCapacityProvider,
@@ -374,6 +376,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             list_tags_for_resource::ListTagsForResource,
             list_workload_identities::ListWorkloadIdentities,
             put_resource_policy::PutResourcePolicy,
+            reset_token_vault_key_material::ResetTokenVaultKeyMaterial,
             rotate_payment_connector_credentials::RotatePaymentConnectorCredentials,
             set_token_vault_cmk::SetTokenVaultCMK,
             start_policy_generation::StartPolicyGeneration,
@@ -381,6 +384,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             synchronize_gateway_targets::SynchronizeGatewayTargets,
             tag_resource::TagResource,
             untag_resource::UntagResource,
+            update_agent_insight_store::UpdateAgentInsightStore,
             update_agent_runtime::UpdateAgentRuntime,
             update_agent_runtime_endpoint::UpdateAgentRuntimeEndpoint,
             update_api_key_credential_provider::UpdateApiKeyCredentialProvider,
@@ -785,8 +789,8 @@ mod tests {
             .collect();
         assert_eq!(
             operations.len(),
-            171,
-            "case the model's surface: expected this service's 171 operations, got {}",
+            175,
+            "case the model's surface: expected this service's 175 operations, got {}",
             operations.len()
         );
 

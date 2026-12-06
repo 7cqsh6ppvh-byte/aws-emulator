@@ -249,6 +249,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .then(|| version.filesystem_configurations.clone()),
             capacity_provider_configuration: version.capacity_provider_configuration.clone(),
             platform_version: version.platform_version.clone(),
+            hooks_configuration: version.hooks_configuration.clone(),
+            cpu_configurations: (!version.cpu_configurations.is_empty())
+                .then(|| version.cpu_configurations.clone()),
+            allowed_ports: (!version.allowed_ports.is_empty())
+                .then(|| version.allowed_ports.clone()),
+            resource_configurations: (!version.resource_configurations.is_empty())
+                .then(|| version.resource_configurations.clone()),
+            workload_identity_template_arn: version.workload_identity_template_arn.clone(),
+            // Reported only for a runtime a quarantine has been applied to. This
+            // service models no operation that quarantines one, so a runtime it
+            // drives carries no quarantine status.
+            quarantine_status: None,
         })
     }
 }

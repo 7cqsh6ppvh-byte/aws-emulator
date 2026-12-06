@@ -341,6 +341,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // neither until an `UpdateGateway` supplies one.
             custom_transform_configuration: None,
             waf_configuration: None,
+            domain_override: input.domain_override,
+            workload_identity_template_arn: input.workload_identity_template_arn,
             // Nobody has deleted this gateway, so the clock owes no removal.
             removal_due_at: None,
             tags: crate::state::sorted_map(input.tags),

@@ -90,7 +90,7 @@ async fn get_dataset(
 }
 
 async fn list_datasets(router: &MultiServiceRouter) -> (u16, Value) {
-    send(router, "GET", "/datasets", None).await
+    send(router, "POST", "/datasets/list", Some(&json!({}))).await
 }
 
 async fn create_version(router: &MultiServiceRouter, dataset_id: &str) -> (u16, Value) {
@@ -106,11 +106,37 @@ async fn create_version(router: &MultiServiceRouter, dataset_id: &str) -> (u16, 
 async fn list_versions(router: &MultiServiceRouter, dataset_id: &str) -> (u16, Value) {
     send(
         router,
-        "GET",
-        &format!("/datasets/{dataset_id}/versions"),
-        None,
+        "POST",
+        &format!("/datasets/{dataset_id}/versions/list"),
+        Some(&json!({})),
     )
     .await
+}
+
+/// How long a poll waits for a clock-owed transition before it gives up: generous, so the
+/// wait never depends on how fast the host runs.
+const POLL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long a poll pauses between looks.
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Read the dataset until it reports the status the clock owes it — any status other than
+/// the transient `CREATING` — and answer that read. Waits for the CONDITION, not for a
+/// fixed time.
+async fn poll_until_active(router: &MultiServiceRouter, dataset_id: &str) -> (u16, Value) {
+    let started = std::time::Instant::now();
+    loop {
+        let read = get_dataset(router, dataset_id, None).await;
+        if read.1["status"] != json!("CREATING") {
+            return read;
+        }
+        assert!(
+            started.elapsed() < POLL_DEADLINE,
+            "the dataset never left CREATING within {POLL_DEADLINE:?}, last read {:?}",
+            read.1
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// The error code `restJson1` puts in `__type` / `x-amzn-errortype`.
@@ -407,9 +433,9 @@ async fn a_published_version_is_a_numbered_snapshot_of_the_working_copy() {
     );
 
     // The clock owes the dataset its ACTIVE status; nothing sleeps for it in the service,
-    // so the suite waits out the span the create armed.
-    tokio::time::sleep(std::time::Duration::from_millis(3_200)).await;
-    let (status, active) = get_dataset(&router, &dataset_id, None).await;
+    // so the suite LOOKS AGAIN until the status it waits on holds, or a generous deadline
+    // passes — never for a fixed time, which would depend on how fast the host runs.
+    let (status, active) = poll_until_active(&router, &dataset_id).await;
     assert_eq!(
         (status, active["status"].clone()),
         (200, json!("ACTIVE")),
@@ -455,6 +481,10 @@ async fn a_published_version_is_a_numbered_snapshot_of_the_working_copy() {
             json!([{
                 "datasetVersion": "1",
                 "exampleCount": 2,
+                // `DatasetVersionSummary` carries the per-field counts of the snapshot
+                // beside its total; both examples here are `scenario_id` scenarios whose
+                // content carries `input` and neither of the other two counted fields.
+                "exampleCountByField": {"turns": 0, "input": 2, "actorProfile": 0},
                 "createdAt": published["createdAt"].clone(),
             }])
         ),

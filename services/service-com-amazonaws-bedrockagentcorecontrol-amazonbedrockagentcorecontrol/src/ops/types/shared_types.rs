@@ -63,16 +63,23 @@ pub struct UnauthorizedException {
     pub message: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#ConflictException")]
+#[derive(Debug, Clone, Default)]
+pub struct ConflictException {
+    pub message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#ServiceQuotaExceededException")]
 #[derive(Debug, Clone, Default)]
 pub struct ServiceQuotaExceededException {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#ConflictException")]
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#AgentInsightStoreEncryptionConfiguration")]
 #[derive(Debug, Clone, Default)]
-pub struct ConflictException {
-    pub message: Option<String>,
+pub struct AgentInsightStoreEncryptionConfiguration {
+    pub mode: String,
+    pub kms_key_arn: Option<String>,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcorecontrol#AgentRuntimeArtifact")]
@@ -145,6 +152,7 @@ pub struct CustomJWTAuthorizerConfiguration {
     pub custom_claims: Option<Vec<CustomClaimValidationType>>,
     pub private_endpoint: Option<PrivateEndpoint>,
     pub private_endpoint_overrides: Option<Vec<PrivateEndpointOverride>>,
+    pub certificate_configurations: Option<Vec<CertificateConfiguration>>,
     pub allowed_workload_configuration: Option<AllowedWorkloadConfiguration>,
 }
 
@@ -204,6 +212,27 @@ pub struct PrivateEndpointOverride {
     pub private_endpoint: PrivateEndpoint,
 }
 
+#[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcorecontrol#CertificateConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum CertificateConfiguration {
+    S3(S3CertificateConfiguration),
+    secretsManager(SecretsManagerCertificateConfiguration),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#S3CertificateConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct S3CertificateConfiguration {
+    pub uri: String,
+    pub bucket_owner_account_id: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#SecretsManagerCertificateConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct SecretsManagerCertificateConfiguration {
+    pub secret_arn: String,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#AllowedWorkloadConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct AllowedWorkloadConfiguration {
@@ -228,6 +257,8 @@ pub enum RequestHeaderConfiguration {
 #[derive(Debug, Clone, Default)]
 pub struct ProtocolConfiguration {
     pub server_protocol: String,
+    pub port: Option<i32>,
+    pub path: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#LifecycleConfiguration")]
@@ -235,6 +266,38 @@ pub struct ProtocolConfiguration {
 pub struct LifecycleConfiguration {
     pub idle_runtime_session_timeout: Option<i32>,
     pub max_lifetime: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#RuntimeHooksConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct RuntimeHooksConfiguration {
+    pub build: Option<BuildLifecycleHooks>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#BuildLifecycleHooks")]
+#[derive(Debug, Clone, Default)]
+pub struct BuildLifecycleHooks {
+    pub warmup: Option<LifecycleHook>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#LifecycleHook")]
+#[derive(Debug, Clone)]
+pub struct LifecycleHook {
+    pub action: LifecycleHookAction,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcorecontrol#LifecycleHookAction")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum LifecycleHookAction {
+    httpPost(HttpPostLifecycleHookAction),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#HttpPostLifecycleHookAction")]
+#[derive(Debug, Clone, Default)]
+pub struct HttpPostLifecycleHookAction {
+    pub path: String,
+    pub port: Option<i32>,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcorecontrol#FilesystemConfiguration")]
@@ -245,6 +308,7 @@ pub enum FilesystemConfiguration {
     s3FilesAccessPoint(S3FilesAccessPointConfiguration),
     efsAccessPoint(EfsAccessPointConfiguration),
     capacityProviderVolume(CapacityProviderVolumeConfiguration),
+    s3BucketMount(S3BucketMountConfiguration),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#SessionStorageConfiguration")]
@@ -274,10 +338,61 @@ pub struct CapacityProviderVolumeConfiguration {
     pub mount_path: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#S3BucketMountConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct S3BucketMountConfiguration {
+    pub bucket: String,
+    pub mount_path: String,
+    pub prefix: Option<String>,
+    pub s3_bucket_owner: Option<String>,
+    pub s3_bucket_region: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#CapacityProviderConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct CapacityProviderConfiguration {
     pub capacity_provider_arn: String,
+    pub operating_system_configuration: Option<OperatingSystemConfiguration>,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcorecontrol#OperatingSystemConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum OperatingSystemConfiguration {
+    Linux(LinuxOperatingSystemConfiguration),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#LinuxOperatingSystemConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct LinuxOperatingSystemConfiguration {
+    pub privilege_mode: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#CpuConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct CpuConfiguration {
+    pub architecture: String,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcorecontrol#AllowedPort")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum AllowedPort {
+    Port(i32),
+    portRange(PortRange),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#PortRange")]
+#[derive(Debug, Clone, Default)]
+pub struct PortRange {
+    pub from: i32,
+    pub to: i32,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#ResourceConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct ResourceConfiguration {
+    pub minimum_memory_in_mi_b: i32,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#WorkloadIdentityDetails")]
@@ -292,15 +407,14 @@ pub struct RuntimeMetadataConfiguration {
     pub require_mmdsv2: bool,
 }
 
-/// `AgentRuntime`, the row `ListAgentRuntimes` carries. Its schema and codec come from
-/// [`agentcore_schema_and_codec!`] rather than `#[smithy_macros::smithy(shape = ...)]`
-/// because `lastUpdatedAt` targets `DateTimestamp`, which carries
-/// `@timestampFormat("date-time")` (`smithy_query(query="shape", shape="AgentRuntime")`),
-/// and the derive does not put that trait on a member schema — see
-/// `types/date_time_wire.rs`.
+/// `AgentRuntime`. Its schema and codec come from [`agentcore_schema_and_codec!`] rather
+/// than `#[smithy_macros::smithy(shape = ...)]` because `lastUpdatedAt` targets
+/// `DateTimestamp`, which carries `@timestampFormat("date-time")`
+/// (`smithy_query(query="shape",shape="AgentRuntime")`), and the derive does not put that
+/// trait on a member schema — see `types/date_time_wire.rs`.
 ///
-/// The member list below is the model's, member for member: same shape ids, same wire
-/// names, same order, same shape types.
+/// The member list below is the model's, member for member: same wire names, same order,
+/// same shape types, same requiredness.
 #[derive(Debug, Clone)]
 pub struct AgentRuntime {
     pub agent_runtime_arn: String,
@@ -506,6 +620,7 @@ pub struct LaunchParameters {
     pub ssh_key_name: Option<String>,
     pub instance_profile_arn: Option<String>,
     pub propagated_tags: Option<std::collections::HashMap<String, String>>,
+    pub cpu_options: Option<CpuOptions>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#InstanceRequirements")]
@@ -554,6 +669,12 @@ pub struct CapacityReservationSpecification {
 pub struct CapacityReservationTarget {
     pub capacity_reservation_id: Option<String>,
     pub capacity_reservation_resource_group_arn: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#CpuOptions")]
+#[derive(Debug, Clone, Default)]
+pub struct CpuOptions {
+    pub nested_virtualization: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#VpcConfiguration")]
@@ -677,6 +798,22 @@ pub struct S3Source {
     pub s3_uri: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#ExampleCountByField")]
+#[derive(Debug, Clone, Default)]
+pub struct ExampleCountByField {
+    pub turns: i64,
+    pub input: i64,
+    pub actor_profile: i64,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#ExampleCountByFieldCondition")]
+#[derive(Debug, Clone, Default)]
+pub struct ExampleCountByFieldCondition {
+    pub any_of: Option<Vec<String>>,
+    pub min: Option<i64>,
+    pub max: Option<i64>,
+}
+
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcorecontrol#EvaluatorConfig")]
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
@@ -700,6 +837,7 @@ pub struct LlmAsAJudgeEvaluatorConfig {
 pub enum RatingScale {
     Numerical(Vec<NumericalScaleDefinition>),
     Categorical(Vec<CategoricalScaleDefinition>),
+    multiDimensional(Vec<EvaluationDimension>),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#NumericalScaleDefinition")]
@@ -715,6 +853,22 @@ pub struct NumericalScaleDefinition {
 pub struct CategoricalScaleDefinition {
     pub definition: String,
     pub label: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#EvaluationDimension")]
+#[derive(Debug, Clone)]
+pub struct EvaluationDimension {
+    pub dimension_name: String,
+    pub dimension_instruction: String,
+    pub dimension_rating_scale: DimensionRatingScale,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcorecontrol#DimensionRatingScale")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum DimensionRatingScale {
+    Numerical(Vec<NumericalScaleDefinition>),
+    Categorical(Vec<CategoricalScaleDefinition>),
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcorecontrol#EvaluatorModelConfig")]
@@ -795,15 +949,12 @@ pub struct RateConfig {
     pub period: String,
 }
 
-/// `GatewayRateLimitDetail`, the row every list- and batch-shaped rate-limit response
-/// carries. Its schema and codec come from [`agentcore_schema_and_codec!`] rather than
-/// `#[smithy_macros::smithy(shape = ...)]` because `createdAt` and `updatedAt` target
-/// `DateTimestamp`, which carries `@timestampFormat("date-time")`
-/// (`smithy_query(query="shape", shape="GatewayRateLimitDetail")`), and the derive does not
-/// put that trait on a member schema — see `types/date_time_wire.rs`.
+/// `GatewayRateLimitDetail`. Its schema and codec come from
+/// [`agentcore_schema_and_codec!`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `createdAt` and `updatedAt` target `DateTimestamp`, which carries
+/// `@timestampFormat("date-time")` — see `types/date_time_wire.rs`.
 ///
-/// The member list below is the model's, member for member: same shape ids, same wire
-/// names, same order, same shape types.
+/// The member list below is the model's, member for member.
 #[derive(Debug, Clone)]
 pub struct GatewayRateLimitDetail {
     pub rate_limit_id: String,
@@ -882,6 +1033,8 @@ pub struct GatewayInterceptorConfiguration {
     pub interceptor: InterceptorConfiguration,
     pub interception_points: Vec<String>,
     pub input_configuration: Option<InterceptorInputConfiguration>,
+    pub response_interception_mode: Option<String>,
+    pub response_streaming_configuration: Option<ResponseStreamingConfiguration>,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcorecontrol#InterceptorConfiguration")]
@@ -917,11 +1070,24 @@ pub enum InterceptorPayloadExclusionSelector {
     Field(String),
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#ResponseStreamingConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct ResponseStreamingConfiguration {
+    pub max_events_per_invocation: Option<i32>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#GatewayPolicyEngineConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct GatewayPolicyEngineConfiguration {
     pub arn: String,
     pub mode: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#DomainOverride")]
+#[derive(Debug, Clone, Default)]
+pub struct DomainOverride {
+    pub default_domain: String,
+    pub alternate_domains: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#CustomTransformConfiguration")]
@@ -948,6 +1114,7 @@ pub struct WafConfiguration {
 pub enum Condition {
     matchPrincipals(MatchPrincipals),
     matchPaths(MatchPaths),
+    matchModels(MatchModels),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#MatchPrincipals")]
@@ -974,6 +1141,19 @@ pub struct IamPrincipal {
 #[derive(Debug, Clone, Default)]
 pub struct MatchPaths {
     pub any_of: Vec<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#MatchModels")]
+#[derive(Debug, Clone, Default)]
+pub struct MatchModels {
+    pub any_of: Vec<MatchModelEntry>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#MatchModelEntry")]
+#[derive(Debug, Clone, Default)]
+pub struct MatchModelEntry {
+    pub value: String,
+    pub operator: String,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcorecontrol#Action")]
@@ -1034,6 +1214,39 @@ pub enum RouteToTargetAction {
 #[derive(Debug, Clone, Default)]
 pub struct StaticRoute {
     pub target_name: String,
+    pub model: Option<String>,
+    pub fallback: Option<Fallback>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#Fallback")]
+#[derive(Debug, Clone, Default)]
+pub struct Fallback {
+    pub trigger_on: Option<FallbackTriggers>,
+    pub first_byte_timeout_milliseconds: Option<i32>,
+    pub circuit_breaker: Option<CircuitBreakerConfiguration>,
+    pub target_fallback: Vec<FallbackTarget>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#FallbackTriggers")]
+#[derive(Debug, Clone, Default)]
+pub struct FallbackTriggers {
+    pub status_codes: Option<Vec<String>>,
+    pub errors: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#CircuitBreakerConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct CircuitBreakerConfiguration {
+    pub mode: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#FallbackTarget")]
+#[derive(Debug, Clone, Default)]
+pub struct FallbackTarget {
+    pub target_name: String,
+    pub model: Option<String>,
+    pub trigger_on: Option<FallbackTriggers>,
+    pub first_byte_timeout_milliseconds: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#WeightedRoute")]
@@ -1045,9 +1258,11 @@ pub struct WeightedRoute {
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#TargetTrafficSplitEntry")]
 #[derive(Debug, Clone, Default)]
 pub struct TargetTrafficSplitEntry {
+    pub target_name: String,
+    pub model: Option<String>,
+    pub fallback: Option<Fallback>,
     pub name: String,
     pub weight: i32,
-    pub target_name: String,
     pub description: Option<String>,
     pub metadata: Option<std::collections::HashMap<String, String>>,
 }
@@ -1332,6 +1547,7 @@ pub enum CredentialProvider {
     oauthCredentialProvider(OAuthCredentialProvider),
     apiKeyCredentialProvider(GatewayApiKeyCredentialProvider),
     iamCredentialProvider(IamCredentialProvider),
+    svidCredentialProvider(SvidCredentialProvider),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#OAuthCredentialProvider")]
@@ -1360,33 +1576,19 @@ pub struct IamCredentialProvider {
     pub region: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#SvidCredentialProvider")]
+#[derive(Debug, Clone, Default)]
+pub struct SvidCredentialProvider {
+    pub audiences: Option<Vec<String>>,
+    pub signing_algorithm: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#MetadataConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct MetadataConfiguration {
     pub allowed_request_headers: Option<Vec<String>>,
     pub allowed_query_parameters: Option<Vec<String>>,
     pub allowed_response_headers: Option<Vec<String>>,
-}
-
-#[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcorecontrol#CertificateConfiguration")]
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone)]
-pub enum CertificateConfiguration {
-    S3(S3CertificateConfiguration),
-    secretsManager(SecretsManagerCertificateConfiguration),
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#S3CertificateConfiguration")]
-#[derive(Debug, Clone, Default)]
-pub struct S3CertificateConfiguration {
-    pub uri: String,
-    pub bucket_owner_account_id: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#SecretsManagerCertificateConfiguration")]
-#[derive(Debug, Clone, Default)]
-pub struct SecretsManagerCertificateConfiguration {
-    pub secret_arn: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#ManagedResourceDetails")]
@@ -1411,7 +1613,12 @@ pub struct OAuth2AuthorizationData {
     pub user_id: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#HarnessEndpoint")]
+/// `HarnessEndpoint`. Its schema and codec come from [`agentcore_schema_and_codec!`]
+/// rather than `#[smithy_macros::smithy(shape = ...)]` because `createdAt` and
+/// `updatedAt` target `DateTimestamp`, which carries `@timestampFormat("date-time")` —
+/// see `types/date_time_wire.rs`.
+///
+/// The member list below is the model's, member for member.
 #[derive(Debug, Clone)]
 pub struct HarnessEndpoint {
     pub harness_id: String,
@@ -1426,6 +1633,25 @@ pub struct HarnessEndpoint {
     pub description: Option<String>,
     pub failure_reason: Option<String>,
 }
+
+agentcore_schema_and_codec!(
+    HarnessEndpoint,
+    HARNESS_ENDPOINT_SCHEMA,
+    "com.amazonaws.bedrockagentcorecontrol#HarnessEndpoint",
+    "com.amazonaws.bedrockagentcorecontrol",
+    "HarnessEndpoint",
+    (M_HARNESS_ID, harness_id, "harnessId", 0, req, string),
+    (M_HARNESS_NAME, harness_name, "harnessName", 1, req, string),
+    (M_ENDPOINT_NAME, endpoint_name, "endpointName", 2, req, string),
+    (M_ARN, arn, "arn", 3, req, string),
+    (M_STATUS, status, "status", 4, req, string),
+    (M_CREATED_AT, created_at, "createdAt", 5, req, date_time),
+    (M_UPDATED_AT, updated_at, "updatedAt", 6, req, date_time),
+    (M_LIVE_VERSION, live_version, "liveVersion", 7, opt, string),
+    (M_TARGET_VERSION, target_version, "targetVersion", 8, opt, string),
+    (M_DESCRIPTION, description, "description", 9, opt, string),
+    (M_FAILURE_REASON, failure_reason, "failureReason", 10, opt, string),
+);
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcorecontrol#MemoryStrategyInput")]
 #[allow(clippy::large_enum_variant)]
@@ -1758,42 +1984,7 @@ pub struct ContentConfiguration {
     pub level: String,
 }
 
-/// The extraction health a read of a memory reports, for the memory and for each of its
-/// strategies: how many of its long-term memory extraction jobs have FAILED.
-///
-/// The model declares neither this shape nor the `extractionHealth` members that carry it;
-/// the recorded service answers a memory read with both. Its schema therefore comes from
-/// [`agentcore_schema_and_codec!`] under a namespace of its own — see
-/// `types/date_time_wire.rs` for why a member the model does not declare cannot go through
-/// `#[smithy_macros::smithy(shape = ...)]`.
-#[derive(Debug, Clone, Default)]
-pub struct MemoryExtractionHealth {
-    pub failed_memory_extraction_job_count: i32,
-}
-
-agentcore_schema_and_codec!(
-    MemoryExtractionHealth,
-    MEMORY_EXTRACTION_HEALTH_SCHEMA,
-    "com.amazonaws.bedrockagentcorecontrol.recorded#MemoryExtractionHealth",
-    "com.amazonaws.bedrockagentcorecontrol.recorded",
-    "MemoryExtractionHealth",
-    (
-        M_FAILED_MEMORY_EXTRACTION_JOB_COUNT,
-        failed_memory_extraction_job_count,
-        "failedMemoryExtractionJobCount",
-        0,
-        req,
-        integer
-    ),
-);
-
-/// `Memory`, the resource every memory operation reports. Its schema and codec come from
-/// [`agentcore_schema_and_codec!`] rather than `#[smithy_macros::smithy(shape = ...)]`
-/// because of `extraction_health`, which the on-disk model declares no member for.
-///
-/// The member list below is the model's, member for member — same shape ids, same wire
-/// names, same order, same shape types (`smithy_query(query="shape", shape="Memory")`) —
-/// followed by that one recorded member.
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#Memory")]
 #[derive(Debug, Clone)]
 pub struct Memory {
     pub arn: String,
@@ -1812,109 +2003,9 @@ pub struct Memory {
     pub namespace_keys: Option<Vec<NamespaceKeyEntry>>,
     pub stream_delivery_resources: Option<StreamDeliveryResources>,
     pub managed_by_resource_arn: Option<String>,
-    pub extraction_health: Option<MemoryExtractionHealth>,
 }
 
-agentcore_schema_and_codec!(
-    Memory,
-    MEMORY_SCHEMA,
-    "com.amazonaws.bedrockagentcorecontrol#Memory",
-    "com.amazonaws.bedrockagentcorecontrol",
-    "Memory",
-    (M_ARN, arn, "arn", 0, req, string),
-    (M_ID, id, "id", 1, req, string),
-    (M_NAME, name, "name", 2, req, string),
-    (M_DESCRIPTION, description, "description", 3, opt, string),
-    (
-        M_ENCRYPTION_KEY_ARN,
-        encryption_key_arn,
-        "encryptionKeyArn",
-        4,
-        opt,
-        string
-    ),
-    (
-        M_MEMORY_EXECUTION_ROLE_ARN,
-        memory_execution_role_arn,
-        "memoryExecutionRoleArn",
-        5,
-        opt,
-        string
-    ),
-    (
-        M_EVENT_EXPIRY_DURATION,
-        event_expiry_duration,
-        "eventExpiryDuration",
-        6,
-        req,
-        integer
-    ),
-    (M_STATUS, status, "status", 7, req, string),
-    (
-        M_FAILURE_REASON,
-        failure_reason,
-        "failureReason",
-        8,
-        opt,
-        string
-    ),
-    (M_CREATED_AT, created_at, "createdAt", 9, req, timestamp),
-    (M_UPDATED_AT, updated_at, "updatedAt", 10, req, timestamp),
-    (
-        M_STRATEGIES,
-        strategies,
-        "strategies",
-        11,
-        opt,
-        list_of_struct(MemoryStrategy)
-    ),
-    (
-        M_INDEXED_KEYS,
-        indexed_keys,
-        "indexedKeys",
-        12,
-        opt,
-        list_of_struct(IndexedKey)
-    ),
-    (
-        M_NAMESPACE_KEYS,
-        namespace_keys,
-        "namespaceKeys",
-        13,
-        opt,
-        list_of_struct(NamespaceKeyEntry)
-    ),
-    (
-        M_STREAM_DELIVERY_RESOURCES,
-        stream_delivery_resources,
-        "streamDeliveryResources",
-        14,
-        opt,
-        struct_of(StreamDeliveryResources)
-    ),
-    (
-        M_MANAGED_BY_RESOURCE_ARN,
-        managed_by_resource_arn,
-        "managedByResourceArn",
-        15,
-        opt,
-        string
-    ),
-    (
-        M_EXTRACTION_HEALTH,
-        extraction_health,
-        "extractionHealth",
-        16,
-        opt,
-        recorded(
-            "com.amazonaws.bedrockagentcorecontrol.recorded",
-            struct_of(MemoryExtractionHealth)
-        )
-    ),
-);
-
-/// One strategy of a memory, reported inside [`Memory`]. Hand-built for the same reason
-/// `Memory` is: `extraction_health` is a member the on-disk model does not declare.
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#MemoryStrategy")]
 #[derive(Debug, Clone, Default)]
 pub struct MemoryStrategy {
     pub strategy_id: String,
@@ -1929,74 +2020,7 @@ pub struct MemoryStrategy {
     pub status: Option<String>,
     pub memory_record_schema: Option<MemoryRecordSchema>,
     pub record_expiry_duration_days: Option<i32>,
-    pub extraction_health: Option<MemoryExtractionHealth>,
 }
-
-agentcore_schema_and_codec!(
-    MemoryStrategy,
-    MEMORY_STRATEGY_SCHEMA,
-    "com.amazonaws.bedrockagentcorecontrol#MemoryStrategy",
-    "com.amazonaws.bedrockagentcorecontrol",
-    "MemoryStrategy",
-    (M_STRATEGY_ID, strategy_id, "strategyId", 0, req, string),
-    (M_NAME, name, "name", 1, req, string),
-    (M_DESCRIPTION, description, "description", 2, opt, string),
-    (
-        M_CONFIGURATION,
-        configuration,
-        "configuration",
-        3,
-        opt,
-        struct_of(StrategyConfiguration)
-    ),
-    (M_TYPE, r#type, "type", 4, req, string),
-    (
-        M_NAMESPACES,
-        namespaces,
-        "namespaces",
-        5,
-        req,
-        list_of_string
-    ),
-    (
-        M_NAMESPACE_TEMPLATES,
-        namespace_templates,
-        "namespaceTemplates",
-        6,
-        req,
-        list_of_string
-    ),
-    (M_CREATED_AT, created_at, "createdAt", 7, opt, timestamp),
-    (M_UPDATED_AT, updated_at, "updatedAt", 8, opt, timestamp),
-    (M_STATUS, status, "status", 9, opt, string),
-    (
-        M_MEMORY_RECORD_SCHEMA,
-        memory_record_schema,
-        "memoryRecordSchema",
-        10,
-        opt,
-        struct_of(MemoryRecordSchema)
-    ),
-    (
-        M_RECORD_EXPIRY_DURATION_DAYS,
-        record_expiry_duration_days,
-        "recordExpiryDurationDays",
-        11,
-        opt,
-        integer
-    ),
-    (
-        M_EXTRACTION_HEALTH,
-        extraction_health,
-        "extractionHealth",
-        12,
-        opt,
-        recorded(
-            "com.amazonaws.bedrockagentcorecontrol.recorded",
-            struct_of(MemoryExtractionHealth)
-        )
-    ),
-);
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#StrategyConfiguration")]
 #[derive(Debug, Clone, Default)]
@@ -2205,6 +2229,7 @@ pub struct CustomOauth2ProviderConfigInput {
     pub private_key_jwt_config: Option<PrivateKeyJwtConfig>,
     pub private_endpoint: Option<PrivateEndpoint>,
     pub private_endpoint_overrides: Option<Vec<PrivateEndpointOverride>>,
+    pub certificate_configurations: Option<Vec<CertificateConfiguration>>,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcorecontrol#Oauth2Discovery")]
@@ -2230,6 +2255,7 @@ pub struct Oauth2AuthorizationServerMetadata {
 pub struct OnBehalfOfTokenExchangeConfigType {
     pub grant_type: String,
     pub token_exchange_grant_type_config: Option<TokenExchangeGrantTypeConfigType>,
+    pub on_behalf_of_authentication_config: Option<OnBehalfOfAuthenticationConfig>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#TokenExchangeGrantTypeConfigType")]
@@ -2237,6 +2263,12 @@ pub struct OnBehalfOfTokenExchangeConfigType {
 pub struct TokenExchangeGrantTypeConfigType {
     pub actor_token_content: String,
     pub actor_token_scopes: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#OnBehalfOfAuthenticationConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct OnBehalfOfAuthenticationConfig {
+    pub client_authentication_method: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#PrivateKeyJwtConfig")]
@@ -2361,6 +2393,7 @@ pub struct CustomOauth2ProviderConfigOutput {
     pub client_authentication_method: Option<String>,
     pub private_endpoint: Option<PrivateEndpoint>,
     pub private_endpoint_overrides: Option<Vec<PrivateEndpointOverride>>,
+    pub certificate_configurations: Option<Vec<CertificateConfiguration>>,
     pub private_key_jwt_config: Option<PrivateKeyJwtConfig>,
 }
 
@@ -2511,6 +2544,9 @@ pub struct CloudWatchOutputConfig {
 pub enum PaymentProviderConfigurationInput {
     coinbaseCdpConfiguration(CoinbaseCdpConfigurationInput),
     stripePrivyConfiguration(StripePrivyConfigurationInput),
+    stripeConfiguration(StripeConfigurationInput),
+    payPalConfiguration(PayPalConfigurationInput),
+    amazonPayConfiguration(AmazonPayConfigurationInput),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#CoinbaseCdpConfigurationInput")]
@@ -2538,12 +2574,46 @@ pub struct StripePrivyConfigurationInput {
     pub authorization_id: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#StripeConfigurationInput")]
+#[derive(Debug, Clone, Default)]
+pub struct StripeConfigurationInput {
+    pub restricted_key: String,
+    pub restricted_key_source: Option<String>,
+    pub restricted_key_config: Option<SecretReference>,
+    pub publishable_key: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#PayPalConfigurationInput")]
+#[derive(Debug, Clone, Default)]
+pub struct PayPalConfigurationInput {
+    pub client_id: String,
+    pub client_secret: String,
+    pub client_secret_source: Option<String>,
+    pub client_secret_config: Option<SecretReference>,
+    pub environment: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#AmazonPayConfigurationInput")]
+#[derive(Debug, Clone, Default)]
+pub struct AmazonPayConfigurationInput {
+    pub merchant_id: String,
+    pub store_id: String,
+    pub authorization_token: String,
+    pub authorization_token_source: Option<String>,
+    pub authorization_token_config: Option<SecretReference>,
+    pub environment: String,
+    pub amazon_pay_region: String,
+}
+
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcorecontrol#PaymentProviderConfigurationOutput")]
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum PaymentProviderConfigurationOutput {
     coinbaseCdpConfiguration(CoinbaseCdpConfigurationOutput),
     stripePrivyConfiguration(StripePrivyConfigurationOutput),
+    stripeConfiguration(StripeConfigurationOutput),
+    payPalConfiguration(PayPalConfigurationOutput),
+    amazonPayConfiguration(AmazonPayConfigurationOutput),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#CoinbaseCdpConfigurationOutput")]
@@ -2571,12 +2641,48 @@ pub struct StripePrivyConfigurationOutput {
     pub authorization_id: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#StripeConfigurationOutput")]
+#[derive(Debug, Clone, Default)]
+pub struct StripeConfigurationOutput {
+    pub restricted_key_arn: Secret,
+    pub restricted_key_json_key: Option<String>,
+    pub restricted_key_source: Option<String>,
+    pub connected_account_id: Option<String>,
+    pub publishable_key: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#PayPalConfigurationOutput")]
+#[derive(Debug, Clone, Default)]
+pub struct PayPalConfigurationOutput {
+    pub client_id: String,
+    pub client_secret_arn: Secret,
+    pub client_secret_json_key: Option<String>,
+    pub client_secret_source: Option<String>,
+    pub environment: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#AmazonPayConfigurationOutput")]
+#[derive(Debug, Clone, Default)]
+pub struct AmazonPayConfigurationOutput {
+    pub merchant_id: String,
+    pub store_id: String,
+    pub authorization_token_arn: Secret,
+    pub authorization_token_json_key: Option<String>,
+    pub authorization_token_source: Option<String>,
+    pub environment: String,
+    pub amazon_pay_region: Option<String>,
+}
+
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcorecontrol#CredentialsProviderConfiguration")]
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum CredentialsProviderConfiguration {
     coinbaseCDP(PaymentCredentialProviderConfiguration),
     stripePrivy(PaymentCredentialProviderConfiguration),
+    Stripe(PaymentCredentialProviderConfiguration),
+    payPal(PaymentCredentialProviderConfiguration),
+    amazonPay(PaymentCredentialProviderConfiguration),
+    awsBilling(AwsBillingConnectorConfiguration),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#PaymentCredentialProviderConfiguration")]
@@ -2585,12 +2691,71 @@ pub struct PaymentCredentialProviderConfiguration {
     pub credential_provider_arn: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#AwsBillingConnectorConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct AwsBillingConnectorConfiguration {
+    pub iam_role_arn: String,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#SubscriptionRequiredException")]
 #[derive(Debug, Clone, Default)]
 pub struct SubscriptionRequiredException {
     pub message: String,
     pub subscription_url: Option<String>,
     pub product_name: Option<String>,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcorecontrol#PolicyInformationProviderCredentialProvider")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum PolicyInformationProviderCredentialProvider {
+    apiKey(PolicyInformationProviderApiKeyCredentialProvider),
+    Iam(PolicyInformationProviderIamCredentials),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#PolicyInformationProviderApiKeyCredentialProvider")]
+#[derive(Debug, Clone, Default)]
+pub struct PolicyInformationProviderApiKeyCredentialProvider {
+    pub arn: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#PolicyInformationProviderIamCredentials")]
+#[derive(Debug, Clone, Default)]
+pub struct PolicyInformationProviderIamCredentials {
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#PolicyInformationProviderConfiguration")]
+#[derive(Debug, Clone)]
+pub struct PolicyInformationProviderConfiguration {
+    pub credential_provider: PolicyInformationProviderCredentialProvider,
+    pub url: String,
+    pub settings: std::collections::HashMap<String, ::aws_smithy_types::Document>,
+    pub provider_capabilities: std::collections::HashMap<String, PolicyInformationProviderCapability>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#PolicyInformationProviderCapability")]
+#[derive(Debug, Clone, Default)]
+pub struct PolicyInformationProviderCapability {
+    pub argument_types: Vec<PolicyInformationProviderParameterType>,
+    pub output_type: PolicyInformationProviderParameterType,
+    pub available_methods: Option<std::collections::HashMap<String, PolicyInformationProviderMethod>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#PolicyInformationProviderParameterType")]
+#[derive(Debug, Clone, Default)]
+pub struct PolicyInformationProviderParameterType {
+    pub parameter_type: String,
+    pub items: Option<Box<PolicyInformationProviderParameterType>>,
+    pub fields: Option<std::collections::HashMap<String, PolicyInformationProviderParameterType>>,
+    pub required: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#PolicyInformationProviderMethod")]
+#[derive(Debug, Clone, Default)]
+pub struct PolicyInformationProviderMethod {
+    pub input_type: PolicyInformationProviderParameterType,
+    pub argument_types: Vec<PolicyInformationProviderParameterType>,
+    pub output_type: PolicyInformationProviderParameterType,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagentcorecontrol#Resource")]
@@ -2752,16 +2917,44 @@ pub struct ApprovalConfiguration {
 pub const ACTOR_TOKEN_CONTENT_TYPE_VALUES: &[&str] = &["AWS_IAM_ID_TOKEN_JWT", "M2M", "NONE"];
 
 
+/// The values `AgentInsightStoreEnablementStatus` accepts on the wire.
+pub const AGENT_INSIGHT_STORE_ENABLEMENT_STATUS_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
+/// The values `AgentInsightStoreEncryptionMode` accepts on the wire.
+pub const AGENT_INSIGHT_STORE_ENCRYPTION_MODE_VALUES: &[&str] = &["AWS_OWNED_KMS_KEY", "CUSTOMER_MANAGED_KMS"];
+
+
+/// The values `AgentInsightStoreStatus` accepts on the wire.
+pub const AGENT_INSIGHT_STORE_STATUS_VALUES: &[&str] = &["ACTIVE", "ERROR", "INACTIVE", "UPDATING"];
+
+
 /// The values `AgentManagedRuntimeType` accepts on the wire.
 pub const AGENT_MANAGED_RUNTIME_TYPE_VALUES: &[&str] = &["NODE_22", "PYTHON_3_10", "PYTHON_3_11", "PYTHON_3_12", "PYTHON_3_13", "PYTHON_3_14"];
+
+
+/// The values `AgentRuntimeArchitecture` accepts on the wire.
+pub const AGENT_RUNTIME_ARCHITECTURE_VALUES: &[&str] = &["ARM64", "X86_64"];
 
 
 /// The values `AgentRuntimeEndpointStatus` accepts on the wire.
 pub const AGENT_RUNTIME_ENDPOINT_STATUS_VALUES: &[&str] = &["CREATE_FAILED", "CREATING", "DELETE_FAILED", "DELETING", "READY", "UPDATE_FAILED", "UPDATING"];
 
 
+/// The values `AgentRuntimeQuarantineStatus` accepts on the wire.
+pub const AGENT_RUNTIME_QUARANTINE_STATUS_VALUES: &[&str] = &["QUARANTINED", "QUARANTINING", "UNQUARANTINING"];
+
+
 /// The values `AgentRuntimeStatus` accepts on the wire.
 pub const AGENT_RUNTIME_STATUS_VALUES: &[&str] = &["CREATE_FAILED", "CREATING", "DELETE_FAILED", "DELETING", "READY", "UPDATE_FAILED", "UPDATING"];
+
+
+/// The values `AmazonPayEnvironmentType` accepts on the wire.
+pub const AMAZON_PAY_ENVIRONMENT_TYPE_VALUES: &[&str] = &["LIVE", "SANDBOX"];
+
+
+/// The values `AmazonPayRegionType` accepts on the wire.
+pub const AMAZON_PAY_REGION_TYPE_VALUES: &[&str] = &["EU", "NA"];
 
 
 /// The values `ApiKeyCredentialLocation` accepts on the wire.
@@ -2798,6 +2991,10 @@ pub const CAPACITY_PROVIDER_STATUS_CODE_VALUES: &[&str] = &["INTERNAL_SERVER_EXC
 
 /// The values `CapacityReservationPreference` accepts on the wire.
 pub const CAPACITY_RESERVATION_PREFERENCE_VALUES: &[&str] = &["capacity-reservations-only", "none", "open"];
+
+
+/// The values `CircuitBreakerMode` accepts on the wire.
+pub const CIRCUIT_BREAKER_MODE_VALUES: &[&str] = &["DISABLED", "ENABLED"];
 
 
 /// The values `ClaimMatchOperatorType` accepts on the wire.
@@ -2845,7 +3042,7 @@ pub const CONTENT_TYPE_VALUES: &[&str] = &["MEMORY_RECORDS"];
 
 
 /// The values `CredentialProviderType` accepts on the wire.
-pub const CREDENTIAL_PROVIDER_TYPE_VALUES: &[&str] = &["API_KEY", "CALLER_IAM_CREDENTIALS", "GATEWAY_IAM_ROLE", "JWT_PASSTHROUGH", "OAUTH"];
+pub const CREDENTIAL_PROVIDER_TYPE_VALUES: &[&str] = &["API_KEY", "CALLER_IAM_CREDENTIALS", "GATEWAY_IAM_ROLE", "JWT_PASSTHROUGH", "JWT_SVID", "OAUTH"];
 
 
 /// The values `CredentialProviderVendorType` accepts on the wire.
@@ -2892,12 +3089,20 @@ pub const EVALUATOR_STATUS_VALUES: &[&str] = &["ACTIVE", "CREATE_FAILED", "CREAT
 pub const EVALUATOR_TYPE_VALUES: &[&str] = &["Builtin", "Custom", "CustomCode", "CustomDerived", "ThirdParty"];
 
 
+/// The values `ExampleField` accepts on the wire.
+pub const EXAMPLE_FIELD_VALUES: &[&str] = &["ACTOR_PROFILE", "INPUT", "TURNS"];
+
+
 /// The values `ExceptionLevel` accepts on the wire.
 pub const EXCEPTION_LEVEL_VALUES: &[&str] = &["DEBUG"];
 
 
 /// The values `ExtractionType` accepts on the wire.
 pub const EXTRACTION_TYPE_VALUES: &[&str] = &["LLM_INFERRED", "STRICTLY_CONSISTENT"];
+
+
+/// The values `FallbackError` accepts on the wire.
+pub const FALLBACK_ERROR_VALUES: &[&str] = &["CONNECTION_ERROR", "FIRST_BYTE_TIMEOUT", "UNROUTABLE"];
 
 
 /// The values `FilterOperator` accepts on the wire.
@@ -2960,6 +3165,10 @@ pub const KEY_TYPE_VALUES: &[&str] = &["CustomerManagedKey", "ServiceManagedKey"
 pub const LISTING_MODE_VALUES: &[&str] = &["DEFAULT", "DYNAMIC"];
 
 
+/// The values `MatchOperator` accepts on the wire.
+pub const MATCH_OPERATOR_VALUES: &[&str] = &["StringEquals", "StringLike"];
+
+
 /// The values `MemoryStatus` accepts on the wire.
 pub const MEMORY_STATUS_VALUES: &[&str] = &["ACTIVE", "CREATING", "DELETING", "FAILED", "UPDATING"];
 
@@ -2984,12 +3193,20 @@ pub const METADATA_VALUE_TYPE_VALUES: &[&str] = &["NUMBER", "STRING", "STRINGLIS
 pub const MONITORING_VALUES: &[&str] = &["BASIC", "DETAILED"];
 
 
+/// The values `NestedVirtualization` accepts on the wire.
+pub const NESTED_VIRTUALIZATION_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
 /// The values `NetworkMode` accepts on the wire.
 pub const NETWORK_MODE_VALUES: &[&str] = &["PUBLIC", "VPC"];
 
 
 /// The values `OAuthGrantType` accepts on the wire.
 pub const O_AUTH_GRANT_TYPE_VALUES: &[&str] = &["AUTHORIZATION_CODE", "CLIENT_CREDENTIALS", "TOKEN_EXCHANGE"];
+
+
+/// The values `OnBehalfOfClientAuthenticationMethod` accepts on the wire.
+pub const ON_BEHALF_OF_CLIENT_AUTHENTICATION_METHOD_VALUES: &[&str] = &["NO_CLIENT"];
 
 
 /// The values `OnBehalfOfTokenExchangeGrantTypeType` accepts on the wire.
@@ -3016,6 +3233,10 @@ pub const OVERRIDE_TYPE_VALUES: &[&str] = &["EPISODIC_OVERRIDE", "SELF_MANAGED",
 pub const PASSTHROUGH_PROTOCOL_TYPE_VALUES: &[&str] = &["A2A", "CUSTOM", "INFERENCE", "MCP"];
 
 
+/// The values `PayPalEnvironmentType` accepts on the wire.
+pub const PAY_PAL_ENVIRONMENT_TYPE_VALUES: &[&str] = &["LIVE", "SANDBOX"];
+
+
 /// The values `PaymentConnectorProvisionMode` accepts on the wire.
 pub const PAYMENT_CONNECTOR_PROVISION_MODE_VALUES: &[&str] = &["MANUAL", "QUICK_CREATE"];
 
@@ -3025,11 +3246,11 @@ pub const PAYMENT_CONNECTOR_STATUS_VALUES: &[&str] = &["AUTHENTICATION_EXPIRED",
 
 
 /// The values `PaymentConnectorType` accepts on the wire.
-pub const PAYMENT_CONNECTOR_TYPE_VALUES: &[&str] = &["CoinbaseCDP", "StripePrivy"];
+pub const PAYMENT_CONNECTOR_TYPE_VALUES: &[&str] = &["AmazonPay", "AwsBilling", "CoinbaseCDP", "PayPal", "Stripe", "StripePrivy"];
 
 
 /// The values `PaymentCredentialProviderVendorType` accepts on the wire.
-pub const PAYMENT_CREDENTIAL_PROVIDER_VENDOR_TYPE_VALUES: &[&str] = &["CoinbaseCDP", "StripePrivy"];
+pub const PAYMENT_CREDENTIAL_PROVIDER_VENDOR_TYPE_VALUES: &[&str] = &["AmazonPay", "CoinbaseCDP", "PayPal", "Stripe", "StripePrivy"];
 
 
 /// The values `PaymentManagerStatus` accepts on the wire.
@@ -3052,6 +3273,10 @@ pub const POLICY_ENGINE_STATUS_VALUES: &[&str] = &["ACTIVE", "CREATE_FAILED", "C
 pub const POLICY_GENERATION_STATUS_VALUES: &[&str] = &["DELETE_FAILED", "GENERATED", "GENERATE_FAILED", "GENERATING"];
 
 
+/// The values `PolicyInformationProviderParameterTypeName` accepts on the wire.
+pub const POLICY_INFORMATION_PROVIDER_PARAMETER_TYPE_NAME_VALUES: &[&str] = &["bool", "decimal", "integer", "long", "record", "set", "string"];
+
+
 /// The values `PolicyStatus` accepts on the wire.
 pub const POLICY_STATUS_VALUES: &[&str] = &["ACTIVE", "CREATE_FAILED", "CREATING", "DELETE_FAILED", "DELETING", "UPDATE_FAILED", "UPDATING"];
 
@@ -3062,6 +3287,10 @@ pub const POLICY_VALIDATION_MODE_VALUES: &[&str] = &["FAIL_ON_ANY_FINDINGS", "IG
 
 /// The values `PrincipalMatchOperator` accepts on the wire.
 pub const PRINCIPAL_MATCH_OPERATOR_VALUES: &[&str] = &["StringEquals", "StringLike"];
+
+
+/// The values `PrivilegeMode` accepts on the wire.
+pub const PRIVILEGE_MODE_VALUES: &[&str] = &["PRIVILEGED", "STANDARD"];
 
 
 /// The values `Provider` accepts on the wire.
@@ -3094,6 +3323,10 @@ pub const REGISTRY_STATUS_VALUES: &[&str] = &["CREATE_FAILED", "CREATING", "DELE
 
 /// The values `ResourceType` accepts on the wire.
 pub const RESOURCE_TYPE_VALUES: &[&str] = &["CUSTOM", "SYSTEM"];
+
+
+/// The values `ResponseInterceptionMode` accepts on the wire.
+pub const RESPONSE_INTERCEPTION_MODE_VALUES: &[&str] = &["BUFFERED", "STREAM"];
 
 
 /// The values `RestApiMethod` accepts on the wire.
@@ -3130,6 +3363,10 @@ pub const STATIC_QUERY_PARAMETER_CONFLICT_RESOLUTION_VALUES: &[&str] = &["CLIENT
 
 /// The values `Status` accepts on the wire.
 pub const STATUS_VALUES: &[&str] = &["CREATE_FAILED", "CREATING", "DELETE_FAILED", "DELETING", "READY", "UPDATE_FAILED", "UPDATING"];
+
+
+/// The values `SvidSigningAlgorithm` accepts on the wire.
+pub const SVID_SIGNING_ALGORITHM_VALUES: &[&str] = &["ES384", "RS256"];
 
 
 /// The values `SynchronizationType` accepts on the wire.

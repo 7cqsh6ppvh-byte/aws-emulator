@@ -222,9 +222,9 @@ async fn publish_version(router: &MultiServiceRouter, dataset_id: &str) -> Strin
 async fn empty_the_draft(router: &MultiServiceRouter, dataset_id: &str) {
     let (status, body) = send(
         router,
-        "GET",
-        &format!("/datasets/{dataset_id}/examples?datasetVersion=DRAFT"),
-        None,
+        "POST",
+        &format!("/datasets/{dataset_id}/examples/list"),
+        Some(json!({"datasetVersion": "DRAFT"})),
     )
     .await;
     assert_eq!(

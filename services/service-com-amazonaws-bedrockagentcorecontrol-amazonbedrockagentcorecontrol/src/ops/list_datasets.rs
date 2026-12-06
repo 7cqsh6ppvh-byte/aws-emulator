@@ -173,11 +173,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // same documented maximum. The page walk is `crate::state`'s, so every
         // listing of this service pages by one rule.
         let page_size = crate::state::page_size(input.max_results, MAX_PAGE_SIZE);
+        // "Returns only datasets whose DRAFT example counts meet at least one of
+        // these conditions": the filter is read against the working copy of each
+        // dataset, which is what its own `exampleCountByField` counts.
+        let conditions = input
+            .filter
+            .as_ref()
+            .and_then(|filter| filter.example_count_by_field.as_ref());
         let (datasets, next_token) = crate::state::page_over(
             &store.datasets,
             resume_after.as_deref(),
             page_size,
-            |record| Some(record.summary(now)),
+            |record| {
+                crate::state::satisfies_example_count_conditions(
+                    record.draft_examples(),
+                    conditions,
+                )
+                .then(|| record.summary(now))
+            },
         );
 
         Ok(ListDatasetsOutput {

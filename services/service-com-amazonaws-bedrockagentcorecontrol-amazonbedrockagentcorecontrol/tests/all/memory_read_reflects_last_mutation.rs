@@ -33,17 +33,20 @@ use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol:
 /// The region the tests sign for.
 const REGION: &str = "us-east-1";
 
-/// The settle span `src/state.rs` gives the `CREATING` -> `ACTIVE` transition, plus slack,
-/// so a test can wait the clock out before updating an active memory.
-const PAST_SETTLE: Duration = Duration::from_millis(900);
+/// How long a poll waits for the clock-owed `CREATING` -> `ACTIVE` transition before it
+/// gives up, and how long it waits between two looks. Generous: the loop waits for the
+/// CONDITION, so it finishes as soon as the transition is due and nothing here depends on
+/// how fast the host runs.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// `Description`'s published maximum, `length 1..4096`
 /// (`smithy_query(query="operation",operation="UpdateMemory")`).
 const MAX_DESCRIPTION_LEN: usize = 4096;
 
-/// `eventExpiryDuration`'s published bounds on this request, `range 3..365`.
+/// `eventExpiryDuration`'s published bounds on this request, `range 3..3650`.
 const MIN_EVENT_EXPIRY_DAYS: i64 = 3;
-const MAX_EVENT_EXPIRY_DAYS: i64 = 365;
+const MAX_EVENT_EXPIRY_DAYS: i64 = 3650;
 
 fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -101,6 +104,26 @@ async fn get_memory(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
 /// `UpdateMemory`: `PUT /memories/{memoryId}/update`.
 async fn update_memory(router: &MultiServiceRouter, id: &str, body: &Value) -> (u16, Value) {
     send(router, "PUT", &format!("/memories/{id}/update"), Some(body)).await
+}
+
+/// Read the memory until it reports `ACTIVE` — the transition the clock owes a create — or
+/// fail once the generous deadline passes.
+///
+/// The loop looks for the CONDITION rather than waiting a fixed time, so nothing here
+/// depends on how fast the host runs; the deadline only catches a memory that never settles.
+async fn read_until_active(router: &MultiServiceRouter, case: &str, id: &str) {
+    let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let (status, body) = get_memory(router, id).await;
+        if status == 200 && text(&body["memory"], "status") == "ACTIVE" {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the memory never reached ACTIVE, last answer {status} ({body})"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 fn text(body: &Value, member: &str) -> String {
@@ -238,12 +261,14 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The extraction-health object a read carries, asserted wherever it must appear.
-fn assert_extraction_health(case: &str, level: &str, carrier: &Value) {
-    assert_eq!(
-        carrier["extractionHealth"]["failedMemoryExtractionJobCount"],
-        json!(0),
-        "case {case:?}: {level} must report its extraction health, got {}",
+/// The member the model no longer declares, asserted ABSENT wherever a read used to
+/// carry it: the upstream model dropped `extractionHealth` from `Memory` and from
+/// `MemoryStrategy`, so a read that still carried one would report a member the model
+/// does not declare.
+fn assert_no_extraction_health(case: &str, level: &str, carrier: &Value) {
+    assert!(
+        carrier["extractionHealth"].is_null(),
+        "case {case:?}: {level} reports no extractionHealth, got {}",
         carrier["extractionHealth"]
     );
 }
@@ -292,18 +317,17 @@ fn assert_strategy(case: &str, name: &str, strategy_type: &str, strategy: &Value
             "case {case:?}: strategy {name:?} must report its {member}, got {strategy}"
         );
     }
-    assert_extraction_health(case, &format!("strategy {name:?}"), strategy);
+    assert_no_extraction_health(case, &format!("strategy {name:?}"), strategy);
 }
 
-/// The rule: a memory read projects the record the last accepted mutation left, and carries
-/// the extraction health at both levels.
+/// The rule: a memory read projects the record the last accepted mutation left.
 #[tokio::test]
 async fn a_memory_read_reports_the_record_the_last_mutation_left() {
     let router = router();
     let table = rows();
 
-    // Every memory is created first and the `CREATING` -> `ACTIVE` transition waited out
-    // ONCE, so each update below addresses an active memory.
+    // Every memory is created first and each one's `CREATING` -> `ACTIVE` transition looked
+    // for until it holds, so each update below addresses an active memory.
     let mut ids = Vec::with_capacity(table.len());
     for (index, row) in table.iter().enumerate() {
         let mut create = row.create.clone();
@@ -316,19 +340,22 @@ async fn a_memory_read_reports_the_record_the_last_mutation_left() {
         );
         ids.push(text(&created["memory"], "id"));
     }
-    tokio::time::sleep(PAST_SETTLE).await;
+    for (row, id) in table.iter().zip(ids.iter()) {
+        read_until_active(&router, row.case, id).await;
+    }
 
     for (row, id) in table.iter().zip(ids.iter()) {
         let case = row.case;
 
-        // A read BEFORE the update already carries the extraction health: it is a projection
-        // of the memory, not something an update puts there.
+        // A read reports the members the model declares and no member it does not: the
+        // upstream model dropped `extractionHealth`, so neither the memory nor a strategy
+        // of it carries one.
         let (status, before) = get_memory(&router, id).await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected HTTP 200 from GetMemory, got {status} ({before})"
         );
-        assert_extraction_health(case, "the memory", &before["memory"]);
+        assert_no_extraction_health(case, "the memory", &before["memory"]);
 
         let (status, updated) = update_memory(&router, id, &row.update).await;
         assert_eq!(
@@ -353,7 +380,7 @@ async fn a_memory_read_reports_the_record_the_last_mutation_left() {
             "case {case:?}: expected eventExpiryDuration {}, got {}",
             row.event_expiry_duration, memory["eventExpiryDuration"]
         );
-        assert_extraction_health(case, "the memory", &memory);
+        assert_no_extraction_health(case, "the memory", &memory);
         assert_eq!(
             strategy_count(&memory),
             row.strategies.len(),

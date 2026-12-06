@@ -17,9 +17,12 @@ use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
     ConflictException, CreatePolicyEngineInput, CreatePolicyEngineOutput, CreatePolicyInput,
-    CreatePolicyOutput, DeletePolicyEngineOutput, DeletePolicyOutput, GetPolicyEngineOutput,
-    GetPolicyOutput, Policy, PolicyDefinition, PolicyEngine, ResourceNotFoundException,
-    UpdatePolicyEngineOutput, UpdatePolicyOutput, UpdatedDescription, ValidationException,
+    CreatePolicyOutput, CreatePolicyInformationProviderConfiguration, DeletePolicyEngineOutput,
+    DeletePolicyOutput, GetPolicyEngineOutput, GetPolicyOutput, Policy, PolicyDefinition,
+    PolicyEngine, PolicyInformationProviderConfiguration,
+    PolicyInformationProviderCredentialProvider, ResourceNotFoundException,
+    UpdatePolicyEngineOutput, UpdatePolicyOutput, UpdatedDescription,
+    UpdatedPolicyInformationProviderConfiguration, ValidationException,
 };
 
 use super::{sorted_map, timestamp, VALIDATION_REASON_FIELD_VALIDATION_FAILED};
@@ -38,6 +41,78 @@ pub const POLICY_STATUS_CREATING: &str = "CREATING";
 pub const POLICY_STATUS_ACTIVE: &str = "ACTIVE";
 pub const POLICY_STATUS_UPDATING: &str = "UPDATING";
 pub const POLICY_STATUS_DELETING: &str = "DELETING";
+
+/// The URL a guardrail provider is called at when the request names none.
+///
+/// "If you omit it, `CheckPoint`, `PromptSecurity`, and `Zscaler` use their
+/// default URL" (`smithy_query doc
+/// shape=CreatePolicyInformationProviderConfiguration member=url`), which also
+/// states each default, so the table below is that sentence and not a choice of
+/// this emulator's. A provider the sentence gives no default for answers `None`;
+/// [`resolved_policy_information_provider_url`] is what every caller reaches for.
+pub fn default_policy_information_provider_url(provider: &str) -> Option<&'static str> {
+    match provider {
+        "CheckPoint" => Some("https://api.lakera.ai"),
+        "PromptSecurity" => Some("https://useast.prompt.security"),
+        "Zscaler" => Some("https://api.zseclipse.net"),
+        _ => None,
+    }
+}
+
+/// The modelled refusal of a guardrail provider registered with no URL that the
+/// provider has no default for: the member the request got wrong is that
+/// provider's `url`, named through the service's own field-validation sentence.
+pub fn policy_information_provider_url_required(provider: &str) -> ValidationException {
+    super::field_validation_failed(
+        &format!("policyInformationProviderConfiguration.{provider}.url"),
+        &format!("{provider} has no default URL, so a URL must be specified for it"),
+    )
+}
+
+/// The URL a guardrail provider is REGISTERED at: the one the request named, or
+/// the provider's own default when the request named none, and `None` when neither
+/// names an endpoint the engine could call.
+///
+/// "If you omit it, `CheckPoint`, `PromptSecurity`, and `Zscaler` use their
+/// default URL. Netskope and Rubrik have no default URL, so you must specify it"
+/// (`smithy_query doc shape=CreatePolicyInformationProviderConfiguration
+/// member=url`), so a `None` here is the request the create and the update both
+/// refuse ([`policy_information_provider_url_required`]) rather than a URL this
+/// service invents.
+pub fn resolved_policy_information_provider_url(
+    provider: &str,
+    named: Option<&str>,
+) -> Option<String> {
+    named
+        .map(ToString::to_string)
+        .or_else(|| default_policy_information_provider_url(provider).map(ToString::to_string))
+}
+
+/// The providers a create registers on the engine, keyed as the request keyed
+/// them, each with the URL the engine will call it at — or the refusal the first
+/// provider that names no callable endpoint earns.
+///
+/// A request that registers none leaves the engine with an empty registry, which
+/// every read of it reports as no configuration at all.
+fn registered_policy_information_providers(
+    requested: Option<
+        std::collections::HashMap<String, CreatePolicyInformationProviderConfiguration>,
+    >,
+) -> Result<BTreeMap<String, PolicyInformationProviderRecord>, ValidationException> {
+    let mut registered = BTreeMap::new();
+    for (provider, configuration) in requested.unwrap_or_default() {
+        let url = resolved_policy_information_provider_url(&provider, configuration.url.as_deref())
+            .ok_or_else(|| policy_information_provider_url_required(&provider))?;
+        registered.insert(
+            provider,
+            PolicyInformationProviderRecord {
+                credential_provider: configuration.credential_provider,
+                url,
+            },
+        );
+    }
+    Ok(registered)
+}
 
 /// The entry a policy resource's `statusReasons` carries while a deletion the
 /// CALLER asked for is under way: "Additional information about the deletion
@@ -359,19 +434,42 @@ pub struct PolicyEngineRecord {
     /// Every policy created in this engine, keyed by `policyId`. The key order
     /// is the deterministic list order a policy listing pages over.
     pub policies: BTreeMap<String, PolicyRecord>,
+    /// The guardrail providers registered on this engine, keyed by provider name
+    /// exactly as the request keyed them.
+    pub policy_information_providers: BTreeMap<String, PolicyInformationProviderRecord>,
+}
+
+/// One guardrail provider registered on a policy engine: the credential provider
+/// the engine calls it through and the URL it is called at.
+///
+/// The URL is RESOLVED where the provider is registered rather than where it is
+/// read, so every later read reports the address the engine actually calls: the
+/// one the request named, or the provider's own default when the request named
+/// none ([`default_policy_information_provider_url`]).
+#[derive(Debug, Clone)]
+pub struct PolicyInformationProviderRecord {
+    pub credential_provider: PolicyInformationProviderCredentialProvider,
+    pub url: String,
 }
 
 impl PolicyEngineRecord {
     /// The engine a create stores for the request `requested` in `region`, under
     /// the id that create minted: `CREATING`, with the transition to `ACTIVE`
     /// owed by the clock rather than by the call.
+    ///
+    /// Answers the modelled refusal instead when a guardrail provider the request
+    /// registers names no endpoint the engine could call, so no engine is ever
+    /// stored holding one.
     pub fn created(
         region: &str,
         policy_engine_id: String,
         requested: CreatePolicyEngineInput,
         now: SystemTime,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, ValidationException> {
+        let policy_information_providers = registered_policy_information_providers(
+            requested.policy_information_provider_configuration,
+        )?;
+        Ok(Self {
             policy_engine_arn: policy_engine_arn(region, &policy_engine_id),
             policy_engine_id,
             name: requested.name,
@@ -385,7 +483,8 @@ impl PolicyEngineRecord {
             settles_at: now + POLICY_SETTLE_DELAY,
             removal_due_at: None,
             policies: BTreeMap::new(),
-        }
+            policy_information_providers,
+        })
     }
 
     /// Whether a deletion has been accepted for this engine: it reports
@@ -443,14 +542,120 @@ impl PolicyEngineRecord {
     /// (`smithy_query doc shape=UpdatedDescription`). Every other member of the
     /// engine — its name, its id, its ARN, its key — is not modifiable by this
     /// operation and is left as the create stored it.
-    pub fn accept_update(&mut self, description: Option<&UpdatedDescription>, now: SystemTime) {
+    ///
+    /// Answers the modelled refusal instead when a provider the request would
+    /// register names no endpoint the engine could call — the same rule the create
+    /// applies — and applies NOTHING in that case, so a refused update leaves the
+    /// engine exactly as it was.
+    pub fn accept_update(
+        &mut self,
+        description: Option<&UpdatedDescription>,
+        providers: Option<
+            &std::collections::HashMap<String, UpdatedPolicyInformationProviderConfiguration>,
+        >,
+        now: SystemTime,
+    ) -> Result<(), ValidationException> {
+        // The provider map is a PATCH of the registry, keyed by provider name and
+        // applied with the same wrapper semantics the description carries: an
+        // entry whose `providerConfiguration` is present registers or
+        // re-configures that provider, and one that omits it unregisters it. A
+        // provider the request does not name is left as it was.
+        //
+        // Resolved in full BEFORE anything is applied, so a request this engine
+        // refuses leaves no half-applied registry behind.
+        let mut registrations: Vec<(String, Option<PolicyInformationProviderRecord>)> = Vec::new();
+        for (provider, entry) in providers.into_iter().flatten() {
+            let Some(configuration) = entry.provider_configuration.as_ref() else {
+                registrations.push((provider.clone(), None));
+                continue;
+            };
+            let registered = self.policy_information_providers.get(provider);
+            let credential_provider = configuration
+                .credential_provider
+                .clone()
+                .or_else(|| registered.map(|held| held.credential_provider.clone()));
+            let Some(credential_provider) = credential_provider else {
+                // There is nothing to register the provider with: the create's own
+                // member is `@required`, so a provider that was never registered
+                // and whose update names no credential provider stays unregistered.
+                continue;
+            };
+            let url = match configuration.url.as_ref() {
+                // The wrapper present with a value replaces the URL; present
+                // without one puts the provider back on the default it has, which
+                // a provider without one cannot be put back on.
+                Some(wrapper) => resolved_policy_information_provider_url(
+                    provider,
+                    wrapper.optional_value.as_deref(),
+                )
+                .ok_or_else(|| policy_information_provider_url_required(provider))?,
+                None => match registered {
+                    Some(held) => held.url.clone(),
+                    None => resolved_policy_information_provider_url(provider, None)
+                        .ok_or_else(|| policy_information_provider_url_required(provider))?,
+                },
+            };
+            registrations.push((
+                provider.clone(),
+                Some(PolicyInformationProviderRecord {
+                    credential_provider,
+                    url,
+                }),
+            ));
+        }
+
         if let Some(wrapper) = description {
             self.description = wrapper.optional_value.clone();
+        }
+        for (provider, registration) in registrations {
+            match registration {
+                Some(record) => {
+                    self.policy_information_providers.insert(provider, record);
+                }
+                None => {
+                    self.policy_information_providers.remove(&provider);
+                }
+            }
         }
         self.transient_status = POLICY_STATUS_UPDATING.to_string();
         self.settled_status = POLICY_STATUS_ACTIVE.to_string();
         self.settles_at = now + POLICY_SETTLE_DELAY;
         self.updated_at = now;
+        Ok(())
+    }
+
+    /// The guardrail providers registered on this engine, as every read of it
+    /// reports them: the credential provider and the URL the engine calls each
+    /// one through.
+    ///
+    /// `settings` and `providerCapabilities` are the provider's own published
+    /// catalogs — "the provider settings, keyed by setting name" and "the checks
+    /// that the provider offers, keyed by check name" — which nothing of this
+    /// control plane registers or computes, so each is reported empty (both maps
+    /// are modelled with a minimum length of zero) rather than filled with entries
+    /// no provider of this emulator offers.
+    pub fn policy_information_provider_configuration(
+        &self,
+    ) -> Option<std::collections::HashMap<String, PolicyInformationProviderConfiguration>> {
+        if self.policy_information_providers.is_empty() {
+            return None;
+        }
+        Some(
+            self.policy_information_providers
+                .iter()
+                .map(|(provider, held)| {
+                    (
+                        provider.clone(),
+                        PolicyInformationProviderConfiguration {
+                            credential_provider: held.credential_provider.clone(),
+                            url: held.url.clone(),
+                            settings: std::collections::HashMap::new(),
+                            provider_capabilities: std::collections::HashMap::new(),
+                        },
+                    )
+                })
+                .collect(),
+        )
     }
 
     /// This engine as `CreatePolicyEngine`'s response envelope.
@@ -470,6 +675,8 @@ impl PolicyEngineRecord {
             // under way and nothing for a create or an update this emulator
             // accepted, which has failed in no way.
             status_reasons: self.status_reasons_at(now),
+            policy_information_provider_configuration: self
+                .policy_information_provider_configuration(),
         }
     }
 
@@ -487,6 +694,8 @@ impl PolicyEngineRecord {
             encryption_key_arn: created.encryption_key_arn,
             description: created.description,
             status_reasons: created.status_reasons,
+            policy_information_provider_configuration: created
+                .policy_information_provider_configuration,
         }
     }
 
@@ -508,6 +717,8 @@ impl PolicyEngineRecord {
             encryption_key_arn: created.encryption_key_arn,
             description: created.description,
             status_reasons: created.status_reasons,
+            policy_information_provider_configuration: created
+                .policy_information_provider_configuration,
         }
     }
 
@@ -528,6 +739,8 @@ impl PolicyEngineRecord {
             encryption_key_arn: created.encryption_key_arn,
             description: created.description,
             status_reasons: created.status_reasons,
+            policy_information_provider_configuration: created
+                .policy_information_provider_configuration,
         }
     }
 
@@ -548,6 +761,8 @@ impl PolicyEngineRecord {
             encryption_key_arn: created.encryption_key_arn,
             description: created.description,
             status_reasons: created.status_reasons,
+            policy_information_provider_configuration: created
+                .policy_information_provider_configuration,
         }
     }
 }

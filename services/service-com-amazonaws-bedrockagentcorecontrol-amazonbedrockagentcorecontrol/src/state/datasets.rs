@@ -50,8 +50,9 @@ use ::serde_json::Value;
 use crate::ops::types::{
     AddDatasetExamplesOutput, ConflictException, CreateDatasetInput, CreateDatasetOutput,
     CreateDatasetVersionOutput, DataSourceType, DatasetSummary, DatasetVersionSummary,
-    DeleteDatasetExamplesOutput, DeleteDatasetOutput, GetDatasetOutput, ResourceNotFoundException,
-    UpdateDatasetOutput, ValidationException,
+    DeleteDatasetExamplesOutput, DeleteDatasetOutput, ExampleCountByField,
+    ExampleCountByFieldCondition, ExampleFieldCondition, GetDatasetOutput,
+    ResourceNotFoundException, UpdateDatasetOutput, ValidationException,
 };
 
 use super::{sorted_map, timestamp, VALIDATION_REASON_FIELD_VALIDATION_FAILED};
@@ -245,6 +246,134 @@ const EXAMPLE_FIELD_SCENARIO_ID: &str = "scenario_id";
 /// the example.
 const EXAMPLE_FIELD_INPUT: &str = "input";
 
+/// The two further fields an example is counted by, beside
+/// [`EXAMPLE_FIELD_INPUT`]: `ExampleCountByField` reports "the number of examples
+/// that have `turns`", "that have `input`" and "that have `actor_profile`"
+/// (`smithy_query shape=ExampleCountByField`), each named as the example content
+/// spells it.
+const EXAMPLE_FIELD_TURNS: &str = "turns";
+const EXAMPLE_FIELD_ACTOR_PROFILE: &str = "actor_profile";
+
+/// How many of `examples` carry each of the three fields `ExampleCountByField`
+/// counts.
+///
+/// Counted off the stored examples at the instant of the read, so the counts
+/// cannot drift from the examples the dataset holds: "an example can have more
+/// than one of these fields, so the counts can add up to more than
+/// `exampleCount`". An example that is not a JSON object carries no field of the
+/// schema's structure and so counts towards none.
+pub fn example_count_by_field(examples: &[DatasetExampleRecord]) -> ExampleCountByField {
+    ExampleCountByField {
+        turns: examples_with_field(examples, EXAMPLE_FIELD_TURNS),
+        input: examples_with_field(examples, EXAMPLE_FIELD_INPUT),
+        actor_profile: examples_with_field(examples, EXAMPLE_FIELD_ACTOR_PROFILE),
+    }
+}
+
+/// How many of `examples` carry the content field `field`.
+fn examples_with_field(examples: &[DatasetExampleRecord], field: &str) -> i64 {
+    let held = examples
+        .iter()
+        .filter(|example| example_has_field(example, field))
+        .count();
+    i64::try_from(held).unwrap_or(i64::MAX)
+}
+
+/// Whether one example's content carries `field`. Content that is not a JSON
+/// object carries no field of the schema's structure.
+fn example_has_field(example: &DatasetExampleRecord, field: &str) -> bool {
+    match &example.content {
+        Document::Object(members) => members.contains_key(field),
+        _ => false,
+    }
+}
+
+/// The member of an example's content one `ExampleField` value names
+/// ("the example has `turns`" / "`input`" / "`actor_profile`", `smithy_query
+/// shape=ExampleField`), or `None` for a value this service does not name a field
+/// for.
+fn example_field_content_key(field: &str) -> Option<&'static str> {
+    match field {
+        "TURNS" => Some(EXAMPLE_FIELD_TURNS),
+        "INPUT" => Some(EXAMPLE_FIELD_INPUT),
+        "ACTOR_PROFILE" => Some(EXAMPLE_FIELD_ACTOR_PROFILE),
+        _ => None,
+    }
+}
+
+/// Whether one example has at least one of the fields `any_of` names.
+fn example_has_any_field(example: &DatasetExampleRecord, any_of: Option<&Vec<String>>) -> bool {
+    any_of.into_iter().flatten().any(|named| {
+        example_field_content_key(named)
+            .is_some_and(|field| example_has_field(example, field))
+    })
+}
+
+/// Whether `examples` satisfy at least one `ExampleCountByFieldCondition` — the
+/// rule both `ListDatasets` and `ListDatasetVersions` filter by: "returns only
+/// datasets whose DRAFT example counts meet at least one of these conditions".
+///
+/// One condition counts "each example that has at least one of the fields in
+/// `anyOf`" and holds when that count is inside the inclusive `min`..`max` the
+/// condition states; a bound the condition leaves out does not bind.
+///
+/// EVERY FACTOR OF THE WALK IS BOUNDED BEFORE IT RUNS, so a request cannot choose
+/// how much work one filtered listing does: the conditions are at most three and
+/// each `anyOf` at most three entries, both `@length(min: 1, max: 3)` on
+/// `ExampleCountByFieldConditionList` and `ExampleFieldList`
+/// (`smithy_query(query="shape",shape="ListDatasetsFilter,ExampleCountByFieldCondition")`),
+/// which the framework's constraint walk refuses past before this handler is
+/// reached; the examples of one dataset are capped by [`MAX_DATASET_EXAMPLES`] and
+/// the datasets of one account by [`MAX_DATASETS`].
+pub fn satisfies_example_count_conditions(
+    examples: &[DatasetExampleRecord],
+    conditions: Option<&Vec<ExampleCountByFieldCondition>>,
+) -> bool {
+    let Some(conditions) = conditions else {
+        return true;
+    };
+    if conditions.is_empty() {
+        return true;
+    }
+    conditions.iter().any(|condition| {
+        let held = i64::try_from(
+            examples
+                .iter()
+                .filter(|example| example_has_any_field(example, condition.any_of.as_ref()))
+                .count(),
+        )
+        .unwrap_or(i64::MAX);
+        condition.min.is_none_or(|min| held >= min)
+            && condition.max.is_none_or(|max| held <= max)
+    })
+}
+
+/// Whether one example satisfies at least one `ExampleFieldCondition` — the rule
+/// `ListDatasetExamples` filters by: "returns only examples that meet at least one
+/// of these conditions", each of which "matches examples that have at least one of
+/// these fields".
+///
+/// Bounded before it runs for the same reason
+/// [`satisfies_example_count_conditions`] is: `ExampleFieldConditionList` and
+/// `ExampleFieldList` are both `@length(min: 1, max: 3)`
+/// (`smithy_query(query="shape",shape="ListDatasetExamplesFilter,ExampleFieldCondition")`),
+/// so one example is tested against at most nine named fields whatever the request
+/// carries, and the examples walked are capped by [`MAX_DATASET_EXAMPLES`].
+pub fn example_satisfies_field_conditions(
+    example: &DatasetExampleRecord,
+    conditions: Option<&Vec<ExampleFieldCondition>>,
+) -> bool {
+    let Some(conditions) = conditions else {
+        return true;
+    };
+    if conditions.is_empty() {
+        return true;
+    }
+    conditions
+        .iter()
+        .any(|condition| example_has_any_field(example, condition.any_of.as_ref()))
+}
+
 /// `DatasetSchemaType` members, each of which "identifies both the source format
 /// and the version of that format's schema"
 /// (`crate::ops::types::DATASET_SCHEMA_TYPE_VALUES`).
@@ -295,10 +424,17 @@ pub fn example_schema_violation(index: usize, field: &str) -> ValidationExceptio
 /// fails validation, the entire batch is rejected" (`smithy_query doc
 /// shape=AddDatasetExamples`). Which batch it is does not change the rule, so
 /// the create and every later write of examples check theirs here.
+///
+/// `schema_type` is the dataset's, which the model leaves optional: a dataset
+/// carrying no schema type defines no structure for an example, so there is no
+/// required field to check and every example of the batch satisfies it.
 pub fn validate_examples(
-    schema_type: &str,
+    schema_type: Option<&str>,
     examples: &[Document],
 ) -> Result<(), ValidationException> {
+    let Some(schema_type) = schema_type else {
+        return Ok(());
+    };
     let required = required_example_fields(schema_type);
     for (index, example) in examples.iter().enumerate() {
         // An example is "a free-form JSON document whose structure is defined by
@@ -709,6 +845,7 @@ impl DatasetVersionRecord {
         DatasetVersionSummary {
             dataset_version: self.version.to_string(),
             example_count: self.example_count(),
+            example_count_by_field: Some(example_count_by_field(&self.examples)),
             created_at: timestamp(self.created_at),
         }
     }
@@ -727,8 +864,10 @@ pub struct DatasetRecord {
     pub dataset_arn: String,
     pub dataset_name: String,
     pub description: Option<String>,
-    /// Immutable after creation, as the model documents the member.
-    pub schema_type: String,
+    /// Immutable after creation, as the model documents the member. The schema
+    /// type the create named, when it named one: the model leaves `schemaType`
+    /// optional, and a dataset created without one carries none.
+    pub schema_type: Option<String>,
     pub kms_key_arn: Option<String>,
     pub tags: BTreeMap<String, String>,
     /// The DRAFT working copy's examples, in the order they entered it, each
@@ -1322,6 +1461,12 @@ impl DatasetRecord {
             kms_key_arn: self.kms_key_arn.clone(),
             example_count: version
                 .map_or_else(|| self.example_count(), DatasetVersionRecord::example_count),
+            // Counted off the examples the resolved version holds, so the
+            // per-field counts and `example_count` describe the same set.
+            example_count_by_field: Some(example_count_by_field(version.map_or(
+                self.draft_examples(),
+                |published| published.examples.as_slice(),
+            ))),
             // "Presigned Amazon S3 URL to download the consolidated dataset
             // file for the resolved version. … Omitted if the file does not yet
             // exist": this emulator consolidates no file into object storage, so
@@ -1346,6 +1491,7 @@ impl DatasetRecord {
             draft_status: Some(self.draft_status().to_string()),
             schema_type: self.schema_type.clone(),
             example_count: self.example_count(),
+            example_count_by_field: Some(example_count_by_field(self.draft_examples())),
             created_at: timestamp(self.created_at),
             updated_at: timestamp(self.updated_at),
         }

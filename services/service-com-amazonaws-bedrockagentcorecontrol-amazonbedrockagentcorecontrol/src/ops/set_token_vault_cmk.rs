@@ -65,6 +65,8 @@
 //!   per access permissions
 //! * `ConcurrentModificationException` (HTTP 409) — Exception thrown when a resource is
 //!   modified concurrently by multiple requests.
+//! * `ConflictException` (HTTP 409) — This exception is thrown when there is a conflict
+//!   performing an operation
 //! * `InternalServerException` (HTTP 500) — This exception is thrown if there was an
 //!   unexpected error during processing of request
 //! * `ResourceNotFoundException` (HTTP 404) — This exception is thrown when a resource
@@ -95,6 +97,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-bedrockagentcorecontrol
 pub enum SetTokenVaultCMKErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ConcurrentModificationException(ConcurrentModificationException),
+    ConflictException(ConflictException),
     InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     ThrottlingException(ThrottlingException),

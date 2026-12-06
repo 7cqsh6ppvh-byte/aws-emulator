@@ -905,7 +905,13 @@ async fn a_declaration_the_control_plane_refuses_fails_the_stack() {
     );
 
     // And the control plane holds no dataset at all: nothing was created.
-    let (status, listed) = agentcore(&router, "GET", "/datasets", None).await;
+    let (status, listed) = agentcore(
+        &router,
+        "POST",
+        "/datasets/list",
+        Some(serde_json::json!({})),
+    )
+    .await;
     assert_eq!(
         status, 200,
         "case {case:?}: expected ListDatasets to answer, got {status} with {listed}"

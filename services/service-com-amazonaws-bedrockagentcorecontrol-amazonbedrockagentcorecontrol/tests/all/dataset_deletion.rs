@@ -144,15 +144,19 @@ impl Emulator {
         .await
     }
 
-    /// `ListDatasets`: `GET /datasets`.
+    /// `ListDatasets`: `POST /datasets/list`.
     async fn list_datasets(&self) -> Answer {
-        self.call("GET", "/datasets", None).await
+        self.call("POST", "/datasets/list", Some(&json!({}))).await
     }
 
-    /// `ListDatasetVersions`: `GET /datasets/{datasetId}/versions`.
+    /// `ListDatasetVersions`: `POST /datasets/{datasetId}/versions/list`.
     async fn list_versions(&self, dataset_id: &str) -> Answer {
-        self.call("GET", &format!("/datasets/{dataset_id}/versions"), None)
-            .await
+        self.call(
+            "POST",
+            &format!("/datasets/{dataset_id}/versions/list"),
+            Some(&json!({})),
+        )
+        .await
     }
 
     /// `CreateDatasetVersion`: `POST /datasets/{datasetId}/versions`.

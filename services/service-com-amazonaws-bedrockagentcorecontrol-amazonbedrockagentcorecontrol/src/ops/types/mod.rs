@@ -14,13 +14,6 @@
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
 
-// The schema/codec macros every structure with a `@timestampFormat("date-time")` member
-// uses, because the vendored codegen drops that trait. Hand-added, not generated; see the
-// module's own note. `#[macro_use]`, and declared FIRST, so the macros are in the textual
-// scope of every `*_types` module below.
-#[macro_use]
-pub mod date_time_wire;
-
 pub mod add_dataset_examples_types;
 pub mod batch_put_gateway_rate_limits_types;
 pub mod create_agent_runtime_endpoint_types;
@@ -80,6 +73,7 @@ pub mod delete_registry_record_types;
 pub mod delete_registry_types;
 pub mod delete_resource_policy_types;
 pub mod delete_workload_identity_types;
+pub mod get_agent_insight_store_types;
 pub mod get_agent_runtime_endpoint_types;
 pub mod get_agent_runtime_types;
 pub mod get_api_key_credential_provider_types;
@@ -114,10 +108,7 @@ pub mod get_registry_types;
 pub mod get_resource_policy_types;
 pub mod get_token_vault_types;
 pub mod get_workload_identity_types;
-/// The harness shapes the scaffold declined (see `src/ops/SKIPPED_STUBS.md`), reached by
-/// `CreateHarness`, `GetHarness`, `UpdateHarness` and `DeleteHarness`. Hand-authored, so
-/// it is named for the RESOURCE rather than for one operation.
-pub mod harness_types;
+pub mod list_agent_insight_stores_types;
 pub mod list_agent_runtime_endpoints_types;
 pub mod list_agent_runtime_versions_by_capacity_provider_types;
 pub mod list_agent_runtime_versions_types;
@@ -159,6 +150,7 @@ pub mod list_registry_records_types;
 pub mod list_tags_for_resource_types;
 pub mod list_workload_identities_types;
 pub mod put_resource_policy_types;
+pub mod reset_token_vault_key_material_types;
 pub mod rotate_payment_connector_credentials_types;
 pub mod set_token_vault_cmk_types;
 pub mod shared_types;
@@ -167,6 +159,7 @@ pub mod submit_registry_record_for_approval_types;
 pub mod synchronize_gateway_targets_types;
 pub mod tag_resource_types;
 pub mod untag_resource_types;
+pub mod update_agent_insight_store_types;
 pub mod update_agent_runtime_endpoint_types;
 pub mod update_agent_runtime_types;
 pub mod update_api_key_credential_provider_types;
@@ -313,6 +306,8 @@ pub use delete_resource_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_workload_identity_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_agent_insight_store_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_agent_runtime_endpoint_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_agent_runtime_types::*;
@@ -381,7 +376,7 @@ pub use get_token_vault_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_workload_identity_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
-pub use harness_types::*;
+pub use list_agent_insight_stores_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_agent_runtime_endpoints_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -465,6 +460,8 @@ pub use list_workload_identities_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_resource_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use reset_token_vault_key_material_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use rotate_payment_connector_credentials_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use set_token_vault_cmk_types::*;
@@ -480,6 +477,8 @@ pub use synchronize_gateway_targets_types::*;
 pub use tag_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use untag_resource_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_agent_insight_store_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_agent_runtime_endpoint_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

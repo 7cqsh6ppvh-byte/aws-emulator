@@ -60,13 +60,20 @@ pub const PAYMENT_CONNECTOR_PROVISION_MODE_QUICK_CREATE: &str = "QUICK_CREATE";
 pub const DEFAULT_PAYMENT_CONNECTOR_PROVISION_MODE: &str =
     PAYMENT_CONNECTOR_PROVISION_MODE_MANUAL;
 
-/// `PaymentConnectorType`'s full value list, `CoinbaseCDP | StripePrivy`
-/// (`smithy_query shape=PaymentConnectorType`) — the same two vendors the token
-/// vault's payment credential providers are configured for
-/// ([`super::PAYMENT_VENDOR_COINBASE_CDP`]), because the connector's type is what
-/// decides which credential provider it authenticates through.
+/// `PaymentConnectorType`'s full value list, `CoinbaseCDP | StripePrivy | Stripe
+/// | PayPal | AmazonPay | AwsBilling` (`smithy_query shape=PaymentConnectorType`).
+/// Every value but `AwsBilling` names a vendor the token vault holds a payment
+/// credential provider for ([`super::PAYMENT_VENDOR_COINBASE_CDP`]), because the
+/// connector's type is what decides which credential provider it authenticates
+/// through; an `AwsBilling` connector authenticates through the account's own
+/// Amazon Web Services Marketplace service-linked role instead, so it names no
+/// credential provider at all.
 pub const PAYMENT_CONNECTOR_TYPE_COINBASE_CDP: &str = super::PAYMENT_VENDOR_COINBASE_CDP;
 pub const PAYMENT_CONNECTOR_TYPE_STRIPE_PRIVY: &str = super::PAYMENT_VENDOR_STRIPE_PRIVY;
+pub const PAYMENT_CONNECTOR_TYPE_STRIPE: &str = "Stripe";
+pub const PAYMENT_CONNECTOR_TYPE_PAYPAL: &str = "PayPal";
+pub const PAYMENT_CONNECTOR_TYPE_AMAZON_PAY: &str = "AmazonPay";
+pub const PAYMENT_CONNECTOR_TYPE_AWS_BILLING: &str = "AwsBilling";
 
 /// How long a freshly created payment connector stays `CREATING` before the clock
 /// owes it `READY`.
@@ -207,17 +214,33 @@ pub fn configured_connector_type(
     match configuration {
         CredentialsProviderConfiguration::coinbaseCDP(_) => PAYMENT_CONNECTOR_TYPE_COINBASE_CDP,
         CredentialsProviderConfiguration::stripePrivy(_) => PAYMENT_CONNECTOR_TYPE_STRIPE_PRIVY,
+        CredentialsProviderConfiguration::Stripe(_) => PAYMENT_CONNECTOR_TYPE_STRIPE,
+        CredentialsProviderConfiguration::payPal(_) => PAYMENT_CONNECTOR_TYPE_PAYPAL,
+        CredentialsProviderConfiguration::amazonPay(_) => PAYMENT_CONNECTOR_TYPE_AMAZON_PAY,
+        CredentialsProviderConfiguration::awsBilling(_) => PAYMENT_CONNECTOR_TYPE_AWS_BILLING,
     }
 }
 
 /// The `credentialProviderArn` one configuration names, whichever vendor's member
-/// carries it.
+/// carries it, and `None` for a configuration that names no credential provider.
+///
+/// The `awsBilling` member carries an
+/// `AwsBillingConnectorConfiguration` — the Amazon Web Services Marketplace
+/// service-linked role of the account that owns the payment manager — rather than
+/// a credential provider of the token vault, so there is no provider ARN of it to
+/// resolve.
 pub fn configured_credential_provider_arn(
     configuration: &CredentialsProviderConfiguration,
-) -> &str {
+) -> Option<&str> {
     match configuration {
         CredentialsProviderConfiguration::coinbaseCDP(vendor)
-        | CredentialsProviderConfiguration::stripePrivy(vendor) => &vendor.credential_provider_arn,
+        | CredentialsProviderConfiguration::stripePrivy(vendor)
+        | CredentialsProviderConfiguration::Stripe(vendor)
+        | CredentialsProviderConfiguration::payPal(vendor)
+        | CredentialsProviderConfiguration::amazonPay(vendor) => {
+            Some(&vendor.credential_provider_arn)
+        }
+        CredentialsProviderConfiguration::awsBilling(_) => None,
     }
 }
 

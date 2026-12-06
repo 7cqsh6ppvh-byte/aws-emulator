@@ -16,8 +16,22 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-bedrockagentcorecontrol
 pub struct ListDatasetExamplesInput {
     pub dataset_id: String,
     pub dataset_version: Option<String>,
+    pub filter: Option<ListDatasetExamplesFilter>,
     pub max_results: Option<i32>,
     pub next_token: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#ListDatasetExamplesFilter")]
+#[derive(Debug, Clone, Default)]
+pub struct ListDatasetExamplesFilter {
+    pub generation_ids: Option<Vec<String>>,
+    pub example_fields: Option<Vec<ExampleFieldCondition>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#ExampleFieldCondition")]
+#[derive(Debug, Clone, Default)]
+pub struct ExampleFieldCondition {
+    pub any_of: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#ListDatasetExamplesResponse")]

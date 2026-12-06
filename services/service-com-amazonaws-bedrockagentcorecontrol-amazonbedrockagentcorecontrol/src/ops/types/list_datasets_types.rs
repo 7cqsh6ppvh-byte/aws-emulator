@@ -14,8 +14,15 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-bedrockagentcorecontrol
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#ListDatasetsRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct ListDatasetsInput {
+    pub filter: Option<ListDatasetsFilter>,
     pub next_token: Option<String>,
     pub max_results: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#ListDatasetsFilter")]
+#[derive(Debug, Clone, Default)]
+pub struct ListDatasetsFilter {
+    pub example_count_by_field: Option<Vec<ExampleCountByFieldCondition>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#ListDatasetsResponse")]
@@ -34,8 +41,9 @@ pub struct DatasetSummary {
     pub description: Option<String>,
     pub status: String,
     pub draft_status: Option<String>,
-    pub schema_type: String,
+    pub schema_type: Option<String>,
     pub example_count: i64,
+    pub example_count_by_field: Option<ExampleCountByField>,
     pub created_at: ::aws_smithy_types::DateTime,
     pub updated_at: ::aws_smithy_types::DateTime,
 }

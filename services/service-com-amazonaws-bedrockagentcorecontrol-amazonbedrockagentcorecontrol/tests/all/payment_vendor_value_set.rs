@@ -4,29 +4,27 @@
 //! provider's `credentialProviderVendor`, end to end over HTTP.
 //!
 //! The rule, one level above the one recorded request: a constraint clause about an
-//! enumerated member enumerates the value set the SERVICE publishes for that member's type,
-//! which for a type the shipped model's snapshot lags is wider than the set that snapshot
-//! declares — and it is the same enumeration wherever a value outside the type arrives,
-//! because the set belongs to the type and not to the operation that carried the value. The
+//! enumerated member enumerates the value set the SERVICE publishes for that member's
+//! type, and it is the same enumeration wherever a value outside the type arrives, because
+//! the set belongs to the type and not to the operation that carried the value. The
 //! published set of `PaymentCredentialProviderVendorType` is
-//! `crate::state::PUBLISHED_PAYMENT_VENDORS` (`[Stripe, CoinbaseCDP, StripePrivy]`), while
-//! the shipped model declares `[CoinbaseCDP, StripePrivy]`
+//! `crate::state::PUBLISHED_PAYMENT_VENDORS`, which states the model's own
+//! `[CoinbaseCDP, StripePrivy, Stripe, PayPal, AmazonPay]`
 //! (`smithy_query(query="shape",shape="PaymentCredentialProviderVendorType")`).
 //!
 //! Only the SENTENCE is the published set's: what ADMITS a value is still the model, so the
-//! rows also pin the two consequences of that — a value the published set names and the
-//! model does not (`Stripe`) is enumerated and still refused, and every value the model
-//! does declare is still accepted.
+//! rows also pin the two consequences of that — a value outside the type is enumerated and
+//! refused, and every value the type declares is accepted and reads back.
 //!
 //! The rows differ along what the rule generalises over: the operation carrying the member
 //! (both of this model's members that target the type — `smithy_query(query="shape",
 //! shape="CreatePaymentCredentialProviderRequest,UpdatePaymentCredentialProviderRequest")`),
-//! the submitted value (outside both sets, inside the published set alone, a wrong case of
-//! an accepted value, empty, surrounded by whitespace, and far longer than any value), and
-//! the vendor configuration the request carried beside it. A second enumerated type that
-//! the shipped model declares with the SAME values (`PaymentConnectorType`) is asserted to
-//! keep the model's own set, so the rule is pinned to the type and cannot be passed by
-//! restating every enum of this endpoint.
+//! the submitted value (outside the set, a value a SIBLING enumerated type declares and
+//! this one does not, a wrong case of an accepted value, empty, surrounded by whitespace,
+//! and far longer than any value), and the vendor configuration the request carried beside
+//! it. A second enumerated type whose values overlap (`PaymentConnectorType`) is asserted
+//! to keep its own set, so the rule is pinned to the type and cannot be passed by restating
+//! every enum of this endpoint.
 
 use std::sync::Arc;
 
@@ -45,7 +43,7 @@ const REGION: &str = "us-east-1";
 const PUBLISHED_VENDOR_CLAUSE: &str = "1 validation error detected: Value at \
                                        'credentialProviderVendor' failed to satisfy \
                                        constraint: Member must satisfy enum value set: \
-                                       [Stripe, CoinbaseCDP, StripePrivy]";
+                                       [CoinbaseCDP, StripePrivy, Stripe, PayPal, AmazonPay]";
 
 /// The sentence this plane refuses a provider no name of this account resolves to with,
 /// which is how a row checks that a refused create left nothing behind.
@@ -165,6 +163,28 @@ fn privy_configuration() -> Value {
     }})
 }
 
+fn stripe_configuration() -> Value {
+    json!({"stripeConfiguration": {"restrictedKey": "rk_test_restrictedkeyvalue"}})
+}
+
+fn paypal_configuration() -> Value {
+    json!({"payPalConfiguration": {
+        "clientId": "paypal-client-1",
+        "clientSecret": "paypal-client-secret",
+        "environment": "SANDBOX",
+    }})
+}
+
+fn amazon_pay_configuration() -> Value {
+    json!({"amazonPayConfiguration": {
+        "merchantId": "A1MERCHANT9",
+        "storeId": "amzn1.application-oa2-client.store",
+        "authorizationToken": "amzn.mws.authorization-token",
+        "environment": "SANDBOX",
+        "amazonPayRegion": "NA",
+    }})
+}
+
 /// One row of the vendor table: where the member was carried, what was in it and what was
 /// beside it.
 struct VendorRow {
@@ -184,15 +204,16 @@ fn vendor_rows() -> Vec<VendorRow> {
     let update = "/identities/UpdatePaymentCredentialProvider";
     vec![
         VendorRow {
-            case: "a create of a vendor outside both sets",
+            case: "a create of a vendor outside the set",
             uri: create,
             vendor: "NotARealPaymentVendor".to_string(),
             configuration: coinbase_configuration(),
         },
         VendorRow {
-            case: "a create of the value the published set names and the model does not",
+            case: "a create of the value the sibling connector type declares and this one \
+                   does not",
             uri: create,
-            vendor: "Stripe".to_string(),
+            vendor: "AwsBilling".to_string(),
             configuration: coinbase_configuration(),
         },
         VendorRow {
@@ -220,15 +241,16 @@ fn vendor_rows() -> Vec<VendorRow> {
             configuration: coinbase_configuration(),
         },
         VendorRow {
-            case: "an update of a vendor outside both sets",
+            case: "an update of a vendor outside the set",
             uri: update,
             vendor: "NotARealPaymentVendor".to_string(),
             configuration: privy_configuration(),
         },
         VendorRow {
-            case: "an update of the value the published set names and the model does not",
+            case: "an update of the value the sibling connector type declares and this one \
+                   does not",
             uri: update,
-            vendor: "Stripe".to_string(),
+            vendor: "AwsBilling".to_string(),
             configuration: privy_configuration(),
         },
         VendorRow {
@@ -296,6 +318,9 @@ async fn every_vendor_the_model_declares_is_still_accepted() {
     let rows = [
         ("CoinbaseCDP", coinbase_configuration()),
         ("StripePrivy", privy_configuration()),
+        ("Stripe", stripe_configuration()),
+        ("PayPal", paypal_configuration()),
+        ("AmazonPay", amazon_pay_configuration()),
     ];
     for (vendor, configuration) in rows {
         let emulator = Emulator::new();
@@ -333,21 +358,21 @@ async fn every_vendor_the_model_declares_is_still_accepted() {
     }
 }
 
-/// Another enumerated type the shipped model declares with the SAME values keeps the
-/// model's own set: the published set belongs to one type, not to every enum of this
-/// endpoint.
+/// Another enumerated type whose values OVERLAP keeps the model's own set: the published
+/// set belongs to one type, not to every enum of this endpoint.
 #[tokio::test]
 async fn another_type_declared_with_the_same_values_keeps_the_models_set() {
     let emulator = Emulator::new();
     // `PaymentConnectorType`'s own values (`smithy_query(query="shape",
-    // shape="PaymentConnectorType")` -> `[CoinbaseCDP, StripePrivy]`), carried in
-    // `CreatePaymentConnector`'s `type`. The `/payments` family quotes the submitted value,
-    // which is that family's echo policy rather than anything this rule decides.
+    // shape="PaymentConnectorType")` -> `[CoinbaseCDP, StripePrivy, Stripe, PayPal,
+    // AmazonPay, AwsBilling]`), carried in `CreatePaymentConnector`'s `type`. The
+    // `/payments` family quotes the submitted value, which is that family's echo policy
+    // rather than anything this rule decides.
     let rows = [
         ("a connector type outside the set", "NotAConnectorType"),
         (
-            "the value the vendor type publishes and this one does not",
-            "Stripe",
+            "a wrong case of a value both types declare",
+            "coinbasecdp",
         ),
     ];
     for (case, connector_type) in rows {
@@ -366,7 +391,7 @@ async fn another_type_declared_with_the_same_values_keeps_the_models_set() {
         let expected = format!(
             "1 validation error detected: Value '{connector_type}' at 'type' failed to \
              satisfy constraint: Member must satisfy enum value set: [CoinbaseCDP, \
-             StripePrivy]"
+             StripePrivy, Stripe, PayPal, AmazonPay, AwsBilling]"
         );
         assert_eq!(
             (refused.status, refused.error_type.as_str()),

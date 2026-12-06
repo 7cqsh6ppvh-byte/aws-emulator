@@ -195,8 +195,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // commit, so every example in it is checked against the dataset's schema
         // first and the whole call is refused if one of them fails: a refused
         // example leaves no dataset holding the rest.
-        if let DataSourceType::inlineExamples(inline) = &input.source {
-            crate::state::validate_examples(&input.schema_type, &inline.examples)
+        if let Some(DataSourceType::inlineExamples(inline)) = &input.source {
+            crate::state::validate_examples(input.schema_type.as_deref(), &inline.examples)
                 .map_err(CreateDatasetErrorModeled::ValidationException)?;
         }
 
@@ -208,9 +208,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The source is RESOLVED before anything is created: a location holding
         // no readable object is refused to the caller, naming the URI, rather
         // than reported as a dataset that could never be populated.
-        let ingestion = crate::state::ingest_dataset_source(ctx, &region, &input.source)
-            .await
-            .map_err(CreateDatasetErrorModeled::ValidationException)?;
+        let ingestion = match &input.source {
+            Some(source) => crate::state::ingest_dataset_source(ctx, &region, source)
+                .await
+                .map_err(CreateDatasetErrorModeled::ValidationException)?,
+            // The model leaves `source` optional: a create that names no source
+            // of initial examples establishes the dataset with none, which a
+            // later `AddDatasetExamples` fills. That is not the failed ingestion
+            // of a source that yielded nothing, so the dataset settles `ACTIVE`
+            // holding an empty working copy.
+            None => crate::state::DatasetIngestion::Ingested(Vec::new()),
+        };
 
         let mut store = state.lock();
 

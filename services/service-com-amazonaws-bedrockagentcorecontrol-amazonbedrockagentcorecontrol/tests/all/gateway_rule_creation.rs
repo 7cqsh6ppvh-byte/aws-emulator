@@ -680,7 +680,7 @@ struct Refused {
 
 /// The refusals. Each names a constraint the model publishes and crosses it by one step:
 /// `GatewayRulePriority` is `@range 1..1000000`, `Actions` is `@length 1..2` and
-/// `@required`, `Conditions` is `@length 0..2`, and `GatewayRuleDescription` is
+/// `@required`, `Conditions` is `@length 0..3`, and `GatewayRuleDescription` is
 /// `@length 1..256`.
 fn refusals() -> Vec<Refused> {
     let one_action = json!([static_route("orders")]);
@@ -715,11 +715,16 @@ fn refusals() -> Vec<Refused> {
             code: "ValidationException",
         },
         Refused {
-            case: "three conditions, one above the published upper bound of two",
+            case: "four conditions, one above the published upper bound of three",
             request: json!({
                 "priority": 5,
                 "actions": one_action,
-                "conditions": [one_condition, one_condition, one_condition],
+                "conditions": [
+                    one_condition,
+                    one_condition,
+                    one_condition,
+                    one_condition,
+                ],
             }),
             status: 400,
             code: "ValidationException",

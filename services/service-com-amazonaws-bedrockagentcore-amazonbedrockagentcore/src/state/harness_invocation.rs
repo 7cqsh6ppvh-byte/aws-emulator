@@ -161,8 +161,10 @@ impl ConfiguredModel {
     /// The model configuration the STORED HARNESS carries, normalised. The control plane
     /// declares the same four providers for its own copy of the shape, so the two readings
     /// agree member for member.
-    fn of_harness(configured: &control_plane::ops::types::HarnessModelConfiguration) -> Self {
-        use control_plane::ops::types::HarnessModelConfiguration as Configured;
+    fn of_harness(
+        configured: &control_plane::ops::types_local::harness_types::HarnessModelConfiguration,
+    ) -> Self {
+        use control_plane::ops::types_local::harness_types::HarnessModelConfiguration as Configured;
         match configured {
             Configured::bedrockModelConfig(config) => Self {
                 provider: ModelProvider::Bedrock,
@@ -280,7 +282,9 @@ pub fn resolve_harness<Eng: Send + Sync + 'static>(
             .system_prompt
             .iter()
             .map(|block| match block {
-                control_plane::ops::types::HarnessSystemContentBlock::Text(text) => text.clone(),
+                control_plane::ops::types_local::harness_types::HarnessSystemContentBlock::Text(
+                    text,
+                ) => text.clone(),
             })
             .collect(),
         max_tokens: harness.max_tokens,

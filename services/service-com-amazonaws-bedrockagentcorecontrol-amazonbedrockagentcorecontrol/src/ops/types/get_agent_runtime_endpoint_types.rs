@@ -32,5 +32,6 @@ pub struct GetAgentRuntimeEndpointOutput {
     pub failure_reason: Option<String>,
     pub name: String,
     pub id: String,
+    pub quarantine_status: Option<String>,
 }
 

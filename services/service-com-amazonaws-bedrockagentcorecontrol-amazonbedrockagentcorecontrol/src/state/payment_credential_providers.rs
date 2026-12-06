@@ -54,10 +54,12 @@ use super::api_key_credential_providers::{
 use super::*;
 
 use crate::ops::types::{
-    CoinbaseCdpConfigurationOutput, CreatePaymentCredentialProviderOutput,
-    GetPaymentCredentialProviderOutput, PaymentProviderConfigurationInput,
+    AmazonPayConfigurationOutput, CoinbaseCdpConfigurationOutput,
+    CreatePaymentCredentialProviderOutput, GetPaymentCredentialProviderOutput,
+    PayPalConfigurationOutput, PaymentProviderConfigurationInput,
     PaymentProviderConfigurationOutput, ResourceNotFoundException, Secret, SecretReference,
-    StripePrivyConfigurationOutput, UpdatePaymentCredentialProviderOutput, ValidationException,
+    StripeConfigurationOutput, StripePrivyConfigurationOutput,
+    UpdatePaymentCredentialProviderOutput, ValidationException,
 };
 
 /// How this service words a payment credential provider no name of this account
@@ -111,35 +113,27 @@ pub const PAYMENT_CREDENTIAL_PROVIDER_ARN_TYPE: &str = "paymentcredentialprovide
 /// which member of `PaymentProviderConfigurationInput` the request carries.
 pub const PAYMENT_VENDOR_COINBASE_CDP: &str = "CoinbaseCDP";
 pub const PAYMENT_VENDOR_STRIPE_PRIVY: &str = "StripePrivy";
-
-/// The vendor this plane PUBLISHES and the on-disk
-/// `PaymentCredentialProviderVendorType` does not declare; see
-/// [`PUBLISHED_PAYMENT_VENDORS`].
 pub const PAYMENT_VENDOR_STRIPE: &str = "Stripe";
+pub const PAYMENT_VENDOR_PAY_PAL: &str = "PayPal";
+pub const PAYMENT_VENDOR_AMAZON_PAY: &str = "AmazonPay";
 
 /// The `credentialProviderVendor` value set this plane's refusal of a value outside
-/// the vendor type ENUMERATES, in the order it lists them.
-///
-/// Wider than the on-disk model's `PaymentCredentialProviderVendorType`
+/// the vendor type ENUMERATES, in the order the model declares them
 /// (`smithy_query(query="shape",shape="PaymentCredentialProviderVendorType")` ->
-/// `values: [CoinbaseCDP, StripePrivy]`), which lags the service: the wire refusal
-/// names all three, and that enumeration is how a caller correcting its request
-/// learns which vendors are accepted at all. The CONSTRAINT itself is still the
-/// model's — the boundary walk enforces the shipped enum — so this set is the
-/// SENTENCE only, stated once here and read by the one place each refusal is worded
-/// (`crate::service::validation`).
+/// `values: [CoinbaseCDP, StripePrivy, Stripe, PayPal, AmazonPay]`).
 ///
-/// One consequence, stated plainly rather than left for a reader to find: a value
-/// this set names and the shipped enum does not (`Stripe`) is still REFUSED, because
-/// what admits a value is the model the framework walks, and this model carries no
-/// `PaymentProviderConfigurationInput` member for that vendor's credentials, so there
-/// is nothing a create of one could store. Growing the shipped model is what would
-/// accept it; `tests/all/payment_vendor_value_set.rs` keeps that value among its
-/// refused rows so the emulator's answer for it is pinned, not quietly assumed.
+/// The published set and the shipped model's now AGREE: every value the type declares
+/// names a member of `PaymentProviderConfigurationInput` whose credentials a create of
+/// that vendor stores ([`RequestedPaymentProviderConfiguration`]), so this set states the
+/// model's own and the sentence a caller correcting its request reads cannot drift from
+/// the constraint the boundary walk enforces. It is stated once here and read by the one
+/// place each refusal is worded (`crate::service::validation`).
 pub const PUBLISHED_PAYMENT_VENDORS: &[&str] = &[
-    PAYMENT_VENDOR_STRIPE,
     PAYMENT_VENDOR_COINBASE_CDP,
     PAYMENT_VENDOR_STRIPE_PRIVY,
+    PAYMENT_VENDOR_STRIPE,
+    PAYMENT_VENDOR_PAY_PAL,
+    PAYMENT_VENDOR_AMAZON_PAY,
 ];
 
 /// The `PaymentProviderConfigurationInput` / `…Output` member each vendor's
@@ -147,6 +141,32 @@ pub const PUBLISHED_PAYMENT_VENDORS: &[&str] = &[
 /// shape=PaymentProviderConfigurationInput`).
 const COINBASE_CDP_CONFIGURATION_MEMBER: &str = "coinbaseCdpConfiguration";
 const STRIPE_PRIVY_CONFIGURATION_MEMBER: &str = "stripePrivyConfiguration";
+const STRIPE_CONFIGURATION_MEMBER: &str = "stripeConfiguration";
+const PAYPAL_CONFIGURATION_MEMBER: &str = "payPalConfiguration";
+const AMAZON_PAY_CONFIGURATION_MEMBER: &str = "amazonPayConfiguration";
+
+/// The member of `PaymentProviderConfigurationInput` a provider of `vendor`
+/// carries its credentials in, and `None` for a vendor this service names no
+/// member for.
+///
+/// The vendor decides the member: "specify the payment provider type and its
+/// associated credential provider", so one is a function of the other and a
+/// request whose two disagree is refused
+/// ([`vendor_configuration_mismatch`]). Every value the model's enum declares is
+/// named here, and the value reaching here has already been confined to that enum
+/// by the boundary walk — so `None` is the answer only for a vendor the model grows
+/// and this service has no configuration member for yet, which is refused rather
+/// than stored under another vendor's member.
+fn required_configuration_member(vendor: &str) -> Option<&'static str> {
+    match vendor {
+        PAYMENT_VENDOR_COINBASE_CDP => Some(COINBASE_CDP_CONFIGURATION_MEMBER),
+        PAYMENT_VENDOR_STRIPE_PRIVY => Some(STRIPE_PRIVY_CONFIGURATION_MEMBER),
+        PAYMENT_VENDOR_STRIPE => Some(STRIPE_CONFIGURATION_MEMBER),
+        PAYMENT_VENDOR_PAY_PAL => Some(PAYPAL_CONFIGURATION_MEMBER),
+        PAYMENT_VENDOR_AMAZON_PAY => Some(AMAZON_PAY_CONFIGURATION_MEMBER),
+        _ => None,
+    }
+}
 
 /// The request member that carries the vendor's configuration, named as the wire
 /// spells it, so a refusal of it names what the caller sent.
@@ -177,6 +197,21 @@ const AUTHORIZATION_PRIVATE_KEY_MEMBERS: SecretMembers = SecretMembers {
     source: "authorizationPrivateKeySource",
     config: "authorizationPrivateKeyConfig",
 };
+const RESTRICTED_KEY_MEMBERS: SecretMembers = SecretMembers {
+    value: "restrictedKey",
+    source: "restrictedKeySource",
+    config: "restrictedKeyConfig",
+};
+const CLIENT_SECRET_MEMBERS: SecretMembers = SecretMembers {
+    value: "clientSecret",
+    source: "clientSecretSource",
+    config: "clientSecretConfig",
+};
+const AUTHORIZATION_TOKEN_MEMBERS: SecretMembers = SecretMembers {
+    value: "authorizationToken",
+    source: "authorizationTokenSource",
+    config: "authorizationTokenConfig",
+};
 
 /// The member each secret of a vendor configuration was SENT as, which is also the JSON
 /// key a secret the SERVICE manages carries its value under
@@ -190,6 +225,9 @@ pub const PAYMENT_API_KEY_SECRET_MEMBER: &str = API_KEY_SECRET_MEMBERS.value;
 pub const PAYMENT_WALLET_SECRET_MEMBER: &str = WALLET_SECRET_MEMBERS.value;
 pub const PAYMENT_APP_SECRET_MEMBER: &str = APP_SECRET_MEMBERS.value;
 pub const PAYMENT_AUTHORIZATION_PRIVATE_KEY_MEMBER: &str = AUTHORIZATION_PRIVATE_KEY_MEMBERS.value;
+pub const PAYMENT_RESTRICTED_KEY_MEMBER: &str = RESTRICTED_KEY_MEMBERS.value;
+pub const PAYMENT_CLIENT_SECRET_MEMBER: &str = CLIENT_SECRET_MEMBERS.value;
+pub const PAYMENT_AUTHORIZATION_TOKEN_MEMBER: &str = AUTHORIZATION_TOKEN_MEMBERS.value;
 
 /// How many payment credential providers this emulator will hold.
 ///
@@ -652,6 +690,27 @@ pub enum RequestedPaymentProviderConfiguration {
         app_secret: RequestedPaymentSecret,
         authorization_private_key: RequestedPaymentSecret,
     },
+    /// `Stripe`: the restricted key the merchant created, and the publishable key
+    /// that is public by Stripe's design.
+    Stripe {
+        publishable_key: Option<String>,
+        restricted_key: RequestedPaymentSecret,
+    },
+    /// `PayPal`: the merchant's REST app and the environment it is registered in.
+    PayPal {
+        client_id: String,
+        environment: String,
+        client_secret: RequestedPaymentSecret,
+    },
+    /// `AmazonPay`: the merchant's store, the environment and the Amazon Pay
+    /// region the authorization token belongs to.
+    AmazonPay {
+        merchant_id: String,
+        store_id: String,
+        environment: String,
+        amazon_pay_region: String,
+        authorization_token: RequestedPaymentSecret,
+    },
 }
 
 impl RequestedPaymentProviderConfiguration {
@@ -662,10 +721,18 @@ impl RequestedPaymentProviderConfiguration {
         region: &str,
         requested: &PaymentProviderConfigurationInput,
     ) -> Result<Self, PaymentConfigurationRefusal> {
-        let required_member = if vendor == PAYMENT_VENDOR_COINBASE_CDP {
-            COINBASE_CDP_CONFIGURATION_MEMBER
-        } else {
-            STRIPE_PRIVY_CONFIGURATION_MEMBER
+        // A vendor this service names no configuration member for carries no
+        // credentials it could store, so every member of the union is the wrong one
+        // for it and the refusal names the member the request did carry.
+        let Some(required_member) = required_configuration_member(vendor) else {
+            return Err(field_validation_failed(
+                PROVIDER_CONFIGURATION_INPUT_MEMBER,
+                &format!(
+                    "carries no configuration this service stores for a \
+                     credentialProviderVendor of {vendor}"
+                ),
+            )
+            .into());
         };
         match requested {
             PaymentProviderConfigurationInput::coinbaseCdpConfiguration(configuration) => {
@@ -726,6 +793,63 @@ impl RequestedPaymentProviderConfiguration {
                     )?,
                 })
             }
+            PaymentProviderConfigurationInput::stripeConfiguration(configuration) => {
+                if required_member != STRIPE_CONFIGURATION_MEMBER {
+                    return Err(vendor_configuration_mismatch(vendor, required_member).into());
+                }
+                Ok(Self::Stripe {
+                    // "Public by Stripe's design, so it is stored as a plain
+                    // attribute on the provider record, never in Secrets Manager."
+                    publishable_key: configuration.publishable_key.clone(),
+                    restricted_key: RequestedPaymentSecret::from_members(
+                        RESTRICTED_KEY_MEMBERS,
+                        region,
+                        Some(&configuration.restricted_key),
+                        configuration.restricted_key_source.as_ref(),
+                        configuration.restricted_key_config.as_ref(),
+                        // Stripe states no key kind for a restricted key — it is
+                        // an opaque API key — so nothing but the member's own
+                        // pattern constrains it.
+                        None,
+                    )?,
+                })
+            }
+            PaymentProviderConfigurationInput::payPalConfiguration(configuration) => {
+                if required_member != PAYPAL_CONFIGURATION_MEMBER {
+                    return Err(vendor_configuration_mismatch(vendor, required_member).into());
+                }
+                Ok(Self::PayPal {
+                    client_id: configuration.client_id.clone(),
+                    environment: configuration.environment.clone(),
+                    client_secret: RequestedPaymentSecret::from_members(
+                        CLIENT_SECRET_MEMBERS,
+                        region,
+                        Some(&configuration.client_secret),
+                        configuration.client_secret_source.as_ref(),
+                        configuration.client_secret_config.as_ref(),
+                        None,
+                    )?,
+                })
+            }
+            PaymentProviderConfigurationInput::amazonPayConfiguration(configuration) => {
+                if required_member != AMAZON_PAY_CONFIGURATION_MEMBER {
+                    return Err(vendor_configuration_mismatch(vendor, required_member).into());
+                }
+                Ok(Self::AmazonPay {
+                    merchant_id: configuration.merchant_id.clone(),
+                    store_id: configuration.store_id.clone(),
+                    environment: configuration.environment.clone(),
+                    amazon_pay_region: configuration.amazon_pay_region.clone(),
+                    authorization_token: RequestedPaymentSecret::from_members(
+                        AUTHORIZATION_TOKEN_MEMBERS,
+                        region,
+                        Some(&configuration.authorization_token),
+                        configuration.authorization_token_source.as_ref(),
+                        configuration.authorization_token_config.as_ref(),
+                        None,
+                    )?,
+                })
+            }
         }
     }
 
@@ -769,6 +893,41 @@ impl RequestedPaymentProviderConfiguration {
                     .resolve(ctx, region, token_vault_id, provider_name)
                     .await?,
             }),
+            Self::Stripe {
+                publishable_key,
+                restricted_key,
+            } => Ok(StoredPaymentProviderConfiguration::Stripe {
+                publishable_key,
+                restricted_key: restricted_key
+                    .resolve(ctx, region, token_vault_id, provider_name)
+                    .await?,
+            }),
+            Self::PayPal {
+                client_id,
+                environment,
+                client_secret,
+            } => Ok(StoredPaymentProviderConfiguration::PayPal {
+                client_id,
+                environment,
+                client_secret: client_secret
+                    .resolve(ctx, region, token_vault_id, provider_name)
+                    .await?,
+            }),
+            Self::AmazonPay {
+                merchant_id,
+                store_id,
+                environment,
+                amazon_pay_region,
+                authorization_token,
+            } => Ok(StoredPaymentProviderConfiguration::AmazonPay {
+                merchant_id,
+                store_id,
+                environment,
+                amazon_pay_region,
+                authorization_token: authorization_token
+                    .resolve(ctx, region, token_vault_id, provider_name)
+                    .await?,
+            }),
         }
     }
 }
@@ -792,6 +951,27 @@ pub enum StoredPaymentProviderConfiguration {
         app_secret: StoredPaymentSecret,
         authorization_private_key: StoredPaymentSecret,
     },
+    /// `Stripe`: the restricted key the merchant created, and the publishable key
+    /// that is public by Stripe's design.
+    Stripe {
+        publishable_key: Option<String>,
+        restricted_key: StoredPaymentSecret,
+    },
+    /// `PayPal`: the merchant's REST app and the environment it is registered in.
+    PayPal {
+        client_id: String,
+        environment: String,
+        client_secret: StoredPaymentSecret,
+    },
+    /// `AmazonPay`: the merchant's store, the environment and the Amazon Pay
+    /// region the authorization token belongs to.
+    AmazonPay {
+        merchant_id: String,
+        store_id: String,
+        environment: String,
+        amazon_pay_region: String,
+        authorization_token: StoredPaymentSecret,
+    },
 }
 
 impl StoredPaymentProviderConfiguration {
@@ -800,6 +980,9 @@ impl StoredPaymentProviderConfiguration {
         match self {
             Self::CoinbaseCdp { .. } => PAYMENT_VENDOR_COINBASE_CDP,
             Self::StripePrivy { .. } => PAYMENT_VENDOR_STRIPE_PRIVY,
+            Self::Stripe { .. } => PAYMENT_VENDOR_STRIPE,
+            Self::PayPal { .. } => PAYMENT_VENDOR_PAY_PAL,
+            Self::AmazonPay { .. } => PAYMENT_VENDOR_AMAZON_PAY,
         }
     }
 
@@ -842,6 +1025,50 @@ impl StoredPaymentProviderConfiguration {
                         authorization_private_key.source.clone(),
                     ),
                     authorization_id: authorization_id.clone(),
+                },
+            ),
+            Self::Stripe {
+                publishable_key,
+                restricted_key,
+            } => PaymentProviderConfigurationOutput::stripeConfiguration(
+                StripeConfigurationOutput {
+                    restricted_key_arn: restricted_key.reported(),
+                    restricted_key_json_key: restricted_key.json_key.clone(),
+                    restricted_key_source: Some(restricted_key.source.clone()),
+                    // "Reserved, and not populated yet: resolving it needs a
+                    // Stripe GET /v1/account call the service does not make."
+                    connected_account_id: None,
+                    publishable_key: publishable_key.clone(),
+                },
+            ),
+            Self::PayPal {
+                client_id,
+                environment,
+                client_secret,
+            } => PaymentProviderConfigurationOutput::payPalConfiguration(
+                PayPalConfigurationOutput {
+                    client_id: client_id.clone(),
+                    client_secret_arn: client_secret.reported(),
+                    client_secret_json_key: client_secret.json_key.clone(),
+                    client_secret_source: Some(client_secret.source.clone()),
+                    environment: environment.clone(),
+                },
+            ),
+            Self::AmazonPay {
+                merchant_id,
+                store_id,
+                environment,
+                amazon_pay_region,
+                authorization_token,
+            } => PaymentProviderConfigurationOutput::amazonPayConfiguration(
+                AmazonPayConfigurationOutput {
+                    merchant_id: merchant_id.clone(),
+                    store_id: store_id.clone(),
+                    authorization_token_arn: authorization_token.reported(),
+                    authorization_token_json_key: authorization_token.json_key.clone(),
+                    authorization_token_source: Some(authorization_token.source.clone()),
+                    environment: environment.clone(),
+                    amazon_pay_region: Some(amazon_pay_region.clone()),
                 },
             ),
         }

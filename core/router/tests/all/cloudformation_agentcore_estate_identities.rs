@@ -608,7 +608,13 @@ async fn an_agentcore_estate_publishes_the_identity_the_control_plane_minted() {
         if matches!(row.readback, Readback::Dataset) {
             // `ListDatasets` reports the same pair, which is what a client that deployed the
             // stack reads the dataset back by.
-            let (status, listed) = agentcore(&router, "GET", "/datasets", None).await;
+            let (status, listed) = agentcore(
+                &router,
+                "POST",
+                "/datasets/list",
+                Some(serde_json::json!({})),
+            )
+            .await;
             assert_eq!(
                 status, 200,
                 "case {case:?}: expected ListDatasets to be served, got {status} with {listed}"

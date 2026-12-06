@@ -722,7 +722,14 @@ async fn the_update_refuses_what_the_model_states_it_must() {
         error_code(&answer)
     );
 
-    tokio::time::sleep(PAST_SETTLE).await;
+    // The clock owes the memory its `ACTIVE` status before the rows below can be judged:
+    // the suite LOOKS AGAIN until that status holds rather than waiting a fixed time.
+    read_until_active(
+        &router,
+        "an update of a memory that is still CREATING",
+        &id,
+    )
+    .await;
 
     let too_many_indexed_keys: Vec<Value> = (0..=MAX_INDEXED_KEYS)
         .map(|index| json!({"key": format!("key{index}"), "type": "STRING"}))
@@ -795,7 +802,7 @@ async fn the_update_refuses_what_the_model_states_it_must() {
             "<no __type>",
         ),
         (
-            // `eventExpiryDuration` is `range 3..365` on this request.
+            // `eventExpiryDuration` is `range 3..3650` on this request.
             "an eventExpiryDuration one below the published minimum",
             id.clone(),
             json!({"eventExpiryDuration": 2}),
@@ -805,14 +812,14 @@ async fn the_update_refuses_what_the_model_states_it_must() {
         (
             "an eventExpiryDuration at the published maximum",
             id.clone(),
-            json!({"eventExpiryDuration": 365}),
+            json!({"eventExpiryDuration": 3650}),
             202,
             "<no __type>",
         ),
         (
             "an eventExpiryDuration one past the published maximum",
             id.clone(),
-            json!({"eventExpiryDuration": 366}),
+            json!({"eventExpiryDuration": 3651}),
             400,
             "ValidationException",
         ),

@@ -18,7 +18,7 @@ pub struct CreatePaymentConnectorInput {
     pub name: String,
     pub description: Option<String>,
     pub r#type: String,
-    pub credential_provider_configurations: Vec<CredentialsProviderConfiguration>,
+    pub credential_provider_configurations: Option<Vec<CredentialsProviderConfiguration>>,
     pub provision_mode: Option<String>,
     pub client_token: Option<String>,
 }
@@ -26,12 +26,10 @@ pub struct CreatePaymentConnectorInput {
 /// `CreatePaymentConnectorResponse`. Its schema and codec come from
 /// [`agentcore_schema_and_codec!`] rather than `#[smithy_macros::smithy(shape = ...)]`
 /// because `createdAt` targets `DateTimestamp`, which carries
-/// `@timestampFormat("date-time")`
-/// (`smithy_query(query="operation", operation="CreatePaymentConnector")`), and the derive
-/// does not put that trait on a member schema — see `types/date_time_wire.rs`.
+/// `@timestampFormat("date-time")`, and the derive does not put that trait on a member
+/// schema — see `types/date_time_wire.rs`.
 ///
-/// The member list below is the model's, member for member: same shape ids, same wire
-/// names, same order, same shape types.
+/// The member list below is the model's, member for member.
 #[derive(Debug, Clone)]
 pub struct CreatePaymentConnectorOutput {
     pub payment_connector_id: String,

@@ -22,7 +22,7 @@
 //! (`@timestampFormat("date-time")`) — see `types/date_time_wire.rs` for that whole story.
 #![allow(unused_imports)]
 
-use super::*;
+use crate::ops::types::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-bedrockagentcorecontrol-amazonbedrockagentcorecontrol.json");
 
@@ -251,6 +251,114 @@ pub enum HarnessToolConfiguration {
 pub struct HarnessRemoteMcpConfig {
     pub url: String,
     pub headers: Option<std::collections::HashMap<String, String>>,
+    pub outbound_auth: Option<HarnessRemoteMcpOutboundAuth>,
+}
+
+/// `HarnessRemoteMcpOutboundAuth` — how a harness authenticates to a remote MCP server.
+///
+/// HAND-WRITTEN schema and codec for the same reason [`HarnessGatewayOutboundAuth`] below
+/// is: `none` targets `smithy.api#Unit`, which the vendored codegen cannot classify (it is
+/// a prelude shape, absent from the model's `shapes` map), so
+/// `#[smithy_macros::smithy(union_for = ..)]` fails on this union. What follows is exactly
+/// what that derive emits for a two-member union, with the valueless member written as an
+/// empty structure. Member set and order are the model's
+/// (`smithy_query(query="shape", shape="HarnessRemoteMcpOutboundAuth")`).
+#[derive(Debug, Clone)]
+pub enum HarnessRemoteMcpOutboundAuth {
+    /// SigV4-sign requests to the remote MCP server with the harness execution role.
+    awsIam(IamCredentialProvider),
+    /// No authentication.
+    None(HarnessUnitValue),
+}
+
+#[allow(non_upper_case_globals)]
+impl HarnessRemoteMcpOutboundAuth {
+    pub const M_AWS_IAM: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_member(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.bedrockagentcorecontrol#HarnessRemoteMcpOutboundAuth$awsIam",
+            "com.amazonaws.bedrockagentcorecontrol",
+            "awsIam",
+        ),
+        ::aws_smithy_schema::ShapeType::Structure,
+        "awsIam",
+        0,
+    );
+
+    pub const M_NONE: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_member(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.bedrockagentcorecontrol#HarnessRemoteMcpOutboundAuth$none",
+            "com.amazonaws.bedrockagentcorecontrol",
+            "none",
+        ),
+        ::aws_smithy_schema::ShapeType::Structure,
+        "none",
+        1,
+    );
+
+    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.bedrockagentcorecontrol#HarnessRemoteMcpOutboundAuth",
+            "com.amazonaws.bedrockagentcorecontrol",
+            "HarnessRemoteMcpOutboundAuth",
+        ),
+        ::aws_smithy_schema::ShapeType::Union,
+        &[&Self::M_AWS_IAM, &Self::M_NONE],
+    );
+}
+
+pub static HARNESS_REMOTE_MCP_OUTBOUND_AUTH_SCHEMA: &::aws_smithy_schema::Schema =
+    &HarnessRemoteMcpOutboundAuth::SCHEMA;
+
+impl ::aws_smithy_schema::serde::SerializableStruct for HarnessRemoteMcpOutboundAuth {
+    fn serialize_members(
+        &self,
+        s: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        match self {
+            Self::awsIam(value) => s.write_struct(&Self::M_AWS_IAM, value)?,
+            Self::None(value) => s.write_struct(&Self::M_NONE, value)?,
+        }
+        Ok(())
+    }
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for HarnessRemoteMcpOutboundAuth {
+    fn deserialize(
+        d: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        let mut out: Option<Self> = None;
+        d.read_struct(&Self::SCHEMA, &mut |member, d| {
+            // A union carries EXACTLY one member, so a second member on the wire is
+            // ambiguous and is refused here rather than silently overwritten — the same
+            // arity rule the derive enforces for every other union.
+            let read = match member.member_index() {
+                Some(0) => Some(Self::awsIam(
+                    <IamCredentialProvider as ::aws_smithy_schema_server::DeserializableStruct>::deserialize(d)?,
+                )),
+                Some(1) => Some(Self::None(
+                    <HarnessUnitValue as ::aws_smithy_schema_server::DeserializableStruct>::deserialize(d)?,
+                )),
+                _ => None,
+            };
+            if let Some(read) = read {
+                if out.is_some() {
+                    return ::std::result::Result::Err(
+                        ::aws_smithy_schema::serde::SerdeError::custom(
+                            "union 'HarnessRemoteMcpOutboundAuth' had more than one member set"
+                                .to_string(),
+                        ),
+                    );
+                }
+                out = Some(read);
+            }
+            Ok(())
+        })?;
+        out.ok_or_else(|| {
+            ::aws_smithy_schema::serde::SerdeError::custom(
+                "union 'HarnessRemoteMcpOutboundAuth' had no member set".to_string(),
+            )
+        })
+    }
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#HarnessAgentCoreBrowserConfig")]

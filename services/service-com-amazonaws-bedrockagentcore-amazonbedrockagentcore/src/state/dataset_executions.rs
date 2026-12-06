@@ -147,13 +147,20 @@ fn resolve_dataset(
                 .to_string(),
         ));
     };
-    if held.schema_type != PREDEFINED_EVALUATION_SCHEMA {
+    let schema_type = held.schema_type.as_deref();
+    if schema_type != Some(PREDEFINED_EVALUATION_SCHEMA) {
+        // The owning plane leaves a dataset's `schemaType` optional, so a dataset that
+        // carries none is as unrunnable here as one carrying another schema, and the
+        // sentence says which of the two it is.
+        let uses = schema_type.map_or_else(
+            || "no schema".to_string(),
+            |named| format!("schema {named}"),
+        );
         return Err(refused(
             DATASET_EXECUTION_DATASET_ID,
             format!(
-                "Dataset {dataset_id} uses schema {}. A batch evaluation can only run the \
-                 scenarios of a dataset that uses {PREDEFINED_EVALUATION_SCHEMA}.",
-                held.schema_type
+                "Dataset {dataset_id} uses {uses}. A batch evaluation can only run the \
+                 scenarios of a dataset that uses {PREDEFINED_EVALUATION_SCHEMA}."
             ),
         ));
     }

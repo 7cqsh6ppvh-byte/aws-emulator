@@ -28,17 +28,18 @@ pub struct UpdateGatewayInput {
     pub policy_engine_configuration: Option<GatewayPolicyEngineConfiguration>,
     pub exception_level: Option<String>,
     pub waf_configuration: Option<WafConfiguration>,
+    pub domain_override: Option<DomainOverride>,
+    pub workload_identity_template_arn: Option<String>,
 }
 
 /// `UpdateGatewayResponse`. Its schema and codec come from
 /// [`agentcore_schema_and_codec!`] rather than `#[smithy_macros::smithy(shape = ...)]`
 /// because `createdAt` and `updatedAt` target `DateTimestamp`, which carries
 /// `@timestampFormat("date-time")` (`smithy_query(query="operation",
-/// operation="UpdateGateway")`), and the derive does not put that trait on a member schema
-/// — see `types/date_time_wire.rs` for that whole story.
+/// operation="UpdateGateway")`), and the derive does not put that trait on a member
+/// schema — see `types/date_time_wire.rs`.
 ///
-/// The member list below is the model's, member for member: same shape ids, same wire
-/// names, same order, same shape types (the same list `CreateGatewayResponse` declares).
+/// The member list below is the model's, member for member.
 #[derive(Debug, Clone)]
 pub struct UpdateGatewayOutput {
     pub gateway_arn: String,
@@ -63,6 +64,8 @@ pub struct UpdateGatewayOutput {
     pub exception_level: Option<String>,
     pub web_acl_arn: Option<String>,
     pub waf_configuration: Option<WafConfiguration>,
+    pub domain_override: Option<DomainOverride>,
+    pub workload_identity_template_arn: Option<String>,
 }
 
 agentcore_schema_and_codec!(
@@ -97,7 +100,14 @@ agentcore_schema_and_codec!(
         opt,
         union_of(GatewayProtocolConfiguration)
     ),
-    (M_AUTHORIZER_TYPE, authorizer_type, "authorizerType", 12, req, string),
+    (
+        M_AUTHORIZER_TYPE,
+        authorizer_type,
+        "authorizerType",
+        12,
+        req,
+        string
+    ),
     (
         M_AUTHORIZER_CONFIGURATION,
         authorizer_configuration,
@@ -139,7 +149,14 @@ agentcore_schema_and_codec!(
         opt,
         struct_of(WorkloadIdentityDetails)
     ),
-    (M_EXCEPTION_LEVEL, exception_level, "exceptionLevel", 19, opt, string),
+    (
+        M_EXCEPTION_LEVEL,
+        exception_level,
+        "exceptionLevel",
+        19,
+        opt,
+        string
+    ),
     (M_WEB_ACL_ARN, web_acl_arn, "webAclArn", 20, opt, string),
     (
         M_WAF_CONFIGURATION,
@@ -148,6 +165,22 @@ agentcore_schema_and_codec!(
         21,
         opt,
         struct_of(WafConfiguration)
+    ),
+    (
+        M_DOMAIN_OVERRIDE,
+        domain_override,
+        "domainOverride",
+        22,
+        opt,
+        struct_of(DomainOverride)
+    ),
+    (
+        M_WORKLOAD_IDENTITY_TEMPLATE_ARN,
+        workload_identity_template_arn,
+        "workloadIdentityTemplateArn",
+        23,
+        opt,
+        string
     ),
 );
 

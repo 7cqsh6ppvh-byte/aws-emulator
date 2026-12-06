@@ -769,14 +769,14 @@ async fn a_declaration_the_control_plane_refuses_fails_the_stack() {
     let router = build_router();
     let case = "an EventExpiryDuration outside the modelled range";
     let stack_name = "agentcore-refused-stack";
-    // `CreateMemory$eventExpiryDuration` is `@range(min: 3, max: 365)`, so the control plane
+    // `CreateMemory$eventExpiryDuration` is `@range(min: 3, max: 3650)`, so the control plane
     // refuses this declaration — which is what the stack must report rather than completing
     // with an id nothing created.
     let template = json!({
         "Resources": {
             "Memory": {
                 "Type": "AWS::BedrockAgentCore::Memory",
-                "Properties": {"Name": "refusedMemory", "EventExpiryDuration": 400}
+                "Properties": {"Name": "refusedMemory", "EventExpiryDuration": 3651}
             }
         },
         "Outputs": {"MemoryId": {"Value": {"Ref": "Memory"}}}

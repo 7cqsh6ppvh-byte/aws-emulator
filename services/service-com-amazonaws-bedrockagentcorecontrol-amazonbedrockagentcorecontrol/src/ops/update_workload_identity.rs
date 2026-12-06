@@ -74,6 +74,8 @@
 //!
 //! * `AccessDeniedException` (HTTP 403) — This exception is thrown when a request is denied
 //!   per access permissions
+//! * `ConflictException` (HTTP 409) — This exception is thrown when there is a conflict
+//!   performing an operation
 //! * `InternalServerException` (HTTP 500) — This exception is thrown if there was an
 //!   unexpected error during processing of request
 //! * `ResourceNotFoundException` (HTTP 404) — This exception is thrown when a resource
@@ -103,6 +105,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-bedrockagentcorecontrol
 #[derive(Debug)]
 pub enum UpdateWorkloadIdentityErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    ConflictException(ConflictException),
     InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     ThrottlingException(ThrottlingException),

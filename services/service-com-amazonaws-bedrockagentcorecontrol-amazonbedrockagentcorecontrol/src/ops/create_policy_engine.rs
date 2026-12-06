@@ -114,6 +114,8 @@
 //!   performing an operation
 //! * `InternalServerException` (HTTP 500) — This exception is thrown if there was an
 //!   unexpected error during processing of request
+//! * `ResourceNotFoundException` (HTTP 404) — This exception is thrown when a resource
+//!   referenced by the operation does not exist
 //! * `ServiceQuotaExceededException` (HTTP 402) — This exception is thrown when a request is
 //!   made beyond the service quota
 //! * `ThrottlingException` (HTTP 429) — This exception is thrown when the number of requests
@@ -141,6 +143,7 @@ pub enum CreatePolicyEngineErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ConflictException(ConflictException),
     InternalServerException(InternalServerException),
+    ResourceNotFoundException(ResourceNotFoundException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     ThrottlingException(ThrottlingException),
     ValidationException(ValidationException),
@@ -236,6 +239,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A guardrail provider is called at the URL the request names, or at the
+        // provider's own default when the request names none: "Netskope and Rubrik
+        // have no default URL, so you must specify it", so registering a provider
+        // that has no default without a URL names an endpoint the engine could
+        // never call. Resolved here, before an id is minted, so a refused create
+        // leaves nothing behind; the record builder below applies the same rule.
+        for (provider, configuration) in input
+            .policy_information_provider_configuration
+            .iter()
+            .flatten()
+        {
+            if crate::state::resolved_policy_information_provider_url(
+                provider,
+                configuration.url.as_deref(),
+            )
+            .is_none()
+            {
+                return Err(CreatePolicyEngineErrorModeled::ValidationException(
+                    crate::state::policy_information_provider_url_required(provider),
+                )
+                .into());
+            }
+        }
+
         // The name is the engine's own and is not an identifier of it: the id
         // this mints carries the name plus a generated suffix, so two engines may
         // share a name and nothing that addresses one by id is ambiguous. The
@@ -247,7 +274,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             policy_engine_id.clone(),
             input,
             now,
-        );
+        )
+        .map_err(CreatePolicyEngineErrorModeled::ValidationException)?;
         let output = record.create_output(now);
 
         store.remember_policy_client_token(Self::NAME, client_token, &policy_engine_id, None);

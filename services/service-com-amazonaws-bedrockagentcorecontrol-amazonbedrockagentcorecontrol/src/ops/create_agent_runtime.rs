@@ -336,6 +336,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 filesystem_configurations: input.filesystem_configurations.unwrap_or_default(),
                 capacity_provider_configuration: input.capacity_provider_configuration,
                 platform_version: input.platform_version,
+                hooks_configuration: input.hooks_configuration,
+                cpu_configurations: input.cpu_configurations.unwrap_or_default(),
+                allowed_ports: input.allowed_ports.unwrap_or_default(),
+                resource_configurations: input.resource_configurations.unwrap_or_default(),
+                workload_identity_template_arn: input.workload_identity_template_arn,
                 failure_reason: None,
             };
             let output = CreateAgentRuntimeOutput {
@@ -346,6 +351,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &agent_runtime_id,
                     ),
                 }),
+                // Echoed from the stored version: the template the caller named for
+                // this runtime, or none when the caller named none.
+                workload_identity_template_arn: version.workload_identity_template_arn.clone(),
                 agent_runtime_id: agent_runtime_id.clone(),
                 agent_runtime_version: version.version_string(),
                 created_at: crate::state::timestamp(now),
@@ -441,6 +449,7 @@ fn replayed_output(
     Some(CreateAgentRuntimeOutput {
         agent_runtime_arn: record.agent_runtime_arn.clone(),
         workload_identity_details: record.workload_identity_details.clone(),
+        workload_identity_template_arn: stored.workload_identity_template_arn.clone(),
         agent_runtime_id: record.agent_runtime_id.clone(),
         agent_runtime_version: stored.version_string(),
         created_at: crate::state::timestamp(record.created_at),

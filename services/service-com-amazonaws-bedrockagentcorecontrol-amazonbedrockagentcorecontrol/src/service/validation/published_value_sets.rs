@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The values a clause ENUMERATES for an enumerated type this endpoint publishes a wider
-//! set for than its on-disk model declares, as rule 7 of [`super`] states it.
+//! The values a clause ENUMERATES for an enumerated type this endpoint publishes a set for
+//! of its own, as rule 7 of [`super`] states it.
 //!
 //! [`super`] owns the sentence — which clauses a refusal states, the member each names and
 //! the requirement each states — and this module owns one input to it: the value set an
@@ -9,7 +9,9 @@
 //! grown a value since that snapshot still enumerates the grown set when it refuses a value
 //! outside the type. A caller corrects its request from that enumeration, so a clause that
 //! lists fewer values than the service accepts sends it to a vendor the service does not
-//! have.
+//! have. Where the snapshot has caught up — as it has for
+//! `PaymentCredentialProviderVendorType`, whose published set now states the model's own —
+//! the listed set and the model's agree and the clause reads the same either way.
 //!
 //! WHAT IS AND IS NOT DECIDED HERE: only the SENTENCE. Which values a member ADMITS is the
 //! model's, walked by the framework, so a value this module lists and the shipped enum does
@@ -18,12 +20,12 @@
 //! belongs to in [`crate::state`]; this module only reaches for it.
 //!
 //! KEYED BY THE MEMBER THAT TARGETS THE TYPE, not by the set a violation reports: two
-//! enumerated types of this model are declared with the SAME values
-//! (`PaymentCredentialProviderVendorType` and `PaymentConnectorType`, both
-//! `[CoinbaseCDP, StripePrivy]`), so the reported set cannot tell them apart, while the
-//! member a value arrived at can. Every member targeting a listed type is listed, so one
-//! type is enumerated alike in every operation that carries it rather than only in the one
-//! a report happened to cite.
+//! enumerated types of this model declare overlapping values
+//! (`PaymentCredentialProviderVendorType` and `PaymentConnectorType`, which declares every
+//! vendor plus `AwsBilling`), so the reported set cannot tell them apart, while the member a
+//! value arrived at can. Every member targeting a listed type is listed, so one type is
+//! enumerated alike in every operation that carries it rather than only in the one a report
+//! happened to cite.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;

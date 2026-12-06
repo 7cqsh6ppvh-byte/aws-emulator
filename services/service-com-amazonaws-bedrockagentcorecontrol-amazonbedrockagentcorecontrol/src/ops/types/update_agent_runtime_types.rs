@@ -23,28 +23,32 @@ pub struct UpdateAgentRuntimeInput {
     pub request_header_configuration: Option<RequestHeaderConfiguration>,
     pub protocol_configuration: Option<ProtocolConfiguration>,
     pub lifecycle_configuration: Option<LifecycleConfiguration>,
+    pub hooks_configuration: Option<RuntimeHooksConfiguration>,
     pub metadata_configuration: Option<RuntimeMetadataConfiguration>,
     pub environment_variables: Option<std::collections::HashMap<String, String>>,
     pub filesystem_configurations: Option<Vec<FilesystemConfiguration>>,
     pub capacity_provider_configuration: Option<CapacityProviderConfiguration>,
     pub platform_version: Option<String>,
+    pub allowed_ports: Option<Vec<AllowedPort>>,
+    pub resource_configurations: Option<Vec<ResourceConfiguration>>,
     pub client_token: Option<String>,
+    pub cpu_configurations: Option<Vec<CpuConfiguration>>,
+    pub workload_identity_template_arn: Option<String>,
 }
 
 /// `UpdateAgentRuntimeResponse`. Its schema and codec come from
 /// [`agentcore_schema_and_codec!`] rather than `#[smithy_macros::smithy(shape = ...)]`
 /// because `createdAt` and `lastUpdatedAt` target `DateTimestamp`, which carries
-/// `@timestampFormat("date-time")` (`smithy_query(query="operation",
-/// operation="UpdateAgentRuntime")`), and the derive does not put that trait on a member
+/// `@timestampFormat("date-time")`, and the derive does not put that trait on a member
 /// schema — see `types/date_time_wire.rs`.
 ///
-/// The member list below is the model's, member for member: same shape ids, same wire
-/// names, same order, same shape types.
+/// The member list below is the model's, member for member.
 #[derive(Debug, Clone)]
 pub struct UpdateAgentRuntimeOutput {
     pub agent_runtime_arn: String,
     pub agent_runtime_id: String,
     pub workload_identity_details: Option<WorkloadIdentityDetails>,
+    pub workload_identity_template_arn: Option<String>,
     pub agent_runtime_version: String,
     pub created_at: ::aws_smithy_types::DateTime,
     pub last_updated_at: ::aws_smithy_types::DateTime,
@@ -82,22 +86,30 @@ agentcore_schema_and_codec!(
         struct_of(WorkloadIdentityDetails)
     ),
     (
+        M_WORKLOAD_IDENTITY_TEMPLATE_ARN,
+        workload_identity_template_arn,
+        "workloadIdentityTemplateArn",
+        3,
+        opt,
+        string
+    ),
+    (
         M_AGENT_RUNTIME_VERSION,
         agent_runtime_version,
         "agentRuntimeVersion",
-        3,
+        4,
         req,
         string
     ),
-    (M_CREATED_AT, created_at, "createdAt", 4, req, date_time),
+    (M_CREATED_AT, created_at, "createdAt", 5, req, date_time),
     (
         M_LAST_UPDATED_AT,
         last_updated_at,
         "lastUpdatedAt",
-        5,
+        6,
         req,
         date_time
     ),
-    (M_STATUS, status, "status", 6, req, string),
+    (M_STATUS, status, "status", 7, req, string),
 );
 

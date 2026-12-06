@@ -63,6 +63,9 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// The harness shapes the scaffold's generator declined; see `crate::ops::types_local`.
+#[allow(unused_imports)]
+use super::types_local::harness_types::*;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module.
@@ -113,9 +116,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     const NAME: &'static str = "DeleteHarness";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
-        super::types::DELETE_HARNESS_INPUT_SCHEMA;
+        super::types_local::harness_types::DELETE_HARNESS_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
-        super::types::DELETE_HARNESS_OUTPUT_SCHEMA;
+        super::types_local::harness_types::DELETE_HARNESS_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(

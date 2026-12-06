@@ -340,7 +340,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // does not exist. Nothing is written for it, so no connector reports credentials
         // that are not there.
         for configuration in input.credential_provider_configurations.iter().flatten() {
-            let arn = crate::state::configured_credential_provider_arn(configuration);
+            let Some(arn) = crate::state::configured_credential_provider_arn(configuration) else {
+                // An `awsBilling` configuration names the account's own Marketplace
+                // service-linked role rather than a credential provider of the token
+                // vault, so there is no provider of this account to resolve.
+                continue;
+            };
             if !crate::state::holds_payment_credential_provider(
                 &store.payment_credential_providers,
                 arn,

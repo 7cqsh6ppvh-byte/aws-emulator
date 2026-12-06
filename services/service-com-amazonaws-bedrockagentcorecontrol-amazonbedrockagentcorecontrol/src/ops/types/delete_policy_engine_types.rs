@@ -20,12 +20,10 @@ pub struct DeletePolicyEngineInput {
 /// `DeletePolicyEngineResponse`. Its schema and codec come from
 /// [`agentcore_schema_and_codec!`] rather than `#[smithy_macros::smithy(shape = ...)]`
 /// because `createdAt` and `updatedAt` target `DateTimestamp`, which carries
-/// `@timestampFormat("date-time")`
-/// (`smithy_query(query="operation", operation="DeletePolicyEngine")`), and the derive does
-/// not put that trait on a member schema — see `types/date_time_wire.rs`.
+/// `@timestampFormat("date-time")`, and the derive does not put that trait on a member
+/// schema — see `types/date_time_wire.rs`.
 ///
-/// The member list below is the model's, member for member: same shape ids, same wire
-/// names, same order, same shape types.
+/// The member list below is the model's, member for member.
 #[derive(Debug, Clone)]
 pub struct DeletePolicyEngineOutput {
     pub policy_engine_id: String,
@@ -37,6 +35,8 @@ pub struct DeletePolicyEngineOutput {
     pub encryption_key_arn: Option<String>,
     pub description: Option<String>,
     pub status_reasons: Vec<String>,
+    pub policy_information_provider_configuration:
+        Option<std::collections::HashMap<String, PolicyInformationProviderConfiguration>>,
 }
 
 agentcore_schema_and_codec!(
@@ -45,14 +45,50 @@ agentcore_schema_and_codec!(
     "com.amazonaws.bedrockagentcorecontrol#DeletePolicyEngineResponse",
     "com.amazonaws.bedrockagentcorecontrol",
     "DeletePolicyEngineResponse",
-    (M_POLICY_ENGINE_ID, policy_engine_id, "policyEngineId", 0, req, string),
+    (
+        M_POLICY_ENGINE_ID,
+        policy_engine_id,
+        "policyEngineId",
+        0,
+        req,
+        string
+    ),
     (M_NAME, name, "name", 1, req, string),
     (M_CREATED_AT, created_at, "createdAt", 2, req, date_time),
     (M_UPDATED_AT, updated_at, "updatedAt", 3, req, date_time),
-    (M_POLICY_ENGINE_ARN, policy_engine_arn, "policyEngineArn", 4, req, string),
+    (
+        M_POLICY_ENGINE_ARN,
+        policy_engine_arn,
+        "policyEngineArn",
+        4,
+        req,
+        string
+    ),
     (M_STATUS, status, "status", 5, req, string),
-    (M_ENCRYPTION_KEY_ARN, encryption_key_arn, "encryptionKeyArn", 6, opt, string),
+    (
+        M_ENCRYPTION_KEY_ARN,
+        encryption_key_arn,
+        "encryptionKeyArn",
+        6,
+        opt,
+        string
+    ),
     (M_DESCRIPTION, description, "description", 7, opt, string),
-    (M_STATUS_REASONS, status_reasons, "statusReasons", 8, req, list_of_string),
+    (
+        M_STATUS_REASONS,
+        status_reasons,
+        "statusReasons",
+        8,
+        req,
+        list_of_string
+    ),
+    (
+        M_POLICY_INFORMATION_PROVIDER_CONFIGURATION,
+        policy_information_provider_configuration,
+        "policyInformationProviderConfiguration",
+        9,
+        opt,
+        map_of_struct(PolicyInformationProviderConfiguration)
+    ),
 );
 

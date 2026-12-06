@@ -552,6 +552,12 @@ impl RequestedOauth2Configuration {
                                 .clone(),
                             private_endpoint: custom.private_endpoint.clone(),
                             private_endpoint_overrides: custom.private_endpoint_overrides.clone(),
+                            // The private certificate authorities AgentCore
+                            // Identity is to trust for this provider, as the
+                            // request named them.
+                            certificate_configurations: custom
+                                .certificate_configurations
+                                .clone(),
                             private_key_jwt_config: custom.private_key_jwt_config.clone(),
                         },
                     ),

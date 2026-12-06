@@ -334,6 +334,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.policy_engine_configuration = input.policy_engine_configuration;
         record.exception_level = input.exception_level;
         record.waf_configuration = input.waf_configuration;
+        record.domain_override = input.domain_override;
+        record.workload_identity_template_arn = input.workload_identity_template_arn;
         record.updated_at = now;
         // An updated gateway is not ready again at once: the transition back to
         // READY is owed by the clock, not by this call.

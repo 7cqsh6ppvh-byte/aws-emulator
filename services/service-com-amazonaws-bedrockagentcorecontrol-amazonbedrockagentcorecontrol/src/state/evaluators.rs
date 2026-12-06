@@ -562,6 +562,7 @@ fn withheld_rating_scale(scale: &RatingScale) -> RatingScale {
     match scale {
         RatingScale::Numerical(_) => RatingScale::Numerical(Vec::new()),
         RatingScale::Categorical(_) => RatingScale::Categorical(Vec::new()),
+        RatingScale::multiDimensional(_) => RatingScale::multiDimensional(Vec::new()),
     }
 }
 

@@ -129,15 +129,16 @@ impl Emulator {
         .await
     }
 
-    /// `ListDatasetExamples`: `GET /datasets/{datasetId}/examples`, with the query
-    /// string the caller wants (`smithy_query operation=ListDatasetExamples`).
-    async fn list_examples(&self, dataset_id: &str, query: &str) -> Answer {
-        let uri = if query.is_empty() {
-            format!("/datasets/{dataset_id}/examples")
-        } else {
-            format!("/datasets/{dataset_id}/examples?{query}")
-        };
-        self.call("GET", &uri, None).await
+    /// `ListDatasetExamples`: `POST /datasets/{datasetId}/examples/list`, with the
+    /// request body the caller wants — the version, the page size and the token are
+    /// body members of this route (`smithy_query operation=ListDatasetExamples`).
+    async fn list_examples(&self, dataset_id: &str, body: &Value) -> Answer {
+        self.call(
+            "POST",
+            &format!("/datasets/{dataset_id}/examples/list"),
+            Some(body),
+        )
+        .await
     }
 
     /// `CreateDatasetVersion`: `POST /datasets/{datasetId}/versions`.
@@ -150,9 +151,9 @@ impl Emulator {
     /// order, following `nextToken` to the end.
     async fn listed_ids(&self, case: &str, dataset_id: &str, version: &str) -> Vec<String> {
         let mut ids = Vec::new();
-        let mut query = format!("datasetVersion={version}&maxResults=2");
+        let mut body = json!({"datasetVersion": version, "maxResults": 2});
         loop {
-            let page = self.list_examples(dataset_id, &query).await;
+            let page = self.list_examples(dataset_id, &body).await;
             assert_eq!(
                 page.status, 200,
                 "case {case:?}: expected HTTP 200 from ListDatasetExamples, got {} and body {}",
@@ -168,7 +169,7 @@ impl Emulator {
             match page.body.get("nextToken").and_then(Value::as_str) {
                 // A later page is PINNED to the version the token carries, so the
                 // request that follows it names no version of its own.
-                Some(token) => query = format!("maxResults=2&nextToken={token}"),
+                Some(token) => body = json!({"maxResults": 2, "nextToken": token}),
                 None => return ids,
             }
         }

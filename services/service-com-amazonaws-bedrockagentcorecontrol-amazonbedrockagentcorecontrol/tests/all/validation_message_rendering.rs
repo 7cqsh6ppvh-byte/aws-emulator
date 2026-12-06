@@ -198,10 +198,10 @@ async fn a_value_less_family_states_the_member_and_the_requirement_alone() {
             case: "CreateMemory eventExpiryDuration, a body member's @range",
             method: "POST",
             uri: "/memories/create".to_string(),
-            body: Some(json!({"name": "probeMemory", "eventExpiryDuration": 999})),
+            body: Some(json!({"name": "probeMemory", "eventExpiryDuration": 9999})),
             member: "eventExpiryDuration",
-            requirement: "Member must have value less than or equal to 365".to_string(),
-            submitted: "999",
+            requirement: "Member must have value less than or equal to 3650".to_string(),
+            submitted: "9999",
         },
         Row {
             // A URI label, not the body: where the value travelled does not decide either.

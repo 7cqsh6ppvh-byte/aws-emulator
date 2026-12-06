@@ -25,8 +25,7 @@ pub struct GetAgentRuntimeInput {
 /// operation="GetAgentRuntime")`), and the derive does not put that trait on a member
 /// schema — see `types/date_time_wire.rs`.
 ///
-/// The member list below is the model's, member for member: same shape ids, same wire
-/// names, same order, same shape types.
+/// The member list below is the model's, member for member.
 #[derive(Debug, Clone)]
 pub struct GetAgentRuntimeOutput {
     pub agent_runtime_arn: String,
@@ -39,9 +38,11 @@ pub struct GetAgentRuntimeOutput {
     pub network_configuration: Option<NetworkConfiguration>,
     pub status: String,
     pub lifecycle_configuration: LifecycleConfiguration,
+    pub hooks_configuration: Option<RuntimeHooksConfiguration>,
     pub failure_reason: Option<String>,
     pub description: Option<String>,
     pub workload_identity_details: Option<WorkloadIdentityDetails>,
+    pub workload_identity_template_arn: Option<String>,
     pub agent_runtime_artifact: Option<AgentRuntimeArtifact>,
     pub protocol_configuration: Option<ProtocolConfiguration>,
     pub environment_variables: Option<std::collections::HashMap<String, String>>,
@@ -51,6 +52,10 @@ pub struct GetAgentRuntimeOutput {
     pub filesystem_configurations: Option<Vec<FilesystemConfiguration>>,
     pub capacity_provider_configuration: Option<CapacityProviderConfiguration>,
     pub platform_version: Option<String>,
+    pub allowed_ports: Option<Vec<AllowedPort>>,
+    pub resource_configurations: Option<Vec<ResourceConfiguration>>,
+    pub cpu_configurations: Option<Vec<CpuConfiguration>>,
+    pub quarantine_status: Option<String>,
 }
 
 agentcore_schema_and_codec!(
@@ -118,21 +123,37 @@ agentcore_schema_and_codec!(
         req,
         struct_of(LifecycleConfiguration)
     ),
-    (M_FAILURE_REASON, failure_reason, "failureReason", 10, opt, string),
-    (M_DESCRIPTION, description, "description", 11, opt, string),
+    (
+        M_HOOKS_CONFIGURATION,
+        hooks_configuration,
+        "hooksConfiguration",
+        10,
+        opt,
+        struct_of(RuntimeHooksConfiguration)
+    ),
+    (M_FAILURE_REASON, failure_reason, "failureReason", 11, opt, string),
+    (M_DESCRIPTION, description, "description", 12, opt, string),
     (
         M_WORKLOAD_IDENTITY_DETAILS,
         workload_identity_details,
         "workloadIdentityDetails",
-        12,
+        13,
         opt,
         struct_of(WorkloadIdentityDetails)
+    ),
+    (
+        M_WORKLOAD_IDENTITY_TEMPLATE_ARN,
+        workload_identity_template_arn,
+        "workloadIdentityTemplateArn",
+        14,
+        opt,
+        string
     ),
     (
         M_AGENT_RUNTIME_ARTIFACT,
         agent_runtime_artifact,
         "agentRuntimeArtifact",
-        13,
+        15,
         opt,
         union_of(AgentRuntimeArtifact)
     ),
@@ -140,7 +161,7 @@ agentcore_schema_and_codec!(
         M_PROTOCOL_CONFIGURATION,
         protocol_configuration,
         "protocolConfiguration",
-        14,
+        16,
         opt,
         struct_of(ProtocolConfiguration)
     ),
@@ -148,7 +169,7 @@ agentcore_schema_and_codec!(
         M_ENVIRONMENT_VARIABLES,
         environment_variables,
         "environmentVariables",
-        15,
+        17,
         opt,
         map_of_string
     ),
@@ -156,7 +177,7 @@ agentcore_schema_and_codec!(
         M_AUTHORIZER_CONFIGURATION,
         authorizer_configuration,
         "authorizerConfiguration",
-        16,
+        18,
         opt,
         union_of(AuthorizerConfiguration)
     ),
@@ -164,7 +185,7 @@ agentcore_schema_and_codec!(
         M_REQUEST_HEADER_CONFIGURATION,
         request_header_configuration,
         "requestHeaderConfiguration",
-        17,
+        19,
         opt,
         union_of(RequestHeaderConfiguration)
     ),
@@ -172,7 +193,7 @@ agentcore_schema_and_codec!(
         M_METADATA_CONFIGURATION,
         metadata_configuration,
         "metadataConfiguration",
-        18,
+        20,
         opt,
         struct_of(RuntimeMetadataConfiguration)
     ),
@@ -180,7 +201,7 @@ agentcore_schema_and_codec!(
         M_FILESYSTEM_CONFIGURATIONS,
         filesystem_configurations,
         "filesystemConfigurations",
-        19,
+        21,
         opt,
         list_of_union(FilesystemConfiguration)
     ),
@@ -188,10 +209,49 @@ agentcore_schema_and_codec!(
         M_CAPACITY_PROVIDER_CONFIGURATION,
         capacity_provider_configuration,
         "capacityProviderConfiguration",
-        20,
+        22,
         opt,
         struct_of(CapacityProviderConfiguration)
     ),
-    (M_PLATFORM_VERSION, platform_version, "platformVersion", 21, opt, string),
+    (
+        M_PLATFORM_VERSION,
+        platform_version,
+        "platformVersion",
+        23,
+        opt,
+        string
+    ),
+    (
+        M_ALLOWED_PORTS,
+        allowed_ports,
+        "allowedPorts",
+        24,
+        opt,
+        list_of_union(AllowedPort)
+    ),
+    (
+        M_RESOURCE_CONFIGURATIONS,
+        resource_configurations,
+        "resourceConfigurations",
+        25,
+        opt,
+        list_of_struct(ResourceConfiguration)
+    ),
+    (
+        M_CPU_CONFIGURATIONS,
+        cpu_configurations,
+        "cpuConfigurations",
+        26,
+        opt,
+        list_of_struct(CpuConfiguration)
+    ),
+    (
+        M_QUARANTINE_STATUS,
+        quarantine_status,
+        "quarantineStatus",
+        27,
+        opt,
+        string
+    ),
 );
 

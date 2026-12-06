@@ -134,9 +134,9 @@ impl Emulator {
             .await
     }
 
-    /// `ListDatasets`: `GET /datasets`.
+    /// `ListDatasets`: `POST /datasets/list`.
     async fn list_datasets(&self) -> Answer {
-        self.call("GET", "/datasets", None).await
+        self.call("POST", "/datasets/list", Some(&json!({}))).await
     }
 
     /// Look at the dataset until it reports a status the clock has SETTLED it in — any
@@ -353,9 +353,9 @@ async fn a_missing_dataset_id_is_refused_in_the_dataset_resources_own_words() {
         },
         Route {
             operation: "ListDatasetVersions",
-            method: "GET",
-            suffix: "/versions",
-            body: None,
+            method: "POST",
+            suffix: "/versions/list",
+            body: Some(json!({})),
         },
         Route {
             operation: "CreateDatasetVersion",

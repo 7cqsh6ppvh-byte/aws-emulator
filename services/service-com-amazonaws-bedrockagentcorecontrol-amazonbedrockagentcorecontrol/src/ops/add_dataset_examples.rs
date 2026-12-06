@@ -287,7 +287,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rejected (all-or-nothing semantics)" — checked against the schema the
         // DATASET carries, through the same rule the create applies, so the two
         // cannot disagree about what an example must carry.
-        crate::state::validate_examples(&schema_type, &examples)
+        crate::state::validate_examples(schema_type.as_deref(), &examples)
             .map_err(AddDatasetExamplesErrorModeled::ValidationException)?;
 
         // The working copy this request would grow is bounded, so a caller

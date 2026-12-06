@@ -16,7 +16,7 @@ use crate::ops::types::{
     ConsolidationConfiguration, CustomConfigurationInput, CustomConsolidationConfiguration,
     CustomExtractionConfiguration, CustomReflectionConfiguration, EpisodicConsolidationOverride,
     EpisodicExtractionOverride, EpisodicReflectionConfiguration, EpisodicReflectionOverride,
-    ExtractionConfiguration, InvocationConfiguration, MemoryExtractionHealth, MemoryRecordSchema,
+    ExtractionConfiguration, InvocationConfiguration, MemoryRecordSchema,
     MemoryStrategy, MemoryStrategyInput, MessageBasedTrigger, RecordExpirySpecification,
     ReflectionConfiguration, SelfManagedConfiguration, SemanticConsolidationOverride,
     SemanticExtractionOverride, ServiceQuotaExceededException, StrategyConfiguration,
@@ -26,21 +26,6 @@ use crate::ops::types::{
 };
 
 use super::{field_validation_failed, timestamp, MAX_STRATEGIES_PER_MEMORY};
-
-/// The extraction health a memory read reports, for the memory and for each of
-/// its strategies: how many of its long-term memory extraction jobs FAILED.
-///
-/// A memory extraction job is started and listed on the memory DATA plane
-/// (`StartMemoryExtractionJob`, `ListMemoryExtractionJobs`), not here, so this
-/// control plane's store holds no job of any memory and no operation of it can
-/// fail one: the count every read reports is therefore zero, for the same reason
-/// a memory reports no `failureReason`. It is built in one place rather than per
-/// handler, so the memory level and the strategy level cannot disagree.
-pub fn extraction_health() -> MemoryExtractionHealth {
-    MemoryExtractionHealth {
-        failed_memory_extraction_job_count: 0,
-    }
-}
 
 /// The three namespace variables the service defines itself, which a caller may
 /// therefore not define again: `NamespaceVariableKey`'s pattern
@@ -477,7 +462,5 @@ pub fn memory_strategy(
         status: None,
         memory_record_schema: prepared.memory_record_schema,
         record_expiry_duration_days: prepared.record_expiry_duration_days,
-        // Carried only by a READ of the memory ([`MemoryRecord::memory_read`]).
-        extraction_health: None,
     }
 }

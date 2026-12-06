@@ -92,6 +92,9 @@ macro_rules! agentcore_shape_type {
     (map_of_string) => {
         ::aws_smithy_schema::ShapeType::Map
     };
+    (map_of_struct) => {
+        ::aws_smithy_schema::ShapeType::Map
+    };
     (struct_of) => {
         ::aws_smithy_schema::ShapeType::Structure
     };
@@ -106,8 +109,9 @@ macro_rules! agentcore_shape_type {
 /// `$kind` is the member's shape kind — `string` (a `string` or an `enum` shape, both
 /// string-encoded), `integer`, `timestamp` (a plain `timestamp` shape, which the protocol
 /// renders in its own default form), `date_time`, `list_of_string`, `map_of_string`,
-/// `list_of_struct(T)`, `list_of_union(T)`, `struct_of(T)` or `union_of(T)`, or
-/// `recorded("<namespace>", <kind>)` for a member the model does not declare at all.
+/// `map_of_struct(T)`, `list_of_struct(T)`, `list_of_union(T)`, `struct_of(T)` or
+/// `union_of(T)`, or `recorded("<namespace>", <kind>)` for a member the model does not
+/// declare at all.
 macro_rules! agentcore_member_schema {
     // A member the model does not declare, which the recorded service carries on the
     // wire: its shape id sits in the namespace given here rather than the service's own,
@@ -194,6 +198,15 @@ macro_rules! agentcore_write_member {
             Ok(())
         })?;
     };
+    ($s:ident, $m:expr, $v:expr, map_of_struct($inner:ty)) => {
+        $s.write_map($m, &|__sm| {
+            for (__k, __entry) in $v.iter() {
+                __sm.write_string($m, __k.as_str())?;
+                __sm.write_struct($m, __entry)?;
+            }
+            Ok(())
+        })?;
+    };
     ($s:ident, $m:expr, $v:expr, list_of_struct($inner:ty)) => {
         $s.write_list($m, &|__sl| {
             for __it in $v.iter() {
@@ -245,6 +258,17 @@ macro_rules! agentcore_read_member {
             ::std::collections::HashMap::new();
         $d.read_map($m, &mut |__k, __dm| {
             let __entry = __dm.read_string($m)?;
+            __out.insert(__k, __entry);
+            Ok(())
+        })?;
+        __out
+    }};
+    ($d:ident, $m:expr, map_of_struct($inner:ty)) => {{
+        let mut __out: ::std::collections::HashMap<::std::string::String, $inner> =
+            ::std::collections::HashMap::new();
+        $d.read_map($m, &mut |__k, __dm| {
+            let __entry =
+                <$inner as ::aws_smithy_schema_server::DeserializableStruct>::deserialize(__dm)?;
             __out.insert(__k, __entry);
             Ok(())
         })?;

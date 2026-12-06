@@ -20,10 +20,11 @@
 //!    transient". The rows differ along the kind of strategy added (one per member of the
 //!    `MemoryStrategyInput` union), how many are added at once, and whether the memory
 //!    already held strategies.
-//! 2. A memory READ projects an extraction-health object at BOTH levels: `memory` carries
-//!    `extractionHealth` with `failedMemoryExtractionJobCount`, and so does every entry of
-//!    `memory.strategies`. The rows differ along how many strategies the memory holds and
-//!    along whether the clock still owes the memory a transition.
+//! 2. A memory READ reports the members `Memory` and `MemoryStrategy` declare and no
+//!    member they do not: the upstream model carries no `extractionHealth` on either, so
+//!    neither the memory nor an entry of `memory.strategies` reports one. The rows differ
+//!    along how many strategies the memory holds and along whether the clock still owes
+//!    the memory a transition.
 //! 3. A `memoryId` naming no stored memory is refused with the operation's modelled
 //!    `ResourceNotFoundException` (HTTP 404), worded as this service words a memory it
 //!    cannot find: the operation that was asking and the id the request carried. The rows
@@ -298,10 +299,11 @@ async fn a_strategy_an_update_adds_is_active_when_the_update_returns() {
     }
 }
 
-/// Rule 2: a memory read carries the extraction health on the memory and inside each
-/// strategy.
+/// Rule 2: a memory read reports the members `Memory` and `MemoryStrategy` declare and
+/// no member they do not — the upstream model dropped `extractionHealth` from both, so
+/// neither level carries one.
 #[tokio::test]
-async fn a_memory_read_reports_extraction_health_at_both_levels() {
+async fn a_memory_read_reports_no_member_the_model_does_not_declare() {
     let router = router();
     let inputs = strategy_inputs();
 
@@ -339,18 +341,17 @@ async fn a_memory_read_reports_extraction_health_at_both_levels() {
         );
         let id = text(&created["memory"], "id");
 
-        // A read while the clock still owes the memory a transition carries the health too:
-        // it is a projection of the memory, not of the status it happens to report.
+        // A read while the clock still owes the memory a transition reports the same
+        // member set as one after it.
         let (status, creating) = get_memory(&router, &id).await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected HTTP 200 from GetMemory, got {status} ({creating})"
         );
-        assert_eq!(
-            creating["memory"]["extractionHealth"]["failedMemoryExtractionJobCount"],
-            json!(0),
-            "case {case:?}: a read inside the CREATING span reports the memory's extraction \
-             health, got {}",
+        assert!(
+            creating["memory"]["extractionHealth"].is_null(),
+            "case {case:?}: a read inside the CREATING span reports no extractionHealth, got \
+             {}",
             creating["memory"]["extractionHealth"]
         );
 
@@ -374,25 +375,54 @@ async fn a_memory_read_reports_extraction_health_at_both_levels() {
             "case {case:?}: expected HTTP 200 from GetMemory, got {status} ({fetched})"
         );
         let memory = fetched["memory"].clone();
-        assert_eq!(
-            memory["extractionHealth"]["failedMemoryExtractionJobCount"],
-            json!(0),
-            "case {case:?}: the memory must report its extraction health, got {}",
+        // The POSITIVE member set `Memory` declares, so the row still exercises the
+        // projection rather than only the absence of a member nothing can report
+        // (`smithy_query(query="shape",shape="Memory")`).
+        for member in [
+            "arn",
+            "id",
+            "name",
+            "eventExpiryDuration",
+            "status",
+            "createdAt",
+            "updatedAt",
+        ] {
+            assert!(
+                !memory[member].is_null(),
+                "case {case:?}: the memory must report its {member}, got {memory}"
+            );
+        }
+        assert!(
+            memory["extractionHealth"].is_null(),
+            "case {case:?}: the memory reports no extractionHealth, got {}",
             memory["extractionHealth"]
         );
         assert_eq!(
             strategies(&memory).len(),
             configured.len(),
-            "case {case:?}: expected {} strategies to read health off, got {}",
+            "case {case:?}: expected {} strategies, got {}",
             configured.len(),
             memory["strategies"]
         );
         for strategy in strategies(&memory) {
-            assert_eq!(
-                strategy["extractionHealth"]["failedMemoryExtractionJobCount"],
-                json!(0),
-                "case {case:?}: strategy {} must report its own extraction health, got \
-                 {strategy}",
+            // The same for `MemoryStrategy`: every member it declares required is
+            // reported, and the member the refreshed model dropped is not.
+            for member in [
+                "strategyId",
+                "name",
+                "type",
+                "namespaces",
+                "namespaceTemplates",
+            ] {
+                assert!(
+                    !strategy[member].is_null(),
+                    "case {case:?}: strategy {} must report its {member}, got {strategy}",
+                    text(&strategy, "strategyId")
+                );
+            }
+            assert!(
+                strategy["extractionHealth"].is_null(),
+                "case {case:?}: strategy {} reports no extractionHealth, got {strategy}",
                 text(&strategy, "strategyId")
             );
         }

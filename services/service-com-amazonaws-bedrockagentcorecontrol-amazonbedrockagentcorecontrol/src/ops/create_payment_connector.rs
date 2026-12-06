@@ -252,12 +252,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The configuration a `MANUAL` connector authenticates with is the caller's to
         // supply — "MANUAL - You provide the credential provider configurations
-        // directly" — and `credentialProviderConfigurations` is modelled `len 0..1`, so
-        // a body that carries an empty list satisfies the constraint walk and is refused
-        // here, in the sentence this service states an undefined credential provider
-        // configuration in. A `QUICK_CREATE` connector supplies none because the service
-        // provisions the provider for it after consent.
-        if !quick_create && input.credential_provider_configurations.is_empty() {
+        // directly" — and `credentialProviderConfigurations` declares the empty list as
+        // its default, so a body that omits it or carries an empty list is refused here,
+        // in the sentence this service states an undefined credential provider
+        // configuration in. Two kinds of connector supply none: a `QUICK_CREATE`
+        // connector, because the service provisions the provider for it after consent,
+        // and an `AwsBilling` connector, which authenticates through the account's own
+        // Amazon Web Services Marketplace service-linked role — "For an AwsBilling
+        // payment connector, omit this parameter or specify an empty list".
+        let credential_provider_configurations =
+            input.credential_provider_configurations.unwrap_or_default();
+        let aws_billing = input.r#type == crate::state::PAYMENT_CONNECTOR_TYPE_AWS_BILLING;
+        if !quick_create && !aws_billing && credential_provider_configurations.is_empty() {
             return Err(CreatePaymentConnectorErrorModeled::ValidationException(
                 crate::state::member_not_defined(
                     crate::state::CREDENTIAL_PROVIDER_CONFIGURATIONS_PROSE,
@@ -273,8 +279,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // member a configuration is carried in has to be the connector's own `type`: the
         // other member configures a different vendor's provider, which this connector
         // could not authenticate through.
-        if let Some(configured) = input
-            .credential_provider_configurations
+        if let Some(configured) = credential_provider_configurations
             .iter()
             .map(crate::state::configured_connector_type)
             .find(|configured| *configured != input.r#type)
@@ -360,8 +365,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that does not exist, stated in the sentence this service reports a missing
         // payment credential provider in. Nothing is written for it, so no connector
         // reports credentials that are not there.
-        for configuration in &input.credential_provider_configurations {
-            let arn = crate::state::configured_credential_provider_arn(configuration);
+        for configuration in &credential_provider_configurations {
+            let Some(arn) = crate::state::configured_credential_provider_arn(configuration) else {
+                // An `awsBilling` configuration names the account's own Marketplace
+                // service-linked role rather than a credential provider of the token
+                // vault, so there is no provider of this account to resolve.
+                continue;
+            };
             if !crate::state::holds_payment_credential_provider(
                 &store.payment_credential_providers,
                 arn,
@@ -398,7 +408,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.description,
             input.r#type,
             provision_mode,
-            input.credential_provider_configurations,
+            credential_provider_configurations,
             authorization_url,
             now,
         );

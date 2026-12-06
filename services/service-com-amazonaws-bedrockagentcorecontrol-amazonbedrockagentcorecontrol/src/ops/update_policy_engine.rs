@@ -88,6 +88,8 @@
 //!   unexpected error during processing of request
 //! * `ResourceNotFoundException` (HTTP 404) — This exception is thrown when a resource
 //!   referenced by the operation does not exist
+//! * `ServiceQuotaExceededException` (HTTP 402) — This exception is thrown when a request is
+//!   made beyond the service quota
 //! * `ThrottlingException` (HTTP 429) — This exception is thrown when the number of requests
 //!   exceeds the limit
 //! * `ValidationException` (HTTP 400) — The input fails to satisfy the constraints specified
@@ -114,6 +116,7 @@ pub enum UpdatePolicyEngineErrorModeled {
     ConflictException(ConflictException),
     InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ServiceQuotaExceededException(ServiceQuotaExceededException),
     ThrottlingException(ThrottlingException),
     ValidationException(ValidationException),
 }
@@ -205,11 +208,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // Accepted: the description takes the wrapper's PATCH semantics and the
-        // engine reports `UPDATING` until the clock owes it `ACTIVE` — "This is
-        // an asynchronous operation. Use the GetPolicyEngine operation to poll
-        // the status field to track completion".
-        record.accept_update(input.description.as_ref(), now);
+        // Accepted: the description and the guardrail-provider registry take the
+        // wrapper's PATCH semantics and the engine reports `UPDATING` until the
+        // clock owes it `ACTIVE` — "This is an asynchronous operation. Use the
+        // GetPolicyEngine operation to poll the status field to track completion".
+        record
+            .accept_update(
+                input.description.as_ref(),
+                input.policy_information_provider_configuration.as_ref(),
+                now,
+            )
+            .map_err(UpdatePolicyEngineErrorModeled::ValidationException)?;
 
         Ok(record.update_output(now))
     }

@@ -32,8 +32,7 @@ pub struct ListGatewaysOutput {
 /// and the derive does not put that trait on a member schema — see
 /// `types/date_time_wire.rs`.
 ///
-/// The member list below is the model's, member for member: same shape ids, same wire
-/// names, same order, same shape types.
+/// The member list below is the model's, member for member.
 #[derive(Debug, Clone)]
 pub struct GatewaySummary {
     pub gateway_id: String,
@@ -44,6 +43,7 @@ pub struct GatewaySummary {
     pub updated_at: ::aws_smithy_types::DateTime,
     pub authorizer_type: String,
     pub protocol_type: Option<String>,
+    pub workload_identity_template_arn: Option<String>,
 }
 
 agentcore_schema_and_codec!(
@@ -66,11 +66,12 @@ agentcore_schema_and_codec!(
         req,
         string
     ),
+    (M_PROTOCOL_TYPE, protocol_type, "protocolType", 7, opt, string),
     (
-        M_PROTOCOL_TYPE,
-        protocol_type,
-        "protocolType",
-        7,
+        M_WORKLOAD_IDENTITY_TEMPLATE_ARN,
+        workload_identity_template_arn,
+        "workloadIdentityTemplateArn",
+        8,
         opt,
         string
     ),

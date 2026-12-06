@@ -15,8 +15,15 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-bedrockagentcorecontrol
 #[derive(Debug, Clone, Default)]
 pub struct ListDatasetVersionsInput {
     pub dataset_id: String,
+    pub filter: Option<ListDatasetVersionsFilter>,
     pub next_token: Option<String>,
     pub max_results: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#ListDatasetVersionsFilter")]
+#[derive(Debug, Clone, Default)]
+pub struct ListDatasetVersionsFilter {
+    pub example_count_by_field: Option<Vec<ExampleCountByFieldCondition>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#ListDatasetVersionsResponse")]
@@ -31,6 +38,7 @@ pub struct ListDatasetVersionsOutput {
 pub struct DatasetVersionSummary {
     pub dataset_version: String,
     pub example_count: i64,
+    pub example_count_by_field: Option<ExampleCountByField>,
     pub created_at: ::aws_smithy_types::DateTime,
 }
 

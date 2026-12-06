@@ -191,9 +191,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // page walks them by that order — the same ascending-key rule every
         // listing of this service pages by, with the version number
         // zero-padded in the key so 10 follows 9 rather than 1.
+        // "Returns only versions whose example counts meet at least one of these
+        // conditions": each version is judged by the examples the snapshot itself
+        // holds, which is what its own `exampleCountByField` counts.
+        let conditions = input
+            .filter
+            .as_ref()
+            .and_then(|filter| filter.example_count_by_field.as_ref());
         let versions: ::std::collections::BTreeMap<String, DatasetVersionSummary> = record
             .versions()
             .iter()
+            .filter(|version| {
+                crate::state::satisfies_example_count_conditions(&version.examples, conditions)
+            })
             .map(|version| (format!("{:010}", version.version), version.summary()))
             .collect();
         let page_size = crate::state::page_size(input.max_results, MAX_PAGE_SIZE);

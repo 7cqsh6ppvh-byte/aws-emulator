@@ -258,8 +258,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // dataset — the ascending-key rule every listing of this service pages
         // by — with the resolved version in the key, so the token a page hands
         // back pins the next one to that version.
+        // "Returns only examples that meet at least one of these conditions", read
+        // against the example's own content, and — for `generationIds` — against the
+        // generation that wrote it: this control plane records no dataset generation
+        // for an example, so an example written here belongs to no generation and a
+        // filter naming one matches nothing ("examples last written before example
+        // field filtering was available never match").
+        let filter = input.filter.as_ref();
+        let generation_named = filter
+            .and_then(|filter| filter.generation_ids.as_ref())
+            .is_some_and(|named| !named.is_empty());
+        let field_conditions = filter.and_then(|filter| filter.example_fields.as_ref());
         let page: ::std::collections::BTreeMap<String, ::aws_smithy_types::Document> = examples
             .iter()
+            .filter(|example| {
+                !generation_named
+                    && crate::state::example_satisfies_field_conditions(example, field_conditions)
+            })
             .map(|example| {
                 (
                     format!("{resolved}{VERSION_KEY_SEPARATOR}{}", example.page_key()),

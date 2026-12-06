@@ -228,6 +228,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             failure_reason: endpoint.failure_reason.clone(),
             name: endpoint.endpoint_name.clone(),
             id: endpoint.endpoint_id.clone(),
+            // Reported only for an endpoint a quarantine has been applied to. This
+            // service models no operation that quarantines one, so an endpoint it
+            // drives carries no quarantine status.
+            quarantine_status: None,
         })
     }
 }
