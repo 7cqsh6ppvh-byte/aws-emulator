@@ -2514,20 +2514,21 @@ impl StatementParser<'_> {
         Ok(InsertStatement { table, item })
     }
 
-    /// `UPDATE source (SET assignment[, assignment…] | REMOVE path[, path…])+ WHERE predicate
-    /// [RETURNING values]`, and the same statement with its source stated first
-    /// (`FROM source …`, read by [`Self::statement`]).
+    /// `UPDATE source (SET assignment | REMOVE path)+ WHERE predicate [RETURNING values]`,
+    /// and the same statement with its source stated first (`FROM source …`, read by
+    /// [`Self::statement`]).
     ///
-    /// An action clause states a LIST of actions of its own kind, separated by commas, and
-    /// the clause keyword may also be written again for a further one — so
-    /// "SET AwardsWon=1, AwardDetail={…}" and "SET AwardsWon=1 SET AwardDetail={…}" state
-    /// the same two assignments, exactly as the update-expression grammar this clause is
-    /// rendered into states them ([`parsed_update`]). The statement states as many actions
-    /// as it writes, in the order it writes them, and every action of a `SET` list is an
-    /// assignment while every action of a `REMOVE` list is a path: a comma is followed by
-    /// another action OF THAT CLAUSE'S KIND, so a comma followed by anything else — the
-    /// predicate, the `RETURNING` clause, the end of the text, an action of the other kind —
-    /// states no action and is refused where that action does not read.
+    /// An action clause states ONE action, and a statement states a further action by
+    /// writing the clause keyword again — "SET AwardsWon=1 SET AwardDetail={…}" states two
+    /// assignments, and "REMOVE a REMOVE b" two removals. The statement states as many
+    /// actions as it writes, in the order it writes them. Nothing else joins two actions:
+    /// an action is complete at the value or path it names, so text carrying on there with
+    /// anything but a clause keyword, the predicate or the `RETURNING` clause — a comma
+    /// above all, which is how the clause would be written in SQL and is no part of this
+    /// dialect — is a token past an expression the grammar reads no further
+    /// ([`ParseDefect::TrailingToken`]). That is a defect of the whole statement: it is
+    /// refused before any of its actions is applied, so an item a statement like it names
+    /// keeps every attribute it had.
     ///
     /// WHERE the predicate may stand follows how the source was stated
     /// ([`StatedSource`]); a clause past what the statement may carry is a token after a
@@ -2549,16 +2550,8 @@ impl StatementParser<'_> {
         loop {
             if self.accept_word("set") {
                 clauses.push(self.assignment()?);
-                // The rest of the clause's list: each comma introduces one more action of
-                // the kind the keyword opened, which is read exactly as the first one was.
-                while self.accept(&Token::Comma) {
-                    clauses.push(self.assignment()?);
-                }
             } else if self.accept_word("remove") {
                 clauses.push(UpdateClause::Remove(self.path()?));
-                while self.accept(&Token::Comma) {
-                    clauses.push(UpdateClause::Remove(self.path()?));
-                }
             } else {
                 break;
             }

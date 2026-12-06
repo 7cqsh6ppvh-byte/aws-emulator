@@ -18,9 +18,12 @@
 //!   set listing both lists one member twice, which is the refusal a set with a repeated member
 //!   earns.
 //!
-//! The length rule the sibling suite asserts ([`crate::payload_slot_and_blob_text`]) is then
-//! about the SIGNIFICANT characters: text whose alphabet characters are not a whole number of
-//! groups still decodes to no bytes at all, and the length the refusal states is that count.
+//! Which text decodes to no bytes at all is then decided by the SIGNIFICANT characters — text
+//! whose alphabet characters are not a whole number of groups encodes nothing, whatever
+//! formatting stands between them — while the length such a refusal STATES is the length of
+//! the text as the request carried it, formatting included, which is the count a client can
+//! line up against the text it sent (the sibling suite [`crate::payload_slot_and_blob_text`]
+//! pins that sentence for text carrying no formatting at all).
 //!
 //! The rows span the characters woven in (space, tab, CR/LF, punctuation, leading and trailing
 //! runs), where the text stands (an attribute, a member of a binary set, inside a list and
@@ -241,19 +244,24 @@ async fn a_binary_set_listing_two_encodings_of_one_payload_lists_one_member_twic
 }
 
 #[tokio::test]
-async fn the_length_a_blobs_refusal_states_is_the_count_of_its_significant_characters() {
+async fn the_length_a_blobs_refusal_states_is_the_length_of_the_text_as_it_arrived() {
     let router = emulator();
     create_active_table(&router, TABLE, &[("pk", "HASH", "S")]).await;
 
-    // The formatting characters carry none of the bytes, so they are no part of the length the
-    // encoding has to be a whole number of groups of: the rows differ along how much
-    // formatting they carry and along how far the significant characters fall short.
+    // The formatting characters carry none of the bytes, so WHETHER the text decodes is
+    // decided by the characters that do; the length the refusal states is the whole text's
+    // own. The rows differ along how much formatting they carry, where it stands, how far the
+    // significant characters fall short — and whether the text's own length is a multiple of
+    // four while its significant characters are not.
     let rows: &[(&str, &str, usize)] = &[
-        ("one character short, a space woven in", "aGV sbG8", 7),
-        ("one character over, line breaks woven in", "aGVs\nbG8h\nY", 9),
-        ("a single significant character, padded with spaces", "  Y  ", 1),
+        ("one significant character short, a space woven in", "aGV sbG8", 8),
+        ("one significant character over, line breaks woven in", "aGVs\nbG8h\nY", 11),
+        ("a single significant character, padded with spaces", "  Y  ", 5),
+        ("a single significant character between two tabs", "\tY\t", 3),
+        ("punctuation woven through characters that fall short", "aG#Vs!bG8", 9),
+        ("no formatting at all, two characters", "YQ", 2),
     ];
-    for (case, text, significant) in rows {
+    for (case, text, characters) in rows {
         let (status, refused) = call(
             &router,
             "PutItem",
@@ -273,11 +281,11 @@ async fn the_length_a_blobs_refusal_states_is_the_count_of_its_significant_chara
             Some(
                 format!(
                     "Base64 encoded length is expected a multiple of 4 bytes but found: \
-                     {significant}"
+                     {characters}"
                 )
                 .as_str()
             ),
-            "case {case:?}: expected the length of the significant characters, got {refused}"
+            "case {case:?}: expected the length of the text as it arrived, got {refused}"
         );
     }
     let scanned = ok(&router, "Scan", json!({"TableName": TABLE})).await;

@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a comma-separated action list of a PartiQL `UPDATE` WRITES, driven end to end over
-//! the wire on every surface that runs a statement.
+//! What the actions a PartiQL `UPDATE` lists WRITE, driven end to end over the wire on every
+//! surface that runs a statement.
 //!
-//! RULE under test: an action clause states a list of actions of its own kind, so a `SET`
-//! clause listing N assignments applies all N — each value stored under the type the value
-//! itself has, whatever stands beside it in the list — and the same list writes the same item
-//! whichever surface runs the statement (`ExecuteStatement`, `BatchExecuteStatement`,
-//! `ExecuteTransaction`). The list is a form of the statement and not a type rule: the
-//! refusals about a value's CONTENTS hold inside a list exactly as they hold alone, and a
-//! refused statement writes none of its actions.
+//! RULE under test: a statement lists its actions one clause keyword each (`SET a = 1 SET b =
+//! 2`), so a statement listing N assignments applies all N — each value stored under the type
+//! the value itself has, whatever stands beside it — and the same statement writes the same
+//! item whichever surface runs it (`ExecuteStatement`, `BatchExecuteStatement`,
+//! `ExecuteTransaction`). How many actions a statement lists is a form of the statement and
+//! not a type rule: the refusals about a value's CONTENTS hold for an action standing beside
+//! others exactly as they hold for one standing alone, and a refused statement writes none of
+//! its actions.
 //!
-//! The suite beside this one (`partiql_update_action_clauses`) pins which commas the grammar
-//! reads and which it refuses; what is pinned HERE is the ITEM a list that is read leaves —
-//! how many actions it carries, which types they write, and that all three surfaces agree.
+//! The suite beside this one (`partiql_update_action_clauses`) pins which text the grammar
+//! reads as a further action and which it refuses as a token past a complete one; what is
+//! pinned HERE is the ITEM a statement that is read leaves — how many actions it lists, which
+//! types they write, and that all three surfaces agree.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -79,7 +81,7 @@ fn sorted_members(value: &Value) -> Value {
     }
 }
 
-/// One assignment a list may carry: the text the statement spells, and the attribute and
+/// One assignment a statement may list: the text the clause spells, and the attribute and
 /// stored value it writes.
 struct Assignment {
     text: &'static str,
@@ -87,7 +89,7 @@ struct Assignment {
     stored: fn() -> Value,
 }
 
-/// The assignments the lists below are built from, one per kind of right-hand side the
+/// The assignments the statements below are built from, one per kind of right-hand side the
 /// grammar reads: a number, a string, a boolean, a list literal whose members are of
 /// different types, a map literal, a bag literal (a set), a call, and arithmetic over a
 /// stored attribute.
@@ -136,7 +138,7 @@ fn assignments() -> Vec<Assignment> {
     ]
 }
 
-/// The statement whose `SET` clause lists the FIRST `count` of [`assignments`].
+/// The statement listing the FIRST `count` of [`assignments`], each in its own `SET` clause.
 fn listing(count: usize) -> String {
     let listed: Vec<&str> = assignments()
         .iter()
@@ -145,7 +147,7 @@ fn listing(count: usize) -> String {
         .collect();
     format!(
         "UPDATE \"{TABLE}\" SET {} WHERE pk = '{KEY}'",
-        listed.join(", ")
+        listed.join(" SET ")
     )
 }
 
@@ -164,10 +166,10 @@ async fn on_surface(
     call(router, surface, request).await
 }
 
-/// RULE: a `SET` clause listing N assignments applies every one of them, each under its own
-/// type — for every length of list from one action up to one of every kind the grammar reads.
+/// RULE: a statement listing N assignments applies every one of them, each under its own
+/// type — for every count from one action up to one of every kind the grammar reads.
 #[tokio::test]
-async fn a_set_list_applies_every_assignment_it_states() {
+async fn a_statement_applies_every_assignment_it_lists() {
     let router = seeded().await;
     let all = assignments();
 
@@ -178,7 +180,7 @@ async fn a_set_list_applies_every_assignment_it_states() {
             on_surface(&router, "ExecuteStatement", &statement).await;
         assert_eq!(
             status, 200,
-            "case a list of {count} assignment(s) ({statement:?}): expected HTTP 200, got \
+            "case {count} assignment(s) ({statement:?}): expected HTTP 200, got \
              {status} with {answered}"
         );
         let held = stored(&router).await;
@@ -189,13 +191,13 @@ async fn a_set_list_applies_every_assignment_it_states() {
             assert_eq!(
                 actual,
                 (assignment.stored)(),
-                "case a list of {count} assignment(s) ({statement:?}): expected {} {:?}, got \
+                "case {count} assignment(s) ({statement:?}): expected {} {:?}, got \
                  {held}",
                 assignment.attribute,
                 (assignment.stored)()
             );
         }
-        // The actions the list does NOT state are not written by it.
+        // The actions the statement does NOT list are not written by it.
         for assignment in all.iter().skip(count) {
             if assignment.attribute == "goodset" {
                 continue;
@@ -203,7 +205,7 @@ async fn a_set_list_applies_every_assignment_it_states() {
             assert_eq!(
                 held.get(assignment.attribute),
                 None,
-                "case a list of {count} assignment(s) ({statement:?}): it writes no {}, got \
+                "case {count} assignment(s) ({statement:?}): it writes no {}, got \
                  {held}",
                 assignment.attribute
             );
@@ -211,9 +213,9 @@ async fn a_set_list_applies_every_assignment_it_states() {
     }
 }
 
-/// RULE: the same list writes the same item on every surface that runs a statement.
+/// RULE: the same statement writes the same item on every surface that runs one.
 #[tokio::test]
-async fn every_surface_writes_the_same_item_for_one_list() {
+async fn every_surface_writes_the_same_item_for_one_statement() {
     let router = seeded().await;
     let all = assignments();
     let statement = listing(all.len());
@@ -227,12 +229,13 @@ async fn every_surface_writes_the_same_item_for_one_list() {
         let (status, answered) = on_surface(&router, surface, &statement).await;
         assert_eq!(
             status, 200,
-            "case {surface} running the list: expected HTTP 200, got {status} with {answered}"
+            "case {surface} running the statement: expected HTTP 200, got {status} with \
+             {answered}"
         );
         assert_eq!(
             answered["Responses"][0].get("Error"),
             None,
-            "case {surface} running the list: expected no per-slot error, got {answered}"
+            "case {surface} running the statement: expected no per-slot error, got {answered}"
         );
         let held = stored(&router).await;
         for assignment in &all {
@@ -242,7 +245,7 @@ async fn every_surface_writes_the_same_item_for_one_list() {
             assert_eq!(
                 actual,
                 (assignment.stored)(),
-                "case {surface} running the list: expected {} {:?}, got {held}",
+                "case {surface} running the statement: expected {} {:?}, got {held}",
                 assignment.attribute,
                 (assignment.stored)()
             );
@@ -250,12 +253,12 @@ async fn every_surface_writes_the_same_item_for_one_list() {
     }
 }
 
-/// RULE: what a SET's members may be is a rule about the VALUE and not about the list, so a
-/// bag whose members are of different types, and a set function given a member of another
-/// type, are refused inside a list exactly as they are refused alone — and the list's other
-/// actions are not written either.
+/// RULE: what a SET's members may be is a rule about the VALUE and not about how many actions
+/// stand beside it, so a bag whose members are of different types, and a set function given a
+/// member of another type, are refused beside another action exactly as they are refused
+/// alone — and the statement's other actions are not written either.
 #[tokio::test]
-async fn a_value_the_type_rules_refuse_is_refused_inside_a_list() {
+async fn a_value_the_type_rules_refuse_is_refused_beside_another_action() {
     let router = seeded().await;
     const MIXED_BAG: &str =
         "Unsupported data type in Bag. DynamoDB only supports either numbers or strings in bags";
@@ -268,9 +271,9 @@ async fn a_value_the_type_rules_refuse_is_refused_inside_a_list() {
             MIXED_BAG,
         ),
         (
-            "a bag literal mixing a number and a string, inside a list",
+            "a bag literal mixing a number and a string, beside another action",
             format!(
-                "UPDATE \"{TABLE}\" SET num = 1, goodset = <<1, 'z'>> WHERE pk = '{KEY}'"
+                "UPDATE \"{TABLE}\" SET num = 1 SET goodset = <<1, 'z'>> WHERE pk = '{KEY}'"
             ),
             MIXED_BAG,
         ),
@@ -282,9 +285,9 @@ async fn a_value_the_type_rules_refuse_is_refused_inside_a_list() {
             WRONG_OPERAND,
         ),
         (
-            "a number added to a string set, inside a list",
+            "a number added to a string set, beside another action",
             format!(
-                "UPDATE \"{TABLE}\" SET num = 1, goodset = set_add(goodset, <<5>>) \
+                "UPDATE \"{TABLE}\" SET num = 1 SET goodset = set_add(goodset, <<5>>) \
                  WHERE pk = '{KEY}'"
             ),
             WRONG_OPERAND,
@@ -314,7 +317,7 @@ async fn a_value_the_type_rules_refuse_is_refused_inside_a_list() {
 }
 
 /// RULE: a statement that MINTS an item carries its values as one tuple, and a bag literal
-/// in it stores a set — the value forms a list of assignments writes are the same forms an
+/// in it stores a set — the value forms a statement's assignments write are the same forms an
 /// `INSERT` writes, so an inserted item reads back with the same types.
 #[tokio::test]
 async fn an_insert_carries_the_same_value_forms_a_set_list_does() {

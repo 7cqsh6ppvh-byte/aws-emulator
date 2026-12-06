@@ -164,10 +164,12 @@ const UNEXPECTED_VALUE_TYPE: &str = "Unexpected value type in payload";
 /// What the refusal states when text standing where a blob is modelled is not a whole number
 /// of base64 groups, followed by the length the body carried.
 ///
-/// Base64 encodes every three bytes as four characters, so text whose length is not a
-/// multiple of four encodes no bytes at all, and the sentence names the one fact that makes
-/// it undecodable: the length found. The length is the only variable part — the refusal
-/// neither names the member nor echoes the text.
+/// Base64 encodes every three bytes as four characters, so text that is not a whole number of
+/// those groups encodes no bytes at all, and the sentence names the one fact that makes it
+/// undecodable: the length found. The length is the only variable part — the refusal neither
+/// names the member nor echoes the text — and it is the length of the text AS THE REQUEST
+/// CARRIED IT, so a caller reading it off the message is reading a count of the characters it
+/// sent ([`Unreadable::Base64Length`]).
 const BASE64_LENGTH: &str = "Base64 encoded length is expected a multiple of 4 bytes but found: ";
 
 /// How many characters base64 encodes each group of bytes as: text that is not a whole
@@ -2180,6 +2182,12 @@ enum Unreadable {
     /// Text standing where a blob is modelled that is not a whole number of base64 groups,
     /// with the number of characters the body carried — the one fact the sentence for it
     /// states ([`BASE64_LENGTH`]).
+    ///
+    /// The count is of the text EXACTLY as the body carried it, before any character is
+    /// skipped and before anything is decoded, so the number the refusal states is a count of
+    /// the characters the request itself spells at that position and a client can line it up
+    /// against the text it sent. Which text is undecodable is a different question, answered
+    /// by the characters that carry the bytes ([`note_base64`]).
     Base64Length { characters: usize },
     /// A read that failed for a reason this layer states nothing about — a number no value of
     /// the modelled width can be made of, text that is not a timestamp — recorded only for
@@ -2322,38 +2330,40 @@ fn wire_name(member: &Schema) -> &str {
 ///
 /// Two defects, asked in this order:
 ///
-/// * text carrying characters OUTSIDE the base64 alphabet is text the protocol reads after
-///   all: those characters carry none of the bytes ([`base64_alphabet_only`]), so the value is
-///   recorded as one standing where a blob is modelled and the layer above carries it in the
-///   form the protocol reads it in ([`readable`]) — which is why one payload encoded cleanly
-///   and the same payload encoded with line breaks, spaces or any other such character woven
-///   through it are ONE value, equal wherever this service compares blobs (a member of a
-///   binary set among them);
-/// * text made of the alphabet alone that is not a whole number of GROUPS encodes no bytes at
-///   all: base64 carries every three bytes as a group of four characters, and the sentence for
-///   it names the one fact that makes it undecodable, the length found.
+/// * text whose characters OF THE ALPHABET are not a whole number of GROUPS encodes no bytes
+///   at all, whatever else stands between them: base64 carries every three bytes as a group of
+///   four characters, and the sentence for it names the one fact that makes it undecodable,
+///   the length found — WHICH IS THE LENGTH OF THE TEXT THE REQUEST CARRIED, counted before
+///   anything is skipped, stripped or decoded ([`Unreadable::Base64Length`]);
+/// * text that does encode whole groups and carries characters OUTSIDE the alphabet is text
+///   the protocol reads after all: those characters carry none of the bytes
+///   ([`base64_alphabet_only`]), so the value is recorded as one standing where a blob is
+///   modelled and the layer above carries it in the form the protocol reads it in
+///   ([`readable`]) — which is why one payload encoded cleanly and the same payload encoded
+///   with line breaks, spaces or any other such character woven through it are ONE value,
+///   equal wherever this service compares blobs (a member of a binary set among them).
 ///
 /// Text of a legal length, made of the alphabet alone, that still does not decode is left
 /// unrecorded: this service states no sentence for that defect, so inventing one here would
 /// answer a caller with prose nothing grounds, and the codec's own refusal of it stands.
 fn note_base64(found: &RefCell<Option<Unreadable>>, at: &Trail, slot: Slot, text: &str) {
     let characters = text.chars().count();
-    let significant = base64_alphabet_only(text);
+    let significant = base64_alphabet_only(text).chars().count();
     let mut held = found.borrow_mut();
     if held.is_some() {
         return;
     }
-    if significant.chars().count() != characters {
+    if !significant.is_multiple_of(BASE64_GROUP) {
+        *held = Some(Unreadable::Base64Length { characters });
+        return;
+    }
+    if significant != characters {
         *held = Some(Unreadable::Class {
             target: ShapeType::Blob,
             class: STRING_VALUE,
             slot,
             at: at.borrow().clone(),
         });
-        return;
-    }
-    if !characters.is_multiple_of(BASE64_GROUP) {
-        *held = Some(Unreadable::Base64Length { characters });
     }
 }
 
