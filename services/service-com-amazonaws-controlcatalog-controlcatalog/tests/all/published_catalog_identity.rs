@@ -107,8 +107,8 @@ const DATA_PROTECTION: &str = "Data protection";
 /// different domain. The domain and objective rows span entries whose published paragraph a
 /// recorded listing response quotes as well as entries the catalog identifies and names
 /// without this project holding their paragraph. The common-control rows additionally span
-/// six objectives, published descriptions of one, two, three and five sentences, and
-/// records whose published paragraph is not recorded at all.
+/// the objectives of four domains, published descriptions of one, two, three and five
+/// sentences, and records whose published paragraph is not recorded at all.
 ///
 /// `pub(crate)`: read by the sibling common-control suite, which cross-checks the
 /// common-control rows through an objective filter as well.
@@ -444,19 +444,87 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
              emergency, and ensure that critical business functions can continue.",
         ),
     },
-    // Two of the four common controls the catalog publishes under the data-classification
-    // objective, under the names it publishes for them.
+    // The common controls the catalog publishes under the three data-protection objectives
+    // whose whole published set it records: the four of the data-classification objective,
+    // the three of the data-integrity objective and the two of the retention and disposal
+    // objective, each under the name the catalog publishes for its identifier and, where a
+    // recorded listing response quotes it, that record's published paragraph.
     PublishedEntry {
         kind: COMMON_CONTROL,
         identifier: "32yq7wk3um50mmjw839j9hcbj",
         name: "Data classification",
         domain: Some(DATA_PROTECTION),
-        description: None,
+        description: Some(
+            "Implement data classification mechanisms that categorize information based on \
+             type, sensitivity, and value to the organization should it be modified, stolen, \
+             or destroyed. Catalog the location of data to ensure protection mechanisms are \
+             in place based on the classification of the data.",
+        ),
     },
     PublishedEntry {
         kind: COMMON_CONTROL,
         identifier: "6tf0qav5855yz3g2lqn9dajnp",
         name: "Monitoring for sensitive data",
+        domain: Some(DATA_PROTECTION),
+        description: Some(
+            "Implement data loss prevention solutions to automatically monitor for and \
+             remove or isolate sensitive data stored without authorization or transmitted \
+             insecurely. This may include monitoring files, databases, hard disks, and other \
+             storage as well as emails, web traffic, and communication channels.",
+        ),
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "epec2gl08tc9h34eje10vywyo",
+        name: "Control access to data",
+        domain: Some(DATA_PROTECTION),
+        description: Some(
+            "Implement access control measures to limit access to and view of data to only \
+             authorized individuals with a need to know anywhere data is stored or in \
+             transmitted.",
+        ),
+    },
+    // The fourth of that objective's set: the catalog names and identifies it, and this
+    // project does not hold its published wording, so only its identity is recorded here.
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "k4b8tmnadiv915jzngfb56ck",
+        name: "Secure data handling procedures",
+        domain: Some(DATA_PROTECTION),
+        description: None,
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "dvuethdn6sc68qllzn7bi1ngz",
+        name: "Data error checking and correction",
+        domain: Some(DATA_PROTECTION),
+        description: Some("Detect and correct errors in data."),
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "5yzdn1jhn60588yu7iqnu8x1r",
+        name: "Data version control",
+        domain: Some(DATA_PROTECTION),
+        description: None,
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "dvee4q3r972gq3dj8tt4r4c42",
+        name: "Data integrity and non-repudiation",
+        domain: Some(DATA_PROTECTION),
+        description: None,
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "cka0tukunopu3vqts04wqfq2z",
+        name: "Data retention and records management policies",
+        domain: Some(DATA_PROTECTION),
+        description: None,
+    },
+    PublishedEntry {
+        kind: COMMON_CONTROL,
+        identifier: "2x8lnap9dmj8q5mw1d7eig0d1",
+        name: "Secure disposal of data",
         domain: Some(DATA_PROTECTION),
         description: None,
     },

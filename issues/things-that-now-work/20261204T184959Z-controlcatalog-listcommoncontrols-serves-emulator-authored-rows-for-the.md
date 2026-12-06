@@ -87,3 +87,31 @@ None of the three clusters carries a stub_path (nothing is unimplemented: the re
 3. Replay fixture controlcatalog-catalog-list-common-controls and inspect steps task#39, task#44 and task#47. Each POSTs /common-controls with a CommonControlFilter narrowing to one objective in the 'Data protection' domain (data integrity; data classification/handling; data retention and disposal).
 4. For task#39 and task#47, compare the set of CommonControls[].Arn in the response against the recorded set: the published 25-character base-32-style ARNs are absent and hex-digest ARNs the emulator derives locally appear in their place.
 5. For task#44, look up the published ARNs that ARE present and compare CommonControls[].Name / .Description against the recorded values: the emulator serves short rewritten text rather than AWS's catalog text.
+
+## Resolution
+
+The catalog's seed table (`src/state/published_ontology.rs`) now records the published
+identity of the three data-protection objectives' common-control sets, so the listing
+projects them out of state as it always did:
+
+- the `Data integrity` objective publishes exactly `common-control/dvuethdn6sc68qllzn7bi1ngz`
+  ("Data error checking and correction", with the paragraph this report quotes),
+  `.../5yzdn1jhn60588yu7iqnu8x1r` ("Data version control") and
+  `.../dvee4q3r972gq3dj8tt4r4c42` ("Data integrity and non-repudiation"); the two records
+  this project had minted for it are gone;
+- the `Data retention and disposal` objective publishes exactly
+  `.../cka0tukunopu3vqts04wqfq2z` ("Data retention and records management policies") and
+  `.../2x8lnap9dmj8q5mw1d7eig0d1` ("Secure disposal of data");
+- `.../32yq7wk3um50mmjw839j9hcbj`, `.../6tf0qav5855yz3g2lqn9dajnp` and
+  `.../epec2gl08tc9h34eje10vywyo` carry the names and the paragraphs this report quotes in
+  full, the last under the name "Control access to data".
+
+NOT fixed by this resolution, because it is Amazon Web Services-published text that no part
+of this repository quotes and that cannot be written without inventing it: the name and the
+paragraph of `.../k4b8tmnadiv915jzngfb56ck`, which this report identifies by subject only
+(secure data handling procedures) without quoting either value, and the paragraphs of
+`.../5yzdn1jhn60588yu7iqnu8x1r`, `.../dvee4q3r972gq3dj8tt4r4c42`,
+`.../cka0tukunopu3vqts04wqfq2z` and `.../2x8lnap9dmj8q5mw1d7eig0d1`, which it names without
+quoting. Those records are served under their published identity with their subject in the
+seed table's own voice, as that table's header records for an entry whose published wording
+this crate does not have.

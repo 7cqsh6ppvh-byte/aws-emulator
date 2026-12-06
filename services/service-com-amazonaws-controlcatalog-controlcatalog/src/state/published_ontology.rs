@@ -511,20 +511,28 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             // PUBLISHED_CATALOG_IDENTIFIERS below, and with the paragraph below in full: a
             // recorded `ListObjectives` page quotes both. The slug stays as it is — it
             // never appears on the wire.
+            //
+            // The two common controls below are the two the library publishes under this
+            // objective: the policies that govern how long data and records are kept, and
+            // the disposal that ends their life. Each is served under the identifier the
+            // library names it by (recorded in PUBLISHED_CATALOG_IDENTIFIERS below) and under
+            // the library's own name for THAT identifier; their paragraphs are this table's
+            // own voice, which is all an entry whose published paragraph this crate does not
+            // have can be served with.
             (
                 "data-lifecycle-management",
                 "Data retention and disposal",
                 "This control objective focuses on the implementation of policies for retaining and disposing of data in a secure and compliant manner. This includes securely deleting data from storage devices, wiping data from devices before disposal, and establishing retention periods for different types of data.",
                 &[
                     (
-                        "data-retention-enforcement",
-                        "Data retention enforcement",
-                        "Retain each class of data for the period its policy defines, and no longer.",
+                        "data-retention-and-records-management-policies",
+                        "Data retention and records management policies",
+                        "Define the period each class of data and record is retained for, and retain it for no longer.",
                     ),
                     (
-                        "secure-data-deletion",
-                        "Secure data deletion",
-                        "Delete data so that it cannot be reconstructed from the media that held it.",
+                        "secure-disposal-of-data",
+                        "Secure disposal of data",
+                        "Dispose of data so that it cannot be reconstructed from the media that held it.",
                     ),
                 ],
             ),
@@ -547,22 +555,34 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             ),
             // The library publishes the integrity of data as "Data integrity", under the
             // identifier recorded in PUBLISHED_CATALOG_IDENTIFIERS below, and with the
-            // paragraph below in full: a recorded `ListObjectives` page quotes both. The
-            // wording of the common controls that meet it is this table's own voice.
+            // paragraph below in full: a recorded `ListObjectives` page quotes both.
+            //
+            // The three common controls below are the three the library publishes under this
+            // objective, each under the identifier it names that record by (recorded in
+            // PUBLISHED_CATALOG_IDENTIFIERS below) and under the library's own name for THAT
+            // identifier: the first carries the library's paragraph as a recorded
+            // `ListCommonControls` page quotes it, and the other two carry their subject in
+            // this table's voice, which is all an entry whose published paragraph this crate
+            // does not have can be served with.
             (
                 "data-integrity",
                 "Data integrity",
                 "This control objective focuses on data integrity, such as data validation, checksum verification, and digital signing, to ensure data is reliable and traceable to origin.",
                 &[
                     (
-                        "data-integrity-monitoring",
-                        "Data integrity monitoring",
-                        "Detect unauthorized or unintended modification of stored data, and raise it to someone who can act.",
+                        "data-error-checking-and-correction",
+                        "Data error checking and correction",
+                        "Detect and correct errors in data.",
                     ),
                     (
-                        "data-input-validation",
-                        "Data input validation",
-                        "Validate data as it is accepted, so that malformed or corrupted records are not stored.",
+                        "data-version-control",
+                        "Data version control",
+                        "Keep the versions of data, so that a change to it is identifiable and an earlier version can be restored.",
+                    ),
+                    (
+                        "data-integrity-and-non-repudiation",
+                        "Data integrity and non-repudiation",
+                        "Detect modification of data, and bind a change to the party that made it so that it cannot be disowned.",
                     ),
                 ],
             ),
@@ -571,9 +591,12 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             // recorded in PUBLISHED_CATALOG_IDENTIFIERS below, and its paragraph in full: a
             // recorded `ListObjectives` page quotes both. The four common controls it is met
             // by are the four the library publishes under it, each under the identifier
-            // recorded below — two under the name the library publishes for them, and two in
-            // this table's own voice, which is all an entry whose published name this crate
-            // does not have can be served with.
+            // recorded below and under the library's own name for THAT identifier. Three of
+            // them carry the library's paragraph as a recorded `ListCommonControls` page
+            // quotes it; the fourth, the secure handling of data its classification calls
+            // for, carries its subject in this table's own voice, which is all an entry
+            // whose published name and paragraph this crate does not have can be served
+            // with.
             (
                 "data-classification-and-handling",
                 "Data classification and handling",
@@ -582,22 +605,22 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     (
                         "data-classification-labeling",
                         "Data classification",
-                        "Label data with its classification, so that handling rules can be applied to it.",
+                        "Implement data classification mechanisms that categorize information based on type, sensitivity, and value to the organization should it be modified, stolen, or destroyed. Catalog the location of data to ensure protection mechanisms are in place based on the classification of the data.",
                     ),
                     (
                         "monitoring-for-sensitive-data",
                         "Monitoring for sensitive data",
-                        "Monitor where sensitive data is held and how it is handled, and report handling that departs from its classification.",
+                        "Implement data loss prevention solutions to automatically monitor for and remove or isolate sensitive data stored without authorization or transmitted insecurely. This may include monitoring files, databases, hard disks, and other storage as well as emails, web traffic, and communication channels.",
                     ),
                     (
                         "data-access-control",
-                        "Data access control",
-                        "Limit access to data to the parties authorized for the classification it carries.",
+                        "Control access to data",
+                        "Implement access control measures to limit access to and view of data to only authorized individuals with a need to know anywhere data is stored or in transmitted.",
                     ),
                     (
-                        "data-sharing-approval",
-                        "Data sharing approval",
-                        "Approve the sharing of sensitive data with another party before it happens.",
+                        "secure-data-handling-procedures",
+                        "Secure data handling procedures",
+                        "Handle data by the procedures the classification it carries calls for, wherever it is stored, transmitted or shared.",
                     ),
                 ],
             ),
@@ -1686,11 +1709,11 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         "bgzs5hpn3gsbmtvdzi7vuu7nb",
     ),
     // The four common controls the library publishes under the
-    // `data-classification-and-handling` objective. The first two carry the names the
-    // library publishes for them; the other two are served under the remaining identifiers
-    // the library publishes for this objective while their NAME and DESCRIPTION are this
-    // table's own voice, as the module header allows for an entry whose published wording
-    // this crate does not have: the identifier is what a client joins on.
+    // `data-classification-and-handling` objective. The first three carry the name and the
+    // paragraph the library publishes for them; the fourth is served under the remaining
+    // identifier the library publishes for this objective while its NAME and DESCRIPTION
+    // are this table's own voice, as the module header allows for an entry whose published
+    // wording this crate does not have: the identifier is what a client joins on.
     (
         COMMON_CONTROL,
         "data-classification-labeling",
@@ -1708,8 +1731,37 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
     ),
     (
         COMMON_CONTROL,
-        "data-sharing-approval",
+        "secure-data-handling-procedures",
         "k4b8tmnadiv915jzngfb56ck",
+    ),
+    // The three common controls the library publishes under the `data-integrity`
+    // objective.
+    (
+        COMMON_CONTROL,
+        "data-error-checking-and-correction",
+        "dvuethdn6sc68qllzn7bi1ngz",
+    ),
+    (
+        COMMON_CONTROL,
+        "data-version-control",
+        "5yzdn1jhn60588yu7iqnu8x1r",
+    ),
+    (
+        COMMON_CONTROL,
+        "data-integrity-and-non-repudiation",
+        "dvee4q3r972gq3dj8tt4r4c42",
+    ),
+    // The two common controls the library publishes under the `data-lifecycle-management`
+    // objective, which it publishes as "Data retention and disposal".
+    (
+        COMMON_CONTROL,
+        "data-retention-and-records-management-policies",
+        "cka0tukunopu3vqts04wqfq2z",
+    ),
+    (
+        COMMON_CONTROL,
+        "secure-disposal-of-data",
+        "2x8lnap9dmj8q5mw1d7eig0d1",
     ),
     // Published under the `code-review-and-testing` objective, whose whole set this crate
     // does not record: the catalog publishes "Development testing" under this identifier, so

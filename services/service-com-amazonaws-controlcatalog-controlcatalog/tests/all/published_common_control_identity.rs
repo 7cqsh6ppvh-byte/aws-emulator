@@ -20,9 +20,9 @@
 //! objectives whose published sets the catalog records, and differ in the SIZE of that
 //! set (two, three, four, five and seven common controls) and in the domain that owns it
 //! (asset management, business continuity and recovery, secure development lifecycle and
-//! change management, data protection); the per-entry rows additionally cover an entry
-//! published under an objective whose whole set is not recorded, and every page size the
-//! set is walked with.
+//! change management, data protection — three of whose objectives' sets are recorded);
+//! the per-entry rows additionally cover an entry published under an objective whose whole
+//! set is not recorded, and every page size the set is walked with.
 
 use std::collections::BTreeSet;
 
@@ -82,7 +82,10 @@ const BUSINESS_CONTINUITY_AND_RECOVERY_ID: &str = "33mjpzadrlwo1by3c1012ai5i";
 /// asset management", "Asset tracking", "Asset inventory analysis and reporting", "Asset
 /// status tracking", "Asset ownership", "Asset loss prevention, recovery, and response",
 /// "Asset damage prevention and response", "Asset security incident response", "Data
-/// classification", "Monitoring for sensitive data", "Emergency planning", "Emergency
+/// classification", "Monitoring for sensitive data", "Control access to data", "Data
+/// error checking and correction", "Data version control", "Data integrity and
+/// non-repudiation", "Data retention and records management policies", "Secure disposal
+/// of data", "Emergency planning", "Emergency
 /// communications systems", "Emergency training", "Disaster recovery and planning", "High
 /// availability architecture", "Fault tolerance and redundancy", "Business continuity and
 /// planning", "Business impact analysis" and "Backup and recovery procedures" — and
@@ -198,9 +201,9 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
     },
     // The objective the catalog publishes under the data protection domain for the
     // classification of data and the handling that follows from it, with the four common
-    // controls published under it: the first two under the names the catalog publishes for
-    // them, the other two under the remaining identifiers it publishes for this objective
-    // and with names in the library's voice.
+    // controls published under it: the first three under the names the catalog publishes for
+    // them, the fourth under the remaining identifier it publishes for this objective and
+    // with a name in the library's voice.
     PublishedObjective {
         identifier: "ckq1iu6726fp2eyp3zhbctae4",
         name: "Data classification and handling",
@@ -209,8 +212,44 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
         common_controls: &[
             ("32yq7wk3um50mmjw839j9hcbj", "Data classification"),
             ("6tf0qav5855yz3g2lqn9dajnp", "Monitoring for sensitive data"),
-            ("epec2gl08tc9h34eje10vywyo", "Data access control"),
-            ("k4b8tmnadiv915jzngfb56ck", "Data sharing approval"),
+            ("epec2gl08tc9h34eje10vywyo", "Control access to data"),
+            ("k4b8tmnadiv915jzngfb56ck", "Secure data handling procedures"),
+        ],
+    },
+    // The objective the catalog publishes under the data protection domain for the
+    // integrity of the data itself, with the three common controls published under it,
+    // each under the name the catalog publishes for its identifier.
+    PublishedObjective {
+        identifier: "b25jm3r1yz5pci8y4xkc95aeu",
+        name: "Data integrity",
+        domain_identifier: DATA_PROTECTION_ID,
+        domain_name: DATA_PROTECTION,
+        common_controls: &[
+            (
+                "dvuethdn6sc68qllzn7bi1ngz",
+                "Data error checking and correction",
+            ),
+            ("5yzdn1jhn60588yu7iqnu8x1r", "Data version control"),
+            (
+                "dvee4q3r972gq3dj8tt4r4c42",
+                "Data integrity and non-repudiation",
+            ),
+        ],
+    },
+    // The objective the catalog publishes under the data protection domain for keeping
+    // data for its period and disposing of it afterwards, with the two common controls
+    // published under it.
+    PublishedObjective {
+        identifier: "dn3wq6cvz5qfa1wjmjmtq6daq",
+        name: "Data retention and disposal",
+        domain_identifier: DATA_PROTECTION_ID,
+        domain_name: DATA_PROTECTION,
+        common_controls: &[
+            (
+                "cka0tukunopu3vqts04wqfq2z",
+                "Data retention and records management policies",
+            ),
+            ("2x8lnap9dmj8q5mw1d7eig0d1", "Secure disposal of data"),
         ],
     },
     // The three objectives the catalog publishes under the business continuity and
@@ -557,6 +596,73 @@ async fn a_recorded_common_control_is_served_with_the_published_text_for_its_arn
             assert_eq!(
                 through_filter, entry,
                 "case {case}: the filtered and the unfiltered listing must report one record"
+            );
+        }
+    }
+}
+
+/// The UNFILTERED library carries, for an objective whose published set the catalog
+/// records, exactly that set: one row per published identifier, each reporting that
+/// objective, and no further row — so a row under an identifier the catalog does not
+/// publish cannot ride along in the whole-library enumeration either.
+///
+/// The filtered counterpart above pins what the objective's own page holds; this is the
+/// same rule read the other way round, which is what catches a record the catalog serves
+/// under an identifier of its own making (it would appear as an extra row of that
+/// objective) and a published record served twice. The rows span every objective whose
+/// published set the catalog records: set sizes from two to seven, across four owning
+/// domains.
+#[tokio::test]
+async fn the_whole_library_holds_exactly_the_published_set_of_a_recorded_objective() {
+    let emulator = Emulator::new();
+    let whole = drain(&emulator, "/common-controls", "CommonControls", None, "{}").await;
+    assert!(
+        !whole.is_empty(),
+        "case library: the catalog must publish its common controls"
+    );
+
+    for row in PUBLISHED_OBJECTIVES {
+        let objective_arn = catalog_kind_arn(OBJECTIVE, row.identifier);
+        let case = format!("objective {}", row.identifier);
+        let expected: BTreeSet<String> = row
+            .common_controls
+            .iter()
+            .map(|(identifier, _)| catalog_kind_arn(COMMON_CONTROL, identifier))
+            .collect();
+        let under_objective: Vec<&Value> = whole
+            .iter()
+            .filter(|item| at_path(item, &["Objective", "Arn"]) == Some(objective_arn.as_str()))
+            .collect();
+        let served: BTreeSet<String> = under_objective
+            .iter()
+            .filter_map(|item| at_path(item, &["Arn"]))
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            served, expected,
+            "case {case}: the whole library must hold exactly the published set {expected:?}, \
+             got {served:?}"
+        );
+        assert_eq!(
+            under_objective.len(),
+            expected.len(),
+            "case {case}: each published common control is served once, got {} rows for {} \
+             identifiers",
+            under_objective.len(),
+            expected.len()
+        );
+
+        for (identifier, name) in row.common_controls {
+            let arn = catalog_kind_arn(COMMON_CONTROL, identifier);
+            let entry = under_objective
+                .iter()
+                .find(|item| at_path(item, &["Arn"]) == Some(arn.as_str()))
+                .unwrap_or_else(|| panic!("case {case}: {arn} is served, so it can be looked up"));
+            assert_eq!(
+                at_path(entry, &["Name"]),
+                Some(*name),
+                "case {case} {identifier}: expected the published name {name:?}, got {:?}",
+                entry["Name"]
             );
         }
     }
