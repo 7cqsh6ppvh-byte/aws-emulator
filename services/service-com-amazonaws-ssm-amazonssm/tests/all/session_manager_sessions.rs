@@ -47,11 +47,24 @@ const STANDARD: &str = "Standard";
 /// A `Session` document of the account's own — the kind a client creates to define "the
 /// parameters and plugin settings for the session" — written in the format
 /// `CreateDocument` takes.
+///
+/// It DECLARES the parameter the rows that carry `Parameters` supply, because "the values
+/// you want to specify for the parameters defined in the Session document"
+/// (`StartSessionRequest$Parameters`) are values of this document's own parameters: a start
+/// that names one this document does not declare is refused rather than served
+/// ([`crate::session_document_type_and_parameters`]).
 const SESSION_DOCUMENT_CONTENT: &str = r#"{
   "schemaVersion": "1.0",
   "description": "Start an interactive shell",
   "sessionType": "Standard_Stream",
-  "inputs": { "idleSessionTimeout": "20" }
+  "parameters": {
+    "idleSessionTimeout": {
+      "type": "String",
+      "description": "(Optional) How long the session may idle for, in minutes.",
+      "default": "20"
+    }
+  },
+  "inputs": { "idleSessionTimeout": "{{ idleSessionTimeout }}" }
 }"#;
 
 /// The name that document is created under.

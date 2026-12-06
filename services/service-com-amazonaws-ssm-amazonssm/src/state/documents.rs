@@ -1109,6 +1109,19 @@ pub const DOCUMENT_TYPE_SESSION: &str = "Session";
 /// Systems Manager publishes ([`inventory::GATHER_SOFTWARE_INVENTORY_DOCUMENT`]).
 pub const DOCUMENT_TYPE_POLICY: &str = "Policy";
 
+/// How this service states that the document a call named DOES exist but is not of the
+/// `DocumentType` the call can use it as.
+///
+/// A document is of ONE type ([`DocumentRecord::document_type`]), so an operation that acts
+/// on documents of one type — a calendar read, a session start — meets a name that resolves
+/// to a document of another type as a document that exists and cannot serve. The sentence
+/// states both halves: fixed text around the name the request asked for and the type the
+/// operation needed, and nothing else of the request. ONE function, so no two operations of
+/// this service word that condition differently.
+pub fn not_of_document_type_message(name: &str, document_type: &str) -> String {
+    format!("A document exists with the name '{name}', but it is not of type '{document_type}'.")
+}
+
 /// The published document `name` names, or `None` when the catalogue holds none.
 ///
 /// A name is resolved as written: an SSM document name is case-sensitive, so a

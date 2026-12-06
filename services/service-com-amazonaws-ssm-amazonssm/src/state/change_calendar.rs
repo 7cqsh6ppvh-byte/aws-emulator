@@ -191,12 +191,10 @@ pub fn calendar_not_found_message(name: &str) -> String {
 ///
 /// `InvalidDocumentType` is "the SSM document type isn't valid", and the sentence states
 /// both halves of what is wrong: a document of that name exists, and its type is not the
-/// calendar type.
+/// calendar type. It is the sentence every operation of this service states that condition
+/// in ([`super::not_of_document_type_message`]), with the type THIS read needed.
 pub fn not_a_calendar_message(name: &str) -> String {
-    format!(
-        "A document exists with the name '{name}', but it is not of type \
-         '{CHANGE_CALENDAR_DOCUMENT_TYPE}'."
-    )
+    super::not_of_document_type_message(name, CHANGE_CALENDAR_DOCUMENT_TYPE)
 }
 
 /// The state name a calendar in this state reports.

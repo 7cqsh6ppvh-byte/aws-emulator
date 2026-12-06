@@ -32,9 +32,24 @@
 //! * A `DocumentName` this endpoint resolves no document for is `InvalidDocument` ("The
 //!   specified SSM document doesn't exist"), resolved the way every document read of this
 //!   service resolves one, so either spelling of a document (its name or its ARN) names it.
+//!   So is a name that resolves to a document of another TYPE: what a start runs is "the SSM
+//!   document you want to use to define the type of session", whose parameters are "the
+//!   parameters defined in the Session document", so a document that is not of the session
+//!   type is no session document of that name.
 //!   A request that names NO document launches "a shell to the managed node … by default",
-//!   which is no document of the account: there is nothing to resolve, and the session
-//!   reports no `DocumentName`.
+//!   which is no document of the account: there is nothing to resolve, the session
+//!   reports no `DocumentName`, and there is no declaration for its `Parameters` to be read
+//!   against.
+//! * `Parameters` that are not the values the session document that WAS resolved declares is
+//!   `InvalidParameters`: "You must specify values for all required parameters in the …
+//!   document … You can only supply values to parameters defined in the SSM document", and
+//!   "the values you want to specify for the parameters defined in the Session document" are
+//!   values of that document's own parameters. A KEY the document declares no parameter of is
+//!   stated in that refusal's own recorded sentence; every other way the values are not the
+//!   document's is stated in the sentence the error class carries
+//!   ([`crate::state::sessions::parameter_refusal_message`]). The shape is one this SERVICE
+//!   models that this operation's own error list omits, so it is widened onto the error enum
+//!   through `extra_errors` rather than answered as another refusal.
 //!
 //! ## What the caller is handed
 //!
@@ -137,6 +152,10 @@
 //!   up Session Manager in the Amazon Web Services Systems Manager User Guide. This error is
 //!   also returned if you attempt to start a session on a managed node that is located in a
 //!   different account or Region
+//! * `InvalidParameters` (HTTP 400) — widened in through `extra_errors` (see below): You
+//!   must specify values for all required parameters in the Amazon Web Services Systems
+//!   Manager document (SSM document). You can only supply values to parameters defined in
+//!   the SSM document.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -152,11 +171,23 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 // here — hence the `StartSessionError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.ssm#StartSession")]
+//
+// `InvalidParameters` is widened in with `extra_errors`: it is a shape the SERVICE models
+// ("You must specify values for all required parameters in the Amazon Web Services Systems
+// Manager document (SSM document). You can only supply values to parameters defined in the
+// SSM document", `httpError` 400) that this operation's own `errors` list omits, and it is
+// what the service answers for a `Parameters` entry the session document does not declare.
+// A narrow error list is not a licence to substitute a different shape: the condition is a
+// value supplied for a parameter nothing defined, so the answer is that refusal.
+#[smithy_macros::operation_error(
+    "com.amazonaws.ssm#StartSession",
+    extra_errors = ["InvalidParameters"]
+)]
 #[derive(Debug)]
 pub enum StartSessionErrorModeled {
     InternalServerError(InternalServerError),
     InvalidDocument(InvalidDocument),
+    InvalidParameters(InvalidParameters),
     TargetNotConnected(TargetNotConnected),
 }
 
@@ -228,6 +259,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(crate::scaffolded::Scaffolded::validation(message));
             }
         }
+        // The values the start supplies for the session document's own parameters, in the
+        // order every reading of a document's parameters takes them in.
+        let supplied: ::std::collections::BTreeMap<String, Vec<String>> = input
+            .parameters
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
 
         // What is left after that is the STATE the request asks about: whether the target is a
         // node this endpoint can reach, and whether the document it names exists.
@@ -274,7 +313,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // to start a session": a name this endpoint resolves no document for is what
         // `InvalidDocument` reports. A request that names none launches "a shell to the
         // managed node … by default", which is no document of this account, so there is
-        // nothing to resolve and nothing to refuse.
+        // nothing to resolve, nothing to refuse, and no declaration for the parameters to
+        // be read against.
         let document_name = match crate::state::non_empty(input.document_name.as_deref()) {
             Some(named) => {
                 let Some(document) = store.resolve_document_for_request(named, &region, now) else {
@@ -283,6 +323,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     })
                     .into());
                 };
+                // What a start runs is a SESSION document: the name is "the SSM document you
+                // want to use to define the type of session", whose parameters are "the
+                // parameters defined in the Session document". A document is of one type, so
+                // a name that resolves to a document of any other type names no session
+                // document — the same reading every operation of this service applies to a
+                // document of the wrong type, and the miss `InvalidDocument` reports.
+                if !sessions::is_session_document_type(&document.document_type) {
+                    return Err(StartSessionErrorModeled::InvalidDocument(InvalidDocument {
+                        message: Some(sessions::not_a_session_document_message(named)),
+                    })
+                    .into());
+                }
+                // "The values you want to specify for the parameters defined in the Session
+                // document" (`Parameters`): the values a start supplies are values of THAT
+                // document's own parameters — "you must specify values for all required
+                // parameters … You can only supply values to parameters defined in the SSM
+                // document" (`InvalidParameters`). Read with the reading every
+                // document-running operation of this service applies
+                // (`crate::state::commands::parameter_mismatch`), against the DEFAULT version:
+                // a start carries no `DocumentVersion`, so that is the version this session
+                // runs, and a document in the store always holds one.
+                let Some(version) = document.select(crate::state::DOCUMENT_VERSION_DEFAULT) else {
+                    return Err(StartSessionErrorModeled::InternalServerError(
+                        InternalServerError {
+                            message: Some(
+                                "the session document holds no version".to_string(),
+                            ),
+                        },
+                    )
+                    .into());
+                };
+                if let Some(mismatch) =
+                    crate::state::commands::parameter_mismatch(&version.parsed, &supplied)
+                {
+                    return Err(StartSessionErrorModeled::InvalidParameters(
+                        InvalidParameters {
+                            message: Some(sessions::parameter_refusal_message(&mismatch)),
+                        },
+                    )
+                    .into());
+                }
                 // `Session$DocumentName` is the document's own name, so a request that
                 // named it by ARN reports the name that ARN resolved to.
                 Some(document.name)

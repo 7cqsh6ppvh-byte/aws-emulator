@@ -147,6 +147,64 @@ pub fn session_parameter_key_refusal(
     ))
 }
 
+/// How a session start states that the `DocumentName` it was given names a document of
+/// another TYPE than the one a session runs.
+///
+/// "The name of the SSM document you want to use to define the type of session, input
+/// parameters, or preferences for the session" (`StartSessionRequest$DocumentName`), whose
+/// parameters are "the parameters defined in the Session document" (`Parameters`): what a
+/// session runs is a document of the session type ([`super::DOCUMENT_TYPE_SESSION`]), so a
+/// name that resolves to a document of any other type names no document this operation can
+/// open a session with — the refusal `InvalidDocument` reports.
+///
+/// The sentence is the one this service states a document of the WRONG TYPE in
+/// ([`super::not_of_document_type_message`]), with the type a session needs: the condition a
+/// calendar read meets is the condition a session start meets, so the two cannot word it two
+/// ways. The recorded refusal of this operation is `InvalidDocument` with HTTP 400 (corpus
+/// `simparity-behavioral-aws-v1`, unit `ssm.start-session-command-document-rejected`), whose
+/// own sentence that recording does not disclose.
+pub fn not_a_session_document_message(name: &str) -> String {
+    super::not_of_document_type_message(name, super::DOCUMENT_TYPE_SESSION)
+}
+
+/// Whether `document_type` is the type of a document a session start may run.
+#[must_use]
+pub fn is_session_document_type(document_type: &str) -> bool {
+    document_type == super::DOCUMENT_TYPE_SESSION
+}
+
+/// How a session start states that a `Parameters` key names no parameter of the session
+/// document it resolved.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, unit
+/// `ssm.start-session-undeclared-parameter-rejected`): such a start is answered 400
+/// `InvalidParameters` with this sentence — fixed text around the KEY the request supplied,
+/// in double quotes, and the document itself is not named.
+pub fn parameter_not_defined_message(name: &str) -> String {
+    format!("Parameter \"{name}\" is not defined in the document.")
+}
+
+/// How a session start states ANY way the values it supplied are not the ones the session
+/// document declares ([`super::commands::ParameterMismatch`]).
+///
+/// One reading has a sentence of its own, because that is the one this operation's recorded
+/// refusal words: a KEY the document declares no parameter of
+/// ([`parameter_not_defined_message`]). Every other way the values are not the document's —
+/// a required parameter left without a value, a value the declaration does not admit — is
+/// stated in the sentence the `InvalidParameters` class itself carries
+/// ([`super::commands::INVALID_PARAMETERS`]), which every operation of this service that
+/// answers that error answers: the refusal is about the values as a set, and the rule it
+/// states is the error's own ("You must specify values for all required parameters … You can
+/// only supply values to parameters defined in the SSM document").
+pub fn parameter_refusal_message(mismatch: &super::commands::ParameterMismatch<'_>) -> String {
+    match mismatch {
+        super::commands::ParameterMismatch::Undeclared(name) => {
+            parameter_not_defined_message(name)
+        }
+        _ => super::commands::INVALID_PARAMETERS.to_string(),
+    }
+}
+
 /// How far back a report of ENDED sessions reaches: "Retrieves a list of all active
 /// sessions (both connected and disconnected) or terminated sessions from the past 30
 /// days" (`DescribeSessions`), so a session that ended before that window is no longer
