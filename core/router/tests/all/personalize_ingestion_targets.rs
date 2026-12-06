@@ -38,11 +38,27 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIAIOSFODNN7EXAMPLE/20260101/us-east-1/personalize/aws4_request, \
      SignedHeaders=host, Signature=0000000000000000000000000000000000000000000000000000000000000000";
 
-/// What a metadata put answers for a `datasetArn` it cannot serve — one that resolves to
-/// no dataset, or to a dataset whose type is not the one the operation writes. Written out
-/// here rather than taken from the ingesting crate's constant, so this suite grades the
-/// wording itself: it is the whole message, fixed text naming the offending input member.
+/// What a metadata put answers for a `datasetArn` that resolves to NO dataset. Written
+/// out here rather than taken from the ingesting crate's constant, so this suite grades
+/// the wording itself: it is the whole message, fixed text naming the offending input
+/// member.
 const UNSERVABLE_DATASET_ARN_MESSAGE: &str = "Invalid datasetArn";
+
+/// What a metadata put answers for a `datasetArn` that RESOLVES but names a dataset whose
+/// type is not the one the operation ingests.
+///
+/// That is a different fault from the one above, and it shares its status (400) and error
+/// class, so the message is the only thing that tells them apart. It is worded by the
+/// operation carrying the records: the actions put identifies the dataset the caller named
+/// and the dataset type it requires, while the items and users puts state the field-level
+/// refusal of the input member here too. Written out here, independently of the ingesting
+/// crate, so this suite grades the wording itself.
+fn type_mismatch_message(route: &str, dataset_arn: &str) -> String {
+    match route {
+        "/actions" => format!("{dataset_arn} is not a valid ACTIONS dataset."),
+        _ => UNSERVABLE_DATASET_ARN_MESSAGE.to_string(),
+    }
+}
 
 /// How long a case waits for a create to complete before calling it stuck. Far above the
 /// control plane's own create span, so a slow machine does not fail the suite.
@@ -350,8 +366,10 @@ async fn the_data_plane_ingests_into_the_targets_the_control_plane_minted_and_re
         created.push((dataset_type, dataset_arn));
     }
 
-    // A put into a dataset of ANOTHER type is refused as the field-level fault of
-    // `datasetArn` it is: the member's name only, naming neither the ARN nor a type.
+    // A put into a dataset of ANOTHER type is refused with HTTP 400 in the
+    // `InvalidInputException` class, worded by the operation that carries the records: the
+    // actions put names the dataset and the type it requires, the other two name the
+    // offending input member only.
     for (dataset_type, dataset_arn) in &created {
         for (_, route, batch_member, id_member) in METADATA_PUTS {
             let required = route.trim_start_matches('/').to_ascii_uppercase();
@@ -373,20 +391,32 @@ async fn the_data_plane_ingests_into_the_targets_the_control_plane_minted_and_re
                 put.error_code(),
                 put.body
             );
+            let expected = type_mismatch_message(route, dataset_arn);
             assert_eq!(
                 put.message(),
-                UNSERVABLE_DATASET_ARN_MESSAGE,
-                "case {case:?}: expected the message {UNSERVABLE_DATASET_ARN_MESSAGE:?}, got \
-                 {:?}",
+                expected,
+                "case {case:?}: expected the message {expected:?}, got {:?}",
                 put.message()
             );
-            assert!(
-                !put.message().contains(dataset_arn.as_str())
-                    && !put.message().contains(&required),
-                "case {case:?}: the refusal must state neither the submitted ARN nor a dataset \
-                 type, got {:?}",
-                put.message()
-            );
+            if route == "/actions" {
+                // The dataset the caller named and the type this operation ingests are
+                // what this refusal identifies, so both belong in the message.
+                assert!(
+                    put.message().contains(dataset_arn.as_str())
+                        && put.message().contains(&required),
+                    "case {case:?}: the refusal must state the submitted ARN and the dataset \
+                     type it requires, got {:?}",
+                    put.message()
+                );
+            } else {
+                assert!(
+                    !put.message().contains(dataset_arn.as_str())
+                        && !put.message().contains(&required),
+                    "case {case:?}: the refusal must state neither the submitted ARN nor a \
+                     dataset type, got {:?}",
+                    put.message()
+                );
+            }
         }
     }
 

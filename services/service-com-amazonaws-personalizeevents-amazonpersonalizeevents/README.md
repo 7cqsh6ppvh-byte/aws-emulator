@@ -115,9 +115,11 @@ comes from `CreateEventTracker` — or, for an Action interactions dataset, from
 (`service-com-amazonaws-personalize-amazonpersonalize`), not here. So all five
 operations serve only a target that is in this crate's registry and refuse anything
 else: a metadata put answers `InvalidInputException` (400) with the fixed field-level
-message `Invalid datasetArn` for a `datasetArn` that resolves to no dataset or to a
-dataset of a type that operation does not write, and the event streams refuse an
-unresolvable `trackingId`.
+message `Invalid datasetArn` for a `datasetArn` that resolves to no dataset, and the
+event streams refuse an unresolvable `trackingId`. A `datasetArn` resolving to a dataset
+of a type the operation does not write is the same status and error class with its own
+message: `PutActions` names the submitted dataset and the `ACTIONS` type it ingests,
+while `PutItems` and `PutUsers` state the field-level message there too.
 
 The registry is seeded through the two seam methods on the state struct:
 

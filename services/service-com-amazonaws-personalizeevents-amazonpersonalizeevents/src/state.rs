@@ -28,9 +28,12 @@
 //!
 //! A metadata put asks two things of its `datasetArn` — does it resolve, and does it
 //! resolve to a dataset of the type this operation serves? — and each failure is an INPUT
-//! fault, `InvalidInputException` (400) and never a not-found. Both are the SAME
-//! field-level refusal of the same member, so both answer the one fixed message
-//! [`INVALID_DATASET_ARN_MESSAGE`].
+//! fault, `InvalidInputException` (400) and never a not-found. An ARN that resolves to no
+//! dataset is the field-level refusal of the member, [`INVALID_DATASET_ARN_MESSAGE`], for
+//! every put; an ARN that resolves to a dataset of ANOTHER type is a different fault, and
+//! the message — the only part of the two refusals that differs, since the status and the
+//! error class are identical — is the one the operation ingesting those records is worded
+//! with ([`MetadataKind::dataset_type_mismatch_message`]).
 //!
 //! An ingestion put asks the same of its `trackingId`, and a tracking id this service
 //! cannot ingest the requested stream through is an INPUT fault too — never a not-found,
@@ -489,16 +492,45 @@ impl MetadataKind {
             MetadataKind::Actions => DatasetType::Actions,
         }
     }
+
+    /// How the operation carrying these records words the refusal of a `datasetArn` that
+    /// RESOLVES but names a dataset whose type is not [`MetadataKind::dataset_type`].
+    ///
+    /// This fault is not the unresolvable-ARN fault: both are `InvalidInputException`
+    /// (400), so the message is the only thing that tells a caller holding a usable ARN
+    /// of the wrong kind apart from one holding an ARN this service cannot resolve at
+    /// all. Amazon Personalize words it per ingestion operation, so each kind renders
+    /// what its own operation is recorded answering:
+    ///
+    /// * the actions put identifies the offending dataset and the dataset type it
+    ///   ingests — the submitted ARN, then the fixed clause `is not a valid <TYPE>
+    ///   dataset`, with `<TYPE>` the type's name upper-cased the way a dataset ARN
+    ///   renders it (constant for the operation, `ACTIONS` here);
+    /// * the items and users puts state the field-level refusal of the input member,
+    ///   [`INVALID_DATASET_ARN_MESSAGE`], which is the text recorded for them against
+    ///   both faults.
+    pub fn dataset_type_mismatch_message(self, dataset_arn: &str) -> String {
+        match self {
+            MetadataKind::Actions => format!(
+                "{dataset_arn} is not a valid {} dataset.",
+                self.dataset_type().as_str().to_ascii_uppercase()
+            ),
+            MetadataKind::Items | MetadataKind::Users => INVALID_DATASET_ARN_MESSAGE.to_string(),
+        }
+    }
 }
 
-/// What a metadata put answers for a `datasetArn` it cannot serve — whether it resolves
-/// to no dataset at all or to a dataset whose type is not the one the operation writes.
+/// What a metadata put answers for a `datasetArn` that resolves to no dataset at all.
 ///
-/// Both are the same field-level refusal of the same input member, so Amazon Personalize
-/// states them the same way: the whole message is FIXED text, the member's name prefixed
-/// with `Invalid `. Nothing from the request or from state is interpolated into it, so
-/// the refusal never echoes the ARN the caller submitted, never names a dataset type, and
-/// never reveals whether some other account holds the ARN.
+/// That is a field-level refusal of the input member, which Amazon Personalize states as
+/// FIXED text: the member's name prefixed with `Invalid `. Nothing from the request or
+/// from state is interpolated into it, so the refusal never echoes the ARN the caller
+/// submitted, never names a dataset type, and never reveals whether some other account
+/// holds the ARN.
+///
+/// It is also what the items and users puts answer for an ARN that resolves to a dataset
+/// of another type; the actions put words that second fault differently
+/// ([`MetadataKind::dataset_type_mismatch_message`]).
 pub const INVALID_DATASET_ARN_MESSAGE: &str = "Invalid datasetArn";
 
 impl Dataset {
@@ -549,11 +581,12 @@ pub enum MetadataPutError {
 ///
 /// The `datasetArn` must resolve, and it must resolve to a dataset of the TYPE these
 /// records are ([`MetadataKind::dataset_type`]) — two input faults, both
-/// `InvalidInputException` (400) and neither a not-found: an ARN that resolves to no
-/// dataset, and one that resolves to a dataset of another type (or of no published type
-/// at all, since a batch of users is not a batch of items), are the same field-level
-/// refusal of `datasetArn` and both answer [`INVALID_DATASET_ARN_MESSAGE`]. Neither
-/// stores anything.
+/// `InvalidInputException` (400) and neither a not-found, and neither stores anything.
+/// An ARN that resolves to no dataset is the field-level refusal of `datasetArn`,
+/// [`INVALID_DATASET_ARN_MESSAGE`]. An ARN that resolves to a dataset of another type (or
+/// of no published type at all, since a batch of users is not a batch of items) is the
+/// mismatch fault, worded by the operation that carries the records
+/// ([`MetadataKind::dataset_type_mismatch_message`]).
 ///
 /// The target is resolved FIRST, so a request that names an unusable (or busy) dataset
 /// and also carries an unusable record answers for the target rather than for the
@@ -586,7 +619,7 @@ pub fn put_metadata_records(
     // is not a dataset this put can serve.
     if dataset.dataset_type != Some(records_type) {
         return Err(MetadataPutError::InvalidInput(
-            INVALID_DATASET_ARN_MESSAGE.to_string(),
+            kind.dataset_type_mismatch_message(dataset_arn),
         ));
     }
 

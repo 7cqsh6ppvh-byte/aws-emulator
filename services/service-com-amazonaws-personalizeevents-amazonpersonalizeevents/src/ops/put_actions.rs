@@ -9,9 +9,12 @@
 //! A repeated `actionId` REPLACES the record stored for it — the latest call for an id
 //! is that record, not a second one. The `datasetArn` must resolve to a dataset this
 //! emulator knows, and that dataset must be an ACTIONS dataset — the type the ARN's last
-//! segment names. Either fault is the same field-level refusal of `datasetArn`
-//! (`InvalidInputException`, 400, "Invalid datasetArn", with nothing from the request or
-//! from state in it), and a dataset marked in use is `ResourceInUseException`, 409.
+//! segment names. Both faults are `InvalidInputException`, 400, and they are told apart
+//! by the message alone: an ARN resolving to no dataset is the field-level refusal of the
+//! member ("Invalid datasetArn", with nothing from the request in it), while an ARN
+//! resolving to a dataset of another type names the submitted dataset and the type this
+//! operation ingests (`crate::state::MetadataKind::dataset_type_mismatch_message`). A
+//! dataset marked in use is `ResourceInUseException`, 409.
 //! `properties` must be a JSON object
 //! (`InvalidInputException`, 400). Action metadata documents no reserved property keys —
 //! that rule belongs to the two event streams. Each record's `properties` are then the
