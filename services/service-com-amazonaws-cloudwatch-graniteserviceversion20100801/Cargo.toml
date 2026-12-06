@@ -223,6 +223,13 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 # calls of those suites travel in — a role's trust document carries braces and quotes, so the
 # maintained coder writes them rather than a hand-rolled escape.
 percent-encoding = "2"
+# The SDK's own SigV4 signer, used by the suite that drives a request whose signature really
+# was computed and then TAMPERED with: the emulator verifies a signature by signing the
+# request again with this same signer, so a row that means "this signature does not verify"
+# has to start from one that does.
+aws-sigv4 = { workspace = true }
+# The credential pair that signer signs with, as it takes one.
+aws-credential-types = { workspace = true }
 
 [lints]
 workspace = true

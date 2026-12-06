@@ -13552,6 +13552,7 @@ name = "service-com-amazonaws-cloudwatch-graniteserviceversion20100801"
 version = "0.1.0"
 dependencies = [
  "automod",
+ "aws-credential-types",
  "aws-emulator-build-support",
  "aws-emulator-emulator-telemetry",
  "aws-emulator-engine",
@@ -13567,6 +13568,7 @@ dependencies = [
  "aws-sdk-lambda",
  "aws-sdk-sns",
  "aws-sdk-ssm",
+ "aws-sigv4",
  "aws-smithy-runtime-api",
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
