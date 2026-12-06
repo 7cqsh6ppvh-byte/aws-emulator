@@ -319,8 +319,8 @@ async fn every_pattern_match_is_counted_on_the_matched_rules_own_metrics() {
             metrics.push(INVOCATIONS_METRIC);
             metrics.push(INVOCATION_ATTEMPTS_METRIC);
             metrics.push(SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC);
-            // Each accepted handover also reported the two spans it waited since
-            // its event was ingested.
+            // Each accepted handover also reported the spans it waited since
+            // its event was ingested, the span until it succeeded among them.
             metrics.extend(DELIVERY_LATENCY_METRICS);
         }
         assert_eq!(

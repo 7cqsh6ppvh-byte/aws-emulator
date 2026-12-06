@@ -466,9 +466,11 @@ async fn each_delivery_is_counted_on_its_own_rules_invocation_metric() {
                 MATCHED_EVENTS_METRIC,
                 TRIGGERED_RULES_METRIC,
                 // Every one of this rule's deliveries was accepted, so each
-                // reported the two spans it waited since its event was ingested.
+                // reported the spans it waited since its event was ingested,
+                // the span until it succeeded among them.
                 DELIVERY_LATENCY_METRICS[0],
                 DELIVERY_LATENCY_METRICS[1],
+                DELIVERY_LATENCY_METRICS[2],
             ],
         );
         expected_series.extend(rule_series(
@@ -482,7 +484,8 @@ async fn each_delivery_is_counted_on_its_own_rules_invocation_metric() {
                 MATCHED_EVENTS_METRIC,
                 TRIGGERED_RULES_METRIC,
                 // This rule's invocations were MADE and refused, so each reported
-                // the two spans it waited, as an accepted one does.
+                // the two spans it waited, as an accepted one does — and none of
+                // them reported a span until it succeeded, because none did.
                 DELIVERY_LATENCY_METRICS[0],
                 DELIVERY_LATENCY_METRICS[1],
             ],

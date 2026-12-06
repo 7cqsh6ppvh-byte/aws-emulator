@@ -410,8 +410,8 @@ async fn assert_reads(emulator: &Emulator, row: &Row, pass: u32, matched: f64) {
         metrics.push(INVOCATIONS_METRIC);
         metrics.push(INVOCATION_ATTEMPTS_METRIC);
         metrics.push(SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC);
-        // Each accepted handover also reported the two spans it waited since its
-        // event was ingested.
+        // Each accepted handover also reported the spans it waited since its
+        // event was ingested, the span until it succeeded among them.
         metrics.extend(DELIVERY_LATENCY_METRICS);
     }
     let expected = rule_series(row.bus, MATCHING_RULE, &metrics);

@@ -226,23 +226,41 @@ pub const INGESTION_TO_INVOCATION_START_LATENCY_METRIC: &str =
 pub const INGESTION_TO_INVOCATION_COMPLETE_LATENCY_METRIC: &str =
     "IngestionToInvocationCompleteLatency";
 
+/// The same span over a delivery that SUCCEEDED: how long the event waited
+/// between EventBridge receiving it and the target's invocation succeeding.
+///
+/// "IngestionToInvocationSuccessLatency: the time to process events, measured
+/// from when an event is ingested by EventBridge to when the invocation of a
+/// target is successful" (EventBridge's published metrics). It is the span the
+/// other two have for a delivery that WORKED, so a client reads "deliveries are
+/// succeeding, and this is how long they are taking" off this series alone —
+/// which is why an invocation the target refused, having a start and a completion
+/// as much as an accepted one, reports nothing here.
+pub const INGESTION_TO_INVOCATION_SUCCESS_LATENCY_METRIC: &str =
+    "IngestionToInvocationSuccessLatency";
+
 /// The `StandardUnit` a latency EventBridge publishes is measured in.
 pub const METRIC_UNIT_MILLISECONDS: &str = "Milliseconds";
 
 /// Milliseconds in a second, which is what a measured span is reported in.
 const MILLISECONDS_PER_SECOND: f64 = 1_000.0;
 
-/// Report the two spans one target invocation of the rule `rule` of `bus`
-/// waited since its event was ingested: `to_start` until the invocation was
-/// made, and `to_complete` until it was finished with.
+/// Report the spans one target invocation of the rule `rule` of `bus` waited
+/// since its event was ingested: `to_start` until the invocation was made,
+/// `to_complete` until it was finished with, and `to_success` until it SUCCEEDED,
+/// `None` for an invocation that did not.
 ///
-/// Reported for a handover whose target INVOCATION was MADE, whatever the target
-/// then answered: the series are about when a delivery started and when it was
-/// done, which an attempt the target refused has as much as one it took, so a
-/// handover nothing was invoked for has no span to report and nothing is
-/// published for it. Both spans are measured differences between the instant this
-/// service received the event and an instant of the delivery itself, never
-/// figures chosen for them.
+/// The first two are reported for a handover whose target INVOCATION was MADE,
+/// whatever the target then answered: those series are about when a delivery
+/// started and when it was done, which an attempt the target refused has as much
+/// as one it took, so a handover nothing was invoked for has no span to report
+/// and nothing is published for it. The third is reported only where the
+/// invocation SUCCEEDED, because that is the event it measures the wait to; an
+/// invocation that was refused leaves its series untouched rather than reporting
+/// a zero into it, so the series holds the waits of the deliveries that worked
+/// and nothing else. Every span is a measured difference between the instant this
+/// service received the event and an instant of the delivery itself, never a
+/// figure chosen for it.
 ///
 /// One observation of each per delivery, in `Milliseconds`, on each series the
 /// namespace is published under ([`dimension_sets`]): a reader asks for the
@@ -255,12 +273,20 @@ pub fn count_ingestion_to_invocation_latency(
     rule: &str,
     to_start: ::std::time::Duration,
     to_complete: ::std::time::Duration,
+    to_success: Option<::std::time::Duration>,
 ) {
     let mut written = ::std::collections::BTreeSet::new();
     for (metric, span) in [
-        (INGESTION_TO_INVOCATION_START_LATENCY_METRIC, to_start),
-        (INGESTION_TO_INVOCATION_COMPLETE_LATENCY_METRIC, to_complete),
+        (INGESTION_TO_INVOCATION_START_LATENCY_METRIC, Some(to_start)),
+        (
+            INGESTION_TO_INVOCATION_COMPLETE_LATENCY_METRIC,
+            Some(to_complete),
+        ),
+        (INGESTION_TO_INVOCATION_SUCCESS_LATENCY_METRIC, to_success),
     ] {
+        let Some(span) = span else {
+            continue;
+        };
         append_rule_observation(
             cloudwatch,
             metric,

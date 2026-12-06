@@ -446,10 +446,12 @@ async fn each_counter_is_served_under_its_own_dimension_sets() {
                 INVOCATIONS_METRIC,
                 INVOCATION_ATTEMPTS_METRIC,
                 SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC,
-                // Every delivery was accepted, so each one reported the two spans
-                // it waited since its event was ingested.
+                // Every delivery was accepted, so each one reported the spans
+                // it waited since its event was ingested, the span until it
+                // succeeded among them.
                 DELIVERY_LATENCY_METRICS[0],
                 DELIVERY_LATENCY_METRICS[1],
+                DELIVERY_LATENCY_METRICS[2],
             ],
         );
         let series = published_series(&emulator).await;

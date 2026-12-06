@@ -316,13 +316,17 @@ async fn every_attempted_handover_counts_one_attempt_whatever_it_came_to() {
         if row.admitted {
             metrics.push(INVOCATIONS_METRIC);
             metrics.push(SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC);
+            // The target TOOK this handover, so it also reported the span it
+            // waited until its invocation SUCCEEDED.
+            metrics.push(DELIVERY_LATENCY_METRICS[2]);
         } else {
             metrics.push(FAILED_INVOCATIONS_METRIC);
             metrics.push(INVOCATIONS_SENT_TO_DLQ_METRIC);
         }
         // Every handover here had its invocation MADE, so each reported the two
         // spans it waited since its event was ingested, whichever way it went.
-        metrics.extend(DELIVERY_LATENCY_METRICS);
+        metrics.push(DELIVERY_LATENCY_METRICS[0]);
+        metrics.push(DELIVERY_LATENCY_METRICS[1]);
         let series = published_series(&emulator).await;
         assert_eq!(
             ordered(&series),

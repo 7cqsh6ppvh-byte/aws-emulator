@@ -38,7 +38,8 @@ use service_com_amazonaws_eventbridge_awsevents::state::{
     ComAmazonawsEventbridgeAwseventsState, InvocationOutcome, DEFAULT_EVENT_BUS_NAME,
     EVENT_BUS_NAME_DIMENSION, FAILED_INVOCATIONS_METRIC,
     INGESTION_TO_INVOCATION_COMPLETE_LATENCY_METRIC,
-    INGESTION_TO_INVOCATION_START_LATENCY_METRIC, INVOCATIONS_CREATED_METRIC,
+    INGESTION_TO_INVOCATION_START_LATENCY_METRIC,
+    INGESTION_TO_INVOCATION_SUCCESS_LATENCY_METRIC, INVOCATIONS_CREATED_METRIC,
     INVOCATIONS_METRIC, INVOCATIONS_SENT_TO_DLQ_METRIC, INVOCATION_ATTEMPTS_METRIC,
     MATCHED_EVENTS_METRIC, METRIC_NAMESPACE, RULE_NAME_DIMENSION, SERVICE_PRINCIPAL,
     SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC, TRIGGERED_RULES_METRIC,
@@ -1375,12 +1376,18 @@ pub(crate) const RULE_METRICS: [&str; 8] = [
     INVOCATIONS_SENT_TO_DLQ_METRIC,
 ];
 
-/// The two LATENCIES an accepted handover reports beside those counters: the span
-/// until its invocation was made and the span until that invocation was finished
-/// with. Named here for the same reason [`RULE_METRICS`] is.
-pub(crate) const DELIVERY_LATENCY_METRICS: [&str; 2] = [
+/// The three LATENCIES an accepted handover reports beside those counters: the
+/// span until its invocation was made, the span until that invocation was
+/// finished with, and the span until it SUCCEEDED. Named here for the same reason
+/// [`RULE_METRICS`] is.
+///
+/// The first two are reported by every invocation that was MADE, whichever way it
+/// went, so a suite about a REFUSED delivery expects those two alone; the third is
+/// a fact about a delivery that worked, which is why it comes last.
+pub(crate) const DELIVERY_LATENCY_METRICS: [&str; 3] = [
     INGESTION_TO_INVOCATION_START_LATENCY_METRIC,
     INGESTION_TO_INVOCATION_COMPLETE_LATENCY_METRIC,
+    INGESTION_TO_INVOCATION_SUCCESS_LATENCY_METRIC,
 ];
 
 /// The THREE dimension sets each `AWS/Events` series is published under, named
@@ -1757,11 +1764,13 @@ async fn a_delivery_the_targets_role_bars_is_dead_lettered_and_counted() {
                             SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC,
                             MATCHED_EVENTS_METRIC,
                             TRIGGERED_RULES_METRIC,
-                            // The two spans that accepted handover waited since
-                            // its event was ingested, which a delivery that was
-                            // made reports beside the counts.
+                            // The spans that accepted handover waited since its
+                            // event was ingested, which a delivery that was made
+                            // reports beside the counts — and, because the target
+                            // took it, the span until it SUCCEEDED as well.
                             INGESTION_TO_INVOCATION_START_LATENCY_METRIC,
                             INGESTION_TO_INVOCATION_COMPLETE_LATENCY_METRIC,
+                            INGESTION_TO_INVOCATION_SUCCESS_LATENCY_METRIC,
                         ],
                     )),
                     "case {:?}: expected the rule's own match and accepted-handover series, \
@@ -1862,7 +1871,8 @@ async fn a_delivery_the_targets_role_bars_is_dead_lettered_and_counted() {
                             TRIGGERED_RULES_METRIC,
                             // The invocation was MADE and refused, so the two
                             // spans it waited are reported as any other
-                            // invocation's are.
+                            // invocation's are — and the span until it succeeded
+                            // is not, because it did not.
                             INGESTION_TO_INVOCATION_START_LATENCY_METRIC,
                             INGESTION_TO_INVOCATION_COMPLETE_LATENCY_METRIC,
                         ],

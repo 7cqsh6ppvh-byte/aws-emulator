@@ -4523,10 +4523,12 @@ async fn dead_letter(
 /// waited: from EventBridge receiving the event to that invocation being made,
 /// and to that invocation being finished with, on the rule's
 /// `IngestionToInvocationStartLatency` and
-/// `IngestionToInvocationCompleteLatency`
+/// `IngestionToInvocationCompleteLatency`; a handover the target ACCEPTED reports
+/// the span until its invocation SUCCEEDED as well, on the rule's
+/// `IngestionToInvocationSuccessLatency`
 /// ([`crate::state::count_ingestion_to_invocation_latency`]). They are the facts
-/// about a delivery that are not tallies, and both are measured rather than
-/// chosen.
+/// about a delivery that are not tallies, and all of them are measured rather
+/// than chosen.
 ///
 /// The decision is EventBridge's; where the metric LIVES and how it is appended
 /// is CloudWatch's, so the write itself is [`crate::state::count_invocation`] /
@@ -4591,12 +4593,20 @@ fn count_invocation(
             .duration_since(handover.ingested)
             .unwrap_or_default()
             .max(to_start);
+        // And, for a handover the target ACCEPTED, the span until that
+        // invocation SUCCEEDED, which is the instant it was finished with:
+        // success is what that series measures the wait to, so an invocation
+        // that was refused reports nothing into it rather than a zero, and the
+        // series holds the waits of the deliveries that worked and nothing else.
+        let to_success = matches!(outcome, crate::state::InvocationOutcome::Invoked)
+            .then_some(to_complete);
         crate::state::count_ingestion_to_invocation_latency(
             &mut cloudwatch.lock(),
             bus,
             rule,
             to_start,
             to_complete,
+            to_success,
         );
     }
     if dead_lettered {
