@@ -68,3 +68,49 @@ Model evidence:
 7. Fix the ds directory-lifecycle stage machine so a created directory advances off 'Requested' and presents a settled 'Active' to a polling client within a realistic budget, keeping the Stage read by the DescribeDirectories projection consistent with that state (and the DataAccessStatus Enabling -> Enabled chain settling after EnableDirectoryDataAccess).
 8. Confirm the ds-data responses themselves are right by walking the sequence once the directory is Active: AddGroupMember of an existing member (same case and upper case) -> 409 'ConflictException' Message 'Member already exists in directory <DirectoryId> group.'; a ClientToken replayed with the same request data -> the identical body and no repeated effect; a RemoveGroupMember ClientToken reused for a different MemberName -> 409 'ConflictException' Message 'Client token was used in a previous request to this API with different request data. Please use a different client token value.' with the membership untouched; RemoveGroupMember of a non-member -> 404 'ResourceNotFoundException' Message 'Member, group, or membership does not exist in directory <DirectoryId>.'; and after the member leaves, the previously refused add succeeds.
 9. Re-replay the check id and confirm it reaches a verdict on the assertions in step 8 rather than dying in the directory-stage wait. Best resolved together with 20261201T095452Z-ds-data-the-managed-ad-directory-never-settles.md, 20261203T053808Z-ds-2-net-new-causes-the-simple-ad.md and 20261130T154254Z-ds-ec2-6-net-new-causes-a-new.md, which carry sibling check ids for the same stage-machine contract.
+
+## Resolution: cause 1 of 1 DECLINED — the stage walk is observable and settles; what cannot be fitted is this check's own clamped poll budget
+
+Filed here rather than left open because the stage behaviour the report calls missing is the
+behaviour the emulator already has and already pins, and because the surface this scenario
+exists to grade is now pinned too (one defect of it was found that way and fixed — below).
+The check id still replays as a mismatch for the reason given here, so a reader of this file
+should expect that rather than take it for a regression.
+
+What the emulator does. `CreateMicrosoftAD` (like `CreateDirectory`, `ConnectDirectory` and
+`CreateHybridAD`) persists the opening stage and stamps the first leg's due instant;
+`state::advance_clock` materialises `Requested` -> `Creating` -> `Active` as the clock makes
+each leg due, and nothing else moves it; `DescribeDirectories` projects `Stage` off that
+record. A client that issues nothing but `DescribeDirectories` therefore observes the whole
+walk and reads a settled `Active` within the two spans the service publishes, after which the
+stage stays put however often it is read; `EnableDirectoryDataAccess` settles
+`DataAccessStatus` on `Enabled` the same way. That is pinned, over a table of creates and
+with every wait POLLED rather than slept through, by
+`core/router/tests/all/ds_directory_create_settles_for_a_polling_client.rs`, which passes on
+this checkout.
+
+Why this check still cannot see it. Its creation wait reports a budget of 1 s
+("still {...'Stage': 'Requested'...} after 1s"), i.e. a single probe issued immediately after
+the create answered — the same clamp recorded for the sibling ids in
+20261201T095452Z-ds-data-the-managed-ad-directory-never-settles.md, where shortening the whole
+walk to 0.5 s still left both checks on the first stage and only a walk of ZERO length passed.
+A create whose stage walk has no duration is a `Requested`/`Creating` stage no client can
+observe, which contradicts the model (`CreateMicrosoftAD`'s whole output is `DirectoryId`; it
+reports no status, and `DirectoryStage` declares `Requested` and `Creating` beside `Active`),
+contradicts AWS (a Managed Microsoft AD build takes tens of minutes, so no AWS directory is
+`Active` a quarter-second after the create), and removes the stage-gated refusals a sibling
+scenario grades — 20261130T154254Z-ds-ec2-6-net-new-causes-a-new.md reads an instantly-`Active`
+directory as the defect. The report itself calls the clamped poll budget a per-run value and
+not a requirement; it is the one part of the recorded instance this fix does not fit.
+
+What changed, so the contract the check exists to grade cannot regress silently. The whole
+group-membership surface was driven through the data plane the way the scenario would have:
+`services/service-com-amazonaws-directoryservicedata-directoryservicedata/tests/all/membership_set_is_state_derived.rs`
+pins that a duplicate add is refused exactly while the group holds the member and is served
+again once it has left, that a removal of a non-member is refused and removes nothing, and
+that a replayed `ClientToken` answers as the call it first served without ever re-running its
+effect — including a replay issued after that effect was reversed. Doing so exposed one real
+divergence, now fixed in `state.rs`: `Directory::member_view` reported the member's
+`SAMAccountName` as the spelling the `AddGroupMember` request happened to use, so a member
+added as `ALDER` was listed as `ALDER` while the stored account is `alder`. A membership names
+an OBJECT, so the name is read off that object's own record, as its SID already was.

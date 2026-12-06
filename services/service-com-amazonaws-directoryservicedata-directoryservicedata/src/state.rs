@@ -570,11 +570,13 @@ pub fn project_attributes(
 
 /// One member of a group: which object is in it, and what kind of object that is.
 ///
-/// The member's SID is NOT copied here; it is read from the member's own record, so
-/// one object has one SID. [`Directory::member_view`] does that read.
+/// Neither the member's SID nor the name it answers to is copied here; both are read from
+/// the member's own record, so one object has one SID and one name wherever it is listed.
+/// [`Directory::member_view`] does that read.
 #[derive(Debug, Clone)]
 pub struct Membership {
-    /// The member's name as the `AddGroupMember` call gave it.
+    /// The member's name as the `AddGroupMember` call gave it, which names the object the
+    /// membership holds: its folded form is that object's key.
     pub member_name: String,
     /// One of `MemberType`'s modelled values.
     pub member_type: String,
@@ -776,19 +778,30 @@ impl Directory {
             })
     }
 
-    /// The `Member` view of a membership: the member's own record is where its SID
-    /// comes from. `None` when that record is gone, which is how a membership no
-    /// delete reached would be reported.
+    /// The `Member` view of a membership: a membership names an OBJECT of the directory,
+    /// so every attribute of the member this view reports — its SID and the account name
+    /// it answers to — is read from that object's own record. One object therefore answers
+    /// with one name and one SID wherever it is listed, whichever spelling of its
+    /// case-insensitive name the add that recorded the membership happened to use.
+    ///
+    /// `None` when that record is gone, which is how a membership no delete reached would
+    /// be reported.
     pub fn member_view(&self, membership: &Membership) -> Option<Member> {
         let key = fold(&membership.member_name);
-        let sid = match membership.member_type.as_str() {
-            USER_MEMBER_TYPE => self.users.get(&key)?.sid.clone(),
-            GROUP_MEMBER_TYPE => self.groups.get(&key)?.sid.clone(),
+        let (sid, sam_account_name) = match membership.member_type.as_str() {
+            USER_MEMBER_TYPE => {
+                let user = self.users.get(&key)?;
+                (user.sid.clone(), user.sam_account_name.clone())
+            }
+            GROUP_MEMBER_TYPE => {
+                let group = self.groups.get(&key)?;
+                (group.sid.clone(), group.sam_account_name.clone())
+            }
             _ => return None,
         };
         Some(Member {
             sid,
-            sam_account_name: membership.member_name.clone(),
+            sam_account_name,
             member_type: membership.member_type.clone(),
         })
     }
