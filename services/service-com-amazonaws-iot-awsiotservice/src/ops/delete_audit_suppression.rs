@@ -1,15 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteAuditSuppression
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteAuditSuppression`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteAuditSuppression::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Deletes a Device Defender audit suppression: the record that filtered out the findings
+//! one audit check makes about one resource stops existing.
+//!
+//! A suppression has no name, id or ARN of its own — the PAIR `checkName` +
+//! `resourceIdentifier` is its identity ([`crate::state::AuditSuppressionKey`]) — so the
+//! delete removes the ONE record that pair addresses and leaves every other suppression as
+//! it was. The record is removed outright rather than flagged, so `DescribeAuditSuppression`
+//! and `ListAuditSuppressions` stop reporting it and the pair is free for a later create.
+//!
+//! The pair is read the way every operation of the family reads it
+//! ([`crate::state::audit_suppression_key`]), so a check outside the account's catalog of
+//! audit checks, or an identifier that identifies no resource, is the modelled
+//! `InvalidRequestException` (HTTP 400) here exactly as it is to the create and the read, and
+//! such a request removes nothing.
+//!
+//! A pair the account holds NO suppression for is a SUCCESS, not a refusal: this operation
+//! models no not-found error at all — unlike the read and the update, which both model
+//! `ResourceNotFoundException` — so a delete of a suppression that is already gone is
+//! idempotent and leaves the store as it was.
 //!
 //! ## Shape of an operation
 //!
@@ -104,6 +115,52 @@ impl From<DeleteAuditSuppressionErrorModeled> for DeleteAuditSuppressionError {
     }
 }
 
+/// Refuse this request as invalid, with the operation's modelled `InvalidRequestException`
+/// ("The request is not valid", HTTP 400).
+///
+/// The rules the message states live with the suppression the request asked for
+/// ([`crate::state::AuditSuppressionRefusal`]), so the delete refuses a pair that addresses
+/// no suppression in the same words the create and the read do.
+fn invalid_request(message: String) -> DeleteAuditSuppressionError {
+    DeleteAuditSuppressionErrorModeled::InvalidRequestException(InvalidRequestException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// Record this state-changing call for attribution: the operation, the identity the request
+/// PRESENTED (the SigV4 access key id, a public identifier and never a secret), the request
+/// target, the suppression the call named — both halves of the pair, the identifier as the
+/// JSON object of the members it named ([`crate::state::resource_identifier_json`]) — and how
+/// the call ended.
+///
+/// A delete is the one call that makes a suppression stop existing, so without a record
+/// nothing about it is observable afterwards. Every request-derived field goes through
+/// [`crate::state::audit_field`], which bounds it and strips the control characters that
+/// would otherwise forge a second record; the subscriber supplies the timestamp.
+fn audit(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    check_name: &str,
+    resource_identifier: &ResourceIdentifier,
+    outcome: &'static str,
+) {
+    let parts = ctx.parts();
+    ::tracing::info!(
+        target: "emulator::audit",
+        service = ctx.identity().signing_name(),
+        operation = "DeleteAuditSuppression",
+        access_key_id = %crate::state::audit_field(&::engine::extract_akid(&parts.headers)),
+        request_target =
+            %crate::state::audit_field(&format!("{} {}", parts.method, parts.uri.path())),
+        check_name = %crate::state::audit_field(check_name),
+        resource_identifier = %crate::state::audit_field(
+            &crate::state::resource_identifier_json(resource_identifier)
+        ),
+        outcome,
+        "state-changing operation"
+    );
+}
+
 /// The `DeleteAuditSuppression` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -140,18 +197,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteAuditSuppression` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteAuditSuppressionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteAuditSuppression"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteAuditSuppressionErrorModeled::InternalFailureException(InternalFailureException {
+                message: Some("the IoT emulator has no state store attached".to_string()),
+            })
+        })?;
+
+        // WHICH record this call is about is read first, through the one reading of this
+        // family's identity every operation of it makes: the check must name an audit check
+        // and the identifier must identify a resource. A request that addresses no
+        // suppression at all is refused before the store is touched, so it removes nothing.
+        let key = crate::state::audit_suppression_key(&input.check_name, &input.resource_identifier)
+            .map_err(|refusal| invalid_request(refusal.message()))?;
+
+        // "Deletes a Device Defender audit suppression": the pair is the identity and the
+        // record's key in the store, so deleting it is removing that one record — and it is
+        // removed outright, so every reader of the store stops reporting it.
+        let removed = state.lock().audit_suppressions.remove(&key).is_some();
+
+        // What the call DID, which is the one thing a later reader cannot recover: a removed
+        // suppression leaves nothing behind to be read.
+        audit(
+            ctx,
+            &input.check_name,
+            &input.resource_identifier,
+            if removed {
+                "deleted"
+            } else {
+                "no-such-audit-suppression"
+            },
+        );
+
+        // A pair the account holds no suppression for is NOT refused: this operation models
+        // no not-found error, so the delete is idempotent and reports the same 200 whether it
+        // removed a record or found none. `DeleteAuditSuppressionResponse` models no members,
+        // so that the suppression is gone is read back through `DescribeAuditSuppression` and
+        // `ListAuditSuppressions`.
+        Ok(DeleteAuditSuppressionOutput {})
     }
 }
