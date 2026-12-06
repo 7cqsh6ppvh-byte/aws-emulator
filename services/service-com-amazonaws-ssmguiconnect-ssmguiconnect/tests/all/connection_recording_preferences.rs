@@ -2707,3 +2707,143 @@ async fn the_regions_holding_a_record_are_capped() {
     .await;
     assert_reports_nothing(&router, held, "freeing room").await;
 }
+
+// ---------------------------------------------------------------------------
+// One record, one answer — every site that reports a stored record builds its
+// response from the same derivation
+// ---------------------------------------------------------------------------
+
+/// RULE: what a response reports for a stored record is ONE derivation of that record —
+/// its preferences, and the `ClientToken` of the write that stored it rather than the
+/// answering request's own — so every site that answers for a stored record reports it
+/// member for member alike: the Update that writes it, a replay of that Update's token,
+/// and every later Get.
+///
+/// Each row drives all three sites over the same stored record and asserts the bodies are
+/// EQUAL, so a site deriving either member its own way could not pass. The three requests
+/// deliberately carry different payloads — the replay sends other preferences, the Get
+/// sends no body at all — so no answer can agree by echoing its own request instead of
+/// reading the record.
+///
+/// Rows differ along what the derivation generalises over: the stored bucket's owner and
+/// the form and length of its name (a hyphenated label, dotted labels, and the 63- and
+/// 3-character ends of the pattern's bound), the `KMSKeyArn` (a long one and the shortest
+/// its `@length(1, 2048)` admits), and where the reported token came from —
+/// caller-supplied at each bound of its modelled `@length(1, 64)`, and service-minted for
+/// a request that omitted it. `RecordingDestinations$S3Buckets` is `@length(1, 1)`
+/// (`smithy_query(query="shape", shape="S3Buckets")`), so the list length is not an axis a
+/// row can vary.
+#[tokio::test]
+async fn every_response_site_reports_a_stored_record_identically() {
+    // The longest `ClientToken` the modelled `@length(1, 64)` admits.
+    let longest_token = "t".repeat(64);
+
+    // (case, the preferences stored, the token the Update carries — `None` omits it)
+    let cases: [(&str, serde_json::Value, Option<&str>); 5] = [
+        (
+            "a hyphenated bucket name, the shortest caller token",
+            preferences("123456789012", "my-rdp-recordings", KEY_ARN),
+            Some("t"),
+        ),
+        (
+            "dotted bucket labels, the longest caller token",
+            preferences("210987654321", "logs.rdp.recordings", KEY_ARN),
+            Some(longest_token.as_str()),
+        ),
+        (
+            "the longest bucket name (63, the pattern's upper bound)",
+            preferences(
+                "999999999999",
+                "a234567890123456789012345678901234567890123456789012345678901b",
+                KEY_ARN,
+            ),
+            Some("longest-name-token"),
+        ),
+        (
+            "the shortest bucket name (3), with a service-minted token",
+            preferences("000000000000", "abc", KEY_ARN),
+            None,
+        ),
+        (
+            "the shortest key arn, with a service-minted token",
+            preferences("123456789012", "short-key-arn-bucket", "k"),
+            None,
+        ),
+    ];
+
+    for (case, stored, token) in cases {
+        let router = enrolled_router().await;
+
+        let mut body = serde_json::json!({ "ConnectionRecordingPreferences": stored.clone() });
+        if let Some(token) = token {
+            body["ClientToken"] = serde_json::Value::String(token.to_string());
+        }
+
+        // The FRESH write's answer.
+        let (status, written) = call(&router, "UpdateConnectionRecordingPreferences", body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the Update to answer 200, got {status} with {written:?}"
+        );
+        assert_eq!(
+            written["ConnectionRecordingPreferences"], stored,
+            "case {case:?}: expected the Update to report what it stored, got {written:?}"
+        );
+        let reported_token = written["ClientToken"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a ClientToken, got {written:?}"))
+            .to_string();
+        match token {
+            Some(token) => assert_eq!(
+                reported_token, token,
+                "case {case:?}: expected the caller's own token back, got {written:?}"
+            ),
+            // A request that omitted the token gets the service-provided one, inside its
+            // modelled `@length(1, 64)`.
+            None => assert!(
+                (1..=64).contains(&reported_token.chars().count()),
+                "case {case:?}: expected a service-minted token inside @length(1, 64), got \
+                 {reported_token:?}"
+            ),
+        }
+
+        // The REPLAY's answer, for the same token and other preferences: the record's, not
+        // this request's.
+        let (status, replayed) = call(
+            &router,
+            "UpdateConnectionRecordingPreferences",
+            serde_json::json!({
+                "ConnectionRecordingPreferences":
+                    preferences("555555555555", "replay-payload-bucket", KEY_ARN),
+                "ClientToken": reported_token,
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the replay to answer 200, got {status} with {replayed:?}"
+        );
+        assert_eq!(
+            replayed, written,
+            "case {case:?}: expected the replay to report the stored record exactly as the \
+             write did, got {replayed:?} against {written:?}"
+        );
+
+        // And the READ's answer, which carries no payload to echo.
+        let (status, read) = call(
+            &router,
+            "GetConnectionRecordingPreferences",
+            serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the Get to answer 200, got {status} with {read:?}"
+        );
+        assert_eq!(
+            read, written,
+            "case {case:?}: expected the Get to report the stored record exactly as the write \
+             did, got {read:?} against {written:?}"
+        );
+    }
+}

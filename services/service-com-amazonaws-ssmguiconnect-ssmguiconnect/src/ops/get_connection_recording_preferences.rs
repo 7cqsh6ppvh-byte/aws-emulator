@@ -80,7 +80,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::{audit, AuditOutcome};
+use crate::state::{audit, AuditOutcome, StoredPreferencesResponse};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -112,6 +112,19 @@ pub type GetConnectionRecordingPreferencesError = crate::scaffolded::Scaffolded<
 impl From<GetConnectionRecordingPreferencesErrorModeled> for GetConnectionRecordingPreferencesError {
     fn from(modeled: GetConnectionRecordingPreferencesErrorModeled) -> Self {
         crate::scaffolded::Scaffolded::Modeled(modeled)
+    }
+}
+
+/// This operation's modelled output shape, built from what a stored record reports
+/// ([`crate::state::RecordingPrefsRecord::to_response`]) — the same derivation
+/// `UpdateConnectionRecordingPreferences` answers with, so a Get and the Update that
+/// wrote a record cannot report it differently.
+impl From<StoredPreferencesResponse> for GetConnectionRecordingPreferencesOutput {
+    fn from(response: StoredPreferencesResponse) -> Self {
+        Self {
+            client_token: response.client_token,
+            connection_recording_preferences: response.connection_recording_preferences,
+        }
     }
 }
 
@@ -200,9 +213,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         audit(Self::NAME, ctx, AuditOutcome::PreferencesRead);
-        Ok(GetConnectionRecordingPreferencesOutput {
-            client_token: Some(record.client_token.clone()),
-            connection_recording_preferences: Some(record.to_preferences()),
-        })
+        Ok(record.to_response().into())
     }
 }

@@ -99,7 +99,7 @@ use super::types::*;
 
 use crate::state::{
     audit, idempotency_key, AuditOutcome, IdempotentOperation, RecordingPrefsRecord,
-    StoredResponse,
+    StoredPreferencesResponse, StoredResponse,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -125,6 +125,22 @@ pub enum UpdateConnectionRecordingPreferencesErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::update_connection_recording_preferences::UpdateConnectionRecordingPreferencesError`).
 pub type UpdateConnectionRecordingPreferencesError = crate::scaffolded::Scaffolded<UpdateConnectionRecordingPreferencesErrorModeled>;
+
+/// This operation's modelled output shape, built from what a stored record reports
+/// ([`crate::state::RecordingPrefsRecord::to_response`]).
+///
+/// The derivation itself lives there and nowhere here, so the REPLAY branch and the
+/// FRESH-WRITE branch below are one computation: a change to what a response reports
+/// for a stored record cannot reach one branch and miss the other, and `Get`'s own
+/// output shape is built from the same place.
+impl From<StoredPreferencesResponse> for UpdateConnectionRecordingPreferencesOutput {
+    fn from(response: StoredPreferencesResponse) -> Self {
+        Self {
+            client_token: response.client_token,
+            connection_recording_preferences: response.connection_recording_preferences,
+        }
+    }
+}
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so the
 /// handler writes `Err(SomeModeledError.into())` rather than naming the wrapper
@@ -283,10 +299,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // still the one its Region holds, so a replay can never report a resource a
         // later Delete or Update has already changed.
         if let Some(StoredResponse::Updated(record)) = store.replayable_outcome(&key) {
-            let replayed = UpdateConnectionRecordingPreferencesOutput {
-                client_token: Some(record.client_token.clone()),
-                connection_recording_preferences: Some(record.to_preferences()),
-            };
+            let replayed: Self::Output = record.to_response().into();
             drop(store);
             audit(Self::NAME, ctx, AuditOutcome::IdempotentReplay);
             return Ok(replayed);
@@ -320,9 +333,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         drop(store);
         audit(Self::NAME, ctx, AuditOutcome::PreferencesWritten);
 
-        Ok(UpdateConnectionRecordingPreferencesOutput {
-            client_token: Some(record.client_token.clone()),
-            connection_recording_preferences: Some(record.to_preferences()),
-        })
+        Ok(record.to_response().into())
     }
 }

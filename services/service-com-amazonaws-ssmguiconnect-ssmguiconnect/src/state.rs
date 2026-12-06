@@ -20,6 +20,9 @@
 //! Besides the record this module owns the rules the operations share, so no handler
 //! can drift from another:
 //!
+//! * [`RecordingPrefsRecord::to_response`] — the one place a response is built from a
+//!   stored record, every member of it, so the Update that wrote the record, a replay of
+//!   that Update and every later Get cannot report the same record differently.
 //! * [`refuse_preferences`] — the modeled constraints on
 //!   `ConnectionRecordingPreferences` that the framework's boundary validator cannot
 //!   enforce (see that function's own docs), worded through the same
@@ -167,6 +170,24 @@ pub struct RecordingPrefsRecord {
     /// the next, so a replayed token can tell whether the record it wrote is still
     /// the one stored.
     pub last_updated: SystemTime,
+}
+
+/// What a response reports for a stored [`RecordingPrefsRecord`]: the `ClientToken` of
+/// the Update that wrote it and the preferences themselves, each `Option` as both
+/// modelled output shapes declare them.
+///
+/// Built only by [`RecordingPrefsRecord::to_response`], and converted into an
+/// operation's own modelled output shape by that operation's `From` impl — the shapes
+/// are distinct generated types with the same two members, so this is what keeps the
+/// derivation of those members in ONE place for every response site.
+#[derive(Debug, Clone)]
+pub struct StoredPreferencesResponse {
+    /// `UpdateConnectionRecordingPreferencesResponse$ClientToken` /
+    /// `GetConnectionRecordingPreferencesResponse$ClientToken` — the token of the write
+    /// that stored the record, never the reading request's own.
+    pub client_token: Option<String>,
+    /// `…Response$ConnectionRecordingPreferences` — what is stored, as the wire shape.
+    pub connection_recording_preferences: Option<ConnectionRecordingPreferences>,
 }
 
 /// One entry of `RecordingDestinations$S3Buckets`.
@@ -401,8 +422,24 @@ impl RecordingPrefsRecord {
         }
     }
 
-    /// The wire shape for what is stored. The ONE place a response is built from
-    /// the record, so Update and Get cannot report the same record differently.
+    /// Every member a response reports for this record — the ONE place a response is
+    /// built from the record, so the Update that wrote it, a replay of that Update and
+    /// every later Get cannot report the same record differently.
+    ///
+    /// Each operation turns this into its own modelled output shape through a `From`
+    /// impl, so a change to what a stored record reports is made here and lands in every
+    /// response site at once.
+    #[must_use]
+    pub fn to_response(&self) -> StoredPreferencesResponse {
+        StoredPreferencesResponse {
+            client_token: Some(self.client_token.clone()),
+            connection_recording_preferences: Some(self.to_preferences()),
+        }
+    }
+
+    /// The wire shape for what is stored: the
+    /// `ConnectionRecordingPreferences` member of [`Self::to_response`], which is where
+    /// a whole response is built.
     pub fn to_preferences(&self) -> ConnectionRecordingPreferences {
         ConnectionRecordingPreferences {
             recording_destinations: RecordingDestinations {
