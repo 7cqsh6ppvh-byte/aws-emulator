@@ -1948,44 +1948,181 @@ async fn an_ingestion_id_the_data_set_already_holds_is_refused_and_changes_nothi
     }
 }
 
+/// One operation addressed at an ingestion through the data set it refreshes: its name,
+/// its HTTP method, and the request body it needs — the refresh takes one, the read and
+/// the cancel take none.
+/// Source: smithy_query(query="operation",
+/// operation="CreateIngestion,DescribeIngestion,CancelIngestion").
+struct IngestionRoute {
+    operation: &'static str,
+    method: &'static str,
+    body: Option<Value>,
+}
+
+/// Every operation this crate serves at
+/// `/accounts/{AwsAccountId}/data-sets/{DataSetId}/ingestions/{IngestionId}`: the refresh
+/// that starts an ingestion, the read, and the cancel. (`ListIngestions`, the fourth
+/// operation addressed through a data set's ingestions, is still a stub and answers 501.)
+fn ingestion_routes() -> Vec<IngestionRoute> {
+    vec![
+        IngestionRoute {
+            operation: "CreateIngestion",
+            method: "PUT",
+            body: Some(json!({})),
+        },
+        IngestionRoute {
+            operation: "DescribeIngestion",
+            method: "GET",
+            body: None,
+        },
+        IngestionRoute {
+            operation: "CancelIngestion",
+            method: "DELETE",
+            body: None,
+        },
+    ]
+}
+
+/// Require every ingestion route addressed at `(region, account, data_set_id)` to refuse
+/// with 404, `ResourceNotFoundException`, and QuickSight's refresh-path wording for a data
+/// set it holds none of: the PREPARED DATA SOURCE named by the id the request's own path
+/// label carried, ending in a period, with no `ResourceType` — the member
+/// `ResourceNotFoundException` leaves optional and this miss is not classified by.
+async fn assert_prepared_data_source_not_found(
+    harness: &Harness,
+    case: &str,
+    region: &str,
+    account: &str,
+    data_set_id: &str,
+) {
+    let expected = format!("PreparedDataSource {data_set_id} is not found.");
+    for route in ingestion_routes() {
+        let operation = route.operation;
+        let (status, body) = harness
+            .call_in_region(
+                region,
+                route.method,
+                &format!("/accounts/{account}/data-sets/{data_set_id}/ingestions/ing-1"),
+                route.body.clone(),
+            )
+            .await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}/{operation}: a data set the account holds none of expected \
+             404, got {status} with {body}"
+        );
+        assert_eq!(
+            body["__type"],
+            json!("ResourceNotFoundException"),
+            "case {case:?}/{operation}: expected ResourceNotFoundException, got {body}"
+        );
+        assert_eq!(
+            body["Message"],
+            json!(expected),
+            "case {case:?}/{operation}: expected the message {expected:?}, got {:?}",
+            body["Message"]
+        );
+        assert!(
+            body.get("ResourceType").is_none(),
+            "case {case:?}/{operation}: this miss carries no ResourceType, got {:?}",
+            body.get("ResourceType")
+        );
+        // Nothing of the emulator's own rendering of the address reaches the caller: the
+        // id travels as the request sent it, with no ARN built around it.
+        let message = body["Message"].as_str().unwrap_or_default();
+        assert!(
+            !message.contains("arn:") && !message.contains(region) && !message.contains(account),
+            "case {case:?}/{operation}: the message must carry the id alone, got {message:?}"
+        );
+    }
+}
+
+/// One address an ingestion call is refused at: the case name, the region the call is
+/// signed for, the account it names, and the `DataSetId` label it carries.
+struct AbsentDataSet {
+    case: &'static str,
+    region: &'static str,
+    account: &'static str,
+    data_set_id: String,
+}
+
 #[tokio::test]
 async fn every_ingestion_call_on_a_data_set_the_account_does_not_hold_is_refused() {
     let harness = Harness::new();
     data_set_to_refresh(&harness, OTHER_ACCOUNT, "dset-elsewhere", "SPICE").await;
+    data_set_to_refresh(&harness, ACCOUNT, "dset-deleted", "SPICE").await;
+    let (status, body) = harness
+        .call(
+            "DELETE",
+            &format!("/accounts/{ACCOUNT}/data-sets/dset-deleted"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "fixture dset-deleted: the delete expected 200, got {status} with {body}"
+    );
 
-    // Rows: a data set this account never created, and one another account holds.
-    for data_set_id in ["dset-missing", "dset-elsewhere"] {
-        let expected = json!(format!(
-            "DataSet {} is not found",
-            data_set_arn(ACCOUNT, data_set_id)
-        ));
-        let (status, body) = create_ingestion(&harness, ACCOUNT, data_set_id, "ing-1", None).await;
-        assert_eq!(
-            status, 404,
-            "case {data_set_id}: create expected 404, got {status} with {body}"
-        );
-        assert_eq!(
-            body["Message"], expected,
-            "case {data_set_id}: create must name the data set the path addressed: {body}"
-        );
-        let (status, body) = describe_ingestion(&harness, ACCOUNT, data_set_id, "ing-1").await;
-        assert_eq!(
-            status, 404,
-            "case {data_set_id}: describe expected 404, got {status} with {body}"
-        );
-        assert_eq!(
-            body["Message"], expected,
-            "case {data_set_id}: describe must name the data set the path addressed: {body}"
-        );
-        let (status, body) = cancel_ingestion(&harness, ACCOUNT, data_set_id, "ing-1").await;
-        assert_eq!(
-            status, 404,
-            "case {data_set_id}: cancel expected 404, got {status} with {body}"
-        );
-        assert_eq!(
-            body["Message"], expected,
-            "case {data_set_id}: cancel must name the data set the path addressed: {body}"
-        );
+    // Rows: a data set this account never created, one another account holds, and one
+    // this account held and deleted — over `DataSetId`s of different length and
+    // composition, different accounts and different signed regions, because the id the
+    // message names is the request's own and nothing else about the address enters it.
+    // `DataSetId` targets `ResourceId`, which carries no pattern and no length bound, so
+    // any id the URI can hold is admissible.
+    // Source: smithy_query(query="shape", shape="ResourceId,AwsAccountId").
+    let rows = vec![
+        AbsentDataSet {
+            case: "an id nothing created",
+            region: REGION,
+            account: ACCOUNT,
+            data_set_id: "dset-missing".to_string(),
+        },
+        AbsentDataSet {
+            case: "an id another account holds",
+            region: REGION,
+            account: ACCOUNT,
+            data_set_id: "dset-elsewhere".to_string(),
+        },
+        AbsentDataSet {
+            case: "a data set this account deleted",
+            region: REGION,
+            account: ACCOUNT,
+            data_set_id: "dset-deleted".to_string(),
+        },
+        AbsentDataSet {
+            case: "an id of one character, signed for another region",
+            region: "eu-central-1",
+            account: ACCOUNT,
+            data_set_id: "d".to_string(),
+        },
+        AbsentDataSet {
+            case: "dashes, underscores and mixed case, under another account",
+            region: "us-east-1",
+            account: OTHER_ACCOUNT,
+            data_set_id: "Sales_Orders-2024".to_string(),
+        },
+        AbsentDataSet {
+            case: "a long id",
+            region: "ap-southeast-2",
+            account: "999999999999",
+            data_set_id: "d".repeat(96),
+        },
+        AbsentDataSet {
+            case: "an id that reads like the tail of an ARN",
+            region: REGION,
+            account: ACCOUNT,
+            data_set_id: "dataset-arn-lookalike".to_string(),
+        },
+    ];
+    for row in &rows {
+        assert_prepared_data_source_not_found(
+            &harness,
+            row.case,
+            row.region,
+            row.account,
+            &row.data_set_id,
+        )
+        .await;
     }
 
     // Nothing was stored for any of those calls.
@@ -2000,6 +2137,23 @@ async fn every_ingestion_call_on_a_data_set_the_account_does_not_hold_is_refused
     assert!(
         held.is_empty(),
         "a refused create must store nothing, left: {held:?}"
+    );
+
+    // And the data set another account does hold still serves its refresh, so those
+    // refusals came from the address the call named rather than from a broken path. (A
+    // miss on the INGESTION of a data set that IS held is a different refusal, named by
+    // the ingestion's own ARN and classified as one:
+    // `a_read_or_cancel_of_an_ingestion_the_data_set_does_not_hold_is_refused` below.)
+    let (status, body) =
+        create_ingestion(&harness, OTHER_ACCOUNT, "dset-elsewhere", "ing-1", None).await;
+    assert_eq!(
+        status, 200,
+        "the held data set must still serve a refresh, got {status} with {body}"
+    );
+    assert_eq!(
+        body["IngestionId"],
+        json!("ing-1"),
+        "the refresh must report the ingestion it started: {body}"
     );
 }
 

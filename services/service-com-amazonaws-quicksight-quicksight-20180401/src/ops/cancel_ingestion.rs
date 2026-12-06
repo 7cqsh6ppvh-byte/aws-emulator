@@ -171,19 +171,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // An ingestion is addressed through the data set it refreshes, so a data set
-        // this account does not hold cannot hold the ingestion either.
+        // this account does not hold cannot hold the ingestion either. The refresh path
+        // names that data set the way QuickSight's own ingestion subsystem does — by the
+        // id the request carried — and does not classify the miss with a resource type.
         if !store
             .data_sets
             .contains_key(&(input.aws_account_id.clone(), input.data_set_id.clone()))
         {
             return Err(CancelIngestionErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::data_set_not_found_message(
-                        &region,
-                        &input.aws_account_id,
+                    message: Some(crate::state::prepared_data_source_not_found_message(
                         &input.data_set_id,
                     )),
-                    resource_type: Some("DATA_SET".to_string()),
+                    resource_type: None,
                     request_id: Some(request_id),
                 },
             )

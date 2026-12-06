@@ -15,6 +15,11 @@
 //!   `"Folder: <arn> not found"`. A resource that joins two others, such as a folder's
 //!   membership, has no ARN of its own, so it is named by the ARNs of both — the
 //!   member's first, then the folder's;
+//! * a data set an INGESTION is addressed through belongs to QuickSight's refresh path,
+//!   which names it by the identifier the request carried rather than by an ARN and calls
+//!   it a prepared data source ([`prepared_data_source_not_found_message`]), so an
+//!   ingestion call's miss on the data set reads differently from a data-set-keyed call's
+//!   ([`data_set_not_found_message`]);
 //! * a namespace is named by the name the request carried; the refusal a namespace WRITE
 //!   reports closes with a clause naming the call that failed — its operation's verb, the
 //!   namespace and the account — so a client can tell which call failed apart from a plain
@@ -207,6 +212,27 @@ pub fn data_source_status_message(data_source_arn: &str, status: &str) -> String
 /// The resource kind an ingestion message names, as the service's own `Ingestion` shape
 /// spells it.
 const INGESTION: &str = "Ingestion";
+
+/// The resource kind the ingestion path names a data set by: the data set prepared for
+/// SPICE that an ingestion refreshes, spelled the way QuickSight's refresh subsystem
+/// spells it — the same noun its refresh-schedule allowance reports
+/// ([`refresh_schedule_limit_message`]), capitalised here because it leads the sentence.
+const PREPARED_DATA_SOURCE: &str = "PreparedDataSource";
+
+/// The miss an ingestion operation reports for a `DataSetId` the account holds no data
+/// set under — the same text whether the call starts an ingestion, reads one or cancels
+/// one.
+///
+/// The ingestion path words this miss its own way, and words it about its own resource:
+/// the data set is reported as the prepared data source the refresh would have loaded,
+/// named by the identifier the request's path label carried rather than by an ARN built
+/// around it, and the sentence ends in a period — unlike the
+/// `"<Kind> <arn> is not found"` a data-set-keyed call reports
+/// ([`data_set_not_found_message`]). Nothing in it is read off the service's state or its
+/// own identity, so no region and no account rendering reaches the caller.
+pub fn prepared_data_source_not_found_message(data_set_id: &str) -> String {
+    format!("{PREPARED_DATA_SOURCE} {data_set_id} is not found.")
+}
 
 /// The conflict `CreateIngestion` reports for an `IngestionId` the data set already
 /// holds an ingestion under.
