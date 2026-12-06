@@ -944,9 +944,23 @@ fn directory_placement(
     // The NAME has to be a directory bucket's, and has to name the zone the bucket is
     // placed in: the zone segment of the name is what every client addressing the bucket
     // reads the zonal endpoint out of, so a name that names another zone — or that is not
-    // shaped like a directory bucket's at all — is not a valid bucket name.
-    if crate::state::directory_bucket_zone(bucket) != Some(zone_id) {
-        return Err(invalid_bucket_name(bucket));
+    // shaped like a directory bucket's at all — describes no bucket this create could place.
+    //
+    // WHICH refusal depends on which of the two the request got wrong, because the two tell
+    // the caller to change different halves of it:
+    //
+    // * a name that is not a directory bucket's at all ([`crate::state::directory_bucket_zone`]
+    //   reads none out of it) is a name S3 can hold no directory bucket under, which is the
+    //   name refusal ([`invalid_bucket_name`]);
+    // * a name that IS one and carries ANOTHER zone than the `Location` names is a well-formed
+    //   name placed in the wrong zone: the two statements of the zone disagree, and what S3
+    //   reports is the `Location` configuration's own `Name`
+    //   ([`invalid_location_name`]) — a client branching on "the name is malformed" against
+    //   "the name and the location disagree" reads the two apart from the code.
+    match crate::state::directory_bucket_zone(bucket) {
+        Some(named) if named == zone_id => {}
+        Some(_) => return Err(invalid_location_name()),
+        None => return Err(invalid_bucket_name(bucket)),
     }
 
     // The redundancy: the value the create named, or the one its location type implies.
@@ -984,6 +998,25 @@ fn invalid_request() -> CreateBucketError {
         crate::state::INVALID_REQUEST_CODE,
         crate::state::INVALID_REQUEST_STATUS,
         crate::state::INVALID_REQUEST_MESSAGE,
+    )
+}
+
+/// The refusal S3 answers a create whose `CreateBucketConfiguration$Location` names a zone the
+/// requested NAME does not: `InvalidRequest` (400) with the sentence that names the member at
+/// fault — the `Location` configuration's `Name`.
+///
+/// Recorded behaviour: `CreateBucket` models only the two name-in-use errors
+/// (`smithy_query(query="operation",operation="CreateBucket")`), so the refusal goes out
+/// through the unmodelled channel. The sentence is fixed text in full, with neither zone in
+/// it; what makes it actionable is which member it names, because the NAME is well formed —
+/// "directory bucket names must … end with the suffix `--x-s3`" and carry the zone before it
+/// (Amazon S3 User Guide, *Directory bucket naming rules*) — and it is the placement the two
+/// halves of the request disagree about.
+fn invalid_location_name() -> CreateBucketError {
+    crate::scaffolded::Scaffolded::unmodeled(
+        crate::state::INVALID_REQUEST_CODE,
+        crate::state::INVALID_REQUEST_STATUS,
+        "Invalid Name value for Location configuration.",
     )
 }
 

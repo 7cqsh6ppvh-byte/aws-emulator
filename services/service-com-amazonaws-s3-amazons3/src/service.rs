@@ -2267,10 +2267,22 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// service's routing seam resolved nothing.
     ///
     /// Performed HERE, as the last step of that seam, so every request this service serves is
-    /// resolved by the seam: the table the framework falls back to is the one this service
-    /// hands it for the request's own SURFACE
-    /// ([`ErasedServiceDefinition::routing_table`]), which for a request that presents no
-    /// credential is not the generated table.
+    /// resolved by the seam rather than by the framework's fallback: a request whose address
+    /// the seam had to rewrite (a virtual-hosted one) resolves the same route a path-style
+    /// request does, and one the seam has nothing of its own for keeps the route it always had.
+    ///
+    /// Resolving a route is NOT admitting a caller, and this step cannot become one: the
+    /// operation handed back is the model's own, which declares the model's own
+    /// `@auth` schemes, and those are what the framework verifies the request under before the
+    /// operation runs — so an unsigned request resolved here is refused for its signature
+    /// exactly as it would have been had the framework resolved it. What the SURFACE table
+    /// decides ([`ErasedServiceDefinition::routing_table`]) is which keys state NO scheme for
+    /// the surface the request reached: the operations this service serves unsigned, which
+    /// judge the ANONYMOUS principal against the bucket's own ACL, policy and Block Public
+    /// Access settings, as S3 does for public content. Every other key leaves the model's
+    /// SigV4 in force for that caller. `tests/all/unsigned_modelled_route_authentication.rs`
+    /// pins that over the kinds of modelled route, and
+    /// `tests/all/anonymous_object_reads.rs` pins the one case an unsigned caller IS served.
     fn modelled_operation(&self, req: &RtRequest) -> Option<&dyn ErasedOperation> {
         let key = self.entry.protocol().routing_key(req).ok()?.to_string();
         self.entry.routing_table().get(&key)
@@ -2355,15 +2367,17 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         }
     }
 
-    /// Whether `req` presents a session credential whose PRINCIPAL is gone, so its access key
-    /// id resolves to nobody: a session of a role the account no longer holds, or holds under
-    /// another id than the mint read (see [`withdrawn_credential`]).
+    /// Whether `req` presents a credential this account will not accept: a long-term access
+    /// key the account holds and has DEACTIVATED, or a session credential whose PRINCIPAL is
+    /// gone, so its access key id resolves to nobody — a session of a role the account no
+    /// longer holds, or holds under another id than the mint read (see
+    /// [`withdrawn_credential`]).
     ///
     /// The key is read from the request's own credential scope, which is the one thing about a
     /// request a client cannot choose for itself once the signature is verified; a request
-    /// presenting none — the anonymous caller — presents no session either. Read-only in the
-    /// stores it asks, and it answers `false` for every credential whose principal stands,
-    /// which is every request but a dead session's.
+    /// presenting none — the anonymous caller — presents no credential of either kind.
+    /// Read-only in the stores it asks, and it answers `false` for every credential the
+    /// account still accepts.
     fn presents_a_withdrawn_credential(&self, req: &RtRequest) -> bool {
         let Some(scope) = sigv4::credential_scope(req) else {
             return false;
@@ -3163,10 +3177,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         }
         // And a framed write whose TRAILING DATA is not what it declared is refused below, after
         // the CREDENTIAL the request presents.
-        // A request whose CREDENTIAL resolves to no principal at all — a session of a role the
-        // account no longer holds — is refused for the credential, whichever operation its
-        // address names and before any policy is read: resolving the signing key is what
-        // stands in front of every authorization decision. See [`withdrawn_credential`].
+        // A request whose CREDENTIAL the account will not accept — a long-term access key it
+        // has deactivated, or a session of a role the account no longer holds — is refused for
+        // the credential, whichever operation its address names and before any policy is
+        // read: resolving the signing key is what stands in front of every authorization
+        // decision. See [`withdrawn_credential`].
         if self.presents_a_withdrawn_credential(req) {
             return self.door.get(withdrawn_credential::REFUSE_WITHDRAWN_CREDENTIAL);
         }

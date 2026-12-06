@@ -184,6 +184,15 @@ pub struct QueryCredentialRefusal {
     pub status: u16,
     /// The `<Message>`.
     pub message: &'static str,
+    /// The request field the refusal is ABOUT, named in the `<ArgumentName>` of the error
+    /// document, or `None` for a condition that is about no one field.
+    ///
+    /// S3's `InvalidArgument` document names the field it rejected a value in, and for this
+    /// surface that field is the AUTHORIZATION of the request: the presentation itself is what
+    /// the service will not carry the request out under. The two credential-level conditions
+    /// name none — they are about the credential the field carried rather than about the field
+    /// — and their documents carry the `<Message>` alone.
+    pub argument: Option<&'static str>,
 }
 
 /// The window the URL asked for has PASSED: the signature is intact and the caller resolved,
@@ -193,6 +202,7 @@ const EXPIRED_WINDOW: QueryCredentialRefusal = QueryCredentialRefusal {
     code: crate::state::ACCESS_DENIED_CODE,
     status: crate::state::ACCESS_DENIED_STATUS,
     message: "Request has expired",
+    argument: None,
 };
 
 /// The credential resolved and the signature computed under its secret is not the one the URL
@@ -203,6 +213,7 @@ const SIGNATURE_MISMATCH: QueryCredentialRefusal = QueryCredentialRefusal {
     status: crate::state::ACCESS_DENIED_STATUS,
     message: "The request signature we calculated does not match the signature you provided. \
               Check your key and signing method.",
+    argument: None,
 };
 
 /// The request is in THIS presentation and the data it addresses is encrypted with AWS KMS,
@@ -213,12 +224,23 @@ const SIGNATURE_MISMATCH: QueryCredentialRefusal = QueryCredentialRefusal {
 /// answers with HTTP 400 and the code it publishes for an argument it rejects — decided
 /// BEFORE anything about the signature, so such a URL is refused the same way whether or not
 /// its signature would verify.
+///
+/// The ARGUMENT that refusal names is the request's authorization: it is the signature version
+/// the request is presented under, carried by the `Authorization` field whichever of its two
+/// presentations a client chose, that S3 will not serve this data to — so a client reading the
+/// document is pointed at what it has to change rather than at the object it asked for.
 const SIGV2_FOR_KMS_ENCRYPTED_DATA: QueryCredentialRefusal = QueryCredentialRefusal {
     code: crate::state::INVALID_ARGUMENT_CODE,
     status: crate::state::INVALID_ARGUMENT_STATUS,
     message: "Requests specifying Server Side Encryption with AWS KMS managed keys require AWS \
               Signature Version 4.",
+    argument: Some(AUTHORIZATION_ARGUMENT),
 };
+
+/// The `<ArgumentName>` [`SIGV2_FOR_KMS_ENCRYPTED_DATA`] names: the request field that carries
+/// the authorization S3 refuses to serve KMS-encrypted data under, spelled as the HTTP header
+/// of that name.
+const AUTHORIZATION_ARGUMENT: &str = "Authorization";
 
 /// The routing key the refusal of a PASSED window is held in this service's own table under.
 pub const REFUSE_EXPIRED_WINDOW: &str = "@refuse-query-credential-expired-window";
@@ -482,16 +504,34 @@ impl QueryCredentialDenied {
         let protocol = svc
             .override_protocol()
             .unwrap_or_else(|| svc.definition().protocol());
-        let document = crate::scaffolded::UnmodeledMessage {
-            message: self.refusal.message.to_string(),
-        };
-        protocol
-            .serialize_error(
-                &document,
+        // The document carries the `<ArgumentName>` naming the field at fault when the
+        // condition is about one, and the `<Message>` alone when it is not — the two are
+        // different shapes, written through the two renderers this service writes every
+        // refusal with ([`crate::scaffolded::UnmodeledWithDetail`] and
+        // [`crate::scaffolded::UnmodeledMessage`]).
+        let rendered = match self.refusal.argument {
+            Some(argument) => protocol.serialize_error(
+                &crate::scaffolded::UnmodeledWithDetail {
+                    message: self.refusal.message.to_string(),
+                    detail: crate::scaffolded::ErrorDetail::Argument {
+                        name: argument.to_string(),
+                        value: None,
+                    },
+                },
                 &crate::scaffolded::UNMODELED_SCHEMA,
                 self.refusal.code,
                 self.refusal.status,
-            )
+            ),
+            None => protocol.serialize_error(
+                &crate::scaffolded::UnmodeledMessage {
+                    message: self.refusal.message.to_string(),
+                },
+                &crate::scaffolded::UNMODELED_SCHEMA,
+                self.refusal.code,
+                self.refusal.status,
+            ),
+        };
+        rendered
             .unwrap_or_else(|error| {
                 ::tracing::warn!(
                     code = self.refusal.code,

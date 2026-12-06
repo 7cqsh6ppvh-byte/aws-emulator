@@ -477,19 +477,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // aws:kms:dsse" (`ApplyServerSideEncryptionByDefault$KMSMasterKeyID`): each of the
         // three names something only SSE-KMS has, so one of them beside another algorithm
         // — or beside none — is a parameter that is not valid for this request, which S3
-        // answers with `InvalidArgument` (400). `PutObject` refuses it identically.
-        if !requested.uses_kms() {
-            if let Some(member) = requested.kms_only_member() {
-                return Err(crate::scaffolded::Scaffolded::unmodeled(
-                    crate::state::INVALID_ARGUMENT_CODE,
-                    crate::state::INVALID_ARGUMENT_STATUS,
-                    format!(
-                        "{member} is only valid with a server-side encryption algorithm \
-                         of {}",
-                        crate::state::KMS_SSE_ALGORITHMS.join(" or ")
-                    ),
-                ));
-            }
+        // answers with `InvalidArgument` (400). WHICH sentence it carries — "add the
+        // encryption header" for a write that named no algorithm at all, "this member is only
+        // valid with an SSE-KMS one" for a write that named another — is decided where all
+        // three writes that bind these members decide it
+        // ([`crate::service::object_write::kms_only_member_refusal`]), so `PutObject`,
+        // `CopyObject` and this initiation refuse the combination identically.
+        if let Some(refusal) = crate::service::object_write::kms_only_member_refusal(&requested) {
+            return Err(refusal);
         }
 
         // And the context has to be the MAP that member carries, judged by the one rule every

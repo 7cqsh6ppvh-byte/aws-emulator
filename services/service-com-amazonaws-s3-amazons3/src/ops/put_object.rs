@@ -717,19 +717,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
         // each of the three names something only SSE-KMS has. One of them beside another
         // algorithm, or beside none at all, is a parameter that is not valid for this
         // request, which S3 answers with `InvalidArgument` (400); the alternative would be
-        // storing a key id the object's encryption does not use.
-        if !requested.uses_kms() {
-            if let Some(member) = requested.kms_only_member() {
-                return Err(crate::scaffolded::Scaffolded::unmodeled(
-                    crate::state::INVALID_ARGUMENT_CODE,
-                    crate::state::INVALID_ARGUMENT_STATUS,
-                    format!(
-                        "{member} is only valid with a server-side encryption algorithm \
-                         of {}",
-                        crate::state::KMS_SSE_ALGORITHMS.join(" or ")
-                    ),
-                ));
-            }
+        // storing a key id the object's encryption does not use. WHICH sentence that refusal
+        // carries is decided where every write that binds these members decides it
+        // ([`crate::service::object_write::kms_only_member_refusal`]): a write that named no
+        // encryption header at all is told to ADD it, and one that named another algorithm is
+        // told the member is only valid with an SSE-KMS one.
+        if let Some(refusal) = crate::service::object_write::kms_only_member_refusal(&requested) {
+            return Err(refusal);
         }
 
         // And the context itself has to be the MAP that member is declared to carry: "a

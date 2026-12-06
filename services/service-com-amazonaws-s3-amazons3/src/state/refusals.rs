@@ -213,6 +213,41 @@ pub const COPY_SOURCE_INVALID_VERSION_MESSAGE: &str = "Invalid Request";
 pub const COPY_SOURCE_IS_DELETE_MARKER_MESSAGE: &str =
     "The source of a copy request may not specifically refer to a delete marker by version id.";
 
+/// The most bytes ONE copy request may read out of its source.
+///
+/// The published limit on a server-side copy: "You create a copy of your object up to 5 GB in
+/// size in a single atomic action using this API. However, to copy an object greater than 5
+/// GB, you must use the multipart upload Upload Part - Copy (UploadPartCopy) API"
+/// (`CopyObject`'s own documentation), and the same figure bounds what ONE part copy takes —
+/// "Part size: 5 MiB to 5 GiB" (Amazon S3 User Guide, *Amazon S3 multipart upload limits*).
+/// The number itself is the 5 GiB that refusal quotes: 5,368,709,120 bytes.
+///
+/// ONE constant, because the two operations that read a copy source — `CopyObject` and
+/// `UploadPartCopy` — must not disagree about where the limit is; what differs is only WHICH
+/// length is judged against it (the whole source, or the range the request named).
+pub const MAX_COPY_SOURCE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+
+/// Why a copy of `bytes` bytes is refused, or `None` for a length one request may copy.
+///
+/// The sentence S3 states for a source past [`MAX_COPY_SOURCE_BYTES`], which is fixed text
+/// with the limit — not the source's own size — in it: what the caller has to do is split the
+/// copy into parts, and the limit is what says how. The code is
+/// [`INVALID_REQUEST_CODE`] (400): the request names a source S3 holds but cannot copy in one
+/// action, so it is not a malformed argument but a request that cannot be carried out as
+/// given.
+///
+/// Judged on the length this one request reads — the whole source for a copy that names no
+/// range, and the range for one that does — so a caller that splits an oversized source into
+/// ranged part copies is served, which is exactly what the limit tells it to do.
+pub fn oversized_copy_source(bytes: u64) -> Option<String> {
+    (bytes > MAX_COPY_SOURCE_BYTES).then(|| {
+        format!(
+            "The specified copy source is larger than the maximum allowable size for a copy \
+             source: {MAX_COPY_SOURCE_BYTES}"
+        )
+    })
+}
+
 /// The request field a refused page bound is reported against — the query parameter
 /// `ListBuckets` binds it from (`smithy_query(query="operation",operation="ListBuckets")`
 /// reports `MaxBuckets: {httpQuery: "max-buckets"}`).
@@ -373,6 +408,20 @@ pub fn invalid_header_value_message(header: &str) -> String {
 /// document.
 pub const UNSUPPORTED_ENCRYPTION_METHOD_MESSAGE: &str =
     "The encryption method specified is not supported";
+
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a write that names a member
+/// only SSE-KMS has — a KMS key id, an encryption context, an S3 Bucket Key — and NO
+/// `x-amz-server-side-encryption` header at all.
+///
+/// Fixed text in full, with nothing of the request in it: what the caller has to do is ADD the
+/// header, so the sentence names the header and the value it has to carry rather than the
+/// member that was sent. It is a different refusal class from a KMS-only member sent BESIDE an
+/// algorithm that is not an SSE-KMS one, where what the caller has to change is one of the two
+/// values it did send ([`crate::service::object_write::kms_only_member_refusal`] decides
+/// which of the two a request earns).
+pub const KMS_KEY_WITHOUT_ENCRYPTION_HEADER_MESSAGE: &str =
+    "Server Side Encryption with AWS KMS managed key requires HTTP header \
+     x-amz-server-side-encryption : aws:kms";
 
 /// The bounds every COUNT and every POSITION this service takes as an INTEGER ARGUMENT may be
 /// asked for within.
@@ -3426,6 +3475,47 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 mod tests {
     use super::*;
     use ::service_common::iam_authorization::Decision;
+
+    /// RULE: a copy is refused for the LENGTH it reads only past the published single-request
+    /// limit, and the sentence states that limit rather than the length asked for.
+    ///
+    /// The rows walk the published bound ([`MAX_COPY_SOURCE_BYTES`], the 5 GiB
+    /// `CopyObject`'s own documentation states) from both sides — an empty source, one byte,
+    /// one byte under the bound, the bound itself, one byte over it, and far over it — because
+    /// a boundary is where an off-by-one lives. The limit cannot be reached through the API of
+    /// this emulator today: every object payload is held in this process's memory, bounded by
+    /// [`crate::state::MAX_RETAINED_BYTES_TOTAL`] across every bucket, so no stored source is
+    /// this large and the table is what pins the rule.
+    #[test]
+    fn a_copy_is_refused_only_past_the_published_single_request_limit() {
+        let expected_message = format!(
+            "The specified copy source is larger than the maximum allowable size for a copy \
+             source: {MAX_COPY_SOURCE_BYTES}"
+        );
+        // (case, the length the copy reads, whether it is refused)
+        let rows: [(&str, u64, bool); 6] = [
+            ("a source holding no bytes", 0, false),
+            ("a source of one byte", 1, false),
+            ("one byte under the limit", MAX_COPY_SOURCE_BYTES - 1, false),
+            ("the limit itself", MAX_COPY_SOURCE_BYTES, false),
+            ("one byte over the limit", MAX_COPY_SOURCE_BYTES + 1, true),
+            ("twice the limit", MAX_COPY_SOURCE_BYTES * 2, true),
+        ];
+        for (case, bytes, refused) in rows {
+            let actual = oversized_copy_source(bytes);
+            assert_eq!(
+                actual.is_some(),
+                refused,
+                "case {case:?} ({bytes} bytes): expected refused={refused}, got {actual:?}"
+            );
+            if let Some(message) = actual {
+                assert_eq!(
+                    message, expected_message,
+                    "case {case:?}: expected {expected_message:?}, got {message:?}"
+                );
+            }
+        }
+    }
 
     /// The object a row's decision is taken about.
     const BUCKET: &str = "published-site";

@@ -188,6 +188,49 @@ pub fn unsupported_encryption_method<E>(requested: &str) -> crate::scaffolded::S
     )
 }
 
+/// The refusal a write that names an SSE-KMS-only member beside no SSE-KMS algorithm earns,
+/// or `None` for a write whose encryption members belong together.
+///
+/// "This parameter is allowed if and only if `SSEAlgorithm` is set to `aws:kms` or
+/// `aws:kms:dsse`" (`ApplyServerSideEncryptionByDefault$KMSMasterKeyID`): a KMS key id, an
+/// encryption context or an S3 Bucket Key names something only SSE-KMS has
+/// ([`state::ObjectEncryption::kms_only_member`]), so one of them without SSE-KMS is a
+/// parameter that is not valid for the request — `InvalidArgument` (400) either way. WHICH
+/// sentence S3 states depends on what the caller has to CHANGE, and the two are different
+/// refusal classes:
+///
+/// * the write named NO `x-amz-server-side-encryption` at all, so what is missing is that
+///   header — the sentence names it and the value it has to carry
+///   ([`state::KMS_KEY_WITHOUT_ENCRYPTION_HEADER_MESSAGE`]), which is the one thing that tells
+///   a caller to ADD a header rather than to drop the key id;
+/// * the write named an algorithm that is not an SSE-KMS one, so the member and the algorithm
+///   disagree — the sentence names the member and the two algorithms it is valid with, which
+///   tells the caller to change one of the two.
+///
+/// Judged before anything is stored, and in ONE place, so the three writes that bind those
+/// members — `PutObject`, `CopyObject` and `CreateMultipartUpload` — cannot word one refusal
+/// three ways.
+pub fn kms_only_member_refusal<E>(
+    requested: &state::ObjectEncryption,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    if requested.uses_kms() {
+        return None;
+    }
+    let member = requested.kms_only_member()?;
+    let message = match requested.sse_algorithm.is_none() {
+        true => state::KMS_KEY_WITHOUT_ENCRYPTION_HEADER_MESSAGE.to_string(),
+        false => format!(
+            "{member} is only valid with a server-side encryption algorithm of {}",
+            state::KMS_SSE_ALGORITHMS.join(" or ")
+        ),
+    };
+    Some(crate::scaffolded::Scaffolded::unmodeled(
+        state::INVALID_ARGUMENT_CODE,
+        state::INVALID_ARGUMENT_STATUS,
+        message,
+    ))
+}
+
 /// The refusal a write whose `x-amz-storage-class` is outside the set the model publishes for
 /// the member it binds earns, or `None` for a request carrying a published value or no such
 /// header at all.

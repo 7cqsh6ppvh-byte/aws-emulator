@@ -652,19 +652,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // "This parameter is allowed if and only if SSEAlgorithm is set to aws:kms or
         // aws:kms:dsse" (`ApplyServerSideEncryptionByDefault$KMSMasterKeyID`) — each of
         // the three names something only SSE-KMS has, so one beside another algorithm, or
-        // beside none at all, is a parameter that is not valid for this request.
-        if !requested.uses_kms() {
-            if let Some(member) = requested.kms_only_member() {
-                return Err(crate::scaffolded::Scaffolded::unmodeled(
-                    crate::state::INVALID_ARGUMENT_CODE,
-                    crate::state::INVALID_ARGUMENT_STATUS,
-                    format!(
-                        "{member} is only valid with a server-side encryption algorithm \
-                         of {}",
-                        crate::state::KMS_SSE_ALGORITHMS.join(" or ")
-                    ),
-                ));
-            }
+        // beside none at all, is a parameter that is not valid for this request. The sentence
+        // such a write earns is decided where every write that binds these members decides it
+        // ([`crate::service::object_write::kms_only_member_refusal`]), so this copy and a
+        // `PutObject` of the same headers are refused identically.
+        if let Some(refusal) = crate::service::object_write::kms_only_member_refusal(&requested) {
+            return Err(refusal);
         }
 
         // And the context has to be the MAP that member carries, judged by the one rule every
@@ -1022,6 +1015,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
                 crate::state::INVALID_OBJECT_STATE_CODE,
                 crate::state::INVALID_OBJECT_STATE_STATUS,
                 crate::state::INVALID_OBJECT_STATE_COPY_SOURCE_MESSAGE,
+            ));
+        }
+
+        // And a source past the size ONE copy reads: "you create a copy of your object up to
+        // 5 GB in size in a single atomic action using this API. However, to copy an object
+        // greater than 5 GB, you must use the multipart upload Upload Part - Copy
+        // (UploadPartCopy) API" (this operation's own documentation). The length judged is the
+        // whole source, because this call copies the whole object, against the one limit both
+        // copying operations read ([`crate::state::oversized_copy_source`]), and the refusal
+        // states that limit so the caller knows what to split the copy into. Judged before
+        // anything is written, so a source too large to copy leaves no object at the
+        // destination key.
+        if let Some(message) =
+            crate::state::oversized_copy_source(source_object.body.len() as u64)
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                message,
             ));
         }
 

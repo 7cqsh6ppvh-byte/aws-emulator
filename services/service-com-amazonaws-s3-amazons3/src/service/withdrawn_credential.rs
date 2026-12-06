@@ -3,6 +3,18 @@
 //! The refusal a request earns for the CREDENTIAL it presents, before anything asks what
 //! that credential may do.
 //!
+//! Two conditions are refused here, and each is about what the credential IS rather than
+//! about what any document says about the identity behind it:
+//!
+//! * an access key the account holds whose stored `Status` is not `Active`:
+//!   `UpdateAccessKey$Status` documents that "Active means that the key can be used for
+//!   programmatic calls to Amazon Web Services, while Inactive means that the key cannot be
+//!   used", so moving a key off `Active` cuts the credential off while leaving the key listed
+//!   — the reversible way to withdraw a leaked one, and the account's own records are what
+//!   answer it
+//!   (`IamState::access_key_is_usable`, the accessor every service in this workspace asks);
+//! * a temporary credential whose PRINCIPAL is gone, below.
+//!
 //! A session credential speaks for the principal it was minted for, and a temporary
 //! credential's principal can cease to exist while the credential is still inside its
 //! validity window: a role session's principal is the role it was assumed from, and a role is
@@ -41,19 +53,30 @@ use super::wire::UnwrappedXmlRestXml;
 /// model's protocol never resolves, so no modelled request can reach it by name.
 pub const REFUSE_WITHDRAWN_CREDENTIAL: &str = "@refuse-withdrawn-credential";
 
-/// Whether `access_key_id` names a session of this engine whose PRINCIPAL is gone (see the
-/// module docs).
+/// Whether `access_key_id` names a credential this account will NOT accept: a long-term key
+/// the account holds and has DEACTIVATED, or a session of this engine whose PRINCIPAL is gone
+/// (see the module docs).
 ///
-/// The question itself is the token service's own
-/// ([`sts_store::credential_principal_is_withdrawn`]), so every service that resolves a
-/// credential there refuses the same dead sessions; what is this service's own is the refusal
-/// below that answers one.
+/// Neither question is this service's to answer: whether the account accepts a long-term key
+/// is the identity service's own record of it (`access_key_is_usable`, read through the
+/// token service's view of that store, [`sts_store::iam_state`]), and whether a session's
+/// principal still stands is the token service's
+/// ([`sts_store::credential_principal_is_withdrawn`]) — so every service that resolves a
+/// credential refuses the same keys and the same dead sessions. What is this service's own is
+/// the refusal below that answers one.
+///
+/// A key id the account holds NO record of is accepted here: such a credential is not an IAM
+/// user's at all — the key pair this emulator publishes at start, or a session another service
+/// minted — so the account's `AccessKey$Status` says nothing about it. Read-only in both
+/// stores, and the two guards are taken one after the other and never at once.
 #[must_use]
 pub fn presents_a_withdrawn_credential<Eng: Send + Sync + 'static>(
     engine: &Eng,
     access_key_id: &str,
 ) -> bool {
-    sts_store::credential_principal_is_withdrawn(engine, access_key_id)
+    let account_accepts = sts_store::iam_state(engine)
+        .is_none_or(|iam| iam.lock().access_key_is_usable(access_key_id));
+    !account_accepts || sts_store::credential_principal_is_withdrawn(engine, access_key_id)
 }
 
 /// The operation that answers the refusal, holding the codec it renders the envelope with.

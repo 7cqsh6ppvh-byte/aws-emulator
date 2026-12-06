@@ -688,7 +688,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`UploadPartCopyRequest$CopySourceRange`), and a request naming no range copies the
         // whole object.
         let body = match input.copy_source_range.as_deref() {
-            None => source_object.body.clone(),
+            None => {
+                // A part copy that names no range takes the WHOLE source, so the source's own
+                // size is what the published limit on one part copy bounds — the same limit
+                // `CopyObject` judges its source by
+                // ([`crate::state::oversized_copy_source`]), read in one place so the two
+                // copying operations cannot disagree about where it is.
+                if let Some(message) =
+                    crate::state::oversized_copy_source(source_object.body.len() as u64)
+                {
+                    return Err(crate::scaffolded::Scaffolded::unmodeled(
+                        crate::state::INVALID_REQUEST_CODE,
+                        crate::state::INVALID_REQUEST_STATUS,
+                        message,
+                    ));
+                }
+                source_object.body.clone()
+            }
             Some(range) => {
                 // The offsets are INTO the source object, and what bounds them is the SOURCE
                 // itself: "the range of bytes to copy from the source object … the zero-based
@@ -719,6 +735,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             "Range specified is not valid for source object of size: {}",
                             source_object.body.len()
                         ),
+                    ));
+                }
+                // And the LENGTH it names, against the published limit on one part copy —
+                // "Part size: 5 MiB to 5 GiB" — judged on the bytes this request reads rather
+                // than on the source's own size, so a caller splitting an oversized object
+                // into ranged part copies is served, which is what that limit tells it to do.
+                // The same reading `CopyObject` judges its source by
+                // ([`crate::state::oversized_copy_source`]). The range is inclusive of both
+                // offsets, so the count is one more than their difference.
+                if let Some(message) =
+                    crate::state::oversized_copy_source((last - first) as u64 + 1)
+                {
+                    return Err(crate::scaffolded::Scaffolded::unmodeled(
+                        crate::state::INVALID_REQUEST_CODE,
+                        crate::state::INVALID_REQUEST_STATUS,
+                        message,
                     ));
                 }
                 source_object.body[first..=last].to_vec()

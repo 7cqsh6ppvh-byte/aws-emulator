@@ -62,7 +62,11 @@ use super::object_and_tagging_roundtrip::{bucket, get_object, put_object, text};
 
 /// The `CreateBucketConfiguration` a directory-bucket create carries: the zone it is placed
 /// in and the kind of bucket it is, in the model's own element order.
-fn directory_configuration(
+///
+/// `pub(crate)`: the suite that holds the table of the ZONE PLACEMENT rule
+/// ([`super::directory_bucket_zone_placement`]) carries the same document, so both read one
+/// writer of it.
+pub(crate) fn directory_configuration(
     location_type: Option<&str>,
     zone_id: Option<&str>,
     data_redundancy: Option<&str>,
@@ -95,7 +99,9 @@ fn directory_configuration(
 }
 
 /// `PUT /<bucket>` — `CreateBucket` carrying a directory-bucket configuration.
-async fn create_directory_bucket(
+///
+/// `pub(crate)` for the same reason [`directory_configuration`] is.
+pub(crate) async fn create_directory_bucket(
     router: &MultiServiceRouter,
     name: &str,
     configuration: &str,
@@ -240,6 +246,10 @@ async fn a_directory_bucket_is_placed_in_the_zone_its_location_names() {
             "",
         ),
         (
+            // The name is spelled the way a directory bucket's name is spelled and carries a
+            // zone of its own, so what disagrees is the PLACEMENT: the refusal names the
+            // `Location` configuration's `Name` rather than the bucket name. The suite
+            // [`super::directory_bucket_zone_placement`] holds the table of that rule.
             "a name whose zone segment is another zone",
             "mismatched--use1-az4--x-s3",
             directory_configuration(
@@ -249,7 +259,7 @@ async fn a_directory_bucket_is_placed_in_the_zone_its_location_names() {
                 Some("Directory"),
             ),
             400,
-            "InvalidBucketName",
+            "InvalidRequest",
         ),
         (
             "a name without the directory-bucket suffix",

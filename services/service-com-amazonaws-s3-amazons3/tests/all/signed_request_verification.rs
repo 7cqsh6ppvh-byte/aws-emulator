@@ -75,6 +75,12 @@ const SIGV2_FOR_KMS_MESSAGE: &str =
     "Requests specifying Server Side Encryption with AWS KMS managed keys require AWS \
      Signature Version 4.";
 
+/// The `<ArgumentName>` that refusal names: the request field at fault is the AUTHORIZATION
+/// the request is presented under, which is what the caller has to change (S3's
+/// `InvalidArgument` document names the field it rejected a value in, and for this condition
+/// the field is the signature the request carries rather than anything about the object).
+const SIGV2_FOR_KMS_ARGUMENT: &str = "Authorization";
+
 /// The characters a query parameter's VALUE keeps: the unreserved set alone, so the `+`, `/`
 /// and `=` of a base64 signature all travel percent-encoded.
 const QUERY_VALUE_ENCODE_SET: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
@@ -833,8 +839,9 @@ fn sigv2_url(emulator: &Emulator, method: &str, resource: &str) -> String {
 
 /// RULE 5: the SigV2 query presentation may not reach data encrypted with AWS KMS — "requests
 /// specifying Server Side Encryption with Amazon Web Services KMS managed keys require AWS
-/// Signature Version 4" — so such a request is refused HTTP 400 `InvalidArgument` and the
-/// data is not served.
+/// Signature Version 4" — so such a request is refused HTTP 400 `InvalidArgument`, with the
+/// `<ArgumentName>` naming the authorization it was presented under, and the data is not
+/// served.
 ///
 /// The rows differ along which side of the rule the KMS encryption is on: an object already
 /// stored under each of the two KMS algorithms, and a write that asks for one itself. The
@@ -924,6 +931,15 @@ async fn a_sigv2_url_may_not_reach_kms_encrypted_data() {
             "case {case:?}: the refused read must serve none of the object's bytes, got {:?}",
             String::from_utf8_lossy(&refused.body)
         );
+        // And the document names the field at fault, which is what tells the caller to
+        // present the request under SigV4 rather than to change anything about the object.
+        assert_eq!(
+            refused.element("ArgumentName").as_deref(),
+            Some(SIGV2_FOR_KMS_ARGUMENT),
+            "case {case:?}: the refusal must name {SIGV2_FOR_KMS_ARGUMENT:?} as the argument at \
+             fault, got {:?}",
+            String::from_utf8_lossy(&refused.body)
+        );
     }
 
     // The write half of the same rule: a request in this presentation that itself asks for
@@ -947,6 +963,13 @@ async fn a_sigv2_url_may_not_reach_kms_encrypted_data() {
         (400, "InvalidArgument".to_string()),
         "case \"a write asking for SSE-KMS\": expected the same refusal, got {} with body {:?}",
         refused.status,
+        String::from_utf8_lossy(&refused.body)
+    );
+    assert_eq!(
+        refused.element("ArgumentName").as_deref(),
+        Some(SIGV2_FOR_KMS_ARGUMENT),
+        "case \"a write asking for SSE-KMS\": the refusal must name \
+         {SIGV2_FOR_KMS_ARGUMENT:?} as the argument at fault, got {:?}",
         String::from_utf8_lossy(&refused.body)
     );
 
