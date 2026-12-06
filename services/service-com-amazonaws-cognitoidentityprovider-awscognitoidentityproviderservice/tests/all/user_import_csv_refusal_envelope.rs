@@ -24,27 +24,16 @@
 //! Every row writes to a job of its OWN, so no row's answer rests on how far an earlier row
 //! had moved a shared job.
 
-use bytes::Bytes;
-use serde_json::{json, Value};
+use serde_json::json;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::user_import_csv_presigned_target::{
-    altered_signature, authenticating_router, can_start, signed_call, signed_job, Target,
-    ENCRYPTION_HEADER,
+    altered_signature, authenticating_router, can_start, put, signed_call, signed_job,
+    store_error, Target, ENCRYPTION_HEADER,
 };
 
 /// The file a row writes: the pool's own import header row and one user.
 const CSV_FILE: &str = "cognito:username,email\nalice,alice@example.com\n";
-
-/// The media type an object store's REST error document travels in.
-const XML_MEDIA_TYPE: &str = "application/xml";
-
-/// The header such a store names the request a response answers in.
-const REQUEST_ID_HEADER: &str = "x-amz-request-id";
-
-/// The header a refused write may never report: nothing was stored, so nothing was
-/// encrypted.
-const ENCRYPTION_RESPONSE_HEADER: &str = "x-amz-server-side-encryption";
 
 /// The code it answers a signature that does not verify under the presented credential's
 /// secret with, and the fixed sentence its signing layer words that one condition with.
@@ -54,123 +43,10 @@ const SIGNATURE_DOES_NOT_MATCH: (&str, &str) = (
      your key and signing method.",
 );
 
-/// One answer the plane gave, read the way a client following the address reads one.
-struct Answer {
-    status: u16,
-    body: Vec<u8>,
-    content_type: Option<String>,
-    request_id: Option<String>,
-    encryption: Option<String>,
-}
-
-impl Answer {
-    /// The body as text, for a message that states what was refused.
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.body).to_string()
-    }
-}
-
-/// `PUT` `file` to `address`, carrying `headers` and nothing else of its own — the anonymous
-/// write a client makes to a pre-signed address, whose presigned query IS its credential.
-async fn put(
-    router: &MultiServiceRouter,
-    address: &str,
-    headers: &[(&str, &str)],
-    file: Vec<u8>,
-) -> Answer {
-    let authority = address
-        .split_once("://")
-        .and_then(|(_, rest)| rest.split('/').next())
-        .unwrap_or_default()
-        .to_string();
-    let mut request = http::Request::builder()
-        .method("PUT")
-        .uri(address)
-        .header("host", authority);
-    for (name, value) in headers {
-        request = request.header(*name, *value);
-    }
-    let request = request
-        .body(Bytes::from(file))
-        .expect("the request is well formed");
-    let response = router.dispatch(request).await;
-    let header = |name: &str| {
-        response
-            .headers()
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string)
-    };
-    Answer {
-        status: response.status().as_u16(),
-        content_type: header("content-type"),
-        request_id: header(REQUEST_ID_HEADER),
-        encryption: header(ENCRYPTION_RESPONSE_HEADER),
-        body: response.body().to_vec(),
-    }
-}
-
 /// The headers a client sends with a write to the published target: the content type of the
 /// file, and the encryption header the published signature binds into itself.
 fn published_headers() -> Vec<(&'static str, &'static str)> {
     vec![("content-type", "text/csv"), ENCRYPTION_HEADER]
-}
-
-/// The `<Code>` and `<Message>` of the REST error document `answer` carries, with the
-/// document read through this tree's one reading of an XML document.
-///
-/// Every assertion about the FORM of the document is made here, because the form is the rule
-/// under test: the very first byte is `<` (a body that is not XML at all is exactly what a
-/// client's parse fails on), the root element is `<Error>`, and the document names the
-/// request it answers under the id the response header carries.
-fn store_error(case: &str, answer: &Answer) -> (String, String) {
-    assert_eq!(
-        answer.body.first().copied(),
-        Some(b'<'),
-        "case {case:?}: the refusal must be an XML document, got {:?}",
-        answer.text()
-    );
-    assert!(
-        ::serde_json::from_slice::<Value>(&answer.body).is_err(),
-        "case {case:?}: the refusal must not be a JSON body, got {:?}",
-        answer.text()
-    );
-    assert_eq!(
-        answer.content_type.as_deref(),
-        Some(XML_MEDIA_TYPE),
-        "case {case:?}: expected the {XML_MEDIA_TYPE} media type, got {:?}",
-        answer.content_type
-    );
-    assert_eq!(
-        answer.encryption, None,
-        "case {case:?}: a refused write stores nothing, so it reports no encryption, got {:?}",
-        answer.encryption
-    );
-    let root = ::service_common::xml_document::read(&answer.body)
-        .unwrap_or_else(|error| panic!("case {case:?}: {error}, reading {:?}", answer.text()));
-    assert_eq!(
-        root.name, "Error",
-        "case {case:?}: expected the <Error> root an S3 REST error document carries, got <{}> \
-         in {:?}",
-        root.name,
-        answer.text()
-    );
-    let request_id = root
-        .text_of("RequestId")
-        .unwrap_or_else(|| panic!("case {case:?}: the document names its request, got {root:?}"));
-    assert!(
-        !request_id.is_empty() && answer.request_id.as_deref() == Some(request_id),
-        "case {case:?}: expected the {REQUEST_ID_HEADER} header to mirror the <RequestId> \
-         {request_id:?}, got {:?}",
-        answer.request_id
-    );
-    let code = root
-        .text_of("Code")
-        .unwrap_or_else(|| panic!("case {case:?}: the document carries a <Code>, got {root:?}"));
-    let message = root
-        .text_of("Message")
-        .unwrap_or_else(|| panic!("case {case:?}: the document carries a <Message>, got {root:?}"));
-    (code.to_string(), message.to_string())
 }
 
 /// What one row of the table presents to the published upload target.
@@ -392,13 +268,5 @@ async fn a_refusal_of_the_modelled_surface_stays_in_this_services_json_envelope(
 
 /// Create a pool through the signed control plane and answer its minted `UserPoolId`.
 async fn created_pool(router: &MultiServiceRouter, name: &str) -> String {
-    let (status, created) = signed_call(router, "CreateUserPool", &json!({ "PoolName": name })).await;
-    assert_eq!(
-        status, 200,
-        "the pool {name:?} must be created, got {status} with {created}"
-    );
-    created["UserPool"]["Id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("the pool {name:?} carries a minted id, got {created}"))
-        .to_string()
+    crate::user_import_csv_presigned_target::signed_pool(router, name).await
 }

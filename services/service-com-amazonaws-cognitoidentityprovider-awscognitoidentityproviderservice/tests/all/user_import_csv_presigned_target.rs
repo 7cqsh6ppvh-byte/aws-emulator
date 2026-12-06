@@ -94,7 +94,7 @@ pub(crate) fn locator_target(case: &str, url: &str) -> String {
 /// The decoded query fields of `url`, keyed by name, as a client parses them. The decoding
 /// is the framework's own ([`smithy_server_runtime::percent_decode`]), so a presigning
 /// parameter is read back exactly as the emulator's verifier reads it.
-fn query_fields(case: &str, url: &str) -> Vec<(String, String)> {
+pub(crate) fn query_fields(case: &str, url: &str) -> Vec<(String, String)> {
     let target = locator_target(case, url);
     let (_, query) = target
         .split_once('?')
@@ -491,8 +491,22 @@ pub(crate) fn authenticating_router() -> MultiServiceRouter {
 
 /// One control-plane call, SigV4-signed with the emulator's published keys by the
 /// workspace's own signer, so the authenticating router serves it.
+///
+/// Signed for [`REGION`]; [`signed_call_in`] is the same call signed for another Region.
 pub(crate) async fn signed_call(
     router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
+    signed_call_in(router, REGION, operation, body).await
+}
+
+/// The same call, signed for `region`: the Region a request is signed for is the Region its
+/// resources — the import bucket among them — belong to, so a suite that drives more than one
+/// Region signs each call for the Region it is about.
+pub(crate) async fn signed_call_in(
+    router: &MultiServiceRouter,
+    region: &str,
     operation: &str,
     body: &Value,
 ) -> (u16, Value) {
@@ -510,7 +524,7 @@ pub(crate) async fn signed_call(
     ::service_common::in_process_sigv4::sign_in_process_request_as(
         &mut request,
         SIGNING_NAME,
-        REGION,
+        region,
         &key_id,
         &secret,
     )
@@ -532,32 +546,17 @@ pub(crate) async fn signed_call(
 /// Follow `url` with a `PUT` of `file`, the way a client follows a pre-signed address: at
 /// the address it names, carrying `headers` and no credential of its own beyond the
 /// presigned query the URL already holds.
+///
+/// The status and the body as text, for a row that asserts only those; [`put`] is the same
+/// write with the whole answer a client reads.
 async fn follow(
     router: &MultiServiceRouter,
     url: &str,
     file: &str,
     headers: &[(&str, &str)],
 ) -> (u16, String) {
-    let authority = url
-        .split_once("://")
-        .and_then(|(_, rest)| rest.split('/').next())
-        .unwrap_or_default()
-        .to_string();
-    let mut builder = http::Request::builder()
-        .method("PUT")
-        .uri(url)
-        .header("host", authority);
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
-    }
-    let request = builder
-        .body(Bytes::from(file.to_string()))
-        .expect("the request is well formed");
-    let response = router.dispatch(request).await;
-    (
-        response.status().as_u16(),
-        String::from_utf8_lossy(response.body()).to_string(),
-    )
+    let answer = put(router, url, headers, file.as_bytes().to_vec()).await;
+    (answer.status, answer.text())
 }
 
 /// Whether the job `job_id` of `user_pool_id` holds a file to import, read through the
@@ -567,13 +566,26 @@ pub(crate) async fn can_start(
     user_pool_id: &str,
     job_id: &str,
 ) -> bool {
-    let (status, _) = signed_call(
+    can_start_in(router, REGION, user_pool_id, job_id).await.0
+}
+
+/// The same question, asked in `region`, with the answer the start gave beside it: a start
+/// reads the file through the Region it is signed for, so the job of a Region is asked about
+/// there.
+pub(crate) async fn can_start_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    user_pool_id: &str,
+    job_id: &str,
+) -> (bool, Value) {
+    let (status, payload) = signed_call_in(
         router,
+        region,
         "StartUserImportJob",
         &json!({ "UserPoolId": user_pool_id, "JobId": job_id }),
     )
     .await;
-    status == 200
+    (status == 200, payload)
 }
 
 /// One import job of the suite below, with the upload target its create published.
@@ -596,13 +608,52 @@ impl Target {
     }
 }
 
+/// Create a pool in `region` through the signed control plane and answer its minted
+/// `UserPoolId`.
+///
+/// [`signed_pool`] is the same create in [`REGION`].
+pub(crate) async fn signed_pool_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    name: &str,
+) -> String {
+    let (status, created) =
+        signed_call_in(router, region, "CreateUserPool", &json!({ "PoolName": name })).await;
+    assert_eq!(
+        status, 200,
+        "the pool {name:?} must be created, got {status} with {created}"
+    );
+    created["UserPool"]["Id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the pool {name:?} carries a minted id, got {created}"))
+        .to_string()
+}
+
+/// Create a pool in [`REGION`] through the signed control plane and answer its minted
+/// `UserPoolId`.
+pub(crate) async fn signed_pool(router: &MultiServiceRouter, name: &str) -> String {
+    signed_pool_in(router, REGION, name).await
+}
+
 /// Create one import job of `user_pool_id` and answer the target its create published.
 ///
 /// Each row of the suite below gets its OWN job through this, so what one write earns rests
 /// on a job and a locator nothing else in the test has touched.
 pub(crate) async fn signed_job(router: &MultiServiceRouter, user_pool_id: &str, name: &str) -> Target {
-    let (status, created) = signed_call(
+    signed_job_in(router, REGION, user_pool_id, name).await
+}
+
+/// The same job, created in `region`, so the address it publishes is signed for that Region's
+/// own import bucket.
+pub(crate) async fn signed_job_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    user_pool_id: &str,
+    name: &str,
+) -> Target {
+    let (status, created) = signed_call_in(
         router,
+        region,
         "CreateUserImportJob",
         &json!({
             "UserPoolId": user_pool_id,
@@ -628,6 +679,144 @@ pub(crate) async fn signed_job(router: &MultiServiceRouter, user_pool_id: &str, 
             })
             .to_string(),
     }
+}
+
+// ---------------------------------------------------------------------------
+// The ANSWER a write to a published upload target earns, read as a client reads one
+// ---------------------------------------------------------------------------
+
+/// The media type an object store's REST error document travels in.
+pub(crate) const XML_MEDIA_TYPE: &str = "application/xml";
+
+/// The header such a store names the request a response answers in.
+pub(crate) const REQUEST_ID_HEADER: &str = "x-amz-request-id";
+
+/// The header a response reports the server-side encryption of what it stored in
+/// (`ServerSideEncryption: {httpHeader: "x-amz-server-side-encryption"}` in the Amazon S3
+/// model). A REFUSED write may never report it: nothing was stored, so nothing was encrypted.
+pub(crate) const ENCRYPTION_RESPONSE_HEADER: &str = "x-amz-server-side-encryption";
+
+/// The header it reports the Amazon Web Services KMS key that encryption named in
+/// (`SSEKMSKeyId: {httpHeader: "x-amz-server-side-encryption-aws-kms-key-id"}`, same model).
+pub(crate) const KEY_ID_RESPONSE_HEADER: &str = "x-amz-server-side-encryption-aws-kms-key-id";
+
+/// One answer the upload plane gave, read the way a client following the address reads one.
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) body: Vec<u8>,
+    pub(crate) content_type: Option<String>,
+    pub(crate) request_id: Option<String>,
+    pub(crate) encryption: Option<String>,
+    pub(crate) key_id: Option<String>,
+}
+
+impl Answer {
+    /// The body as text, for a message that states what was answered.
+    pub(crate) fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).to_string()
+    }
+}
+
+/// `PUT` `file` to `address`, carrying `headers` and nothing else of its own — the anonymous
+/// write a client makes to a pre-signed address, whose presigned query IS its credential.
+///
+/// The ONE write path of this crate's upload-plane suites, so what each of them sends is the
+/// same request a client sends.
+pub(crate) async fn put(
+    router: &MultiServiceRouter,
+    address: &str,
+    headers: &[(&str, &str)],
+    file: Vec<u8>,
+) -> Answer {
+    let authority = address
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split('/').next())
+        .unwrap_or_default()
+        .to_string();
+    let mut request = http::Request::builder()
+        .method("PUT")
+        .uri(address)
+        .header("host", authority);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let request = request
+        .body(Bytes::from(file))
+        .expect("the request is well formed");
+    let response = router.dispatch(request).await;
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string)
+    };
+    Answer {
+        status: response.status().as_u16(),
+        content_type: header("content-type"),
+        request_id: header(REQUEST_ID_HEADER),
+        encryption: header(ENCRYPTION_RESPONSE_HEADER),
+        key_id: header(KEY_ID_RESPONSE_HEADER),
+        body: response.body().to_vec(),
+    }
+}
+
+/// The `<Code>` and `<Message>` of the REST error document `answer` carries, with the
+/// document read through this tree's one reading of an XML document.
+///
+/// Every assertion about the FORM of the document is made here, because the form is what a
+/// client's classification of the failure rests on: the very first byte is `<` (a body that is
+/// not XML at all is exactly what a client's parse fails on), the root element is `<Error>`,
+/// the document names the request it answers under the id the response header carries, and a
+/// refused write reports no encryption, nothing having been stored.
+pub(crate) fn store_error(case: &str, answer: &Answer) -> (String, String) {
+    assert_eq!(
+        answer.body.first().copied(),
+        Some(b'<'),
+        "case {case:?}: the refusal must be an XML document, got {:?}",
+        answer.text()
+    );
+    assert!(
+        ::serde_json::from_slice::<Value>(&answer.body).is_err(),
+        "case {case:?}: the refusal must not be a JSON body, got {:?}",
+        answer.text()
+    );
+    assert_eq!(
+        answer.content_type.as_deref(),
+        Some(XML_MEDIA_TYPE),
+        "case {case:?}: expected the {XML_MEDIA_TYPE} media type, got {:?}",
+        answer.content_type
+    );
+    assert_eq!(
+        answer.encryption, None,
+        "case {case:?}: a refused write stores nothing, so it reports no encryption, got {:?}",
+        answer.encryption
+    );
+    let root = ::service_common::xml_document::read(&answer.body)
+        .unwrap_or_else(|error| panic!("case {case:?}: {error}, reading {:?}", answer.text()));
+    assert_eq!(
+        root.name, "Error",
+        "case {case:?}: expected the <Error> root an S3 REST error document carries, got <{}> \
+         in {:?}",
+        root.name,
+        answer.text()
+    );
+    let request_id = root
+        .text_of("RequestId")
+        .unwrap_or_else(|| panic!("case {case:?}: the document names its request, got {root:?}"));
+    assert!(
+        !request_id.is_empty() && answer.request_id.as_deref() == Some(request_id),
+        "case {case:?}: expected the {REQUEST_ID_HEADER} header to mirror the <RequestId> \
+         {request_id:?}, got {:?}",
+        answer.request_id
+    );
+    let code = root
+        .text_of("Code")
+        .unwrap_or_else(|| panic!("case {case:?}: the document carries a <Code>, got {root:?}"));
+    let message = root
+        .text_of("Message")
+        .unwrap_or_else(|| panic!("case {case:?}: the document carries a <Message>, got {root:?}"));
+    (code.to_string(), message.to_string())
 }
 
 /// What a write presents on a job's upload path INSTEAD of the signature the service
