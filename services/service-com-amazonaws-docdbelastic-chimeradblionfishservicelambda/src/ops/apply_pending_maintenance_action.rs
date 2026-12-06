@@ -161,27 +161,29 @@ impl OptIn {
         }
     }
 
-    /// Whether the action has ALREADY published the date on which it is applied
-    /// automatically by the schedule this opt-in asks for, which is what makes the
-    /// request one the service ignores.
+    /// Whether the action's OWN state already fixes the schedule this opt-in asks for,
+    /// which is what makes the request one the service ignores.
     ///
     /// Each of the two dates a pending action can publish overrides exactly the opt-in
     /// type that asks for the same schedule: `autoAppliedAfterDate` is the maintenance
     /// window the action is applied in, so "any `NEXT_MAINTENANCE` `optInType` requests
     /// are ignored"; `forcedApplyDate` is the date the action is applied on regardless
-    /// of the window, so "any `IMMEDIATE` `optInType` requests are ignored". The other
-    /// two opt-in types ask for neither schedule — a date the REQUEST names, or the
-    /// withdrawal of an opt-in already recorded — so no published date overrides them.
+    /// of the window, so "any `IMMEDIATE` `optInType` requests are ignored". A
+    /// withdrawal is overridden by the opt-in the action has already RECORDED when that
+    /// opt-in is one the service cannot take back: an opt-in request of type
+    /// `IMMEDIATE` "can't be undone", so the action keeps it. `APPLY_ON` asks for a date
+    /// the REQUEST names, which nothing on the action settles.
     fn is_overridden(&self, detail: &PendingMaintenanceActionDetails) -> bool {
         match self {
             Self::Immediate => is_date_specified(detail.forced_apply_date.as_deref()),
             Self::NextMaintenance => is_date_specified(detail.auto_applied_after_date.as_deref()),
-            Self::On(_) | Self::Undo => false,
+            Self::Undo => is_irrevocable(detail.opt_in_status.as_deref()),
+            Self::On(_) => false,
         }
     }
 
-    /// Record this opt-in on the pending action it was requested for, unless the action
-    /// is one whose own published dates make this request a no-op
+    /// Record this opt-in on the pending action it was requested for, unless the action's
+    /// own state makes this request a no-op
     /// ([`is_overridden`](Self::is_overridden)) — in which case NOTHING is written, so
     /// the action keeps the opt-in status and effective date it already had and this
     /// call reports it exactly as the readers do.
@@ -209,8 +211,9 @@ impl OptIn {
                 detail.opt_in_status = Some(state::OPT_IN_NEXT_MAINTENANCE.to_string());
                 detail.current_apply_date = None;
             }
-            // The opt-in is withdrawn: the action stays pending, with no opt-in status
-            // and no effective date of its own.
+            // Reached only for an action whose recorded opt-in can be taken back. The
+            // opt-in is withdrawn: the action stays pending, with no opt-in status and no
+            // effective date of its own.
             Self::Undo => {
                 detail.opt_in_status = None;
                 detail.current_apply_date = None;
@@ -224,6 +227,19 @@ impl OptIn {
 /// whitespace states no date either.
 fn is_date_specified(date: Option<&str>) -> bool {
     date.is_some_and(|date| !date.trim().is_empty())
+}
+
+/// Whether the opt-in a pending action has already recorded is one the service cannot
+/// take back, so a withdrawal of it is ignored.
+///
+/// `optInType` documents that an opt-in request of type `IMMEDIATE` can't be undone: an
+/// action that is already being applied as soon as the opt-in was recorded cannot go back
+/// to waiting. Every other recorded opt-in fixes a schedule that has not arrived yet — and
+/// an action carrying none has nothing to withdraw in the first place — so a withdrawal
+/// reaches those. The comparison ignores case and surrounding space, because what matters
+/// is which opt-in type the status names, not how the value was spelled onto the record.
+fn is_irrevocable(opt_in_status: Option<&str>) -> bool {
+    opt_in_status.is_some_and(|status| status.trim().eq_ignore_ascii_case(state::OPT_IN_IMMEDIATE))
 }
 
 /// The refusal of an `APPLY_ON` opt-in that names no date.
@@ -346,8 +362,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
-        // Recorded on the action unless the action's own published dates make this
-        // request a no-op; either way what this call answers is the action as it stands
+        // Recorded on the action unless the action's own state makes this request a
+        // no-op; either way what this call answers is the action as it stands
         // afterwards, which is what the readers report too.
         opt_in.apply_to(detail);
 
