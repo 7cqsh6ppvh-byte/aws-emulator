@@ -3553,3 +3553,257 @@ async fn a_gateway_is_created_and_read_back_over_either_declared_protocol() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The two IDENTITY members of a gateway: its own ARN and its type
+// ---------------------------------------------------------------------------
+
+/// The `directConnectGatewayType` of a gateway created without a type override.
+///
+/// Recorded behaviour: the published model slice this crate ships declares no type member
+/// and no value set for one, while every gateway the corpus records a
+/// create/describe/update/delete of reports this value.
+const GATEWAY_TYPE_DEFAULT: &str = "Default";
+
+/// The ARN and the type `rendering` reports for a gateway, each checked against the
+/// gateway's OWN id in that same record: the ARN this service publishes for that id
+/// ([`direct_connect_arn`], no Region) and the type above.
+///
+/// Answers the pair, so a caller can also pin that two renderings of ONE gateway report
+/// the same two values.
+fn identity_of(case: &str, rendering: &str, record: &Value) -> (Value, Value) {
+    let id = record["directConnectGatewayId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        !id.is_empty(),
+        "case {case:?}: the {rendering} must report the gateway's id, got {record}"
+    );
+    let identity = (
+        record["directConnectGatewayArn"].clone(),
+        record["directConnectGatewayType"].clone(),
+    );
+    assert_eq!(
+        identity,
+        (
+            json!(direct_connect_arn(GLOBAL, GATEWAY_PATH, &id)),
+            json!(GATEWAY_TYPE_DEFAULT)
+        ),
+        "case {case:?}: expected the {rendering} to report the ARN of {id} and the gateway's \
+         type, got {record}"
+    );
+    identity
+}
+
+#[tokio::test]
+async fn every_rendering_of_one_gateway_reports_the_same_arn_and_type() {
+    // RULE: ONE projection renders a stored Direct Connect gateway, so every rendering of
+    // it — the create, the listing narrowed by its id, the unnarrowed listing, the rename,
+    // the delete and the reads after the delete — reports that gateway's own ARN (the
+    // partition, an EMPTY Region segment because a gateway is global, the owning account
+    // and the gateway's id) and which kind of gateway it is. Both are keyed on the
+    // gateway's identity and not on anything a caller can change, so a rename leaves them
+    // alone and so does a state move, into `deleting` and then `deleted`.
+    //
+    // The rows differ along what the rule generalises over — the name shape, the
+    // Amazon-side ASN and the tag count — since none of those decides either member.
+    let dx = Emulator::new();
+
+    // (case, name, amazonSideAsn, tags)
+    let rows: &[GatewayRow<'_>] = &[
+        ("nothing optional set", "identity-plain", None, &[]),
+        (
+            "a name with spaces and its own two-byte ASN",
+            "Identity With Spaces",
+            Some(64_700),
+            &[("env", "prod")],
+        ),
+        (
+            "a one-character name and a four-byte ASN",
+            "i",
+            Some(4_250_000_001),
+            &[("env", "test"), ("team", "network")],
+        ),
+        (
+            "a name of punctuation and digits",
+            "identity.9_x-Y",
+            None,
+            &[("only", "one-tag")],
+        ),
+    ];
+
+    for (case, name, amazon_side_asn, tags) in rows {
+        let (status, response) = dx
+            .call(
+                "CreateDirectConnectGateway",
+                create_gateway_body(name, *amazon_side_asn, tags),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the create to succeed, got {status} with {response}"
+        );
+        let created = response["directConnectGateway"].clone();
+        let minted = identity_of(case, "create", &created);
+        let id = created["directConnectGatewayId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+
+        // The read path renders the same stored gateway, so it reports the same pair.
+        let (held, _) = describe(&dx, json!({"directConnectGatewayId": &id})).await;
+        assert_eq!(
+            held.len(),
+            1,
+            "case {case:?}: expected exactly the named gateway, got {held:?}"
+        );
+        assert_eq!(
+            identity_of(case, "describe narrowed by the id", &held[0]),
+            minted,
+            "case {case:?}: expected the describe to report the create's ARN and type, got {:?}",
+            held[0]
+        );
+
+        // The UNNARROWED listing reports them too: the members are on the gateway, not on
+        // the way it was asked for.
+        let (all, _) = describe(&dx, json!({})).await;
+        let listed = all
+            .iter()
+            .find(|gateway| gateway["directConnectGatewayId"] == json!(&id))
+            .unwrap_or_else(|| panic!("case {case:?}: expected {id} in the listing, got {all:?}"));
+        assert_eq!(
+            identity_of(case, "unnarrowed listing element", listed),
+            minted,
+            "case {case:?}: expected the listing to report the same ARN and type, got {listed}"
+        );
+
+        // A rename changes the NAME: the ARN is keyed on the gateway's id, so neither
+        // member moves with it.
+        let renamed_to = format!("{name}-identity-renamed");
+        let (status, renamed) = dx
+            .call(
+                "UpdateDirectConnectGateway",
+                json!({
+                    "directConnectGatewayId": &id,
+                    "newDirectConnectGatewayName": &renamed_to,
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the rename to succeed, got {status} with {renamed}"
+        );
+        let renamed = renamed["directConnectGateway"].clone();
+        assert_eq!(
+            renamed["directConnectGatewayName"],
+            json!(&renamed_to),
+            "case {case:?}: expected the rename to take, got {renamed}"
+        );
+        assert_eq!(
+            identity_of(case, "rename", &renamed),
+            minted,
+            "case {case:?}: a rename must leave the ARN and the type where they were, got \
+             {renamed}"
+        );
+
+        // A gateway entering deletion keeps both, and so does the read of it on its way
+        // out and the read once it is gone.
+        let (status, deleted) = dx
+            .call(
+                "DeleteDirectConnectGateway",
+                json!({"directConnectGatewayId": &id}),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the delete to succeed, got {status} with {deleted}"
+        );
+        let deleted = deleted["directConnectGateway"].clone();
+        assert_eq!(
+            deleted["directConnectGatewayState"],
+            json!("deleting"),
+            "case {case:?}: expected the delete to answer the gateway on its way out, got \
+             {deleted}"
+        );
+        assert_eq!(
+            identity_of(case, "delete", &deleted),
+            minted,
+            "case {case:?}: a gateway entering deletion keeps its ARN and type, got {deleted}"
+        );
+        let torn_down = gateway_in_state(&dx, case, &id, "deleted").await;
+        assert_eq!(
+            identity_of(case, "describe once the gateway is gone", &torn_down),
+            minted,
+            "case {case:?}: expected the tombstone to carry the same ARN and type, got \
+             {torn_down}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_element_of_every_page_of_the_gateway_listing_reports_its_own_arn_and_type() {
+    // RULE: the two identity members are rendered per ELEMENT, so every element of every
+    // page of the listing carries the ARN of the gateway in THAT element — the one matching
+    // the id beside it — rather than one gateway's ARN for the page.
+    //
+    // The rows differ along how many gateways one page admits: one at a time, two at a
+    // time, exactly as many as the account holds, more than it holds, and no page size at
+    // all.
+    let dx = Emulator::new();
+
+    let mut minted: Vec<String> = Vec::new();
+    for index in 0..5 {
+        let name = format!("paged-identity-{index}");
+        let id = gateway(&dx, &name).await;
+        minted.push(id);
+    }
+
+    // (case, maxResults)
+    let rows: &[(&str, Option<usize>)] = &[
+        ("one gateway per page", Some(1)),
+        ("two gateways per page", Some(2)),
+        ("exactly as many as the account holds", Some(minted.len())),
+        ("more than the account holds", Some(minted.len() + 10)),
+        ("no page size at all", None),
+    ];
+
+    for (case, max_results) in rows {
+        let mut walked: Vec<String> = Vec::new();
+        let mut next_token = Value::Null;
+        loop {
+            let mut body = Map::new();
+            if let Some(asked) = max_results {
+                body.insert("maxResults".to_string(), json!(asked));
+            }
+            if let Some(token) = next_token.as_str() {
+                body.insert("nextToken".to_string(), json!(token));
+            }
+            let (page, token) = describe(&dx, Value::Object(body)).await;
+            if let Some(asked) = max_results {
+                assert!(
+                    page.len() <= *asked,
+                    "case {case:?}: expected at most {asked} gateways on a page, got {}",
+                    page.len()
+                );
+            }
+            for element in &page {
+                identity_of(case, "listing element", element);
+                walked.push(
+                    element["directConnectGatewayId"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                );
+            }
+            if token.is_null() {
+                break;
+            }
+            next_token = token;
+        }
+        assert_eq!(
+            walked, minted,
+            "case {case:?}: expected the walk to report every stored gateway once, got {walked:?}"
+        );
+    }
+}
+
