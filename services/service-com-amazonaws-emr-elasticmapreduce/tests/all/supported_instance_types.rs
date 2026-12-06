@@ -451,19 +451,46 @@ const MEMORY_RATIOS: &[(f64, Option<&str>)] = &[
     (7.625, None),
 ];
 
+/// The sizes Amazon EMR publishes a `MemoryGB` figure for that does NOT follow their
+/// family's per-vCPU ratio, and the figure it publishes, in GiB.
+///
+/// SOURCE: the figure `ListSupportedInstanceTypes` publishes for the size
+/// (`SupportedInstanceType$MemoryGB`). Memory otherwise scales with a family's size
+/// ladder, so such a size follows no ratio in [`MEMORY_RATIOS`] and is pinned by its
+/// published figure instead; `release_inventory_lookups.rs` tests the published figures of
+/// the catalog as a whole.
+const PUBLISHED_MEMORY_GB: &[(&str, f64)] = &[("m7g.xlarge", 15.25)];
+
 /// The workload class a row's memory ratio implies, for the rows whose class it DOES
 /// imply. `None` where the ratio implies no single class; a storage-optimised or
 /// accelerated family is classified by the hardware it carries rather than by its ratio,
 /// so the caller applies this to the Amazon EBS-only rows.
-fn class_for_memory_ratio(case: &str, memory_gb: f64, vcpu: i64) -> Option<&'static str> {
+fn class_for_memory_ratio(
+    case: &str,
+    instance_type: &str,
+    memory_gb: f64,
+    vcpu: i64,
+) -> Option<&'static str> {
     let ratio = memory_gb / vcpu as f64;
-    MEMORY_RATIOS
+    if let Some((_, class)) = MEMORY_RATIOS
         .iter()
         .find(|(catalogued, _)| (ratio - catalogued).abs() < 0.001)
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: expected a catalogued memory ratio, got {ratio} GiB per vCPU")
-        })
-        .1
+    {
+        return *class;
+    }
+    // A ratio outside the closed set above is a typo in the catalogue UNLESS the size is
+    // one Amazon EMR publishes a figure of its own for, which the row must report as
+    // published; such a row implies no class through its ratio.
+    let published = PUBLISHED_MEMORY_GB
+        .iter()
+        .find(|(published_type, _)| *published_type == instance_type)
+        .map(|&(_, memory_gb)| memory_gb);
+    assert!(
+        published.is_some_and(|published| (published - memory_gb).abs() < 0.001),
+        "case {case:?}: expected a catalogued memory ratio, or the published figure \
+         {published:?} GiB, got {memory_gb} GiB over {vcpu} vCPUs ({ratio} per vCPU)"
+    );
+    None
 }
 
 /// THE RULE: `InstanceFamilyId` is the family's workload class and generation, drawn from
@@ -516,7 +543,7 @@ async fn every_row_reports_its_family_and_generation_class() {
             // it implies is asserted on the Amazon EBS-only rows, the ones whose class
             // the ratio decides.
             if let Some(expected) =
-                class_for_memory_ratio(&case, memory_gb, vcpu).filter(|_| ebs_only)
+                class_for_memory_ratio(&case, &instance_type, memory_gb, vcpu).filter(|_| ebs_only)
             {
                 assert_eq!(
                     family_id.strip_suffix("_CURRENT_GEN").or_else(|| family_id

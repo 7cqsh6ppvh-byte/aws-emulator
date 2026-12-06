@@ -134,7 +134,7 @@ impl InstanceFamilySpec {
                 let storage_gb = disks.map_or(0, |disks| disks.number_of_disks * disks.gb_per_disk);
                 Some(SupportedInstanceType {
                     r#type: Some(format!("{}.{size}", self.family)),
-                    memory_gb: Some(vcpu as f32 * self.memory_gb_per_vcpu),
+                    memory_gb: Some(self.memory_gb_of(size, vcpu)),
                     storage_gb: Some(storage_gb),
                     vcpu: Some(vcpu),
                     // Every family here runs a 64-bit processor only.
@@ -150,6 +150,20 @@ impl InstanceFamilySpec {
                 })
             })
             .collect()
+    }
+
+    /// The memory, in GiB, Amazon EMR publishes for the size `size` of this family,
+    /// whose vCPU count is `vcpu`.
+    ///
+    /// A family's memory scales with its size ladder, so the figure is the size's vCPU
+    /// count times the family's [per-vCPU ratio] — except for a size Amazon EMR
+    /// publishes a figure of its own for ([`PUBLISHED_MEMORY_GB`]), which is reported as
+    /// published rather than rounded onto the ratio.
+    ///
+    /// [per-vCPU ratio]: InstanceFamilySpec::memory_gb_per_vcpu
+    fn memory_gb_of(&self, size: &str, vcpu: i32) -> f32 {
+        published_memory_gb(self.family, size)
+            .unwrap_or(vcpu as f32 * self.memory_gb_per_vcpu)
     }
 
     /// The instance-store disks the size `size` of this family carries, or `None` when
@@ -181,6 +195,51 @@ const MEMORY_MEMORY_OPTIMIZED: f32 = 8.0;
 /// accelerator-optimised families (`r4`, `i3`, `p3`), which carry 7.625 rather than the
 /// round 8 their Nitro successors do — `i3.large`'s 15.25 GiB over 2 vCPUs.
 const MEMORY_XEN_MEMORY_OPTIMIZED: f32 = 7.625;
+
+/// The `(family, size, GiB)` rows of the catalog whose PUBLISHED memory is not the
+/// size's vCPU count times its family's [per-vCPU ratio].
+///
+/// CATALOG DATA, read off the figure Amazon EMR publishes for the size, the same way the
+/// per-size instance-store table above is: within a family memory otherwise scales with
+/// the size ladder, and a size Amazon EMR publishes another figure for is stated here so
+/// that `SupportedInstanceType$MemoryGB` reports what the service publishes rather than
+/// what the ratio would round it to. A size NOT named here follows its family's ratio,
+/// which is every other size of every family the catalog carries.
+///
+/// [per-vCPU ratio]: InstanceFamilySpec::memory_gb_per_vcpu
+const PUBLISHED_MEMORY_GB: &[(&str, &str, f32)] = &[
+    // Amazon EMR publishes 15.25 GiB (15,616 MiB) for this size, not the 16 its
+    // family's general-purpose ratio gives.
+    ("m7g", "xlarge", 15.25),
+];
+
+/// The memory, in GiB, the catalog publishes for the size `size` of the family `family`
+/// where that figure does not follow the family's per-vCPU ratio, and `None` where it
+/// does — the ONE reading of [`PUBLISHED_MEMORY_GB`].
+fn published_memory_gb(family: &str, size: &str) -> Option<f32> {
+    PUBLISHED_MEMORY_GB
+        .iter()
+        .find(|(published_family, published_size, _)| {
+            *published_family == family && *published_size == size
+        })
+        .map(|&(_, _, memory_gb)| memory_gb)
+}
+
+/// The memory, in GiB, Amazon EMR publishes for `instance_type`
+/// (`SupportedInstanceType$MemoryGB`), or `None` for a value this catalog names no
+/// instance type under.
+///
+/// The ONE reading of that fact, so what a release's catalog reports and what a
+/// scheduler allocates on a node of that type cannot disagree
+/// ([`instance_type_memory_mib`] states the same figure in the unit a scheduler uses).
+#[must_use]
+pub fn instance_type_memory_gb(instance_type: &str) -> Option<f32> {
+    let (family, size) = instance_type.split_once('.')?;
+    let spec = INSTANCE_FAMILIES
+        .iter()
+        .find(|spec| spec.family == family && spec.sizes.contains(&size))?;
+    Some(spec.memory_gb_of(size, vcpu_for_size(size)?))
+}
 
 /// The size ladder of the fifth-generation Intel families (`m5`, `r5`) and the AMD
 /// ones (`m5a`, `r5a`).
@@ -689,16 +748,11 @@ pub fn instance_type_architecture(instance_type: &str) -> Option<&'static str> {
 /// catalog names no instance type under.
 ///
 /// The same figure [`InstanceFamilySpec::instance_types`] reports as
-/// `SupportedInstanceType$MemoryGB` — a size's vCPU count times its family's memory per vCPU
-/// — in the unit every memory a scheduler allocates is stated in, so one table answers both.
+/// `SupportedInstanceType$MemoryGB` ([`instance_type_memory_gb`]) — in the unit every
+/// memory a scheduler allocates is stated in, so one table answers both.
 pub fn instance_type_memory_mib(instance_type: &str) -> Option<i64> {
     const MIB_PER_GIB: f32 = 1024.0;
-    let (family, size) = instance_type.split_once('.')?;
-    let spec = INSTANCE_FAMILIES
-        .iter()
-        .find(|spec| spec.family == family && spec.sizes.contains(&size))?;
-    let vcpu = vcpu_for_size(size)?;
-    Some((vcpu as f32 * spec.memory_gb_per_vcpu * MIB_PER_GIB) as i64)
+    Some((instance_type_memory_gb(instance_type)? * MIB_PER_GIB) as i64)
 }
 
 /// The instance types the release `release` — a `(major, minor, patch)` triple, as
