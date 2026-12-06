@@ -17,6 +17,12 @@
 //! Nothing here is derived from the request or from a recording: the padding is a
 //! fixed run of characters this emulator writes, because padding is by definition
 //! information-free.
+//!
+//! The padding is not the only member of a frame the model does not declare, so the
+//! payload-rewriting step is shared: [`frame_padded_event_with`] hands the decoded
+//! payload to the caller before it is written back, which is how an event whose own wire
+//! carries a further undeclared member writes it (the `metadata` event's usage reports
+//! the turn's server-side tool work, `crate::state::server_tool_usage`).
 
 use aws_smithy_eventstream::frame::{read_message_from, write_message_to};
 use aws_smithy_schema::serde::SerializableStruct;
@@ -47,6 +53,25 @@ pub fn frame_padded_event(
     event: &dyn SerializableStruct,
     schema: &Schema,
 ) -> Result<Vec<u8>, ProtocolError> {
+    frame_padded_event_with(protocol, event_type, event, schema, |_| {})
+}
+
+/// The same, with `adjust` handed the decoded payload — the JSON object the protocol
+/// serialized the event's modelled members into — before the padding is added and the
+/// frame is written back.
+///
+/// The seam an event carrying a member the model declares NOWHERE is written at: such a
+/// member cannot be a field of the generated event shape, so the only layer that can
+/// write it is the one holding the payload the serializer just wrote. What to write is
+/// the caller's; the framing, the headers and every byte the serializer wrote for a
+/// modelled member stay this function's.
+pub fn frame_padded_event_with(
+    protocol: &dyn ServerHttpProtocol,
+    event_type: &str,
+    event: &dyn SerializableStruct,
+    schema: &Schema,
+    adjust: impl FnOnce(&mut serde_json::Value),
+) -> Result<Vec<u8>, ProtocolError> {
     let framed = frame_event(protocol, event_type, false, event, schema)?;
     let mut buffer = ::bytes::Bytes::from(framed);
     let message = read_message_from(&mut buffer).map_err(|error| {
@@ -59,6 +84,7 @@ pub fn frame_padded_event(
                 "the {event_type} payload is not a JSON object: {error}"
             ))
         })?;
+    adjust(&mut payload);
     match payload.as_object_mut() {
         Some(object) => {
             object.insert(

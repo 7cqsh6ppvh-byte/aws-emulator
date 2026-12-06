@@ -223,6 +223,13 @@ const CACHE_USAGE_MEMBERS: &[&str] = &[
     "cacheDetails",
 ];
 
+/// The member the live wire carries in that envelope which the model declares NOWHERE:
+/// the server-side tool work the service performed for the turn, reported on every served
+/// turn (`crate::...::state::server_tool_usage`). Recorded behaviour only — the checked-in
+/// model has no such shape — which is why it is listed beside the shape's own members
+/// rather than among them.
+const WIRE_USAGE_MEMBERS: &[&str] = &["serverToolUsage"];
+
 /// The table: rows differ along what the turn DOES — plain text, a system prompt, a turn
 /// obliged to request a tool, a turn the generation cap cuts off, and a turn carrying a
 /// cache checkpoint — since the envelope's membership is the shape's, whatever the turn did.
@@ -289,11 +296,12 @@ fn usage_rows() -> Vec<UsageRow> {
     ]
 }
 
-/// RULE: a `Converse` response's usage envelope carries exactly the members the modelled
-/// `TokenUsage` declares — the three required counts on every turn whatever it did, the
-/// cache members only on a turn that engaged the prompt cache — and no member the shape
-/// does not declare, so a client reading the envelope finds every count the shape promises
-/// and nothing the shape no longer carries.
+/// RULE: a `Converse` response's usage envelope carries exactly the members its wire
+/// carries — the three required counts of the modelled `TokenUsage` on every turn whatever
+/// it did, the cache members only on a turn that engaged the prompt cache, and the
+/// server-side tool work the live wire reports beside them on every turn — and no member
+/// outside that set, so a client reading the envelope finds every count it promises and
+/// nothing it does not carry.
 #[tokio::test]
 async fn a_converse_turn_reports_exactly_the_members_the_usage_shape_declares() {
     let router = emulator();
@@ -334,9 +342,16 @@ async fn a_converse_turn_reports_exactly_the_members_the_usage_shape_declares() 
                  {usage}"
             );
         }
+        for member in WIRE_USAGE_MEMBERS {
+            assert!(
+                usage.get(member).is_some(),
+                "case {case:?}: expected {member} to be reported on every turn, got {usage}"
+            );
+        }
         let declared: Vec<&str> = REQUIRED_USAGE_MEMBERS
             .iter()
             .chain(CACHE_USAGE_MEMBERS)
+            .chain(WIRE_USAGE_MEMBERS)
             .copied()
             .collect();
         let undeclared: Vec<&String> = reported
@@ -345,8 +360,8 @@ async fn a_converse_turn_reports_exactly_the_members_the_usage_shape_declares() 
             .collect();
         assert!(
             undeclared.is_empty(),
-            "case {case:?}: the envelope must carry no member TokenUsage does not declare, \
-             got {undeclared:?} in {usage}"
+            "case {case:?}: the envelope must carry no member outside the set its wire \
+             carries, got {undeclared:?} in {usage}"
         );
     }
 }

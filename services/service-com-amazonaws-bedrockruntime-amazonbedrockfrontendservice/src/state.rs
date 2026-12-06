@@ -153,6 +153,15 @@ pub mod turn_composition;
 /// family's own terminal word the invoke surfaces carry in its envelope.
 pub mod stop_reason;
 
+/// The server-side tool work a served Converse-API turn reports in its usage envelope,
+/// which the model does not declare — read by both conversation surfaces.
+pub mod server_tool_usage;
+
+/// Every refusal both invoke surfaces make, in the order they make them — including the
+/// format a guardrail-enabled invocation's own body has to be in.
+mod invoke_validation;
+pub use invoke_validation::*;
+
 // Re-exported so every caller reaches the stop-reason stage where it reached the
 // per-family vocabulary before: the per-family table MOVED into its own module,
 // which is also where the modelled `StopReason` a halted turn carries is decided.
@@ -1383,15 +1392,24 @@ const BEDROCK_ARN_VENDOR: &str = ::service_common::bedrock::ARN_NAMESPACE;
 /// (`smithy_query(query="shape",shape="InvocationArn")`).
 const ASYNC_INVOKE_ARN_RESOURCE_TYPE: &str = "async-invoke";
 
-/// The service's message for a guardrail REFERENCE it cannot read as naming a
-/// guardrail.
+/// The service's ONE message for a guardrail-enabled request whose INPUT it cannot
+/// read as the input of such a request — the reference that names the guardrail, or
+/// the body the guardrail is to be applied over.
 ///
 /// Carried by the `guardrailIdentifier` an `ApplyGuardrail` request names in its
 /// URI and the one an `InvokeModel` / `InvokeModelWithResponseStream` request
 /// names in its `X-Amzn-Bedrock-GuardrailIdentifier` header — the wording those
 /// operations' own member documentation describes for a guardrail the request
 /// enables but states wrongly, and what the recorded refusal of an unreadable
-/// identifier carries (`bedrock-runtime-apply-guardrail-error-paths#task#1`).
+/// identifier carries (`bedrock-runtime-apply-guardrail-error-paths#task#1`) — and,
+/// on the invoke surfaces, by the request whose own body is not in the format a
+/// guardrail-enabled invocation requires
+/// ([`guardrail_enabled_input_violation`], recorded for
+/// `bedrock-runtime-invoke-model-with-response-stream-request-rejections#task#3`).
+///
+/// Entirely fixed text: it names neither a member nor a value, so nothing of the
+/// request leaks into it and the same sentence stands for every way one of these
+/// inputs is unreadable.
 pub const GUARDRAIL_REFERENCE_FORMAT_MESSAGE: &str =
     "Guardrail was enabled but input is in incorrect format.";
 
@@ -3546,135 +3564,6 @@ pub fn mime_essence(value: &str) -> String {
 /// resolved before the version that would select one of its revisions.
 pub const INVALID_GUARDRAIL_IDENTIFIER_MESSAGE: &str =
     "The provided guardrail identifier is invalid.";
-
-/// The request both invoke surfaces take, as the validation stage reads it.
-///
-/// Carried as one value because the two surfaces take the SAME request — their
-/// shapes differ only in which header `accept` binds — so there is one thing to
-/// pass and one order to read it in.
-#[derive(Debug, Clone, Copy)]
-pub struct InvokeRequest<'r> {
-    /// The MIME type of the body, as the request declared it.
-    pub content_type: Option<&'r str>,
-    /// The MIME type the caller asked the answer in.
-    pub accept: Option<&'r str>,
-    /// The invoked provider's own request object.
-    pub body: &'r [u8],
-    /// The guardrail this invocation is to apply, where the request named one.
-    pub guardrail_identifier: Option<&'r str>,
-    /// The revision of that guardrail the request selected.
-    pub guardrail_version: Option<&'r str>,
-}
-
-/// Every refusal both invoke surfaces make, in the order they make them.
-///
-/// `InvokeModel` and `InvokeModelWithResponseStream` take the SAME request
-/// ([`InvokeRequest`]), so they refuse the same requests for the same reasons, and
-/// both call this. `Err` carries the sentence the caller answers with its own
-/// modelled `ValidationException` (400).
-///
-/// `model` is the model the identifier resolved to, whose family and published
-/// bounds the body is read against, and `holds_guardrail` answers whether this
-/// account holds the guardrail a reference names — the state lookup that tells a
-/// guardrail this account does not hold from a value that addresses no guardrail
-/// at all.
-pub fn validate_invoke_request(
-    model: &ModelEntry,
-    family: ModelFamily,
-    request: InvokeRequest<'_>,
-    holds_guardrail: impl Fn(&str) -> bool,
-) -> Result<(), String> {
-    let InvokeRequest {
-        content_type,
-        accept,
-        body,
-        guardrail_identifier,
-        guardrail_version,
-    } = request;
-    // "You must provide the body in JSON format", and the response is in the
-    // format the `accept` header asks for, whose only documented value is
-    // `application/json` (its default).
-    if let Some(content_type) = content_type {
-        if mime_essence(content_type) != JSON_MIME {
-            return Err(INVALID_CONTENT_TYPE_MESSAGE.to_string());
-        }
-    }
-    if let Some(accept) = accept {
-        let essence = mime_essence(accept);
-        if essence != JSON_MIME && essence != "*/*" {
-            return Err(INVALID_ACCEPT_MESSAGE.to_string());
-        }
-    }
-    if body.is_empty() {
-        return Err("The request body must contain the prompt and inference parameters.".to_string());
-    }
-    // The body, decoded ONCE: the guardrail rule below and the inference-parameter
-    // ranges further down both read it, so no request is parsed twice.
-    let parsed = serde_json::from_slice::<serde_json::Value>(body).ok();
-
-    // The three guardrail combinations the model documents as errors. The
-    // second one ("you enable the guardrail but the contentType isn't
-    // application/json") is already refused above, for guarded and unguarded
-    // requests alike.
-    let guardrail_identifier = guardrail_identifier.filter(|value| !value.is_empty());
-    let guardrail_version = guardrail_version.filter(|value| !value.is_empty());
-    // The guardrail the reference names is RESOLVED before the version that would
-    // select one of its revisions and before either of the combinations below: the
-    // header's own pattern has already refused a value that addresses no guardrail,
-    // so what is left to answer is whether this account holds the one it addresses
-    // ([`INVALID_GUARDRAIL_IDENTIFIER_MESSAGE`]).
-    if guardrail_identifier.is_some_and(|value| !holds_guardrail(value)) {
-        return Err(INVALID_GUARDRAIL_IDENTIFIER_MESSAGE.to_string());
-    }
-    if guardrail_identifier.is_some() && guardrail_version.is_none() {
-        return Err(
-            "guardrailVersion must be specified when guardrailIdentifier is provided.".to_string(),
-        );
-    }
-    if guardrail_identifier.is_none()
-        && parsed
-            .as_ref()
-            .is_some_and(|value| value.get(INLINE_GUARDRAIL_CONFIG_FIELD).is_some())
-    {
-        return Err(format!(
-            "guardrailIdentifier must be specified when the request body contains \
-             {INLINE_GUARDRAIL_CONFIG_FIELD}."
-        ));
-    }
-
-    // The body is model-specific, so the model's own family is what says
-    // whether it can be read: a body that is not a JSON object, or that omits a
-    // member the family's documented request schema requires, is refused naming
-    // the violation.
-    if let Some(message) = invoke_body_violation(family, body) {
-        return Err(message);
-    }
-    // The members that body DOES carry, against the JSON type the family's request
-    // schema declares each of them as: a member of another type is refused naming
-    // its own pointer ([`body_schema`]), which is the diagnostic that locates it.
-    if let Some(message) = parsed
-        .as_ref()
-        .and_then(|value| body_schema::violation(family, value))
-    {
-        return Err(message);
-    }
-    // The body's inference parameters, against the ranges the provider documents
-    // for them: a value outside one is refused rather than ignored, which is the
-    // same contract the Converse API's own `inferenceConfig` is validated under.
-    if let Some(message) = body_inference_range_violation(family, parsed.as_ref()) {
-        return Err(message);
-    }
-    // The same contract over the parameters whose published range is over the
-    // integers — the sampling width and the generation budget the request allows
-    // ([`inference_bounds`]) — read against the ranges THIS model publishes.
-    if let Some(message) = parsed
-        .as_ref()
-        .and_then(|value| inference_bounds::violation(model, family, value))
-    {
-        return Err(message);
-    }
-    Ok(())
-}
 
 /// One served invoke-API inference: the model's own response envelope and the
 /// token accounting computed for it.

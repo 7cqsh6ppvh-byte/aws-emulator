@@ -474,9 +474,14 @@ impl<Eng: Send + Sync + 'static> ConverseStream<Eng> {
             },
             &MessageStopEvent::SCHEMA,
         )?;
-        self.frame(
+        // The turn's accounting, in the envelope `Converse` reports the same turn's in:
+        // the modelled counts through the schema, and the server-side tool work the wire
+        // reports beside them written over the serialized payload, because no generated
+        // event shape can carry it (`crate::state::server_tool_usage`). Both surfaces
+        // read that rule from the one module, so neither can report a turn's usage the
+        // other would not.
+        let metadata = frame_padded_event_with(
             protocol,
-            &mut frames,
             "metadata",
             &ConverseStreamMetadataEvent {
                 usage: turn.usage(),
@@ -491,7 +496,14 @@ impl<Eng: Send + Sync + 'static> ConverseStream<Eng> {
                 service_tier: input.service_tier.clone(),
             },
             &ConverseStreamMetadataEvent::SCHEMA,
-        )?;
+            |payload| {
+                if let Some(usage) = payload.get_mut("usage") {
+                    crate::state::server_tool_usage::report(usage);
+                }
+            },
+        )
+        .map_err(|error| internal(format!("the metadata event could not be framed: {error}")))?;
+        frames.extend_from_slice(&metadata);
 
         // `ConverseStreamResponse` binds no header: the stream IS the response.
         Ok(event_stream_only_response(frames))

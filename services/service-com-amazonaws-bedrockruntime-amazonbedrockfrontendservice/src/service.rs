@@ -84,10 +84,19 @@
 //! routes that operation through ([`as_this_service_answers_a_guardrail`]). Which members, and
 //! what they hold, is [`apply_guardrail_body`]; every other operation's body, and every
 //! failure, is untouched.
+//!
+//! The live `Converse` answer carries one such member too — the server-side tool work its
+//! usage envelope reports — written over that answer's body at its own wrapper
+//! ([`as_this_service_answers_a_conversation`]), with what it holds stated in
+//! [`converse_usage_body`].
 
 /// The members an applied guardrail's answer carries that this checkout's model does not
 /// declare, written over the body the framework's serializer rendered.
 mod apply_guardrail_body;
+
+/// The member a served conversation's usage envelope carries that this checkout's model
+/// does not declare, written over the body the framework's serializer rendered.
+mod converse_usage_body;
 
 use crate::ops::converse_stream::ConverseStream;
 use crate::ops::invoke_model_with_bidirectional_stream::InvokeModelWithBidirectionalStream;
@@ -321,6 +330,21 @@ fn as_this_service_answers_a_guardrail(
     )
 }
 
+/// `resp` as this service answers a conversation: a SUCCESS whose usage envelope carries
+/// the member the live wire reports the turn's server-side tool work in
+/// ([`converse_usage_body`]).
+///
+/// Everything else stays as the renderer wrote it — the status, the headers, every other
+/// body member and every byte of the counts — and a failure, which reports no usage, is
+/// returned untouched: a refusal's wording belongs to the stage that made it.
+fn as_this_service_answers_a_conversation(
+    _req: &aws_smithy_runtime_api::http::Request,
+    resp: aws_smithy_runtime_api::http::Response,
+    _noted: Option<String>,
+) -> aws_smithy_runtime_api::http::Response {
+    converse_usage_body::with_served_success_body(resp)
+}
+
 /// The sentence THIS service words a boundary refusal with, for the hand-authored
 /// event-stream operations.
 ///
@@ -396,6 +420,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// around it, so such a response names the request it answers exactly as every
     /// other does.
     apply_guardrail: RequestIdReportingOperation<RestatedRefusalOperation>,
+    /// Serves a CONVERSATION, so its answered usage carries the member the live wire
+    /// reports the turn's server-side tool work in
+    /// ([`as_this_service_answers_a_conversation`]) — a member no generated shape can
+    /// express, so only the rendered body can carry it. Reported around, like every
+    /// other operation's answer.
+    converse: RequestIdReportingOperation<RestatedRefusalOperation>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -427,6 +457,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             request_id: RequestIdReportedOperation::new(report),
             apply_guardrail: RequestIdReportingOperation::reported(
                 RestatedRefusalOperation::new(as_this_service_answers_a_guardrail),
+                report,
+            ),
+            converse: RequestIdReportingOperation::reported(
+                RestatedRefusalOperation::new(as_this_service_answers_a_conversation),
                 report,
             ),
         }
@@ -493,6 +527,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 }
                 Some("invoke-with-bidirectional-stream") => {
                     return Some(&self.invoke_model_with_bidirectional_stream)
+                }
+                // The unary conversation surface, served through the wrapper that
+                // writes the member its usage envelope carries and the model does not
+                // declare. It delegates to the same generated table, so the turn
+                // itself is composed exactly as it is anywhere else.
+                Some("converse")
+                    if service_common::restated_refusal::routes(self.definition(), req) =>
+                {
+                    return Some(&self.converse)
                 }
                 _ => {}
             }
