@@ -3,12 +3,14 @@
 //! The ONE rule `BatchPutMetrics` applies to a data point's `MetricName`, over the whole
 //! class of names a request can carry.
 //!
-//! RULE: a name that states a value and is no longer than the store's name-byte cap is an
-//! opaque series key — the point is stored under that name exactly as sent and reads back
-//! under the same name, whatever its length, characters or surrounding blanks; the only
-//! names not stored are the two the per-index codes own, a name stating no value at all
-//! (`INTERNAL_ERROR`) and a name past the byte cap (`METRIC_LIMIT_EXCEEDED`), each refused
-//! for its own index while every sibling point of the batch is ingested.
+//! RULE: a name that states a value WITHIN the constraints its member models is an opaque
+//! series key — the point is stored under that name exactly as sent and reads back under the
+//! same name, whatever its characters or surrounding blanks; the only names not stored are
+//! the ones the per-index codes own, a name stating no value at all (`INTERNAL_ERROR`) and a
+//! name outside the modelled `@length 1..255`/`@pattern ^.+$` (`VALIDATION_ERROR`), each
+//! refused for its own index while every sibling point of the batch is ingested. The store's
+//! own name cap ([`MAX_NAME_BYTES`]) sits BEHIND that modelled maximum, so no request this
+//! service serves reaches it.
 //!
 //! The suite drives the real wire path (`MultiServiceRouter::dispatch` with a restJson1
 //! request) through `BatchPutMetrics` and reads every stored name back through
@@ -171,26 +173,27 @@ fn store_holds_series(
         .is_some_and(|metrics| metrics.series.contains_key(metric_name))
 }
 
-/// RULE: every `MetricName` that states a value within [`MAX_NAME_BYTES`] is stored as
-/// sent and reads back under that same name; a name stating no value is `INTERNAL_ERROR`
-/// and a name past the cap is `METRIC_LIMIT_EXCEEDED`, each at its own index, storing
-/// nothing and leaving the batch's other points ingested.
+/// RULE: every `MetricName` that states a value within the constraints its member models is
+/// stored as sent and reads back under that same name; a name stating no value is
+/// `INTERNAL_ERROR` and a name outside those constraints is `VALIDATION_ERROR`, each at its
+/// own index, storing nothing and leaving the batch's other points ingested.
 #[tokio::test]
-async fn a_metric_name_is_stored_as_sent_unless_it_states_nothing_or_passes_the_byte_cap() {
+async fn a_metric_name_is_stored_as_sent_unless_it_states_nothing_or_breaks_its_modelled_bounds()
+{
     let (router, engine) = emulator_with_engine();
     let component = "tc-name-rule";
 
-    // Single-byte characters, so the name's length in characters is its length in bytes.
-    let at_cap = "n".repeat(MAX_NAME_BYTES);
-    let past_cap = "n".repeat(MAX_NAME_BYTES + 1);
-    // The cap counts BYTES, not characters: a name of three-byte characters reaches it
-    // three times sooner, and one character more than fits is past it.
-    let wide_within_cap = "\u{640d}".repeat(MAX_NAME_BYTES / 3);
-    let wide_past_cap = "\u{640d}".repeat(MAX_NAME_BYTES / 3 + 1);
     // `RawMetricData.MetricName` is modelled `@length 1..255 @pattern ^.+$`
-    // (smithy_query query="shape" shape="RawMetricData"); this service refuses a name for
-    // neither, so a name past that length is stored like any other.
-    let past_modelled_length = "m".repeat(300);
+    // (smithy_query query="shape" shape="RawMetricData"), and a Smithy `@length` over a
+    // string counts CHARACTERS — so the bound is exercised at that maximum and one past it,
+    // in single-byte and in three-byte characters alike.
+    let at_modelled_length = "n".repeat(255);
+    let past_modelled_length = "n".repeat(256);
+    let wide_at_modelled_length = "\u{640d}".repeat(255);
+    let wide_past_modelled_length = "\u{640d}".repeat(256);
+    // Past the store's own name cap as well, which the modelled maximum now sits in front
+    // of: the name is refused for the modelled bound, not for the store's.
+    let past_the_store_cap = "n".repeat(MAX_NAME_BYTES + 1);
 
     // case, the name the point states, its value, what the handler must do with it.
     let cases: Vec<(&str, &str, f64, Fate)> = vec![
@@ -199,37 +202,42 @@ async fn a_metric_name_is_stored_as_sent_unless_it_states_nothing_or_passes_the_
         ("blanks around a word", "  val-loss  ", 3.5, Fate::Stored),
         ("characters outside ASCII", "\u{640d}\u{5931}-loss", 4.5, Fate::Stored),
         (
-            "a name past the modelled maximum length",
-            &past_modelled_length,
+            "a name at the modelled maximum length",
+            &at_modelled_length,
             5.5,
             Fate::Stored,
         ),
-        ("a name at the store's byte cap", &at_cap, 6.5, Fate::Stored),
         (
-            "a multi-byte name within the byte cap",
-            &wide_within_cap,
-            7.5,
+            "a multi-byte name at the modelled maximum length",
+            &wide_at_modelled_length,
+            6.5,
             Fate::Stored,
         ),
-        ("nothing at all", "", 8.5, Fate::Refused("INTERNAL_ERROR")),
-        ("one space", " ", 9.5, Fate::Refused("INTERNAL_ERROR")),
+        ("nothing at all", "", 7.5, Fate::Refused("INTERNAL_ERROR")),
+        ("one space", " ", 8.5, Fate::Refused("INTERNAL_ERROR")),
         (
             "blanks of several kinds",
             " \t\r\n ",
-            10.5,
+            9.5,
             Fate::Refused("INTERNAL_ERROR"),
         ),
         (
-            "one byte past the store's byte cap",
-            &past_cap,
-            11.5,
-            Fate::Refused("METRIC_LIMIT_EXCEEDED"),
+            "one character past the modelled maximum length",
+            &past_modelled_length,
+            10.5,
+            Fate::Refused("VALIDATION_ERROR"),
         ),
         (
-            "a multi-byte name past the byte cap",
-            &wide_past_cap,
+            "a multi-byte name past the modelled maximum length",
+            &wide_past_modelled_length,
+            11.5,
+            Fate::Refused("VALIDATION_ERROR"),
+        ),
+        (
+            "a name past the store's own name cap",
+            &past_the_store_cap,
             12.5,
-            Fate::Refused("METRIC_LIMIT_EXCEEDED"),
+            Fate::Refused("VALIDATION_ERROR"),
         ),
     ];
 
@@ -260,7 +268,8 @@ async fn a_metric_name_is_stored_as_sent_unless_it_states_nothing_or_passes_the_
             Fate::Stored => {
                 assert!(
                     errors.is_empty(),
-                    "case {case:?}: a name stating a value within the cap is stored, got {errors:?}"
+                    "case {case:?}: a name stating a value within the modelled bounds is \
+                     stored, got {errors:?}"
                 );
                 assert!(
                     store_holds_series(&engine, component, name),

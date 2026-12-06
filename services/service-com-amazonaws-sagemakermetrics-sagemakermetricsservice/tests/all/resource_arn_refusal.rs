@@ -399,8 +399,9 @@ async fn a_reference_the_request_does_not_state_is_not_a_malformed_one() {
 }
 
 /// The refusal is about the SageMaker-ARN expression alone: every other constraint class
-/// — including another member's own `@pattern` — is answered per item inside a 200, or by
-/// this service's own envelope refusal, never with this sentence.
+/// — including another member's own `@pattern` — is answered per item inside a 200, by this
+/// service's own envelope refusal, or by the handler's own refusal of the resource a batch
+/// of metrics is associated with, never with this sentence.
 #[tokio::test]
 async fn other_constraint_violations_are_not_this_refusal() {
     let router = emulator();
@@ -408,8 +409,9 @@ async fn other_constraint_violations_are_not_this_refusal() {
 
     // case, method, path, body, the status the service answers it at — one per constraint
     // class the model declares elsewhere. Each is answered by the layer that owns it: the
-    // envelope refusal for a call that carries nothing to work on, a 200 with the per-item
-    // verdict for everything else — and never with this refusal's sentence.
+    // envelope refusal for a call that carries nothing to work on, the handler's own
+    // resource refusal for a trial-component name outside its modelled grammar, a 200 with
+    // the per-item verdict for everything else — and never with this refusal's sentence.
     let cases: Vec<(&str, &str, &str, Value, u16)> = vec![
         (
             // MetricQueryList is modelled @length 1..100; a get with no queries is this
@@ -451,7 +453,9 @@ async fn other_constraint_violations_are_not_this_refusal() {
             200,
         ),
         (
-            // ExperimentEntityName is modelled @pattern '^[a-z0-9](-*[a-z0-9]){0,119}$'.
+            // ExperimentEntityName is modelled @pattern '^[a-z0-9](-*[a-z0-9]){0,119}$': the
+            // name of the resource the metrics are associated with, which this service
+            // refuses the whole call for — with its OWN sentence, not this one.
             "trial-component-name-uppercase",
             "PUT",
             "/BatchPutMetrics",
@@ -464,7 +468,7 @@ async fn other_constraint_violations_are_not_this_refusal() {
                     "Value": 1.0,
                 }],
             }),
-            200,
+            400,
         ),
         (
             // Step is modelled @range min 0.
@@ -508,13 +512,11 @@ async fn other_constraint_violations_are_not_this_refusal() {
                 answer.body
             );
         } else {
-            assert_ne!(
-                answer.error_type.as_deref(),
-                Some(INVALID_RESOURCE_ARN_CODE),
-                "case {case:?}: this refusal is not worded as the resource-reference one, \
-                 got {:?}",
-                answer.body
-            );
+            // The error CODE is this service's one code for a constraint-style 4xx refusal
+            // (`envelope::VALIDATION_EXCEPTION`, which `INVALID_RESOURCE_ARN_CODE` reads),
+            // so what tells one such refusal from another is the SENTENCE — asserted above
+            // for every row. What must never reach the caller is the framework's own
+            // per-member constraint envelope.
             assert!(
                 !answer.message().contains(FRAMEWORK_ENVELOPE_OPENING),
                 "case {case:?}: the framework's per-member envelope must not reach the \

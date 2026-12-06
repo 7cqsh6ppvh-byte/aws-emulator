@@ -14,8 +14,10 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-sagemakermetrics-sagema
 // `skip_validation` names both members: `ExperimentEntityName`'s `@length 1..120` and
 // `@pattern`, and `RawMetricDataList`'s `@length 1..10`. Neither is judged at the request
 // boundary — a call that names no trial component and one that carries no data point are
-// this service's own envelope refusals (`crate::service::envelope`), and everything else
-// about a batch is reported per data point inside a 200 response.
+// this service's own envelope refusals (`crate::service::envelope`), the name's own modelled
+// grammar is judged by the handler, which refuses the whole call for a value outside it
+// (`crate::ops::batch_put_metrics`), and everything else about a batch is reported per data
+// point inside a 200 response.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.sagemakermetrics#BatchPutMetricsRequest",
     skip_validation = ["TrialComponentName", "MetricData"]
@@ -29,7 +31,9 @@ pub struct BatchPutMetricsInput {
 // `skip_validation` names the constrained members of one data point: `MetricName`'s
 // `@length 1..255`/`@pattern` and `Step`'s `@range min 0`. A point's fate is reported at
 // its own index inside a 200 response (`BatchPutMetricsError.Code`/`MetricIndex`), so
-// neither may refuse the whole batch from the boundary.
+// neither may refuse the whole batch from the boundary: both are judged per point by the
+// handler, which reports the modelled `VALIDATION_ERROR` for a point outside them
+// (`crate::ops::batch_put_metrics`).
 #[smithy_macros::smithy(
     shape = "com.amazonaws.sagemakermetrics#RawMetricData",
     skip_validation = ["MetricName", "Step"]

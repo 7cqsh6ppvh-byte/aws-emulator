@@ -37,15 +37,16 @@ pub const MAX_DATA_POINTS_PER_SERIES: usize = 2_000;
 /// How long a caller-chosen name this store will hold, in bytes — a `TrialComponentName`
 /// or a `MetricName`, each of which becomes a map key held for the life of the process.
 ///
-/// The caps above bound how MANY names the store holds, and this one bounds their SIZE:
-/// without it a caller can grow the emulator's memory by the length of its names rather
-/// than by their number, and the length of a name is not what the counting caps bound.
-/// AWS publishes no number for it, so it is chosen by this emulator, an order of magnitude
-/// above the longest name either modelled member admits (`ExperimentEntityName` is
-/// `@length 1..120` and `MetricName` `@length 1..255`) — this service does not refuse a
-/// name for those bounds (see `crate::ops::batch_put_metrics`), so the resource bound has to
-/// be its own. A point naming something longer is refused for its own index with the
-/// modelled `PutMetricsErrorCode::METRIC_LIMIT_EXCEEDED`, and stores nothing.
+/// The caps above bound how MANY names the store holds, and this one bounds their SIZE, so
+/// nothing can grow the emulator's memory by the length of its names rather than by their
+/// number. It is the store's OWN last line: a name past the modelled maximum of the member
+/// it arrived in (`ExperimentEntityName` is `@length 1..120` and `MetricName`
+/// `@length 1..255`) is refused in front of this store, the first for the whole call and the
+/// second for that point's own index (see `crate::ops::batch_put_metrics`), so no request
+/// this service serves reaches this cap. AWS publishes no number for it, so it is chosen by
+/// this emulator, an order of magnitude above the longest name either modelled member
+/// admits; a point naming something longer is refused for its own index with the modelled
+/// `PutMetricsErrorCode::METRIC_LIMIT_EXCEEDED`, and stores nothing.
 pub const MAX_NAME_BYTES: usize = 4_096;
 
 /// How many ITEMS one request of either operation may carry: `MetricQueries` for a read,

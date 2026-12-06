@@ -927,13 +927,21 @@ enum ServedAs {
     Query(&'static str),
     /// `BatchPutMetrics`: every point was ingested, so `Errors` is the empty list.
     Ingested,
+    /// `BatchPutMetrics`: the point at index 0 is reported with this modelled `Code`, so
+    /// the violation is this operation's own per-index verdict.
+    ReportedAtItsIndex(&'static str),
+    /// The whole call is refused at this status with this sentence: the request named no
+    /// resource to work on, which is not one item's fate.
+    Refused(u16, &'static str),
 }
 
-/// A value outside a modelled constraint is NOT refused at the request boundary: this
-/// service judges its own members, per item, inside a 200 response (`skip_validation` in
-/// `src/ops/types`). This pins where that boundary is, which is why the two handlers do the
-/// judging — and the one exception, a reference that is not a SageMaker ARN, is pinned in
-/// `resource_arn_refusal.rs`.
+/// A value outside a modelled constraint of one ITEM is NOT refused at the request
+/// boundary: this service judges its own members, per item, inside a 200 response
+/// (`skip_validation` in `src/ops/types`). This pins where that boundary is, which is why
+/// the two handlers do the judging — and the two values judged for the WHOLE call, each the
+/// name of a resource the request works on, are refused by the handler that reads them (the
+/// trial component a batch of metrics is associated with, below; a reference that is not a
+/// SageMaker ARN, in `resource_arn_refusal.rs`).
 #[tokio::test]
 async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
     let router = emulator();
@@ -1002,7 +1010,9 @@ async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
             ServedAs::Query("Complete"),
         ),
         (
-            // ExperimentEntityName must be entirely lowercase; the point is still ingested.
+            // ExperimentEntityName must be entirely lowercase: the name of the resource
+            // this batch would be associated with, so the whole call is refused and
+            // nothing is ingested.
             "uppercase-trial-component-name",
             "PUT",
             "/BatchPutMetrics",
@@ -1010,10 +1020,11 @@ async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
                 "TrialComponentName": "TC-Boundary",
                 "MetricData": raw_metric_data(&[("loss", T0, Some(0), 1.0)]),
             }),
-            ServedAs::Ingested,
+            ServedAs::Refused(400, "Invalid resource."),
         ),
         (
-            // Step is modelled @range min 0.
+            // Step is modelled @range min 0: one point's own value, reported at that
+            // point's index.
             "negative-step",
             "PUT",
             "/BatchPutMetrics",
@@ -1021,7 +1032,7 @@ async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
                 "TrialComponentName": "tc-boundary",
                 "MetricData": raw_metric_data(&[("loss", T0, Some(-1), 1.0)]),
             }),
-            ServedAs::Ingested,
+            ServedAs::ReportedAtItsIndex("VALIDATION_ERROR"),
         ),
         (
             "metric-name-past-its-length-on-a-point",
@@ -1036,7 +1047,7 @@ async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
                     "Value": 1.0,
                 }],
             }),
-            ServedAs::Ingested,
+            ServedAs::ReportedAtItsIndex("VALIDATION_ERROR"),
         ),
         (
             // RawMetricDataList is modelled @length 1..10; an eleventh point is ingested
@@ -1063,10 +1074,13 @@ async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
 
     for (case, method, path, body, served) in cases {
         let (status, response) = call(&router, method, path, &body).await;
+        let expected_status = match served {
+            ServedAs::Refused(status, _) => status,
+            _ => 200,
+        };
         assert_eq!(
-            status, 200,
-            "case {case}: a modelled-constraint violation is served and reported per item, \
-             got {status}: {response:?}"
+            status, expected_status,
+            "case {case}: expected status {expected_status}, got {status}: {response:?}"
         );
         match served {
             ServedAs::Query(expected) => {
@@ -1090,6 +1104,27 @@ async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
                     response["Errors"].as_array().map(Vec::len),
                     Some(0),
                     "case {case}: every point was ingested, so Errors is [], got {response:?}"
+                );
+            }
+            ServedAs::ReportedAtItsIndex(code) => {
+                assert_eq!(
+                    (
+                        response["Errors"][0]["Code"].as_str(),
+                        response["Errors"][0]["MetricIndex"].as_i64()
+                    ),
+                    (Some(code), Some(0)),
+                    "case {case}: expected {code} at the point's own index, got {response:?}"
+                );
+            }
+            ServedAs::Refused(_, message) => {
+                assert_eq!(
+                    response["message"].as_str(),
+                    Some(message),
+                    "case {case}: expected the sentence {message:?}, got {response:?}"
+                );
+                assert!(
+                    response.get("Errors").is_none(),
+                    "case {case}: a refused call reports no per-item verdict, got {response:?}"
                 );
             }
         }

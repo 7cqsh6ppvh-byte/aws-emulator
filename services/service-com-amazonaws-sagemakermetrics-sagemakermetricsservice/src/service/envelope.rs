@@ -5,12 +5,16 @@
 //!
 //! # The rule
 //!
-//! SageMaker Metrics does not judge a request against the constraints its model declares.
-//! A batch operation's contract is that each item's fate is reported FOR THAT ITEM inside
-//! a 200 response — `MetricQueryResult.Status`/`Message` for a query,
-//! `BatchPutMetricsError.Code`/`MetricIndex` for a data point — so a value outside a
-//! modelled bound never refuses the whole call (`skip_validation` in
-//! `crate::ops::types`, judged by the two handlers).
+//! SageMaker Metrics does not judge a request against the constraints its model declares at
+//! this BOUNDARY. A batch operation's contract is that each item's fate is reported FOR THAT
+//! ITEM inside a 200 response — `MetricQueryResult.Status`/`Message` for a query,
+//! `BatchPutMetricsError.Code`/`MetricIndex` for a data point — so the modelled bounds of an
+//! item never refuse the whole call (`skip_validation` in `crate::ops::types`): each is
+//! judged by the handler that owns the item, which reports a point outside one of them at
+//! that point's own index. The two values a request is held to for the WHOLE call are the
+//! resources it names, and each is judged by its own handler as well — the trial component a
+//! batch of metrics is associated with (`crate::ops::batch_put_metrics`) and the reference a
+//! query reads through (`crate::ops::batch_get_metrics`).
 //!
 //! What this service does refuse is a request whose envelope it cannot serve at all, and
 //! each such refusal has its OWN status, body member and constant sentence:
@@ -139,10 +143,12 @@ pub const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// for a request its application code never answered.
 pub const INTERNAL_FAILURE: &str = "InternalFailure";
 
-/// The WHOLE sentence refusing a `BatchPutMetrics` that names no trial component to
-/// associate its metrics with. A constant, with no member path, submitted value or
-/// modelled expression quoted back — the same shape of constant this service states for a
-/// malformed resource reference
+/// The WHOLE sentence refusing a `BatchPutMetrics` that states no trial component to
+/// associate its metrics with — a call carrying no value for the member, and a call whose
+/// value is outside the grammar its member models, which names no trial component either
+/// (`crate::ops::batch_put_metrics`, where that second half is judged). A constant, with no
+/// member path, submitted value or modelled expression quoted back — the same shape of
+/// constant this service states for a malformed resource reference
 /// ([`crate::ops::batch_get_metrics::INVALID_RESOURCE_ARN_MESSAGE`]).
 pub const INVALID_RESOURCE: &str = "Invalid resource.";
 

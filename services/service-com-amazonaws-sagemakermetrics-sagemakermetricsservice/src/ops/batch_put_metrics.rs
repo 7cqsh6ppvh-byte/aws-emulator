@@ -14,17 +14,31 @@
 //! this batch names is refused `AccessDeniedException` and nothing is ingested
 //! ([`crate::service::authorization`]).
 //!
-//! The modelled constraints of a batch (`MetricName` 1..255 matching `^.+$`, `Step` >= 0,
-//! `TrialComponentName` matching `^[a-z0-9](-*[a-z0-9]){0,119}$`, 1..10 data points) are
-//! NOT refused in front of this handler (`skip_validation` in `super::types`): a
-//! questionable point is this operation's own per-index verdict, not a refusal of the
-//! whole batch, so a point outside one of them is stored as sent. What refuses a call
-//! before this handler runs is the envelope alone — a batch that names no trial component
-//! or carries no data at all ([`crate::service::envelope`]).
+//! The modelled constraints of what this operation is asked to ingest are judged HERE,
+//! each at the level of the member it belongs to. The request BOUNDARY judges none of them
+//! (`skip_validation` in `super::types`), because one questionable point is this
+//! operation's own per-index verdict rather than a refusal of the whole batch:
 //!
-//! A name stored outside that pattern is still ADDRESSABLE: a `BatchGetMetrics` reference
-//! resolves to the whole resource identifier of its ARN, so the trial-component ARN of the
-//! name as sent reads the series back whatever the name carries
+//! * the trial component the whole batch names has to be a value its member's modelled
+//!   grammar admits — [`EXPERIMENT_ENTITY_NAME_PATTERN`], which is where the model's
+//!   "must be entirely lowercase" sentence lives, within
+//!   [`EXPERIMENT_ENTITY_NAME_MAX_LENGTH`]. A call naming anything else names no trial
+//!   component to associate its metrics with, so it is refused WHOLE, before any point is
+//!   read, with the status, code and sentence this service already states for a call that
+//!   names none at all ([`crate::service::envelope::INVALID_RESOURCE`] at HTTP 400
+//!   [`crate::service::envelope::VALIDATION_EXCEPTION`]), and nothing is ingested.
+//! * a DATA POINT whose own values lie outside the constraints its modelled shape declares
+//!   — [`METRIC_NAME_PATTERN`]/[`METRIC_NAME_MAX_LENGTH`] for its `MetricName`,
+//!   [`MIN_STEP`] for its `Step` — failed validation, so it is reported at its own index as
+//!   `VALIDATION_ERROR` and stores nothing, while every other point of the same batch is
+//!   ingested.
+//!
+//! What refuses a call before this handler runs at all is the envelope — a batch that names
+//! no trial component or carries no data at all ([`crate::service::envelope`]).
+//!
+//! A stored name is ADDRESSABLE by the whole resource identifier of an ARN: a
+//! `BatchGetMetrics` reference resolves to that identifier, so the trial-component ARN of
+//! the name a point was ingested under reads the series back
 //! ([`super::batch_get_metrics`]).
 //!
 //! The per-index codes this handler reports:
@@ -41,24 +55,21 @@
 //! * `METRIC_LIMIT_EXCEEDED` — the point would take the store past
 //!   [`crate::state::MAX_TRIAL_COMPONENTS`], the trial component past
 //!   [`crate::state::MAX_METRIC_NAMES_PER_TRIAL_COMPONENT`] or the series past
-//!   [`crate::state::MAX_DATA_POINTS_PER_SERIES`], or it names a trial component or a
-//!   metric longer than [`crate::state::MAX_NAME_BYTES`], which is more name than this
-//!   store holds.
+//!   [`crate::state::MAX_DATA_POINTS_PER_SERIES`].
+//! * `VALIDATION_ERROR` — the point's own values are outside the constraints
+//!   `RawMetricData` declares for them (the second rule above), which is what the model
+//!   documents this code for: "The metric data failed validation."
 //!
-//! `VALIDATION_ERROR`, the fourth modelled code, is reported for no point: this service
-//! judges nothing about a point it can store. An INFINITE `Value` is a number and is
-//! stored as one; a `MetricName` is otherwise an opaque series key, so a point whose name
-//! states a value within that byte cap is stored under the name as sent — at whatever
-//! length, in whatever characters, surrounding blanks kept — and read back under that same
-//! name; a `Step` is stored as sent; and every instant the modelled `Timestamp` can hold is
-//! storable, so no point is refused for the instant it names — at the resolution the store
-//! keeps, which is that instant quantised DOWN to the millisecond (`instant` below, and
+//! Nothing else about a point is judged: an INFINITE `Value` is a number and is stored as
+//! one; a `MetricName` the modelled constraints admit is otherwise an opaque series key,
+//! stored as sent — in whatever characters, surrounding blanks kept — and read back under
+//! that same name; and every instant the modelled `Timestamp` can hold is storable, so no
+//! point is refused for the instant it names — at the resolution the store keeps, which is
+//! that instant quantised DOWN to the millisecond (`instant` below, and
 //! [`crate::state::MetricDatum`] for why that is the stored resolution). Two points of one
 //! series that differ only BELOW the millisecond therefore share a coordinate, so the
 //! second is a re-write of the first (identical `Value`, accepted and storing nothing new)
-//! or the `CONFLICT_ERROR` above (a different one). The only two names NOT stored are the
-//! ones the codes above already own: a name stating no value at all is `INTERNAL_ERROR`,
-//! and a name past the byte cap is `METRIC_LIMIT_EXCEEDED`.
+//! or the `CONFLICT_ERROR` above (a different one).
 //!
 //! ## Reaching this service's state
 //!
@@ -112,13 +123,39 @@ use crate::state::{MetricDatum, RecordRejection};
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-sagemakermetrics-sagemakermetricsservice.json");
 
 /// `PutMetricsErrorCode` members, as `types::PUT_METRICS_ERROR_CODE_VALUES` lists them.
-/// `VALIDATION_ERROR` is the one member no point of this service draws (see the module
-/// docs), so it is not named here.
 const CODE_METRIC_LIMIT_EXCEEDED: &str = "METRIC_LIMIT_EXCEEDED";
 /// See [`CODE_METRIC_LIMIT_EXCEEDED`].
 const CODE_INTERNAL_ERROR: &str = "INTERNAL_ERROR";
 /// See [`CODE_METRIC_LIMIT_EXCEEDED`].
 const CODE_CONFLICT_ERROR: &str = "CONFLICT_ERROR";
+/// See [`CODE_METRIC_LIMIT_EXCEEDED`].
+const CODE_VALIDATION_ERROR: &str = "VALIDATION_ERROR";
+
+/// The expression the model constrains the name of a trial component with:
+/// `ExperimentEntityName`'s `@pattern`, as
+/// `smithy_query(query="shape",shape="ExperimentEntityName")` reports it, copied character
+/// for character so a value of that member is judged by the requirement it has to satisfy —
+/// the requirement the member's own documentation states as "The Trial Component name must
+/// be entirely lowercase."
+pub const EXPERIMENT_ENTITY_NAME_PATTERN: &str = "^[a-z0-9](-*[a-z0-9]){0,119}$";
+
+/// `ExperimentEntityName`'s modelled `@length` maximum, in CHARACTERS (a Smithy `@length`
+/// over a string counts characters). The minimum of 1 is what
+/// [`EXPERIMENT_ENTITY_NAME_PATTERN`] already requires of every value it admits.
+pub const EXPERIMENT_ENTITY_NAME_MAX_LENGTH: usize = 120;
+
+/// The expression the model constrains a data point's series name with: `MetricName`'s
+/// `@pattern`, as `smithy_query(query="shape",shape="MetricName")` reports it.
+pub const METRIC_NAME_PATTERN: &str = "^.+$";
+
+/// `MetricName`'s modelled `@length` maximum, in characters, as
+/// [`EXPERIMENT_ENTITY_NAME_MAX_LENGTH`] is its member's.
+pub const METRIC_NAME_MAX_LENGTH: usize = 255;
+
+/// The smallest iteration a data point may name: `Step`'s modelled `@range` minimum, as
+/// `smithy_query(query="shape",shape="Step")` reports it. The model declares no maximum, so
+/// every greater iteration the member's width holds is a value.
+pub const MIN_STEP: i32 = 0;
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
@@ -185,6 +222,47 @@ fn instant(timestamp: &::aws_smithy_types::DateTime) -> (i64, u32) {
     (timestamp.secs(), timestamp.subsec_nanos() / 1_000_000)
 }
 
+/// Whether `value` is one the modelled constraints of the member it was bound to admit: no
+/// more than `max_length` characters, and admitted by `pattern`.
+///
+/// Both halves are read the way the framework's own constraint walk reads them, so a value
+/// this admits is one that walk would have admitted while the traits were on the member: a
+/// `@length` over a string counts CHARACTERS, and a `@pattern` is a FIND over the value,
+/// judged by the workspace's one statement of that question
+/// (`service_common::unapplied_patterns::modelled_pattern_admits`).
+fn admitted_by(value: &str, max_length: usize, pattern: &'static str) -> bool {
+    value.chars().count() <= max_length
+        && ::service_common::unapplied_patterns::modelled_pattern_admits(pattern, value)
+}
+
+/// Whether `name` names a trial component this service can associate metrics with: a value
+/// `ExperimentEntityName`'s own modelled grammar admits
+/// ([`EXPERIMENT_ENTITY_NAME_PATTERN`], [`EXPERIMENT_ENTITY_NAME_MAX_LENGTH`]).
+///
+/// A name stating no value at all states no name either, and that pattern admits none, so
+/// the blank spellings this service reads as unset ([`crate::service::member_text`]) are
+/// answered by this same rule — with the refusal the envelope already words for a call that
+/// carries no value for the member ([`crate::service::envelope::INVALID_RESOURCE`]).
+fn names_a_trial_component(name: &str) -> bool {
+    admitted_by(
+        name,
+        EXPERIMENT_ENTITY_NAME_MAX_LENGTH,
+        EXPERIMENT_ENTITY_NAME_PATTERN,
+    )
+}
+
+/// Whether one data point's own values lie outside the constraints `RawMetricData` declares
+/// for them: its `MetricName` past [`METRIC_NAME_MAX_LENGTH`] or outside
+/// [`METRIC_NAME_PATTERN`], or its `Step` below [`MIN_STEP`].
+///
+/// A point this answers `true` for failed validation and is reported at its own index
+/// ([`CODE_VALIDATION_ERROR`]). `Timestamp` and `Value` carry no modelled constraint, so
+/// neither is judged here; a `Step` the request leaves unset states no value to judge.
+fn fails_modelled_validation(raw: &RawMetricData) -> bool {
+    !admitted_by(&raw.metric_name, METRIC_NAME_MAX_LENGTH, METRIC_NAME_PATTERN)
+        || raw.step.is_some_and(|step| step < MIN_STEP)
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for BatchPutMetrics<Eng>
 {
@@ -216,6 +294,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::access_denied(denial));
         }
 
+        // The name the batch associates its metrics with is judged next, before any point
+        // is read: a value outside its member's modelled grammar names no trial component,
+        // so the WHOLE call is refused and nothing is ingested — the same status, code and
+        // sentence the envelope words for a call that names no trial component at all,
+        // because it is the same fact about the request.
+        if !names_a_trial_component(&input.trial_component_name) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::service::envelope::INVALID_RESOURCE,
+            ));
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // No shared store, so nothing could be ingested. The model has no
             // operation-level error for that, but it has a per-datum one.
@@ -237,16 +326,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // number at all (`NaN` has no position in any ordering, so it can be neither
             // stored at a coordinate nor aggregated) and a `MetricName` with nothing in it
             // (it names no series to store the point in — `crate::service::member_text` is
-            // this service's one reading of whether a member's text states anything). Nothing else about a point is
-            // judged HERE — an infinite value is a number, a name that states a value is an
-            // opaque series key stored as sent, and every instant the modelled timestamp can
-            // hold is storable at the millisecond resolution `instant` quantises it to; the
-            // store's own name-byte cap is the one further refusal, and it arrives below as
-            // `METRIC_LIMIT_EXCEEDED`.
+            // this service's one reading of whether a member's text states anything). An
+            // infinite value is a number, and every instant the modelled timestamp can hold
+            // is storable at the millisecond resolution `instant` quantises it to, so
+            // neither is judged here.
             if raw.value.is_nan()
                 || crate::service::member_text::states_no_value(&raw.metric_name)
             {
                 errors.push(failure(CODE_INTERNAL_ERROR, index));
+                continue;
+            }
+            // A point that DOES state a measurement is then held to the constraints its own
+            // modelled shape declares, and one outside them failed validation rather than
+            // ingestion: the point is reported at its own index and stores nothing, while
+            // every sibling of the same batch is ingested below.
+            if fails_modelled_validation(raw) {
+                errors.push(failure(CODE_VALIDATION_ERROR, index));
                 continue;
             }
             let (epoch_second, subsec_millis) = instant(&raw.timestamp);
@@ -258,7 +353,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 value: raw.value,
             };
             // Stored under the name as written: trimming would silently rename a
-            // caller's metric. The trial component is created on first write rather than
+            // caller's metric, and the modelled constraints above admit a name carrying
+            // blanks. The trial component is created on first write rather than
             // required to exist: this service binds no operation that can create one
             // (SageMaker's own API owns `CreateTrialComponent`), so demanding existence
             // here would make ingestion unreachable in this emulator.

@@ -176,10 +176,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // check itself still uses the model's pattern as written.
         //
         // This service's own refusals do not come through here at all: the modelled
-        // constraints of both its operations are judged per item by their handlers
-        // (`skip_validation` in `crate::ops::types`), the one reference it refuses the
-        // whole call for is refused by the handler that resolves it
-        // (`crate::ops::batch_get_metrics`), and an envelope it cannot serve is answered
+        // constraints of both its operations are judged by their handlers
+        // (`skip_validation` in `crate::ops::types`) — per item for what a batch's items
+        // carry, and for the whole call for the resource each operation names (the trial
+        // component a batch of metrics is associated with, in
+        // `crate::ops::batch_put_metrics`, and the reference a query reads through, in
+        // `crate::ops::batch_get_metrics`) — and an envelope it cannot serve is answered
         // by [`envelope`] in front of the operation. What is left for this seam is a
         // refusal of something this service does not word itself — a member added to the
         // model without `skip_validation`, say — which keeps the framework's wording.

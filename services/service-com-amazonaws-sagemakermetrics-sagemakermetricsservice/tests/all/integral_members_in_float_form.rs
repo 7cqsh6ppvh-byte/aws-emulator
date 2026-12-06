@@ -145,9 +145,11 @@ fn x_axis_values(case: &str, result: &Value) -> Vec<i64> {
 /// is ingested at that step and read back there.
 ///
 /// The rows differ along what the rule generalises over: the spelling (an integer literal, a
-/// fraction-free decimal, trailing zeros, an exponent, a decimal with an exponent), the sign,
-/// and the magnitude (zero, a small number, the widest value the member's own `Integer` width
-/// holds).
+/// fraction-free decimal, trailing zeros, an exponent, a decimal with an exponent), the sign
+/// of the literal, and the magnitude (zero, a small number, the widest value the member's own
+/// `Integer` width holds). `Step` is modelled `@range min 0`, so a negative step is a value
+/// the member admits no spelling of — the signed literals here are the ones that hold a value
+/// within that range, and the read side's own `Long` window covers a negative bound below.
 #[tokio::test]
 async fn a_whole_number_in_any_numeric_form_is_ingested_at_the_step_it_holds() {
     let router = emulator();
@@ -158,7 +160,7 @@ async fn a_whole_number_in_any_numeric_form_is_ingested_at_the_step_it_holds() {
         ("an integer literal", "1", 1),
         ("a float literal", "1.0", 1),
         ("zero written as a float", "0.0", 0),
-        ("a negative whole number as a float", "-5.0", -5),
+        ("a negative zero written as a float", "-0.0", 0),
         ("trailing zeros", "2.000", 2),
         ("an exponent", "1e3", 1_000),
         ("a decimal with an exponent", "1.7e1", 17),

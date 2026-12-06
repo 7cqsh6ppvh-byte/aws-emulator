@@ -687,11 +687,12 @@ async fn a_point_that_cannot_be_stored_is_reported_at_its_index() {
     }
 }
 
-/// RULE: the bounds this emulator sets for its own resources are the only ones left once the
+/// RULE: the bound this emulator sets for its own resources is the one left once the
 /// modelled `@length` of a batch is off the request boundary — one call serves at most
-/// `MAX_ITEMS_PER_REQUEST` items, and the store holds no name longer than `MAX_NAME_BYTES`.
-/// Both are well above what either model declares, so no request the model admits meets
-/// them; past them the work is refused rather than done.
+/// `MAX_ITEMS_PER_REQUEST` items. It is well above what either model declares, so no request
+/// the model admits meets it; past it the work is refused rather than done. The store's own
+/// name cap sits BEHIND the modelled maximum of the member a name arrives in, so a name past
+/// it is reported as the validation fault it is before the store is asked to hold it.
 #[tokio::test]
 async fn the_bounds_this_emulator_sets_for_itself_are_enforced() {
     use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::state::{
@@ -741,8 +742,9 @@ async fn the_bounds_this_emulator_sets_for_itself_are_enforced() {
         );
     }
 
-    // A name longer than the store holds is refused for its own index, and stores nothing;
-    // the sibling point beside it is ingested.
+    // A name longer than the store holds never reaches that cap: it is past the modelled
+    // maximum of the member it arrived in, so the point is reported for its own index as a
+    // validation fault and stores nothing; the sibling point beside it is ingested.
     let long_name = "n".repeat(MAX_NAME_BYTES + 1);
     let answer = send(
         &router,
@@ -774,8 +776,8 @@ async fn the_bounds_this_emulator_sets_for_itself_are_enforced() {
     );
     assert_eq!(
         (errors[0]["Code"].as_str(), errors[0]["MetricIndex"].as_i64()),
-        (Some("METRIC_LIMIT_EXCEEDED"), Some(1)),
-        "expected METRIC_LIMIT_EXCEEDED at the offending index, got {errors:?}"
+        (Some("VALIDATION_ERROR"), Some(1)),
+        "expected VALIDATION_ERROR at the offending index, got {errors:?}"
     );
     let read = send(
         &router,

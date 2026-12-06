@@ -1,21 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! Which trial component a `BatchGetMetrics` reference resolves to, over the whole class of
-//! names `BatchPutMetrics` stores a series under.
+//! names a series can be held under.
 //!
 //! RULE: a resource reference resolves to the ARN's resource IDENTIFIER — the whole
 //! resource field past the type it names, every separator inside the identifier included —
-//! so the series a point was ingested into is addressed by the ARN of the name as sent,
-//! whatever that name carries, and no accepted point is written where no reference resolves
-//! to it.
+//! so the series a point sits in is addressed by the ARN of the name that series is held
+//! under, whatever that name carries, and no accepted point is written where no reference
+//! resolves to it.
+//!
+//! The resolution is the READ side's rule, so it has to hold for every name the store can
+//! hold a series under — wider than the names `BatchPutMetrics` ingests, which are the ones
+//! `ExperimentEntityName`'s modelled grammar admits (pinned in
+//! `modelled_input_constraints.rs`). A row whose name that grammar admits is therefore
+//! written through the wire path, and a row whose name it does not is written into the shared
+//! store directly.
 //!
 //! The suite drives the real wire path (`MultiServiceRouter::dispatch` with a restJson1
-//! request) through `BatchPutMetrics` and reads each series back through
-//! `BatchGetMetrics`, and inspects the shared store to confirm the key is the name as sent.
+//! request) and reads each series back through `BatchGetMetrics`, and inspects the shared
+//! store to confirm the key is the name as written.
 
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::state::MetricDatum;
 use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::ComAmazonawsSagemakermetricsSagemakermetricsserviceState as MetricsState;
 use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -115,6 +123,29 @@ async fn put(router: &MultiServiceRouter, case: &str, component: &str, step: i32
     );
 }
 
+/// Write one point into `component`'s [`METRIC`] series directly in the shared store, for a
+/// name `BatchPutMetrics` does not ingest: `ExperimentEntityName`'s modelled grammar admits
+/// no such name, so the series it holds can only be put there through the store's own API —
+/// which is what the read side has to resolve a reference against all the same.
+fn seed(engine: &engine::InMemoryEngine, case: &str, component: &str, step: i32, value: f64) {
+    engine
+        .state::<MetricsState>()
+        .lock()
+        .record(
+            component,
+            METRIC,
+            MetricDatum {
+                epoch_second: T0,
+                subsec_millis: 0,
+                step: Some(step),
+                value,
+            },
+        )
+        .unwrap_or_else(|rejection| {
+            panic!("case {case:?}: the store must hold the seeded point, got {rejection:?}")
+        });
+}
+
 /// The `(XAxisValues, MetricValues)` a query against `resource_arn` answers with, each as
 /// the list the response carried — empty lists for a reference that resolves to a series the
 /// store holds no point in.
@@ -175,35 +206,52 @@ fn store_holds_component(engine: &engine::InMemoryEngine, component: &str) -> bo
 }
 
 /// RULE: the trial component a reference resolves to is the ARN's whole resource identifier,
-/// so a point ingested under any name is read back by the trial-component ARN of that name —
-/// a name carrying path separators, blanks, colons or characters outside ASCII included.
+/// so a point sitting in any name's series is read back by the trial-component ARN of that
+/// name — a name carrying path separators, blanks, colons or characters outside ASCII
+/// included.
 #[tokio::test]
 async fn a_stored_name_is_addressed_by_the_arn_identifier_of_that_name() {
     let (router, engine) = emulator_with_engine();
 
-    // case, the `TrialComponentName` the ingest named — one row per form a name can take,
-    // the modelled `^[a-z0-9](-*[a-z0-9]){0,119}$` being refused in front of neither
-    // operation (`skip_validation` in `src/ops/types`).
-    let cases: Vec<(&str, &str)> = vec![
-        ("a lowercase name within the modelled pattern", "tc-plain"),
-        ("one path separator", "tcx/sub"),
-        ("two path separators", "tcy/sub/deep"),
-        ("a trailing path separator", "tcz/"),
-        ("a leading path separator", "/tcw"),
-        ("only a path separator", "/"),
-        ("a colon", "tcv:sub"),
-        ("a colon and a path separator", "tcu:sub/leaf"),
-        ("blanks inside the name", "tct sub"),
-        ("blanks around the name", "  tcs  "),
-        ("uppercase letters and a separator", "TCR/Sub"),
-        ("characters outside ASCII", "\u{640d}\u{5931}/tcq"),
-        ("a name past the modelled maximum length", "tcp-0123456789-0123456789-0123456789-0123456789-0123456789-0123456789-0123456789-0123456789-0123456789-0123456789-0123456789-0123456789"),
+    // case, the name the series is held under, whether `BatchPutMetrics` ingests under it —
+    // one row per form a name can take. Only the first is a name
+    // `ExperimentEntityName`'s modelled `^[a-z0-9](-*[a-z0-9]){0,119}$` admits; every other
+    // row is a name the store can hold and the ingest path refuses
+    // (`modelled_input_constraints.rs`), so it is written into the store directly and the
+    // RESOLUTION of its reference is what this suite pins.
+    let past_the_modelled_length = "tcp-0123456789-0123456789-0123456789-0123456789-0123456789-0123456789-0123456789-0123456789-0123456789-0123456789-0123456789-0123456789";
+    let cases: Vec<(&str, &str, bool)> = vec![
+        (
+            "a lowercase name within the modelled pattern",
+            "tc-plain",
+            true,
+        ),
+        ("one path separator", "tcx/sub", false),
+        ("two path separators", "tcy/sub/deep", false),
+        ("a trailing path separator", "tcz/", false),
+        ("a leading path separator", "/tcw", false),
+        ("only a path separator", "/", false),
+        ("a colon", "tcv:sub", false),
+        ("a colon and a path separator", "tcu:sub/leaf", false),
+        ("blanks inside the name", "tct sub", false),
+        ("blanks around the name", "  tcs  ", false),
+        ("uppercase letters and a separator", "TCR/Sub", false),
+        ("characters outside ASCII", "\u{640d}\u{5931}/tcq", false),
+        (
+            "a name past the modelled maximum length",
+            past_the_modelled_length,
+            false,
+        ),
     ];
 
-    for (index, (case, component)) in cases.iter().enumerate() {
+    for (index, (case, component, ingested)) in cases.iter().enumerate() {
         let step = i32::try_from(index).expect("one step per case fits in an integer");
         let value = f64::from(step) + 0.5;
-        put(&router, case, component, step, value).await;
+        if *ingested {
+            put(&router, case, component, step, value).await;
+        } else {
+            seed(&engine, case, component, step, value);
+        }
         assert!(
             store_holds_component(&engine, component),
             "case {case:?}: the store key is the name as sent, got {:?}",
@@ -221,7 +269,7 @@ async fn a_stored_name_is_addressed_by_the_arn_identifier_of_that_name() {
         assert_eq!(
             actual,
             (vec![i64::from(step)], vec![value]),
-            "case {case:?}: the ARN of the name as sent reads the ingested point, got {actual:?}"
+            "case {case:?}: the ARN of the name as written reads the point, got {actual:?}"
         );
     }
 }
@@ -230,9 +278,11 @@ async fn a_stored_name_is_addressed_by_the_arn_identifier_of_that_name() {
 /// share a trailing segment are two series and each ARN reads its own.
 #[tokio::test]
 async fn names_sharing_a_trailing_segment_are_distinct_series() {
-    let (router, _engine) = emulator_with_engine();
+    let (router, engine) = emulator_with_engine();
 
-    // (case, the name ingested, the step and value its one point carries)
+    // (case, the name the series is held under, the step and value its one point carries).
+    // A nested name is one `ExperimentEntityName`'s modelled grammar does not admit, so
+    // every row is written into the store directly ([`seed`]).
     let rows: Vec<(&str, &str, i32, f64)> = vec![
         ("the nested name", "run-1/child", 0, 1.5),
         ("the trailing segment on its own", "child", 1, 2.5),
@@ -240,7 +290,7 @@ async fn names_sharing_a_trailing_segment_are_distinct_series() {
         ("a deeper nesting", "run-1/child/grandchild", 3, 4.5),
     ];
     for (case, component, step, value) in &rows {
-        put(&router, case, component, *step, *value).await;
+        seed(&engine, case, component, *step, *value);
     }
     for (case, component, step, value) in &rows {
         let actual = read(&router, case, &arn(TRIAL_COMPONENT, component)).await;
@@ -251,7 +301,7 @@ async fn names_sharing_a_trailing_segment_are_distinct_series() {
         );
     }
 
-    // A name nothing was ingested under resolves to a series with no point in it, which is
+    // A name nothing was written under resolves to a series with no point in it, which is
     // an empty answer rather than another name's points.
     for (case, unwritten) in [
         ("a sibling nesting", "run-3/child"),
@@ -262,7 +312,7 @@ async fn names_sharing_a_trailing_segment_are_distinct_series() {
         assert_eq!(
             actual,
             (Vec::new(), Vec::new()),
-            "case {case:?}: a name nothing was ingested under selects nothing, got {actual:?}"
+            "case {case:?}: a name nothing was written under selects nothing, got {actual:?}"
         );
     }
 }
@@ -273,9 +323,9 @@ async fn names_sharing_a_trailing_segment_are_distinct_series() {
 /// which identifier the ARN carries.
 #[tokio::test]
 async fn the_identifier_is_read_past_whichever_resource_type_the_reference_names() {
-    let (router, _engine) = emulator_with_engine();
+    let (router, engine) = emulator_with_engine();
     let component = "tc-any-type/sub";
-    put(&router, "the ingest", component, 7, 8.5).await;
+    seed(&engine, "the seeded series", component, 7, 8.5);
 
     // One row per resource type a SageMaker ARN can name, the identifier being the same.
     for resource_type in [TRIAL_COMPONENT, "training-job", "processing-job", "pipeline"] {
