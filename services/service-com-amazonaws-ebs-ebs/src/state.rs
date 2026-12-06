@@ -1308,9 +1308,38 @@ pub fn fingerprint_hex_sha256(data: &[u8]) -> String {
 /// `anchor` is the last thing that happened to the snapshot: the call that started it
 /// while no block has been written to it, and the last accepted write once one has
 /// ([`Snapshot::reanchor_timeout`]).
+///
+/// The anchor is taken at WHOLE-SECOND granularity ([`whole_seconds`]), so the deadline is
+/// an exact number of seconds since the epoch: a `Timeout` is a count of whole MINUTES
+/// (`StartSnapshotRequest$Timeout`) and the deadline it fixes is reported as a bare
+/// `timestamp` whose restJson1 wire form is a number of epoch seconds
+/// (`ListSnapshotBlocksResponse$ExpiryTime`, `ListChangedBlocksResponse$ExpiryTime`), so a
+/// sub-second remainder of whichever clock the anchor was read from is no part of the
+/// instant. Truncating HERE, where the anchor is captured, rather than at each read, keeps
+/// the stored deadline the same instant every response advertises — so the token-expiry
+/// comparison ([`Snapshot::block_tokens_valid_at`]) and the due-transition schedule
+/// ([`ComAmazonawsEbsEbsState::apply_due_transitions`]) fall at the reported instant and
+/// not a fraction of a second after it.
 pub fn expiry_from_timeout(anchor: SystemTime, timeout_minutes: i32) -> SystemTime {
     let minutes = u64::try_from(timeout_minutes).unwrap_or(0);
-    anchor + Duration::from_secs(minutes.saturating_mul(60))
+    whole_seconds(anchor) + Duration::from_secs(minutes.saturating_mul(60))
+}
+
+/// `instant` with its sub-second remainder dropped: the whole second it falls in, which is
+/// the latest whole second that is not after it.
+pub fn whole_seconds(instant: SystemTime) -> SystemTime {
+    match instant.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(since_epoch) => SystemTime::UNIX_EPOCH + Duration::from_secs(since_epoch.as_secs()),
+        // An instant BEFORE the epoch: the whole second it falls in is the one further from
+        // the epoch, so a remainder rounds away from it rather than towards it.
+        Err(before_epoch) => {
+            let behind = before_epoch.duration();
+            let seconds = behind
+                .as_secs()
+                .saturating_add(u64::from(behind.subsec_nanos() > 0));
+            SystemTime::UNIX_EPOCH - Duration::from_secs(seconds)
+        }
+    }
 }
 
 /// Encode the opaque `NextToken` that resumes a `ListSnapshotBlocks` page at
