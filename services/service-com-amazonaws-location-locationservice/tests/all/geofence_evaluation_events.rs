@@ -165,10 +165,10 @@ async fn evaluate_one(
         status, 200,
         "case {case:?}: evaluating {position:?} must answer 200, got {status} with {body}"
     );
-    assert_eq!(
-        body["Errors"],
-        json!([]),
-        "case {case:?}: evaluating {position:?} must report no per-entry failure, got {body}"
+    assert!(
+        body.get("Errors").is_none(),
+        "case {case:?}: evaluating {position:?} refuses no entry, so the answer carries no \
+         Errors member at all, got {body}"
     );
 }
 

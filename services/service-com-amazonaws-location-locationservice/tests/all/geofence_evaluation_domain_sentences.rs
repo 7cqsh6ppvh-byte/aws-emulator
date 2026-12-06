@@ -437,10 +437,10 @@ async fn a_position_on_a_published_bound_is_evaluated_rather_than_refused() {
             json!([update("rover", "2024-03-04T05:06:07Z", position)]),
         )
         .await;
-        assert_eq!(
-            errors(&case, &body),
-            Vec::<Value>::new(),
-            "case {case:?}: a coordinate on the bound is inside the domain, got {body}"
+        assert!(
+            body.get("Errors").is_none(),
+            "case {case:?}: a coordinate on the bound is inside the domain, so the answer \
+             carries no Errors member at all, got {body}"
         );
     }
 }
@@ -490,9 +490,9 @@ async fn an_in_domain_entry_beside_a_refused_one_is_still_evaluated() {
         json!([update("inside", "2024-03-04T05:06:09Z", inside)]),
     )
     .await;
-    assert_eq!(
-        errors(case, &again),
-        Vec::<Value>::new(),
-        "case {case:?}: the valid entry is evaluated on its own, got {again}"
+    assert!(
+        again.get("Errors").is_none(),
+        "case {case:?}: the valid entry is evaluated on its own, refusing nothing, so the \
+         answer carries no Errors member at all, got {again}"
     );
 }

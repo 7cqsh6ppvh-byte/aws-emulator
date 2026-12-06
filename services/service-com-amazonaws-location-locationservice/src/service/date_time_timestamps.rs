@@ -437,8 +437,12 @@ impl ServerProtocol for DateTimeRestJson {
         operation_name: &str,
         success_status: u16,
     ) -> Result<Self::Response, ProtocolError> {
+        // The body is the protocol's own document, with every format-less timestamp
+        // rendered as date-time text and with a collection member whose recorded answer
+        // omits it when it holds nothing left out of it
+        // (`super::omitted_empty_collections`).
         let rendered = self.inner.serialize_output(
-            &DateTimes(output),
+            &super::omitted_empty_collections::WithoutOmittedEmptyCollections(&DateTimes(output)),
             output_schema,
             operation_name,
             success_status,
