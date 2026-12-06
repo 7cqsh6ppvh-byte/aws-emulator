@@ -303,14 +303,14 @@ pub fn invalid_identifier_message(member: &str, value: &str) -> String {
 
 /// The sentence a refresh of a data set that is not held in SPICE is refused with.
 ///
-/// An ingestion loads a data set's rows into SPICE, so what forbids the call is the
-/// import mode the data set is in, and the refusal states it the way QuickSight states
-/// a refusal another resource's state causes ([`data_source_status_message`], whose
-/// text a recording of the service fixed): the resource kind, its own ARN, and the
-/// state it is in — here the import mode, read off the stored data set. No trailing
-/// period.
-pub fn data_set_import_mode_message(data_set_arn: &str, import_mode: &str) -> String {
-    format!("{DATA_SET} {data_set_arn} is in import mode {import_mode}")
+/// A refresh loads a data set's rows into SPICE — the service calls a data set held
+/// there accelerated — so a data set that is not held in SPICE has nothing to refresh,
+/// and the refusal says exactly that and then labels the data set it declined to
+/// refresh: two sentences ending in periods, followed by the `datasetId: ` label and
+/// the data set's own ARN. The ARN is the only variable part: the import mode the data
+/// set happens to be in names an internal token the service does not surface here.
+pub fn data_set_not_accelerated_message(data_set_arn: &str) -> String {
+    format!("{DATA_SET} is not accelerated. Will not refresh. datasetId: {data_set_arn}")
 }
 
 /// The per-data-set allowance `CreateIngestion` reports once a data set has had every

@@ -230,17 +230,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An ingestion loads a data set's rows into SPICE, so only a data set held in
         // SPICE has rows for one to load: the import mode the data set is in is what
-        // decides whether it can be refreshed at all.
+        // decides whether it can be refreshed at all. The refusal names the data set it
+        // declined to refresh, not the mode it found it in.
         if import_mode != crate::state::IMPORT_MODE_SPICE {
             return Err(CreateIngestionErrorModeled::InvalidParameterValueException(
                 InvalidParameterValueException {
-                    message: Some(crate::state::data_set_import_mode_message(
+                    message: Some(crate::state::data_set_not_accelerated_message(
                         &crate::state::data_set_arn(
                             &region,
                             &input.aws_account_id,
                             &input.data_set_id,
                         ),
-                        &import_mode,
                     )),
                     request_id: Some(request_id),
                 },

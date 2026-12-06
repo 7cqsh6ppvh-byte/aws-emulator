@@ -1710,11 +1710,9 @@ async fn a_refresh_of_a_data_set_that_is_not_held_in_spice_is_refused() {
             );
             assert_eq!(
                 body["Message"],
-                json!(format!(
-                    "DataSet {} is in import mode {import_mode}",
-                    data_set_arn(ACCOUNT, data_set_id)
-                )),
-                "case {case}: the refusal must name the data set and the import mode it is in: {body}"
+                json!(not_accelerated_message(&data_set_arn(ACCOUNT, data_set_id))),
+                "case {case}: the refusal must say the data set is not accelerated and \
+                 label the data set it declined to refresh: {body}"
             );
 
             // The refused call started nothing: there is no ingestion to read.
@@ -1725,6 +1723,170 @@ async fn a_refresh_of_a_data_set_that_is_not_held_in_spice_is_refused() {
                 "case {case}: a refused refresh must start no ingestion, got {status} with {read}"
             );
         }
+    }
+}
+
+/// A second region, so a row shows the data set the refusal labels is addressed in the
+/// region the request was signed for rather than in a fixed one.
+const OTHER_REGION: &str = "eu-central-1";
+
+/// The sentence a refresh of a data set that is not held in SPICE is refused with: the
+/// data set is not accelerated, so the refresh does not happen, and the `datasetId: `
+/// label carries the data set's own ARN as its only variable part.
+fn not_accelerated_message(data_set_arn: &str) -> String {
+    format!("DataSet is not accelerated. Will not refresh. datasetId: {data_set_arn}")
+}
+
+/// A data set's ARN in `region`, as the service builds it from the request's own path
+/// labels.
+fn data_set_arn_in(region: &str, account: &str, data_set_id: &str) -> String {
+    format!("arn:aws:quicksight:{region}:{account}:dataset/{data_set_id}")
+}
+
+/// [`create_ingestion`], signed for `region` and reporting the response headers, so a
+/// row can read the error class off `x-amzn-errortype` and see the region the ARN in the
+/// message is scoped to.
+async fn create_ingestion_in_region(
+    harness: &Harness,
+    region: &str,
+    account: &str,
+    data_set_id: &str,
+    ingestion_id: &str,
+    ingestion_type: Option<&str>,
+) -> (u16, Value, http::HeaderMap) {
+    let mut body = json!({});
+    if let Some(ingestion_type) = ingestion_type {
+        body["IngestionType"] = json!(ingestion_type);
+    }
+    harness
+        .call_reporting_headers(
+            region,
+            "PUT",
+            &format!("/accounts/{account}/data-sets/{data_set_id}/ingestions/{ingestion_id}"),
+            Some(body),
+        )
+        .await
+}
+
+/// One refused refresh: where the data set lives, how the request addresses it, and
+/// which import mode it is held in.
+struct NotAcceleratedCase {
+    /// The region the request is signed for, which is the region of the ARN the refusal
+    /// labels.
+    region: &'static str,
+    /// The account holding the data set.
+    account: &'static str,
+    /// The data set, varied over the forms a `DataSetId` takes.
+    data_set_id: String,
+    /// The `IngestionId` the request addresses, varied over the forms the model's
+    /// pattern (`^[a-zA-Z0-9-_]+$`, 1..128) allows.
+    ingestion_id: String,
+    /// The `IngestionType` the request names, or `None` to leave the member out.
+    ingestion_type: Option<&'static str>,
+    /// The non-SPICE `DataSetImportMode` the data set is held in.
+    import_mode: &'static str,
+}
+
+/// Rows spanning what the rule generalises over: the region the call is signed for, the
+/// account, the form and length of the `DataSetId` and of the `IngestionId`, the
+/// `IngestionType` the request names, and the non-SPICE import mode the data set is held
+/// in. The modes a data set can be held in are the members of the model's
+/// `DataSetImportMode` enum (`smithy_query(query="shape", shape="DataSetImportMode")`);
+/// `SPICE` is the one a refresh has rows to load, so every other member belongs here.
+fn not_accelerated_cases() -> Vec<NotAcceleratedCase> {
+    vec![
+        NotAcceleratedCase {
+            region: REGION,
+            account: ACCOUNT,
+            data_set_id: "dset-direct-plain".to_string(),
+            ingestion_id: "ing-1".to_string(),
+            ingestion_type: None,
+            import_mode: "DIRECT_QUERY",
+        },
+        NotAcceleratedCase {
+            region: OTHER_REGION,
+            account: ACCOUNT,
+            data_set_id: "dset_direct_underscored".to_string(),
+            ingestion_id: "Ingestion_2".to_string(),
+            ingestion_type: Some("FULL_REFRESH"),
+            import_mode: "DIRECT_QUERY",
+        },
+        NotAcceleratedCase {
+            region: REGION,
+            account: OTHER_ACCOUNT,
+            // A one-character id, and the model's maximum `IngestionId` length.
+            data_set_id: "d".to_string(),
+            ingestion_id: "i".repeat(128),
+            ingestion_type: Some("INCREMENTAL_REFRESH"),
+            import_mode: "DIRECT_QUERY",
+        },
+        NotAcceleratedCase {
+            region: OTHER_REGION,
+            account: OTHER_ACCOUNT,
+            data_set_id: format!("dset-{}", "x".repeat(60)),
+            // The model's minimum `IngestionId` length.
+            ingestion_id: "i".to_string(),
+            ingestion_type: Some("FULL_REFRESH"),
+            import_mode: "DIRECT_QUERY",
+        },
+    ]
+}
+
+#[tokio::test]
+async fn the_refusal_of_a_refresh_of_a_data_set_not_held_in_spice_labels_that_data_set() {
+    let harness = Harness::new();
+
+    for case in not_accelerated_cases() {
+        let NotAcceleratedCase {
+            region,
+            account,
+            data_set_id,
+            ingestion_id,
+            ingestion_type,
+            import_mode,
+        } = case;
+        let name = format!("{region}/{account}/{data_set_id}/{ingestion_type:?}");
+        data_set_to_refresh(&harness, account, &data_set_id, import_mode).await;
+
+        let (status, body, headers) = create_ingestion_in_region(
+            &harness,
+            region,
+            account,
+            &data_set_id,
+            &ingestion_id,
+            ingestion_type,
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {name}: refreshing a data set not held in SPICE expected 400, got \
+             {status} with {body}"
+        );
+        assert_eq!(
+            headers.get("x-amzn-errortype").and_then(|v| v.to_str().ok()),
+            Some("InvalidParameterValueException"),
+            "case {name}: the refused class travels in x-amzn-errortype, got {headers:?}"
+        );
+        let expected = not_accelerated_message(&data_set_arn_in(region, account, &data_set_id));
+        assert_eq!(
+            body["Message"],
+            json!(expected),
+            "case {name}: expected {expected:?}, got {body}"
+        );
+        // The data set's ARN is the only variable part: the mode it is held in is an
+        // internal token the refusal does not surface.
+        let message = body["Message"].as_str().unwrap_or_default();
+        assert!(
+            !message.contains(import_mode),
+            "case {name}: the refusal must not name the import mode, got {message:?}"
+        );
+
+        // The refused call started nothing: there is no ingestion to read.
+        let (status, read) = describe_ingestion(&harness, account, &data_set_id, &ingestion_id).await;
+        assert_eq!(
+            status, 404,
+            "case {name}: a refused refresh must start no ingestion, got {status} with {read}"
+        );
     }
 }
 
