@@ -10,7 +10,7 @@
 #![allow(dead_code)]
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
@@ -83,6 +83,39 @@ pub fn extra_region(index: usize) -> &'static str {
 /// Longer than `state::PROVISIONING_DELAY`, so a call after this wait is one the
 /// clock already owes the terminal status to.
 pub const PAST_PROVISIONING: Duration = Duration::from_millis(900);
+
+/// How long a poll for a state the clock owes keeps looking before it gives up.
+/// Deliberately far longer than any span this service settles after, so a loaded
+/// host never decides a suite's outcome.
+pub const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long one round of such a poll waits before looking again.
+pub const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// Look again until `holds` is true of the answer `call` gives, or
+/// [`SETTLE_DEADLINE`] passes: a suite waits for the CONDITION a status the clock
+/// owes arrives on, never for a span of the clock. Answers the settled read.
+pub async fn await_condition<C, F, P>(mut call: C, holds: P, what: &str) -> Answer
+where
+    C: FnMut() -> F,
+    F: std::future::Future<Output = Answer>,
+    P: Fn(&Answer) -> bool,
+{
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let read = call().await;
+        if holds(&read) {
+            return read;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {what:?}: the condition never held; last answer {} with body {}",
+            read.status,
+            read.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
 
 /// The instant `ago` before the call, as seconds from the epoch.
 ///

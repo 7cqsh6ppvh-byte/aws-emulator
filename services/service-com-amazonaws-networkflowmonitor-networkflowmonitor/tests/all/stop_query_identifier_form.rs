@@ -23,10 +23,15 @@
 //! its alphabet. Two complements keep the rows about the form and nothing else: a
 //! refused stop leaves the live query exactly as it was, and the stop of a well-formed
 //! id that DOES resolve still ends the query it names.
+//!
+//! A third complement drives the refusal against a FINISHED query of the same owner:
+//! the refused stop decided on the request alone, so the query that had reached
+//! `SUCCEEDED` keeps that status, its results stay readable, and the stop of THAT
+//! query by the id the start minted is still served.
 
 use serde_json::{json, Value};
 
-use crate::harness::{recent_window, targets, Answer, Emulator};
+use crate::harness::{await_condition, recent_window, targets, Answer, Emulator};
 
 /// Which of the three top-contributors lifecycles a row drives: each binds its own
 /// stop, under its own collection and owner kind.
@@ -189,6 +194,21 @@ impl Plane {
         let path = format!("{}/{query_id}/results", self.collection(family, owner));
         self.emulator.call("GET", &path, None).await
     }
+
+    /// Start a query of `family` under the live owner and look again, through the one
+    /// poll every suite of this crate waits on a status the clock owes with, until it
+    /// reports `SUCCEEDED`. Answers the minted `queryId`.
+    pub async fn start_and_settle(&self, family: Family) -> String {
+        let query_id = self.start(family).await;
+        let owner = self.live_owner(family);
+        await_condition(
+            || self.status(family, &owner, &query_id),
+            |read| read.text("status") == "SUCCEEDED",
+            &format!("{family:?} reaching SUCCEEDED"),
+        )
+        .await;
+        query_id
+    }
 }
 
 /// The sentence a `queryId` that is no identifier this service could have generated is
@@ -248,6 +268,22 @@ const MALFORMED_IDS: &[(&str, &str)] = &[
     (
         "a first group one digit too short",
         "0000000-0000-4000-9000-ffffffffffff",
+    ),
+    (
+        "a dashed 36-character value whose last digit is not hex",
+        "1ab289ab-c68b-44f5-96c1-b5538628093z",
+    ),
+    (
+        "the 32 hex digits of an id with a non-hex digit appended",
+        "00000000000040009000ffffffffffffz",
+    ),
+    (
+        "a short prefixed value of twelve hex digits",
+        "q0123456789ab",
+    ),
+    (
+        "a value whose groups are words rather than hex",
+        "query-7f3c-not-uuid",
     ),
 ];
 
@@ -346,6 +382,92 @@ async fn a_top_contributors_stop_decides_on_the_form_of_the_query_id_alone() {
             !NON_TERMINAL.contains(&after.text("status").as_str()),
             "case {family:?}: a stopped query must report a terminal status, got {:?}",
             after.text("status")
+        );
+    }
+}
+
+/// COMPLEMENT 3, the recorded setting: the refusal is decided on the request alone, so
+/// the owner's FINISHED query is untouched by it — it still reports the terminal status
+/// the clock gave it, its results are still served, and the stop of that query by the id
+/// the start minted is still answered with the empty 200.
+#[tokio::test]
+async fn a_refused_stop_leaves_a_finished_query_of_the_same_owner_readable() {
+    let plane = Plane::new().await;
+
+    for family in FAMILIES {
+        let owner = plane.live_owner(*family);
+        let minted = plane.start_and_settle(*family).await;
+
+        for (id_case, query_id) in MALFORMED_IDS {
+            let case = format!("{family:?} / {id_case}");
+            let answer = plane.stop(*family, &owner, query_id).await;
+            let expected = not_a_uuid(query_id);
+            assert_eq!(
+                answer.status, 400,
+                "case {case:?}: expected 400, got {} with body {}",
+                answer.status, answer.body
+            );
+            assert!(
+                answer.is_error("ValidationException"),
+                "case {case:?}: expected ValidationException, got {:?} / body {}",
+                answer.error_type,
+                answer.body
+            );
+            assert_eq!(
+                answer.sentence(),
+                expected,
+                "case {case:?}: expected the message {expected:?}, got {:?}",
+                answer.sentence()
+            );
+
+            // The finished query kept the outcome the clock gave it.
+            let status = plane.status(*family, &owner, &minted).await;
+            assert_eq!(
+                status.text("status"),
+                "SUCCEEDED",
+                "case {case:?}: the finished query must still report SUCCEEDED, got {:?} \
+                 with body {}",
+                status.text("status"),
+                status.body
+            );
+
+            // And its results are still served, in the member this family's
+            // `@paginated` trait names as its items
+            // (`smithy_query(query="operation",operation="GetQueryResultsMonitorTopContributors,GetQueryResultsWorkloadInsightsTopContributors,GetQueryResultsWorkloadInsightsTopContributorsData")`).
+            let results = plane.results(*family, &owner, &minted).await;
+            assert_eq!(
+                results.status, 200,
+                "case {case:?}: the finished query's results must still be served, got {} \
+                 with body {}",
+                results.status, results.body
+            );
+            let items = match family {
+                Family::WorkloadInsightsData => "datapoints",
+                _ => "topContributors",
+            };
+            assert!(
+                results.member(items).is_array(),
+                "case {case:?}: expected the {items:?} member to be served as a list, got \
+                 body {}",
+                results.body
+            );
+        }
+
+        // The query's OWN id is still served by the same stop, after every refusal.
+        let stopped = plane.stop(*family, &owner, &minted).await;
+        assert_eq!(
+            stopped.status, 200,
+            "case {family:?}: the stop of the finished query's own id must be served, got {} \
+             with body {}",
+            stopped.status, stopped.body
+        );
+        let kept = plane.status(*family, &owner, &minted).await;
+        assert_eq!(
+            kept.text("status"),
+            "SUCCEEDED",
+            "case {family:?}: a stop of a finished query must keep the outcome it reached, \
+             got {:?}",
+            kept.text("status")
         );
     }
 }
