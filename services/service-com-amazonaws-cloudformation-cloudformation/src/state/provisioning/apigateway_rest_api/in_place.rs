@@ -41,7 +41,7 @@
 
 use super::*;
 
-use super::access_control::{authorizer_uri, AUTHORIZER_PROPERTIES};
+use super::access_control::{api_key_uri, authorizer_uri, API_KEY_PROPERTIES, AUTHORIZER_PROPERTIES};
 use super::client_certificate::{client_certificate_uri, CLIENT_CERTIFICATE_PROPERTIES};
 
 /// One property a patch call writes: the property a declaration states it under, the JSON
@@ -82,6 +82,11 @@ pub(super) async fn update(
         // ([`update_authorizer`]).
         Kind::AccessControl(access_control::Kind::Authorizer) => {
             update_authorizer(ctx, region, resource, declared).await
+        }
+        // The api key a caller presents, whose own patch call is `UpdateApiKey`
+        // ([`update_api_key`]).
+        Kind::AccessControl(access_control::Kind::ApiKey) => {
+            update_api_key(ctx, region, resource, declared).await
         }
         // Every other kind is answered by its own module, which [`super::update`] reaches
         // directly; nothing dispatches them here.
@@ -883,6 +888,130 @@ async fn update_authorizer(
         patches,
     )
     .await
+}
+
+// ---------------------------------------------------------------------------
+// AWS::ApiGateway::ApiKey
+// ---------------------------------------------------------------------------
+
+/// The single-valued properties `UpdateApiKey` writes, on the pointers that call names them
+/// by.
+///
+/// Source: that operation's own patch surface — the members of a key a patch may name — against
+/// the type's property set: the customer the key is billed to and the key's description, each
+/// cleared with `remove`, the op a member that may be absent takes. The key's NAME is no part
+/// of this table even though that call publishes a pointer for it: the property is one the type
+/// fixes when the key is created ([`crate::state::template::name_is_create_only`]), so a
+/// declaration restating it asks for another key and never reaches here.
+const API_KEY_UPDATED: &[Patchable] = &[
+    ("CustomerId", "/customerId", Some(REMOVE)),
+    ("Description", "/description", Some(REMOVE)),
+];
+
+/// The key's ENABLED flag as that same call writes it: the property, the pointer and the value
+/// a declaration stating none asks for.
+///
+/// It is not in the table above because the pointer takes no `remove`: `CreateApiKey$enabled` is
+/// declared `@default false`, so a key created from a declaration that states nothing is
+/// disabled — and a declaration that DROPS the property asks for exactly that key, which is one
+/// `replace` of the pointer with that default rather than a pointer cleared.
+const API_KEY_ENABLED: (&str, &str, &str) = ("Enabled", "/enabled", "false");
+
+/// The property carrying the stages a key is valid for, and the pointer a patch of that
+/// collection names: `UpdateApiKey` takes one association at a time, as an `add` or a `remove`
+/// of `/stages` whose value is the `{restApiId}/{stageName}` text a key's own `stageKeys`
+/// reports.
+const API_KEY_STAGES: (&str, &str) = ("StageKeys", "/stages");
+
+/// Apply a changed `AWS::ApiGateway::ApiKey` declaration to the key that exists, through
+/// `UpdateApiKey` — the PATCH that service publishes for one.
+///
+/// The key keeps the identifier API Gateway assigned it, so every value the stack published for
+/// the resource — a `Ref`, the type's `APIKeyId` attribute, the `KeyId` of a usage plan key that
+/// meters it — goes on naming the record this patch changed. The properties the create FIXES are
+/// no pointer of that call (the key's name, the value it was minted with, and the instruction to
+/// generate one), so a declaration restating any of them is a replacement rather than a change
+/// reaching here ([`crate::state::template::replacement_properties`]).
+async fn update_api_key(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+) -> Result<Option<Created>, Refusal> {
+    refuse_unpublished_properties(&resource.resource_type, declared, API_KEY_PROPERTIES)?;
+    let handled: Vec<&str> = API_KEY_UPDATED
+        .iter()
+        .map(|(property, _, _)| *property)
+        .chain([API_KEY_ENABLED.0, API_KEY_STAGES.0, "Tags"])
+        .collect();
+    if changed_elsewhere(&resource.properties, declared, &handled) {
+        return Ok(None);
+    }
+    let Some(mut patches) = scalar_patches(&resource.properties, declared, API_KEY_UPDATED) else {
+        return Ok(None);
+    };
+    let enabled_before = stated_property(&resource.properties, API_KEY_ENABLED.0);
+    let enabled_now = stated_property(declared, API_KEY_ENABLED.0);
+    if enabled_before != enabled_now {
+        let asked_for = enabled_now
+            .map(attribute_text)
+            .unwrap_or_else(|| API_KEY_ENABLED.2.to_string());
+        patches.push(patch(REPLACE, API_KEY_ENABLED.1, &asked_for));
+    }
+    patches.extend(stage_key_patches(&resource.properties, declared));
+    let api_key_id = own_id(resource)?.to_string();
+    if !patches.is_empty() {
+        patched(ctx, region, &api_key_uri(&api_key_id), patches).await?;
+    }
+    retag(
+        ctx,
+        region,
+        &api_key_arn(region, &api_key_id),
+        &resource.properties,
+        declared,
+    )
+    .await?;
+    Ok(Some(Created::default()))
+}
+
+/// The patches that bring the STAGES a key is valid for into step: an `add` for every
+/// association the changed declaration states anew and a `remove` for every one it no longer
+/// states, which are the two ops that call writes one entry of that collection with.
+fn stage_key_patches(stored: &Value, declared: &Value) -> Vec<Value> {
+    let held = stage_keys(stored);
+    let stated = stage_keys(declared);
+    let mut patches = Vec::new();
+    for association in stated.iter().filter(|stated| !held.contains(stated)) {
+        patches.push(patch(ADD, API_KEY_STAGES.1, association));
+    }
+    for association in held.iter().filter(|held| !stated.contains(held)) {
+        patches.push(patch(REMOVE, API_KEY_STAGES.1, association));
+    }
+    patches
+}
+
+/// The stage associations one declaration states, each as the text a patch of `/stages` names
+/// an association by: the api and the stage of a `StageKeys` entry, joined the way a key's own
+/// `stageKeys` reports the pair.
+///
+/// An entry stating only one of the two names no association at all, so it is left out rather
+/// than patched as half a pair.
+fn stage_keys(properties: &Value) -> Vec<String> {
+    entries(stated_property(properties, API_KEY_STAGES.0))
+        .iter()
+        .filter_map(|entry| {
+            let api_id = stated_property(entry, REST_API_ID).map(attribute_text)?;
+            let stage_name = stated_property(entry, STAGE_NAME).map(attribute_text)?;
+            Some(format!("{api_id}/{stage_name}"))
+        })
+        .collect()
+}
+
+/// The ARN API Gateway names an API KEY by, which is what its tagging calls address: that
+/// service's own REST path for the key, in the account-less form its model declares
+/// (`arn:aws:apigateway:{region}::/apikeys/{id}`).
+fn api_key_arn(region: &str, api_key_id: &str) -> String {
+    format!("arn:aws:{API_GATEWAY_SIGNING_NAME}:{region}::/apikeys/{api_key_id}")
 }
 
 // ---------------------------------------------------------------------------

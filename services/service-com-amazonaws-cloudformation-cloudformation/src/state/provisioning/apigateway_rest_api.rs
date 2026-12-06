@@ -331,9 +331,16 @@ pub(super) async fn readiness(
 /// so a declaration naming another api is a replacement rather than a change reaching here
 /// ([`crate::state::template::replacement_properties`]).
 ///
-/// A changed declaration of a VPC link, of the other three types that govern access to a
-/// stage or of the two that decide what a method validates against is applied by no arm here
-/// yet, and is reported as not applied for the same reason.
+/// So is an API KEY's: `UpdateApiKey` is that PATCH for a key, so a changed description, a key
+/// enabled or disabled, another customer it is billed to and the stages it is valid for are
+/// carried out on the key that exists, under the identifier the stack published for it. The
+/// properties that create FIXES — the key's name, the value it was minted with and the
+/// instruction to generate one — are no pointer of that call, so a declaration restating any of
+/// them is a replacement rather than a change reaching here (the same catalogue).
+///
+/// A changed declaration of a VPC link, of the usage plan that meters a key, of the association
+/// that puts a key in a plan or of the two types that decide what a method validates against is
+/// applied by no arm here yet, and is reported as not applied for the same reason.
 pub(super) async fn update(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -351,8 +358,9 @@ pub(super) async fn update(
         | Kind::ClientCertificate
         // The authorizer's own patch call is one of that module's too, which that service
         // publishes for the record this provider created ([`in_place`] holds the pointers it
-        // writes).
-        | Kind::AccessControl(access_control::Kind::Authorizer) => {
+        // writes), and so is the api key's.
+        | Kind::AccessControl(access_control::Kind::Authorizer)
+        | Kind::AccessControl(access_control::Kind::ApiKey) => {
             in_place::update(ctx, region, kind, resource, declared).await
         }
         // The put that creates a gateway response IS the call that changes one, so a changed

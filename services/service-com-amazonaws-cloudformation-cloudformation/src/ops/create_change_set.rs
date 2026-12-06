@@ -1268,10 +1268,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // there, and differing attributes cannot be created under that name — a refusal
         // that names the attribute that differs, so a client can tell an idempotent
         // re-submit from a conflicting one.
+        //
+        // A plan another execution SUPERSEDED is not a change set associated with the stack any
+        // more — that execution took the stack's other change sets with it — so the name it was
+        // created under is free for this plan, exactly as the name of a plan that was carried
+        // out is ([`crate::state::StoredChangeSet::name_addresses_it`] is the one reading of
+        // that, shared with the lookup that resolves a bare name).
         if let Some(stack_id) = target_stack_id.as_deref() {
             let existing_change_set = store
                 .change_sets_of(stack_id)
-                .find(|change_set| change_set.change_set_name == input.change_set_name)
+                .find(|change_set| {
+                    change_set.change_set_name == input.change_set_name
+                        && change_set.name_addresses_it()
+                })
                 .map(|change_set| {
                     (
                         change_set.change_set_id.clone(),

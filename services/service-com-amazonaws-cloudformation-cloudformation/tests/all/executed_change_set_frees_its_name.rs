@@ -13,7 +13,10 @@
 //! a change set that never existed. Every plan the stack has still to
 //! carry out is held, whatever state it is in — one being computed, one ready to execute, one
 //! being applied right now, one another execution superseded, one whose creation left no plan
-//! and one whose execution did not carry its change through.
+//! and one whose execution did not carry its change through. A plan another execution
+//! SUPERSEDED is held and listed too, and is the one record the NAME no longer addresses: that
+//! execution took the stack's other change sets with it
+//! (`superseded_change_set_name_is_free.rs`).
 //!
 //! The table below spans every value of the model's `ExecutionStatus`, so which states a stack
 //! holds a record in is pinned over the whole enum rather than over one of them, and the two
@@ -102,25 +105,28 @@ fn put_in_status(
 /// Every value of the model's `ExecutionStatus`
 /// (`smithy_query(query="shape",shape="ExecutionStatus")` = `[UNAVAILABLE, AVAILABLE,
 /// EXECUTE_IN_PROGRESS, EXECUTE_COMPLETE, EXECUTE_FAILED, OBSOLETE]`), with whether the stack
-/// still HOLDS a record in it.
-const EVERY_EXECUTION_STATUS: [(&str, bool); 6] = [
-    // (the ExecutionStatus, whether the stack holds the record in it)
-    (execution_status::UNAVAILABLE, true),
-    (execution_status::AVAILABLE, true),
-    (execution_status::EXECUTE_IN_PROGRESS, true),
+/// still HOLDS a record in it and whether the NAME it was created under addresses it.
+const EVERY_EXECUTION_STATUS: [(&str, bool, bool); 6] = [
+    // (the ExecutionStatus, whether the stack holds the record in it, whether the name
+    // addresses it)
+    (execution_status::UNAVAILABLE, true, true),
+    (execution_status::AVAILABLE, true, true),
+    (execution_status::EXECUTE_IN_PROGRESS, true, true),
     // The one state the plan is no longer the stack's to carry out: it was carried out.
-    (execution_status::EXECUTE_COMPLETE, false),
+    (execution_status::EXECUTE_COMPLETE, false, true),
     // An execution that did not carry its change through left the stack where it was, so the
     // record is still one of the stack's own.
-    (execution_status::EXECUTE_FAILED, true),
-    (execution_status::OBSOLETE, true),
+    (execution_status::EXECUTE_FAILED, true, true),
+    // A plan another execution superseded is still one of the stack's records, and is the one
+    // the name no longer addresses: that execution took the stack's other change sets with it.
+    (execution_status::OBSOLETE, true, false),
 ];
 
 #[tokio::test]
 async fn a_stack_holds_every_plan_but_the_one_an_execution_carried_out() {
     let (router, engine) = router_with_engine();
 
-    for (execution, held) in EVERY_EXECUTION_STATUS {
+    for (execution, held, addressed_by_name) in EVERY_EXECUTION_STATUS {
         let case = execution;
         let stack = format!("holds-{}", execution.to_lowercase().replace('_', "-"));
         let change_set = format!("{stack}-set");
@@ -134,14 +140,24 @@ async fn a_stack_holds_every_plan_but_the_one_an_execution_carried_out() {
             execution,
         );
 
-        // The NAME addresses the record for as long as the record is there, whatever became
-        // of the plan it describes.
+        // The NAME addresses the record for as long as the record is one of the stack's change
+        // sets under it, whatever became of the plan it describes.
         let (code, body) = describe_change_set(&router, &change_set, Some(&stack)).await;
-        assert_eq!(
-            (code, xml_text(&body, "ExecutionStatus").unwrap_or_default()),
-            (200, execution.to_string()),
-            "case {case:?}: the name must address the record, got {code} {body}"
-        );
+        if addressed_by_name {
+            assert_eq!(
+                (code, xml_text(&body, "ExecutionStatus").unwrap_or_default()),
+                (200, execution.to_string()),
+                "case {case:?}: the name must address the record, got {code} {body}"
+            );
+        } else {
+            let not_found = format!("ChangeSet [{change_set}] does not exist");
+            assert_eq!(
+                (code, refusal(&body)),
+                (404, ("ChangeSetNotFound".to_string(), not_found.clone())),
+                "case {case:?}: expected the name of a superseded plan to be answered \
+                 {not_found:?}, got {code} {body}"
+            );
+        }
 
         // A read of the stack's PLANS reports only the ones it still holds.
         let names = listed(&router, &stack).await;

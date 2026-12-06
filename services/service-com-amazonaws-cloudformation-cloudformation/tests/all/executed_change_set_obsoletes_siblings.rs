@@ -6,13 +6,18 @@
 //! to — each was computed against the configuration the execution replaces, so none of them can
 //! be executed any more, which the model's `ExecutionStatus` reports as `OBSOLETE` ("a change
 //! set might be ... in an OBSOLETE state because the stack was already updated"). The RECORD
-//! stays: `DescribeChangeSet` still resolves it in that status, `ListChangeSets` still lists
-//! it, an execution of it is refused with the modelled `InvalidChangeSetStatus` naming that
-//! status rather than answered not-found, and a caller may discard it with `DeleteChangeSet`.
-//! Only a PLAN is superseded: a change set whose own execution has begun carries the record of
-//! the change the stack took rather than a plan for one, a creation whose outcome left no plan
-//! at all keeps the status that outcome gave it, and another stack's change sets are not this
-//! stack's plans at all.
+//! stays, addressed by the ARN CloudFormation minted for it: `DescribeChangeSet` resolves it in
+//! that status, `ListChangeSets` still lists it, an execution of it is refused with the modelled
+//! `InvalidChangeSetStatus` naming that status rather than answered not-found, and a caller may
+//! discard it with `DeleteChangeSet`. What such a plan is NOT any more is one of the change sets
+//! associated with the stack under the NAME it was created under — "when you execute a change
+//! set, CloudFormation deletes all other change sets associated with the stack because they
+//! aren't valid for the updated stack" — so a request naming it that way is answered the
+//! modelled `ChangeSetNotFound` (`superseded_change_set_name_is_free.rs` is that half of the
+//! rule). Only a PLAN is superseded: a change set whose own execution has begun carries the
+//! record of the change the stack took rather than a plan for one, a creation whose outcome left
+//! no plan at all keeps the status that outcome gave it — and the name it was created under
+//! together with it — and another stack's change sets are not this stack's plans at all.
 //!
 //! The change set the execution CARRIED OUT is not superseded either, and it is not one of the
 //! stack's plans any more: its plan became the stack's own revision, so the stack holds it no
@@ -150,14 +155,24 @@ async fn described(
     )
 }
 
-/// Assert that `change_set` of `stack` is still the record the execution left and that nothing
-/// can execute it any more: the refusal is the modelled `InvalidChangeSetStatus`, reporting the
+/// Assert that `change_set_id` — the ARN of `sibling`'s record, which is what names it whatever
+/// became of its plan — is still the record the execution left and that nothing can execute it
+/// any more: the refusal is the modelled `InvalidChangeSetStatus`, reporting the
 /// `ExecutionStatus` where the execution superseded a plan and the `ChangeSetStatus` where the
 /// creation's own outcome left nothing to execute.
-async fn assert_superseded(router: &MultiServiceRouter, sibling: &Sibling, stack: &str) {
+///
+/// The NAME it was created under is asserted beside it: a plan the execution superseded is no
+/// longer a change set of the stack under that name, while a record whose own creation left no
+/// plan to supersede keeps it.
+async fn assert_superseded(
+    router: &MultiServiceRouter,
+    sibling: &Sibling,
+    stack: &str,
+    change_set_id: &str,
+) {
     let case = sibling.case;
     let (reported_status, reported_execution, change_set_id) =
-        described(router, case, sibling.name, stack).await;
+        described(router, case, change_set_id, stack).await;
     assert_eq!(
         (reported_status.as_str(), reported_execution.as_str()),
         (sibling.settles_to_status, sibling.settles_to_execution),
@@ -177,7 +192,7 @@ async fn assert_superseded(router: &MultiServiceRouter, sibling: &Sibling, stack
             sibling.settles_to_status
         )
     };
-    let (code, body) = execute_change_set(router, sibling.name, Some(stack)).await;
+    let (code, body) = execute_change_set(router, &change_set_id, Some(stack)).await;
     assert_eq!(
         (code, refusal(&body)),
         (
@@ -190,6 +205,23 @@ async fn assert_superseded(router: &MultiServiceRouter, sibling: &Sibling, stack
         "case {case:?}: expected the execution to be refused with {expected_message:?}, got \
          {code} {body}"
     );
+    // ...and the name it was created under, which a superseded plan no longer carries.
+    let (code, body) = describe_change_set(router, sibling.name, Some(stack)).await;
+    if sibling.settles_to_execution == execution_status::OBSOLETE {
+        let not_found = format!("ChangeSet [{}] does not exist", sibling.name);
+        assert_eq!(
+            (code, refusal(&body)),
+            (404, ("ChangeSetNotFound".to_string(), not_found.clone())),
+            "case {case:?}: expected the superseded plan's name to be answered {not_found:?}, \
+             got {code} {body}"
+        );
+    } else {
+        assert_eq!(
+            code, 200,
+            "case {case:?}: expected the name of a record no execution superseded to address it, \
+             got {code} {body}"
+        );
+    }
 }
 
 /// The change set names `ListChangeSets` reports for one stack.
@@ -219,6 +251,10 @@ async fn executing_one_change_set_supersedes_its_siblings() {
     );
 
     let table = siblings();
+    // The ARN each sibling's record is addressed by, kept as it is created: a plan the execution
+    // supersedes is no longer one of the stack's change sets under the name it was created
+    // under, so the ARN is what names the record afterwards.
+    let mut arns: Vec<(&str, String)> = Vec::new();
     for sibling in table.iter().filter(|sibling| sibling.creation_concluded) {
         let template = sibling
             .adds
@@ -231,6 +267,10 @@ async fn executing_one_change_set_supersedes_its_siblings() {
             "case {:?}: the sibling must be created, got {code} {body}",
             sibling.case
         );
+        arns.push((
+            sibling.name,
+            xml_text(&body, "Id").expect("CreateChangeSet answers the change set's ARN"),
+        ));
     }
     // The change set this phase EXECUTES, created and settled with the siblings whose
     // creations conclude before the execution. Its own ARN is kept: carrying a plan out frees
@@ -256,7 +296,18 @@ async fn executing_one_change_set_supersedes_its_siblings() {
             "case {:?}: the sibling must be created, got {code} {body}",
             sibling.case
         );
+        arns.push((
+            sibling.name,
+            xml_text(&body, "Id").expect("CreateChangeSet answers the change set's ARN"),
+        ));
     }
+    // The ARN of one sibling, by the name it was created under.
+    let arn_of = |name: &str| -> String {
+        arns.iter()
+            .find(|(sibling, _)| *sibling == name)
+            .map(|(_, arn)| arn.clone())
+            .unwrap_or_else(|| panic!("the sibling {name} was created"))
+    };
 
     // Every sibling is addressable right up to the execution.
     for sibling in &table {
@@ -291,7 +342,7 @@ async fn executing_one_change_set_supersedes_its_siblings() {
     // ...and every other plan of the stack is superseded: still there, in the status that says
     // nothing can execute it any more.
     for sibling in &table {
-        assert_superseded(&router, sibling, stack).await;
+        assert_superseded(&router, sibling, stack, &arn_of(sibling.name)).await;
     }
 
     // Every record the stack still HOLDS is listed. The executed one is not among them: its
@@ -309,14 +360,14 @@ async fn executing_one_change_set_supersedes_its_siblings() {
         "expected every plan the stack still holds to stay listed, got {names:?}"
     );
 
-    // A superseded plan is a record a caller may discard, and discarding it takes only that
-    // record.
-    let discarded = table[0].name;
+    // A superseded plan is a record a caller may discard — by the ARN that names it — and
+    // discarding it takes only that record.
+    let discarded = arn_of(table[0].name);
     let (code, body) = call(
         &router,
         "DeleteChangeSet",
         &[
-            member("ChangeSetName", discarded),
+            member("ChangeSetName", &discarded),
             member("StackName", stack),
         ],
     )
@@ -325,14 +376,14 @@ async fn executing_one_change_set_supersedes_its_siblings() {
         code, 200,
         "a superseded plan is discardable, got {code} {body}"
     );
-    let (code, body) = describe_change_set(&router, discarded, Some(stack)).await;
+    let (code, body) = describe_change_set(&router, &discarded, Some(stack)).await;
     assert_eq!(
         (code, refusal(&body).0),
         (404, "ChangeSetNotFound".to_string()),
         "expected the discarded record to read back as not found, got {code} {body}"
     );
     for sibling in table.iter().skip(1) {
-        assert_superseded(&router, sibling, stack).await;
+        assert_superseded(&router, sibling, stack, &arn_of(sibling.name)).await;
     }
 
     // The other stack's plan is untouched, and still executes.
@@ -363,12 +414,15 @@ async fn executing_one_change_set_supersedes_its_siblings() {
     // this one supersedes — created after the first execution — goes the same way its siblings
     // did.
     let mut second_arn = String::new();
+    let mut spare_arn = String::new();
     for (name, template) in [("second-set", adding("F")), ("spare-set", adding("G"))] {
         let (code, body) = create_updating_change_set(&router, stack, name, &template).await;
         assert_eq!(code, 200, "the change set {name} must be created, got {code} {body}");
+        let arn = xml_text(&body, "Id").expect("CreateChangeSet answers the change set's ARN");
         if name == "second-set" {
-            second_arn =
-                xml_text(&body, "Id").expect("CreateChangeSet answers the change set's ARN");
+            second_arn = arn;
+        } else {
+            spare_arn = arn;
         }
     }
     settle_the_store(&router, &engine).await;
@@ -387,6 +441,7 @@ async fn executing_one_change_set_supersedes_its_siblings() {
             settles_to_execution: execution_status::OBSOLETE,
         },
         stack,
+        &spare_arn,
     )
     .await;
     for (case, arn) in [

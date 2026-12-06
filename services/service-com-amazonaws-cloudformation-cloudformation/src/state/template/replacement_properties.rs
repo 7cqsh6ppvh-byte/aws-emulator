@@ -891,6 +891,19 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // templates are the put's own body, so stating one differently is a change to the
         // customization the stack already has.
         APIGATEWAY_GATEWAY_RESPONSE => &["RestApiId", "ResponseType"],
+        // An api KEY carries the VALUE it was minted with: `CreateApiKey` takes the `value` a
+        // caller supplies for the key and the `generateDistinctId` that asks API Gateway to
+        // generate one instead, and `UpdateApiKey`'s patch surface writes neither — that call
+        // writes a key's description, its enabled flag, the customer it is billed to and the
+        // stages it is valid for
+        // (`smithy_query(query="operation",operation="CreateApiKey,UpdateApiKey")`) — so a
+        // declaration restating either asks for a key with another value, which API Gateway
+        // can only mint by creating one: that is what both properties' "Update requires:
+        // Replacement" says. (The key's NAME is in that same position through
+        // [`name_is_create_only`], and every property beside these three is one that patch
+        // call writes, so stating one differently is a change to the key the stack already has
+        // ([`crate::state::provisioning::apigateway_rest_api`]).)
+        APIGATEWAY_API_KEY => &["GenerateDistinctId", "Value"],
         // An AUTHORIZER lives inside the api its `RestApiId` names, exactly as the records
         // above do: that id is an `@httpLabel` of every call API Gateway publishes for one —
         // `CreateAuthorizer`, `GetAuthorizer`, `UpdateAuthorizer` and `DeleteAuthorizer`

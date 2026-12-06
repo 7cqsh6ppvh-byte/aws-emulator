@@ -288,6 +288,26 @@ impl StoredChangeSet {
         self.execution_status == execution_status::EXECUTE_COMPLETE
     }
 
+    /// Whether the stack still has a change set UNDER THIS NAME, so that a request naming the
+    /// record by the `ChangeSetName` it was created under addresses it.
+    ///
+    /// "When you execute a change set, CloudFormation deletes all other change sets associated
+    /// with the stack because they aren't valid for the updated stack" (`ExecuteChangeSet`'s own
+    /// documentation): the plans that execution SUPERSEDED are no longer the stack's, so the
+    /// name each was created under names nothing of that stack any more and a request carrying
+    /// it is answered the modelled `ChangeSetNotFound`. The RECORD stays — addressed by the ARN
+    /// CloudFormation minted for it, which is the one value that names a change set on its own,
+    /// it reads back in the `OBSOLETE` the model publishes for exactly this state and an
+    /// execution of it is refused on that status.
+    ///
+    /// Only a plan another execution superseded. A record whose OWN execution has begun is what
+    /// the stack took rather than one of the plans that execution invalidated, so the name goes
+    /// on addressing it — which is what keeps a call that would act on it again refused on its
+    /// own status instead of answered as a change set that never existed.
+    pub fn name_addresses_it(&self) -> bool {
+        self.execution_status != execution_status::OBSOLETE
+    }
+
     /// Whether this record is one of the change sets its stack HOLDS — what every read of a
     /// stack's change sets reports and what the per-stack and per-account bounds count.
     ///

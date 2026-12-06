@@ -5,11 +5,13 @@
 //! RULE: executing one change set of a stack applies THAT plan and no other — every other
 //! outstanding plan of the stack is kept as a record whose `ExecutionStatus` is the modelled
 //! `OBSOLETE` ("a change set might be ... in an OBSOLETE state because the stack was already
-//! updated"), so it still resolves by its own ARN and by the name it was created under, an
-//! execution of it is refused with the modelled `InvalidChangeSetStatusException` naming that
-//! status, and the configuration it states never reaches the resources the stack manages. The
-//! stack stays open for business: a plan created AFTER the execution is computed against the
-//! revision that execution left and executes like any other.
+//! updated"), so it still resolves by its own ARN, an execution of it is refused with the
+//! modelled `InvalidChangeSetStatusException` naming that status, and the configuration it
+//! states never reaches the resources the stack manages. The NAME it was created under is no
+//! longer one of the stack's change sets — that execution took them with it — so a request
+//! naming it that way is answered the modelled `ChangeSetNotFound`. The stack stays open for
+//! business: a plan created AFTER the execution is computed against the revision that execution
+//! left and executes like any other.
 //!
 //! The rows below span what the rule generalises over — how many plans are outstanding, WHICH
 //! of them is executed (the first, the middle, the last) and the values each states, including
@@ -396,20 +398,21 @@ async fn a_superseded_plan_stays_readable_and_is_never_applied() {
         );
 
         // ...and every plan it superseded is still a record, in the status that says nothing
-        // can execute it any more — by its ARN, and by the name it was created under.
+        // can execute it any more — by its ARN, which is what names it once the name it was
+        // created under is no longer one of the stack's.
         for (index, candidate) in row.candidates.iter().enumerate() {
             if index == row.executes {
                 continue;
             }
             assert_obsolete(&router, case, &ids[index]).await;
             let (code, body) = describe_change_set(&router, candidate.name, Some(row.stack)).await;
+            let not_found = format!("ChangeSet [{}] does not exist", candidate.name);
             assert_eq!(
-                (code, xml_text(&body, "ExecutionStatus").unwrap_or_default()),
-                (200, execution_status::OBSOLETE.to_string()),
-                "case {case:?}: expected the plan {} to stay readable by name in {:?}, got \
-                 {code} {body}",
-                candidate.name,
-                execution_status::OBSOLETE
+                (code, crate::harness::refusal(&body)),
+                (404, ("ChangeSetNotFound".to_string(), not_found.clone())),
+                "case {case:?}: expected the superseded plan {}'s name to be answered \
+                 {not_found:?}, got {code} {body}",
+                candidate.name
             );
             // The refused execution applied nothing: the queue still carries the value the
             // executed plan put in force, not the one the superseded plan states.

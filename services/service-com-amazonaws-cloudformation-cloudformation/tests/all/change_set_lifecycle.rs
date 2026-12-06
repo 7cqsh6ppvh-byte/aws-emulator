@@ -1110,12 +1110,14 @@ async fn a_change_set_is_deleted_by_request_by_execution_and_with_its_stack() {
     );
 
     // Executing a change set SUPERSEDES the stack's other plans — each was computed against
-    // the configuration that execution replaces — so a read of one still resolves it, in the
-    // modelled OBSOLETE execution status ("in an OBSOLETE state because the stack was already
-    // updated"); `executed_change_set_obsoletes_siblings.rs` holds that rule over every state
-    // a sibling can be in.
+    // the configuration that execution replaces — so a read of one by its own ARN still
+    // resolves it, in the modelled OBSOLETE execution status ("in an OBSOLETE state because the
+    // stack was already updated"), while the NAME it was created under is no longer one of the
+    // stack's ("CloudFormation deletes all other change sets associated with the stack");
+    // `executed_change_set_obsoletes_siblings.rs` holds that rule over every state a sibling
+    // can be in and `superseded_change_set_name_is_free.rs` over the name.
     create_creating_change_set(&router, "siblings", "first-set", template).await;
-    create_change_set(
+    let (_, body) = create_change_set(
         &router,
         "siblings",
         "second-set",
@@ -1128,15 +1130,23 @@ async fn a_change_set_is_deleted_by_request_by_execution_and_with_its_stack() {
         ],
     )
     .await;
+    let second_arn = xml_text(&body, "Id").expect("CreateChangeSet answers the change set's ARN");
     settle_the_store(&router, &engine).await;
     let (code, body) = execute_change_set(&router, "first-set", Some("siblings")).await;
     assert_eq!(code, 200, "the first change set executes, got {code} {body}");
-    let (code, body) = describe_change_set(&router, "second-set", Some("siblings")).await;
+    let (code, body) = describe_change_set(&router, &second_arn, None).await;
     assert_eq!(
         (code, xml_text(&body, "ExecutionStatus").unwrap_or_default()),
         (200, execution_status::OBSOLETE.to_string()),
         "case \"executing a change set\": the stack's other plans are superseded, \
          got {code} {body}"
+    );
+    let (code, body) = describe_change_set(&router, "second-set", Some("siblings")).await;
+    assert_eq!(
+        (code, xml_text(&body, "Message").unwrap_or_default()),
+        (404, "ChangeSet [second-set] does not exist".to_string()),
+        "case \"executing a change set\": a superseded plan's name names nothing, got {code} \
+         {body}"
     );
     let (code, _) = describe_change_set(&router, "first-set", Some("siblings")).await;
     assert_eq!(

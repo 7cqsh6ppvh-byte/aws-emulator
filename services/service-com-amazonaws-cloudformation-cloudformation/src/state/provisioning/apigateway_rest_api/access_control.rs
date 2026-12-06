@@ -125,7 +125,10 @@ fn refuse_missing(
 ///
 /// Source: the type's own property set, against `CreateApiKey`'s members
 /// (`smithy_query(query="operation",operation="CreateApiKey")`).
-const API_KEY_PROPERTIES: &[&str] = &[
+///
+/// Visible to this module's siblings because the arm that applies a CHANGED declaration of a
+/// key judges the document a stack update states against the same set ([`super::in_place`]).
+pub(super) const API_KEY_PROPERTIES: &[&str] = &[
     "CustomerId",
     "Description",
     "Enabled",
@@ -214,7 +217,10 @@ async fn create_api_key(
 }
 
 /// The URI that addresses ONE api key: the `@httpLabel` every call on it binds.
-fn api_key_uri(api_key_id: &str) -> String {
+///
+/// Visible to this module's siblings because the patch that applies a changed declaration of a
+/// key is addressed by the same label ([`super::in_place`]).
+pub(super) fn api_key_uri(api_key_id: &str) -> String {
     format!("{API_KEYS_URI}/{}", percent_encoded(api_key_id))
 }
 
@@ -635,14 +641,93 @@ fn usage_plan_key_id(identifier: &str) -> &str {
 }
 
 /// Delete one of these resources from API Gateway; see [`super::delete`].
+///
+/// A USAGE PLAN takes the API STAGE ASSOCIATIONS it still meters with it
+/// ([`metered_api_stages`]): API Gateway will not let a plan go while a stage is associated
+/// with it — that delete is refused "Cannot delete Usage Plan `<id>` because there are API
+/// Stages associated with it, including `<api>:<stage>`" — so clearing those associations is
+/// part of deleting the plan, exactly as clearing a stage's pointer at a deployment is part of
+/// deleting that deployment ([`super::delete`]). It is what a stack's own TEARDOWN depends on:
+/// the plan and the stage it meters are both the deployment's, so the walk that takes the stack
+/// down (a delete, or the rollback of a deployment a later resource failed) has to be able to
+/// take the plan away — a plan nothing can delete leaves the stack in a failed teardown that
+/// every later operation is blocked by.
 pub(super) async fn delete(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     kind: Kind,
     resource: &StoredResource,
 ) -> Result<(), Refusal> {
-    api_gateway_deleted(ctx, region, &addressed(kind, resource)?).await
+    let uri = addressed(kind, resource)?;
+    if kind == Kind::UsagePlan {
+        let metered = metered_api_stages(ctx, region, &uri).await?;
+        if !metered.is_empty() {
+            let patches: Vec<Value> = metered
+                .iter()
+                .map(|association| patch(REMOVE, API_STAGES_POINTER, association))
+                .collect();
+            let mut request = Map::new();
+            request.insert("patchOperations".to_string(), Value::Array(patches));
+            call_rest_json_named(
+                ctx,
+                API_GATEWAY_SIGNING_NAME,
+                region,
+                UPDATE_USAGE_PLAN,
+                "PATCH",
+                &uri,
+                Some(&Value::Object(request)),
+            )
+            .await?;
+        }
+    }
+    api_gateway_deleted(ctx, region, &uri).await
 }
+
+/// The `op` that takes one entry off a collection of a plan, and the pointer its api stages
+/// are that collection on: `UpdateUsagePlan` takes an association off with
+/// `remove /apiStages`, whose value is the entry's own `{apiId}:{stage}` key.
+const REMOVE: &str = "remove";
+const API_STAGES_POINTER: &str = "/apiStages";
+
+/// The operation that patch IS, stated for the reason [`super::CREATE_REST_API`] states one:
+/// the name is what says which call a refusal API Gateway answers came from.
+const UPDATE_USAGE_PLAN: &str = "UpdateUsagePlan";
+
+/// The `{apiId}:{stage}` associations the plan `uri` addresses still METERS, read off API
+/// Gateway's own account of the plan rather than assumed from the declaration — the stage the
+/// declaration named, one an earlier revision of it named and one anything else put there
+/// alike.
+///
+/// `GetUsagePlan` reports them as its `apiStages`, each entry carrying the api and the stage
+/// (`ApiStage$apiId`, `ApiStage$stage`) that make up the key one patch of that collection names
+/// an entry by. A plan API Gateway no longer holds (`NotFoundException`, judged on the CODE
+/// alone) meters nothing and is already in the state the delete asks for, which is also what
+/// deleting the api that held the stage leaves behind.
+async fn metered_api_stages(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    uri: &str,
+) -> Result<Vec<String>, Refusal> {
+    match call_rest_json(ctx, API_GATEWAY_SIGNING_NAME, region, "GET", uri, None).await {
+        Ok(answered) => Ok(entries(answered.get(REPORTED_API_STAGES))
+            .iter()
+            .filter_map(|entry| {
+                let api_id = entry.get("apiId").and_then(Value::as_str)?;
+                let stage = entry.get("stage").and_then(Value::as_str)?;
+                Some(format!("{api_id}{API_STAGE_KEY_SEPARATOR}{stage}"))
+            })
+            .collect()),
+        Err(refusal) if refusal.code == API_GATEWAY_NOT_FOUND => Ok(Vec::new()),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// The member a plan's own read reports its api stages under (`UsagePlan$apiStages`), and the
+/// separator between the api and the stage of one entry's key — the spelling API Gateway's own
+/// refusal of a plan that still meters a stage names it in, and the one a patch of `/apiStages`
+/// addresses an entry by.
+const REPORTED_API_STAGES: &str = "apiStages";
+const API_STAGE_KEY_SEPARATOR: char = ':';
 
 /// The configuration one of these resources has as API Gateway reports it, for drift
 /// detection; see [`super::actual_configuration`].
