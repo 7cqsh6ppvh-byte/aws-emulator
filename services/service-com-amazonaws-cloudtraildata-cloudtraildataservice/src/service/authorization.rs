@@ -47,9 +47,12 @@
 //!    which are that module's
 //!    [`::service_common::iam_authorization::not_authorized_by_identity_policy`] with the
 //!    reason clauses beside it — the one sentence this gate refuses with, closed by the
-//!    clause naming the document the decision rested on, which for a resource of ANOTHER
-//!    account is the identity-based default deny, since no document of this account reaches
-//!    such a resource — so nothing of IAM's wording is spelled here.
+//!    clause naming the DOCUMENT KIND that could still have allowed the call: the caller's
+//!    own identity-based policies where the resource is one this account can reach, and the
+//!    RESOURCE-based policy
+//!    ([`::service_common::iam_authorization::not_authorized_by_resource_policy`]) where the
+//!    resource belongs to another account, since only a document attached to the resource
+//!    itself could grant across that boundary — so nothing of IAM's wording is spelled here.
 //!
 //! Only the store LOOKUPS live here; neither the collection nor the decision does. The
 //! lookups stay in this service crate because the IAM service crate depends on
@@ -341,8 +344,8 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     };
     if granted && scoped == Decision::Allowed && capped == Decision::Allowed {
         // A caller its own account allows is still outside a resource ANOTHER account
-        // owns: no document of this account reaches it, and the account that owns it
-        // grants nothing here.
+        // owns: no document of this account reaches it, so the grant the call would need is
+        // one attached to the resource itself, which is what that refusal names.
         return foreign_account_denial(&caller.arn, &action, resource);
     }
     // An explicit deny is a fact about the document that carries it, so the refusal names
@@ -376,13 +379,14 @@ pub fn refusal<Eng: Send + Sync + 'static>(
 ///
 /// A resource is addressable only from the account that owns it: an identity-based document
 /// of the calling account cannot reach another account's resource, whatever resources its
-/// statements name, and the account that owns it grants nothing here. So the decision is
-/// taken from the ARN's ACCOUNT segment alone, before the resource is resolved, and the
-/// refusal is the SAME sentence a request nothing allows meets
-/// ([`iam::not_authorized_by_identity_policy`] closed by
-/// [`iam::no_identity_policy_allows`]) — naming the principal that signed, the action asked
-/// for and the resource the request carried, and never a verdict about whether that
-/// resource exists or who owns it, which is not this caller's to observe.
+/// statements name, so the only document that could allow the call is one ATTACHED TO THE
+/// RESOURCE in the owning account. The decision is taken from the ARN's ACCOUNT segment
+/// alone, before the resource is resolved, and the refusal is IAM's sentence closed by the
+/// clause naming that missing document ([`iam::not_authorized_by_resource_policy`]) — naming
+/// the principal that signed, the action asked for and the resource the request carried, and
+/// never a verdict about whether that resource exists or who owns it, which is not this
+/// caller's to observe. The identity-based clause is the SAME-ACCOUNT refusal, which
+/// [`refusal`] states, and names a document that could not have reached this resource.
 ///
 /// The ARN is read through the SAME reading the handler resolves a channel reference with
 /// ([`crate::state::parse_channel_ref`]), so a reference the gate judges and one the handler
@@ -393,14 +397,8 @@ fn foreign_account_denial(principal: &str, action: &str, resource: &str) -> Opti
     let crate::state::ChannelRef::Arn(arn) = crate::state::parse_channel_ref(resource)? else {
         return None;
     };
-    (arn.account_id != ::engine::emulator_account_id()).then(|| {
-        iam::not_authorized_by_identity_policy(
-            principal,
-            action,
-            resource,
-            &iam::no_identity_policy_allows(action),
-        )
-    })
+    (arn.account_id != ::engine::emulator_account_id())
+        .then(|| iam::not_authorized_by_resource_policy(principal, action, resource))
 }
 
 /// The principal a request speaks for, and everything the decision is made from.

@@ -31,7 +31,9 @@
 //!
 //! One of those tables is about the ACCOUNT the channel reference names: a resource of
 //! another account is reachable from no document of this one, so it is refused here too —
-//! with the same sentence, and never with a verdict about whether that channel exists.
+//! with the same sentence closed by the RESOURCE-based-policy clause, since only a document
+//! attached to the resource could grant across that boundary, and never with a verdict about
+//! whether that channel exists.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -259,6 +261,10 @@ pub(crate) enum Refusal {
     BoundaryWithheld,
     /// The explicit deny of a request a `Deny` in that boundary covers.
     BoundaryExplicitDeny,
+    /// The grant only a policy ATTACHED TO THE RESOURCE could have given: the refusal of a
+    /// request naming a resource of another account, which no document of the caller's own
+    /// account reaches.
+    ResourceWithheld,
 }
 
 impl Refusal {
@@ -278,6 +284,9 @@ impl Refusal {
             }
             Self::BoundaryExplicitDeny => {
                 "with an explicit deny in a permissions boundary".to_string()
+            }
+            Self::ResourceWithheld => {
+                format!("because no resource-based policy allows the {ACTION} action")
             }
         }
     }
@@ -1182,11 +1191,13 @@ fn foreign_channels() -> Vec<ForeignChannel> {
 
 /// THE RULE: a request whose resource ARN names an account other than the caller's is
 /// refused by the authorization layer in FRONT of this service — before the channel is
-/// resolved — with HTTP 403 `AccessDeniedException` and IAM's default-deny sentence naming
-/// the principal that signed, `cloudtrail-data:PutAuditEvents` and the ARN the request
-/// carried, because no identity-based policy of the calling account reaches another
-/// account's resource however widely its statements are written. The denial states no
-/// verdict about whether that channel exists or who owns it, and the call stores nothing.
+/// resolved — with HTTP 403 `AccessDeniedException` and IAM's sentence naming the principal
+/// that signed, `cloudtrail-data:PutAuditEvents` and the ARN the request carried, closed by
+/// the RESOURCE-based-policy clause: no identity-based policy of the calling account reaches
+/// another account's resource however widely its statements are written, so the only grant
+/// that could allow the call is one attached to the resource in the owning account. The
+/// denial states no verdict about whether that channel exists or who owns it, and the call
+/// stores nothing.
 ///
 /// The control at the end holds everything but the ARN's ACCOUNT segment fixed: the same
 /// channel id in the caller's own account passes authorization and reaches the service's own
@@ -1222,7 +1233,13 @@ async fn a_channel_arn_of_another_account_is_denied_whatever_this_accounts_polic
             )
             .await;
         // The whole sentence, the status and the absent per-event members.
-        assert_refused(row.case, &reply, &session_arn(), &arn, Refusal::DefaultDeny);
+        assert_refused(
+            row.case,
+            &reply,
+            &session_arn(),
+            &arn,
+            Refusal::ResourceWithheld,
+        );
         let stated = message_of(&reply);
         for withheld in [
             // The service's own verdicts about a channel it resolved: neither is this
@@ -1354,5 +1371,191 @@ async fn both_spellings_of_a_reference_that_is_no_channel_arn_are_one_error() {
                 "nothing granted"
             }
         );
+    }
+}
+
+/// One row of the table about WHICH DOCUMENT a denial names: the credential the call signs
+/// with, the resource it addresses, and the clause the refusal must close with.
+struct ReasonClause {
+    case: &'static str,
+    /// The access key id the request is signed with, which names the principal.
+    key_id: &'static str,
+    /// The account segment of the channel ARN the request carries.
+    account: String,
+    /// The Region segment, so the clause is not read off the caller's own Region.
+    region: &'static str,
+    channel_id: &'static str,
+    /// Whether a channel is registered here under that ARN, which the clause cannot depend
+    /// on: the decision precedes resolving the reference.
+    registered: bool,
+    /// The `externalId` the request carries, which only a resolved channel's resource policy
+    /// would be held against.
+    external_id: Option<&'static str>,
+    /// The principal the refusal names, or `None` for a call that is served.
+    principal: Option<String>,
+    /// The clause the refusal closes with, or `None` for a call that is served.
+    refusal: Option<Refusal>,
+}
+
+/// THE RULE: the clause an access-denied sentence closes with names the kind of document
+/// that could still have allowed the call — the caller's own identity-based policies (or the
+/// session policies / permissions boundary capping them) while the resource belongs to the
+/// caller's account, and the RESOURCE-based policy once the resource belongs to another
+/// account, where no document of the caller's account reaches it and only one attached to the
+/// resource itself could grant the call.
+///
+/// The rows span what the rule generalises over: the kind of credential presented (the
+/// account's own published key, an assumed-role session, an IAM user's long-term key), the
+/// foreign account named (one far from the caller's, one differing by a single digit), the
+/// Region, whether a channel is registered here under that ARN, and whether the request also
+/// carries an `externalId` — against the same calls in the caller's OWN account, which keep
+/// the identity-based clause when nothing grants the action and are served when something
+/// does.
+#[tokio::test]
+async fn the_reason_clause_names_the_document_that_could_have_allowed_the_call() {
+    let own_account = engine::emulator_account_id().to_string();
+    let ambient = ::service_common::caller_principal::ambient_user_arn();
+    let rows: Vec<ReasonClause> = vec![
+        // Cross-account: every row grants the action as widely as a document of this account
+        // can be written, so nothing but the ARN's account segment decides the clause.
+        ReasonClause {
+            case: "another account, the account's own published credential",
+            key_id: DEFAULT_ACCESS_KEY_ID,
+            account: "111122223333".to_string(),
+            region: REGION,
+            channel_id: "11111111-2222-3333-4444-555555555555",
+            registered: false,
+            external_id: None,
+            principal: Some(ambient.clone()),
+            refusal: Some(Refusal::ResourceWithheld),
+        },
+        ReasonClause {
+            case: "another account, an assumed-role session, a channel registered here",
+            key_id: SESSION_KEY_ID,
+            account: "111122223333".to_string(),
+            region: REGION,
+            channel_id: "22222222-3333-4444-5555-666666666666",
+            registered: true,
+            external_id: None,
+            principal: Some(session_arn()),
+            refusal: Some(Refusal::ResourceWithheld),
+        },
+        ReasonClause {
+            case: "another account in another Region, an IAM user's long-term key",
+            key_id: USER_KEY_ID,
+            account: "444455556666".to_string(),
+            region: "ap-southeast-2",
+            channel_id: "33333333-4444-5555-6666-777777777777",
+            registered: false,
+            external_id: None,
+            principal: Some(user_arn()),
+            refusal: Some(Refusal::ResourceWithheld),
+        },
+        ReasonClause {
+            case: "an account differing from the caller's by one digit, an external id sent",
+            key_id: SESSION_KEY_ID,
+            account: "000000000001".to_string(),
+            region: REGION,
+            channel_id: "44444444-5555-6666-7777-888888888888",
+            registered: true,
+            external_id: Some("probe-external-id"),
+            principal: Some(session_arn()),
+            refusal: Some(Refusal::ResourceWithheld),
+        },
+        // The caller's OWN account: the identity-based half of the decision answers, and its
+        // clauses are unchanged.
+        ReasonClause {
+            case: "the caller's own account, nothing granted to the session",
+            key_id: SESSION_KEY_ID,
+            account: own_account.clone(),
+            region: REGION,
+            channel_id: "55555555-6666-7777-8888-999999999999",
+            registered: true,
+            external_id: None,
+            principal: Some(session_arn()),
+            refusal: Some(Refusal::DefaultDeny),
+        },
+        ReasonClause {
+            case: "the caller's own account, nothing granted to the user",
+            key_id: USER_KEY_ID,
+            account: own_account.clone(),
+            region: REGION,
+            channel_id: "66666666-7777-8888-9999-aaaaaaaaaaaa",
+            registered: true,
+            external_id: None,
+            principal: Some(user_arn()),
+            refusal: Some(Refusal::DefaultDeny),
+        },
+        ReasonClause {
+            case: "the caller's own account, the action granted",
+            key_id: SESSION_KEY_ID,
+            account: own_account.clone(),
+            region: REGION,
+            channel_id: "77777777-8888-9999-aaaa-bbbbbbbbbbbb",
+            registered: true,
+            external_id: None,
+            principal: None,
+            refusal: None,
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        let arn = format!(
+            "arn:aws:cloudtrail:{}:{}:channel/{}",
+            row.region, row.account, row.channel_id
+        );
+        // A fresh engine per row: no row can pass on another's write.
+        let harness = Harness::new();
+        given_session(harness.engine());
+        given_user(harness.engine());
+        // Everything on every resource is granted exactly where the row expects the
+        // identity-based half to withhold the call, so that half decides only there.
+        let grant = (row.refusal != Some(Refusal::DefaultDeny)).then(|| allow(json!("*")));
+        given_role_policy(harness.engine(), grant.as_ref());
+        given_user_policy(harness.engine(), grant.as_ref());
+        if row.registered {
+            harness.register(Channel::from_arn(&arn, "Custom").expect("a channel ARN"));
+        }
+
+        let reply = harness
+            .put_as(row.key_id, &arn, row.external_id, &[ev("evt-1", GOOD_EVENT)])
+            .await;
+        match (&row.principal, row.refusal) {
+            (Some(principal), Some(refusal)) => {
+                assert_refused(case, &reply, principal, &arn, refusal);
+                // The clause is the one part of the sentence that says which document to
+                // write, so the other kind must not appear in it.
+                let stated = message_of(&reply);
+                let (wanted, withheld) = match refusal {
+                    Refusal::ResourceWithheld => ("resource-based policy", "identity-based policy"),
+                    _ => ("identity-based policy", "resource-based policy"),
+                };
+                assert!(
+                    stated.contains(wanted) && !stated.contains(withheld),
+                    "case {case:?}: the clause must name the {wanted} and not the {withheld}, \
+                     got {stated:?}"
+                );
+                assert!(
+                    harness.ingest_log(&arn).is_empty(),
+                    "case {case:?}: a denied call must persist nothing, got {:?}",
+                    harness.ingest_log(&arn)
+                );
+            }
+            _ => {
+                assert_eq!(
+                    reply.status, 200,
+                    "case {case:?}: the granted call in the caller's own account must be \
+                     served, got {} with body {}",
+                    reply.status, reply.body
+                );
+                assert_eq!(
+                    harness.ingest_log(&arn).len(),
+                    1,
+                    "case {case:?}: the served call must be stored once, got {:?}",
+                    harness.ingest_log(&arn)
+                );
+            }
+        }
     }
 }
