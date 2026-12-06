@@ -37,6 +37,8 @@ use crate::ops::types::{
 };
 mod naming;
 pub use naming::*;
+mod query_id;
+pub use query_id::*;
 mod seed;
 use seed::seed_catalog;
 mod translations;
@@ -3075,15 +3077,22 @@ pub fn check_language(language: Option<&str>) -> Result<(), ValidationException>
 /// writes it (`CountryCode`, `@pattern`).
 pub const COUNTRY_CODE_PATTERN: &str = "^([A-Z]{2}|[A-Z]{3})$";
 
+/// Does `code` satisfy the modeled `CountryCode` pattern
+/// [`COUNTRY_CODE_PATTERN`] — the alpha-2 or alpha-3 form every country code the
+/// model carries is held to, whether it arrives as a `PoliticalView` or as an
+/// entry of a `CountryCodeList`? The ONE reading of that pattern, so a code
+/// accepted on one member cannot be refused on another.
+pub fn is_country_code(code: &str) -> bool {
+    matches!(code.len(), 2 | 3) && code.chars().all(|character| character.is_ascii_uppercase())
+}
+
 /// Refuse a `PoliticalView` that does not satisfy the modeled `CountryCode`
 /// pattern [`COUNTRY_CODE_PATTERN`].
 pub fn check_political_view(political_view: Option<&str>) -> Result<(), ValidationException> {
     let Some(requested) = political_view else {
         return Ok(());
     };
-    let well_formed = matches!(requested.len(), 2 | 3)
-        && requested.chars().all(|character| character.is_ascii_uppercase());
-    if well_formed {
+    if is_country_code(requested) {
         Ok(())
     } else {
         Err(validation_exception(
@@ -3247,46 +3256,6 @@ pub fn decode_page_token(token: &str, operation: &str, fingerprint: &str) -> Opt
         return None;
     }
     offset.parse().ok()
-}
-
-/// What a `QueryId` names, so an id minted for one purpose is not read as
-/// another kind of opaque token.
-const QUERY_ID_KIND: &str = "SuggestQuery";
-
-/// Encode the opaque `QueryId` of a query-term suggestion: the kind of term
-/// (`SuggestQueryResult$QueryType`) and the term itself.
-///
-/// "The query Id returned by the suggest API. If passed in the request, the
-/// SearchText API will preform a SearchText query with the improved query terms
-/// for the original query made to the suggest API"
-/// (`SearchTextRequest$QueryId`): the id stands for a QUERY, so the query travels
-/// inside it and the SearchText call it is handed to runs that query — nothing is
-/// written into state by the read that minted it.
-pub fn encode_query_id(query_type: &str, term: &str) -> String {
-    hex::encode(format!(
-        "{QUERY_ID_KIND}{TOKEN_SEPARATOR}{query_type}{TOKEN_SEPARATOR}{term}"
-    ))
-}
-
-/// Decode a `QueryId` back to the `(QueryType, term)` it names, refusing one this
-/// service never minted.
-///
-/// A minted id carries a query TERM — a category or a business chain the catalog
-/// holds — so one carrying more text than a free-form query may itself hold
-/// ([`QUERY_TEXT_MAX`]) is not an id this service issued, and the work of running
-/// the query it names is bounded by the same ceiling as a `QueryText`.
-pub fn decode_query_id(query_id: &str) -> Option<(String, String)> {
-    let decoded = String::from_utf8(hex::decode(query_id).ok()?).ok()?;
-    let mut fields = decoded.split(TOKEN_SEPARATOR);
-    let (Some(kind), Some(query_type), Some(term), None) =
-        (fields.next(), fields.next(), fields.next(), fields.next())
-    else {
-        return None;
-    };
-    if kind != QUERY_ID_KIND || term.is_empty() || term.chars().count() > QUERY_TEXT_MAX {
-        return None;
-    }
-    Some((query_type.to_string(), term.to_string()))
 }
 
 /// One page of candidates, and the token that resumes after it.

@@ -6,11 +6,20 @@
 //! The model states ONE exclusivity for the id — "Exactly one of the following
 //! fields must be set: `QueryText` or `QueryId`" (`SearchTextRequest$QueryId`) —
 //! so every other member of the request keeps the meaning its own documentation
-//! gives it: the search area the request must name
+//! gives it: the search area the request names
 //! (`SearchTextRequest$BiasPosition`: "Exactly one of the following fields must be
 //! set: `BiasPosition`, `Filter.BoundingBox`, or `Filter.Circle`") and the page
 //! size it may ask for (`SearchTextRequest$MaxResults`: "An optional limit for the
 //! number of results returned in a single call").
+//!
+//! The search-area group is required of the REQUEST, and a request names it
+//! itself unless the query it resumes arrives already placed: an id "retains
+//! context from the original Suggest request such as filters"
+//! (`SuggestQueryResult$QueryId`), so a `QueryId` minted for a request that named
+//! a search area carries that area and places the resumed query with it — which is
+//! what [`crate::suggest_query_id_retained_context`] covers. Every id minted in
+//! THIS suite is minted for a request that named no area, so each of its requests
+//! names one itself, and a request that names none is refused.
 //!
 //! Each test is a TABLE whose rows differ along what its rule generalises over —
 //! which KIND of search area the request names and how wide it is, which members
@@ -67,10 +76,10 @@ pub(crate) async fn minted_query(emulator: &Emulator, query: &str) -> (String, S
         .unwrap_or_else(|| {
             panic!("case mint: expected Suggest to mint a QueryId for {query:?}, got {suggested}")
         });
-    let (_, term) = decode_query_id(&query_id).unwrap_or_else(|| {
+    let resumed = decode_query_id(&query_id).unwrap_or_else(|| {
         panic!("case mint: expected {query_id:?} to be an id this service issued")
     });
-    (query_id, term)
+    (query_id, resumed.term)
 }
 
 /// `base` with the members of `area` written beside it: the search area a
@@ -277,7 +286,9 @@ struct GroupRow {
 /// `Filter.BoundingBox`, or `Filter.Circle`" (`SearchTextRequest$BiasPosition`) is
 /// stated for the REQUEST, so it holds however the request names its query: the
 /// same combination of the group is refused — or answered — whether the query is
-/// named by its text or by an id standing for it.
+/// named by its text or by an id standing for it. The id every row here resumes
+/// was minted for a request that named no area, so it places the query with
+/// nothing and the request answers for the group itself.
 ///
 /// The rows are every combination of the group a request can carry (none, each one
 /// on its own, each pair, all three), each sent both ways, so no row's outcome can

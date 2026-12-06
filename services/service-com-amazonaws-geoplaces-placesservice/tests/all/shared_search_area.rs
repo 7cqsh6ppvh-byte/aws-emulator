@@ -174,7 +174,7 @@ fn inside(area: [f64; 4], position: [f64; 2]) -> bool {
 /// The great-circle distance between two WGS 84 positions in metres, computed here
 /// so a row's expectation does not come from the service under test. The mean Earth
 /// radius is 6 371 008.8 m (the WGS 84 mean radius).
-fn metres_between(from: [f64; 2], to: [f64; 2]) -> f64 {
+pub(crate) fn metres_between(from: [f64; 2], to: [f64; 2]) -> f64 {
     const MEAN_EARTH_RADIUS_M: f64 = 6_371_008.8;
     let (lon1, lat1) = (from[0].to_radians(), from[1].to_radians());
     let (lon2, lat2) = (to[0].to_radians(), to[1].to_radians());

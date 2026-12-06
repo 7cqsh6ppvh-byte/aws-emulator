@@ -16,7 +16,9 @@
 //! [`crate::places_catalog`].
 
 use serde_json::{json, Value};
-use service_com_amazonaws_geoplaces_placesservice::state::{encode_query_id, QUERY_TEXT_MAX};
+use service_com_amazonaws_geoplaces_placesservice::state::{
+    encode_query_id, QueryContext, QUERY_TEXT_MAX,
+};
 
 use crate::places_catalog::{
     assert_success, distance, items, position, text, Emulator, PRICING_BUCKET_HEADER,
@@ -970,8 +972,13 @@ async fn suggest_query_suggestions_resolve_through_search_text() {
     // but carries more query text than a free-form query may itself hold
     // (`SearchTextRequest$QueryText`, `len 1..200`), which no mint produces; the
     // row before it sits exactly on that ceiling and is answered.
-    let at_the_ceiling = encode_query_id(TYPE_CATEGORY, &"a".repeat(QUERY_TEXT_MAX));
-    let past_the_ceiling = encode_query_id(TYPE_CATEGORY, &"a".repeat(QUERY_TEXT_MAX + 1));
+    // Both stand for a request that shaped nothing, which is what the rows before
+    // them minted: the id's retained context is covered by
+    // [`crate::suggest_query_id_retained_context`].
+    let unshaped = QueryContext::default();
+    let at_the_ceiling = encode_query_id(TYPE_CATEGORY, &"a".repeat(QUERY_TEXT_MAX), &unshaped);
+    let past_the_ceiling =
+        encode_query_id(TYPE_CATEGORY, &"a".repeat(QUERY_TEXT_MAX + 1), &unshaped);
     let answered = emulator
         .post_ok("term-at-the-ceiling", SEARCH_TEXT, &json!({"QueryId": at_the_ceiling}))
         .await;

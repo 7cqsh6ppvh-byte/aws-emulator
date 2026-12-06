@@ -4,7 +4,10 @@
 //! Searches the seeded place catalog in [`crate::state`] by free-form text and
 //! pages the matches — the same records GetPlace, Geocode, ReverseGeocode and
 //! SearchNearby answer from. A `QueryId` minted by Suggest is resolved to the
-//! query term it carries and searched for in place of a `QueryText`.
+//! query it carries — the term to match and the context the Suggest request
+//! shaped that query with (its country filter, its search area, its political
+//! view and its language) — and searched for in place of a `QueryText`, each
+//! retained part applying where this request names no such member of its own.
 //!
 //! ## Shape of an operation
 //!
@@ -263,32 +266,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // API. If passed in the request, the SearchText API will preform a
         // SearchText query with the improved query terms for the original query
         // made to the suggest API" (`SearchTextRequest$QueryId`): a `QueryId` is
-        // minted by Suggest for a query TERM — a category or a business chain — and
-        // carries that term, so resolving one searches for the term it names. An id
+        // minted by Suggest for a query TERM — a category or a business chain —
+        // and "retains context from the original Suggest request such as filters,
+        // political view and language" (`SuggestQueryResult$QueryId`), so
+        // resolving one runs the term it names as that request shaped it. An id
         // this service never minted names no query.
-        let filter = input.filter.as_ref();
-        let bounding_box = filter.and_then(|filter| filter.bounding_box.as_deref());
-        let circle = filter.and_then(|filter| filter.circle.as_ref());
-        let areas_set = [
-            input.bias_position.is_some(),
-            bounding_box.is_some(),
-            circle.is_some(),
-        ];
-        let present_areas = crate::state::members_present(&crate::state::AREA_GROUP, &areas_set);
+        let request_filter = input.filter.as_ref();
+        let request_bounding_box = request_filter.and_then(|filter| filter.bounding_box.as_deref());
+        let request_circle = request_filter.and_then(|filter| filter.circle.as_ref());
+        let present_areas = crate::state::members_present(
+            &crate::state::AREA_GROUP,
+            &[
+                input.bias_position.is_some(),
+                request_bounding_box.is_some(),
+                request_circle.is_some(),
+            ],
+        );
 
         // Whether a member was SUPPLIED is whether the request sent it, never what
         // its value spells: a query the caller typed that names no word at all is a
         // value the service read and matched — against no record — not an input
         // that is missing.
-        let query_text = input.query_text.as_deref().map(str::trim);
-        let query_text = match (query_text, input.query_id.as_deref()) {
-            (None, None) => {
-                return Err(SearchTextErrorModeled::ValidationException(
-                    crate::state::exactly_one_of_exception(&QUERY_GROUP, &[]),
-                )
-                .into())
-            }
-            (_, Some(query_id)) => {
+        let request_text = input.query_text.as_deref().map(str::trim);
+        let resumed = match input.query_id.as_deref() {
+            None => None,
+            Some(query_id) => {
                 let resolved = crate::state::decode_query_id(query_id.trim());
                 // The one exclusivity the model states for the id
                 // ([`QUERY_ID_CONFLICT`]): naming the query both ways at once is
@@ -301,7 +303,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into());
                 }
                 match resolved {
-                    Some((_, term)) => term,
+                    Some(resumed) => Some(resumed),
                     None => {
                         return Err(SearchTextErrorModeled::ValidationException(
                             crate::state::validation_exception(
@@ -314,18 +316,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                 }
             }
-            (Some(text), None) => text.to_string(),
         };
-        let query_text = query_text.as_str();
+        let query_text = match (&resumed, request_text) {
+            (Some(resumed), _) => resumed.term.as_str(),
+            (None, Some(text)) => text,
+            (None, None) => {
+                return Err(SearchTextErrorModeled::ValidationException(
+                    crate::state::exactly_one_of_exception(&QUERY_GROUP, &[]),
+                )
+                .into())
+            }
+        };
+
+        // The shaping the id retained, where the query was named by one. Each part
+        // of it applies where this request does not supply that member itself: the
+        // member's own documentation governs the value the caller sent, and the
+        // retained one is what the query was shaped with when the caller sent none.
+        let retained = resumed.as_ref().map(|resumed| &resumed.context);
 
         // "Exactly one of the following fields must be set: BiasPosition,
         // Filter.BoundingBox, or Filter.Circle"
-        // (`SearchTextRequest$BiasPosition`): for SearchText the group is REQUIRED
-        // as well as exclusive, so a request that names no search area at all is as
-        // far outside the contract as one that names two. The model states the rule
-        // for the REQUEST and not for one way of naming the query, so it is read
-        // the same way however the query was named.
-        if present_areas.len() != 1 {
+        // (`SearchTextRequest$BiasPosition`): the three are alternative ways to say
+        // WHERE, so two of them cannot hold at once — and for SearchText the group
+        // is REQUIRED as well as exclusive. A resumed query is already placed by
+        // the area its `QueryId` retained, so a request that names none of them
+        // runs inside that one; a request that names one of its own is placed by
+        // it, the group staying exclusive either way.
+        if present_areas.len() > 1 {
             return Err(SearchTextErrorModeled::ValidationException(
                 crate::state::exactly_one_of_exception(&crate::state::AREA_GROUP, &present_areas),
             )
@@ -333,55 +350,75 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A bias that is not a WGS 84 two-element position is refused, not ignored.
-        let bias = match crate::state::check_bias_position(input.bias_position.as_deref()) {
+        let request_bias = match crate::state::check_bias_position(input.bias_position.as_deref()) {
             Ok(bias) => bias,
             Err(invalid) => {
                 return Err(SearchTextErrorModeled::ValidationException(invalid).into())
             }
         };
 
+        // The area the query runs inside: the one this request named, and otherwise
+        // the one its `QueryId` retained.
+        let area = if !present_areas.is_empty() {
+            crate::state::SearchArea {
+                bias_position: request_bias,
+                bounding_box: request_bounding_box,
+                circle: request_circle,
+            }
+        } else if let Some(context) = retained.filter(|context| context.names_area()) {
+            crate::state::SearchArea {
+                bias_position: context.bias_position,
+                bounding_box: context.bounding_box.as_deref(),
+                circle: context.circle.as_ref(),
+            }
+        } else {
+            return Err(SearchTextErrorModeled::ValidationException(
+                crate::state::exactly_one_of_exception(&crate::state::AREA_GROUP, &present_areas),
+            )
+            .into());
+        };
+
+        // "A list of countries that all results must be in"
+        // (`SearchTextFilter$IncludeCountries`): the ones this request names, and
+        // otherwise the ones the resumed query was filtered by.
+        let countries = crate::state::non_empty(
+            request_filter.and_then(|filter| filter.include_countries.as_deref()),
+        )
+        .or_else(|| {
+            retained.and_then(|context| {
+                crate::state::non_empty(context.include_countries.as_deref())
+            })
+        });
+
         let mut candidates = state.text_candidates(query_text);
 
-        if let Some(countries) = crate::state::non_empty(
-            filter.and_then(|filter| filter.include_countries.as_deref()),
-        ) {
+        if let Some(countries) = countries {
             candidates.retain(|candidate| state.places[candidate.index].in_countries(countries));
         }
-        // The search area the request named — the box to stay inside, the circle
-        // to stay within, and the reference position `Distance` is measured from —
-        // applied the one way every operation that declares those members applies
-        // it.
-        if let Err(invalid) = state.apply_search_area(
-            &mut candidates,
-            crate::state::SearchArea {
-                bias_position: bias,
-                bounding_box,
-                circle,
-            },
-        ) {
+        // The search area the query is run inside — the box to stay inside, the
+        // circle to stay within, and the reference position `Distance` is measured
+        // from — applied the one way every operation that declares those members
+        // applies it.
+        if let Err(invalid) = state.apply_search_area(&mut candidates, area) {
             return Err(SearchTextErrorModeled::ValidationException(invalid).into());
         }
         state.order_by_relevance(&mut candidates);
 
         // A `NextToken` belongs to the query that issued it, so the query travels
-        // inside the token as a fingerprint.
+        // inside the token as a fingerprint — the query AS RUN, whichever member
+        // or retained context each of its dimensions came from.
         let fingerprint = crate::state::query_fingerprint(&[
             ("QueryText", query_text.to_string()),
             (
                 "BiasPosition",
-                bias.map(|position| format!("{},{}", position[0], position[1]))
+                area.bias_position
+                    .map(|position| format!("{},{}", position[0], position[1]))
                     .unwrap_or_default(),
             ),
-            (
-                "IncludeCountries",
-                filter
-                    .and_then(|filter| filter.include_countries.clone())
-                    .unwrap_or_default()
-                    .join(","),
-            ),
+            ("IncludeCountries", countries.unwrap_or_default().join(",")),
             (
                 "BoundingBox",
-                bounding_box
+                area.bounding_box
                     .map(|values| {
                         values
                             .iter()
@@ -393,7 +430,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             (
                 "Circle",
-                circle
+                area.circle
                     .map(|circle| {
                         format!(
                             "{:?}/{}",
@@ -442,14 +479,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // result's text is rendered in is resolved against it: "a list of BCP 47
         // compliant language codes for the results to be rendered in. If there is
         // no data for the result in the requested language, data will be returned
-        // in the default language for the entry."
+        // in the default language for the entry." A resumed query is rendered in
+        // the language, and attributed under the political view, its `QueryId`
+        // retained, unless this request names one of its own.
         let query_tokens = crate::state::normalize_tokens(query_text);
-        let language =
-            crate::state::ResultLanguage::matched(input.language.as_deref(), &query_tokens);
+        let requested_language = input
+            .language
+            .as_deref()
+            .or_else(|| retained.and_then(|context| context.language.as_deref()));
+        let language = crate::state::ResultLanguage::matched(requested_language, &query_tokens);
         let political_view = match crate::state::resolve_political_view(
             input.political_view.as_deref(),
         ) {
-            Ok(political_view) => political_view,
+            Ok(Some(political_view)) => Some(political_view),
+            Ok(None) => retained.and_then(|context| context.political_view.clone()),
             Err(invalid) => {
                 return Err(SearchTextErrorModeled::ValidationException(invalid).into())
             }

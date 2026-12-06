@@ -48,13 +48,13 @@ const ONLY_ONE_QUERY: &str = "Only one of the following fields may be set: 'Quer
 /// selecting its answer. SearchText requires exactly one member of the area group
 /// however the query is named (`SearchTextRequest$BiasPosition`), which
 /// [`crate::search_text_resumed_query`] covers.
-fn world_area() -> Value {
+pub(crate) fn world_area() -> Value {
     json!({"Filter": {"BoundingBox": WORLD_BOX}})
 }
 
 /// `base` with the members of `extra` written over it, merging `Filter` member by
 /// member so a row's filter and the search area can live in the same request.
-fn merged(base: &Value, extra: &Value) -> Value {
+pub(crate) fn merged(base: &Value, extra: &Value) -> Value {
     let mut body = base.clone();
     let members = body.as_object_mut().expect("an object body");
     for (name, value) in extra.as_object().expect("an object fragment") {
@@ -97,7 +97,7 @@ struct MemberRow {
 }
 
 /// `Address.Country.Code3` of one result item.
-fn country(item: &Value) -> String {
+pub(crate) fn country(item: &Value) -> String {
     item.get("Address")
         .and_then(|address| address.get("Country"))
         .map(|country| text(country, "Code3"))

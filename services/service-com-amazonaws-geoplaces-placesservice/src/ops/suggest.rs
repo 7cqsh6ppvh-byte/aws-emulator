@@ -12,7 +12,9 @@
 //!   "relevant places, points of interest, query terms or search category";
 //! * a `Query` result item per category or business chain those records carry whose
 //!   own words account for the whole query, carrying the opaque `QueryId` that
-//!   SearchText resolves back to that term — the "follow on query" the docs name;
+//!   SearchText resolves back to that term — the "follow on query" the docs name —
+//!   with the shaping this request gave the query (its country filter, its search
+//!   area, its political view and its language) retained inside the id;
 //! * a `QueryRefinements` entry per word the caller typed only in part, replacing
 //!   that span with the catalog word it completes to.
 //!
@@ -337,6 +339,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or(crate::state::DEFAULT_MAX_RESULTS)
             .clamp(1, crate::state::MAX_RESULTS_CEILING) as usize;
 
+        // "QueryId can be used to complete a follow up query through the SearchText
+        // API. The QueryId retains context from the original Suggest request such
+        // as filters, political view and language" (`SuggestQueryResult$QueryId`):
+        // what THIS request said about which places the query admits, whose
+        // attribution they are reported under and which language their text is
+        // rendered in travels inside every id this call mints, so the SearchText
+        // call an id is handed to runs the query as this request shaped it.
+        let retained = crate::state::QueryContext {
+            include_countries: crate::state::non_empty(
+                filter.and_then(|filter| filter.include_countries.as_deref()),
+            )
+            .map(<[String]>::to_vec),
+            bias_position: bias,
+            bounding_box: bounding_box.map(<[f64]>::to_vec),
+            circle: circle.cloned(),
+            political_view: political_view.clone(),
+            language: input.language.clone(),
+        };
+
         // The places the query names come first — Suggest is asked for "places or
         // point of interests candidates" — and the query terms that generalise them
         // follow, with the whole list bounded by `MaxResults`.
@@ -393,7 +414,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             result_items.push(SuggestResultItem {
                 suggest_result_item_type: crate::state::SUGGEST_ITEM_QUERY.to_string(),
                 query: Some(SuggestQueryResult {
-                    query_id: Some(crate::state::encode_query_id(term.query_type, &term.term)),
+                    query_id: Some(crate::state::encode_query_id(
+                        term.query_type,
+                        &term.term,
+                        &retained,
+                    )),
                     query_type: Some(term.query_type.to_string()),
                 }),
                 highlights: highlights(&term.term, "", &query_tokens),
