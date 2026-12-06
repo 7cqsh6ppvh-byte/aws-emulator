@@ -5,7 +5,8 @@
 //!
 //! The MySQL family's grammar carries forms the SQL this engine (SQLite) parses does not, and
 //! a client that sends one is sending ordinary MySQL: an upsert that skips the rows a unique
-//! key already holds (`INSERT IGNORE`), a constant select from the pseudo-table every MySQL
+//! key already holds (`INSERT IGNORE`), an upsert that UPDATES them instead
+//! (`ON DUPLICATE KEY UPDATE`), a constant select from the pseudo-table every MySQL
 //! server has (`FROM DUAL`), the integer-division operator (`DIV`), and a column declared with
 //! an enumerated type (`ENUM('new','done')`). Each is TRANSLATED into the form the engine
 //! reads, so the statement still does what the client asked and only the spelling changes:
@@ -13,6 +14,19 @@
 //! * `INSERT IGNORE` is the engine's `INSERT OR IGNORE` — "rows that would cause a duplicate
 //!   key … are not inserted" (Reference Manual, "INSERT Statement"), which is exactly what the
 //!   engine's own conflict clause does;
+//! * `ON DUPLICATE KEY UPDATE <assignments>` is the engine's own conflict clause with no
+//!   conflict target, `ON CONFLICT DO UPDATE SET <assignments>` — "if a row to be inserted
+//!   would cause a duplicate value in a UNIQUE index or PRIMARY KEY, an UPDATE of the old row
+//!   occurs" (Reference Manual, "INSERT ... ON DUPLICATE KEY UPDATE Statement"), and a
+//!   conflict clause naming no target is the engine's own "any uniqueness constraint". The
+//!   assignment that reads the row that WOULD have been inserted is spelled `VALUES(<column>)`
+//!   in MySQL, or `<alias>.<column>` where the insert declared a row alias
+//!   (`VALUES (…) AS <alias>`, the spelling that release replaced the function with); the
+//!   engine spells that same row `excluded`, so each of them becomes `excluded.<column>` and
+//!   the alias clause itself — which the engine's grammar has no place for — is dropped. An
+//!   alias clause that renames the columns of an insert naming none of its own is left to the
+//!   engine to answer: which column each of those aliases stands for is a position in the
+//!   TABLE's definition, which the statement does not carry ([`AliasReading::Unreadable`]);
 //! * `FROM DUAL` is no table at all — "DUAL is purely for the convenience of people who
 //!   require that all SELECT statements should have FROM" — so the clause is dropped and the
 //!   constant select is the select it is;
@@ -46,6 +60,9 @@ pub fn mysql_forms(wire: EngineWire, tokens: &[Token]) -> Option<String> {
     let mut out: Vec<String> = Vec::new();
     let mut rewritten = false;
     let inserting = leads_with_an_insert(tokens);
+    // The UPSERT clause of an insert, where it carries one: where it is, where its assignments
+    // start, and the row alias its assignments read the incoming row through.
+    let upsert = inserting.then(|| duplicate_key_clause(tokens)).flatten();
     let column_list = created_table(tokens).map(|created| (created.open, created.close));
     // The column a definition of that list is declaring, which is the column an enumerated
     // type's members belong to.
@@ -76,6 +93,36 @@ pub fn mysql_forms(wire: EngineWire, tokens: &[Token]) -> Option<String> {
             rewritten = true;
             index += 1;
             continue;
+        }
+        // The UPSERT clause of an insert, in the three places this pass touches it: the row
+        // alias the engine's grammar has no place for, the clause's own keywords, and the
+        // references its assignments make to the row that would have been inserted.
+        if let Some(clause) = &upsert {
+            if let Some(alias) = clause.alias.as_ref().filter(|alias| alias.at == index) {
+                // The clause goes, and so does the space in front of it: the space BEHIND it is
+                // the one left standing, so what remains reads as the insert would have been
+                // written without the alias at all.
+                while out.last().is_some_and(|piece| piece.trim().is_empty()) {
+                    out.pop();
+                }
+                rewritten = true;
+                index = alias.after;
+                continue;
+            }
+            if clause.at == index {
+                out.push("ON CONFLICT DO UPDATE SET".to_string());
+                rewritten = true;
+                index = clause.assignments_from;
+                continue;
+            }
+            if index >= clause.assignments_from {
+                if let Some((column, after)) = incoming_row_column(tokens, index, clause) {
+                    out.push(format!("{EXCLUDED_ROW}.{column}"));
+                    rewritten = true;
+                    index = after;
+                    continue;
+                }
+            }
         }
         // `FROM DUAL`, which names no relation.
         if is_keyword(token, "FROM") {
@@ -140,6 +187,290 @@ pub fn mysql_forms(wire: EngineWire, tokens: &[Token]) -> Option<String> {
 /// column holds — "an ENUM is a string object with a value chosen from a list of permitted
 /// values".
 pub const ENUM_STORAGE_TYPE: &str = "TEXT";
+
+/// How the ENGINE names the row that WOULD have been inserted, which an upsert's assignments
+/// read: "the special `excluded.` table qualifier … refers to the value that would have been
+/// inserted had the constraint not failed" (SQLite, "UPSERT").
+const EXCLUDED_ROW: &str = "excluded";
+
+/// The MySQL UPSERT clause of an insert: `ON DUPLICATE KEY UPDATE <assignments>`, with the row
+/// alias the assignments may read the incoming row through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DuplicateKeyClause {
+    /// The index of the clause's own `ON`, which is where the engine's conflict clause is
+    /// written instead.
+    at: usize,
+    /// The index after `UPDATE`, which is where the assignment list starts.
+    assignments_from: usize,
+    /// The ROW ALIAS the insert declared, where it declared one.
+    alias: Option<RowAlias>,
+}
+
+/// The row alias an insert declares for the row it is inserting: `VALUES (…) AS <name>
+/// [(<column aliases>)]`, "a row alias with … optional column aliases" the upsert's
+/// assignments read the incoming row through (Reference Manual, "INSERT ... ON DUPLICATE KEY
+/// UPDATE Statement").
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RowAlias {
+    /// The index of the `AS` the clause opens with.
+    at: usize,
+    /// The index after the whole clause, the column aliases included.
+    after: usize,
+    /// The name itself, as the insert wrote it.
+    name: String,
+    /// The COLUMN ALIASES the clause declared, each paired with the column of the insert it
+    /// stands for: "the column aliases … correspond to the columns in the INSERT list", so an
+    /// assignment reading `<name>.<alias>` is reading the column at that alias' own position.
+    /// Empty for a clause that declared none, where a reference names the column itself.
+    columns: Vec<(String, String)>,
+}
+
+/// The UPSERT clause `tokens` carries, or `None` for an insert that carries none — and for
+/// one this pass does not read (see below), which is handed to the engine as it stands.
+///
+/// Read off the tokens as they stand: the three keywords in order, each written unquoted, with
+/// the assignment list behind them. The row alias is the `AS <name>` that ends the rows being
+/// inserted — the clause right in front of the upsert — so it is read backwards from there
+/// rather than from the `AS` of some expression's own column alias.
+///
+/// An insert whose rows come from a `SELECT` is NOT read: there the engine's own conflict
+/// clause is ambiguous with the `ON` of a join — "the parser might not be able to tell if the
+/// `ON` keyword is introducing the UPSERT or if it is the `ON` clause of a join" (SQLite,
+/// "UPSERT") — so the statement is left for the engine to answer rather than rewritten into a
+/// form whose meaning depends on how that parser resolves it.
+fn duplicate_key_clause(tokens: &[Token]) -> Option<DuplicateKeyClause> {
+    let mut at = 0usize;
+    while at < tokens.len() {
+        let on = next_significant(tokens, at)?;
+        if !is_keyword(tokens.get(on)?, "ON") {
+            at = on + 1;
+            continue;
+        }
+        let Some(clause) = keywords_from(tokens, on + 1, &["DUPLICATE", "KEY", "UPDATE"]) else {
+            at = on + 1;
+            continue;
+        };
+        if tokens
+            .iter()
+            .take(on)
+            .any(|token| is_keyword(token, "SELECT"))
+        {
+            return None;
+        }
+        return Some(DuplicateKeyClause {
+            at: on,
+            assignments_from: clause,
+            // An alias clause this pass cannot read leaves the whole statement unread: a
+            // conflict clause written without the assignments it carries would do something
+            // else than the client asked.
+            alias: match row_alias_before(tokens, on) {
+                AliasReading::Unreadable => return None,
+                AliasReading::None => None,
+                AliasReading::Read(alias) => Some(alias),
+            },
+        });
+    }
+    None
+}
+
+/// The index after `keywords`, where the tokens from `from` are exactly those keywords in that
+/// order; `None` otherwise.
+fn keywords_from(tokens: &[Token], from: usize, keywords: &[&str]) -> Option<usize> {
+    let mut at = from;
+    for keyword in keywords {
+        let next = next_significant(tokens, at)?;
+        if !is_keyword(tokens.get(next)?, keyword) {
+            return None;
+        }
+        at = next + 1;
+    }
+    Some(at)
+}
+
+/// What `before` — the index of the upsert clause's own `ON` — has an alias clause in front of
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AliasReading {
+    /// The insert declared no row alias, which is the older spelling of the upsert.
+    None,
+    /// The alias clause, read.
+    Read(RowAlias),
+    /// An alias clause this pass cannot read: it declares COLUMN ALIASES while the insert
+    /// names no columns of its own, so the column each alias stands for is a position in the
+    /// TABLE's own definition, which these tokens do not carry. The statement is left for the
+    /// engine to answer rather than rewritten against a column the client never named.
+    Unreadable,
+}
+
+/// The ROW ALIAS an insert declared, read backwards from `before` — the index of the upsert
+/// clause's own `ON`, which the alias clause ends right in front of.
+///
+/// The clause is `AS <name>` with an optional parenthesised list of column aliases, so what
+/// precedes the `ON` is either that list or the name itself.
+fn row_alias_before(tokens: &[Token], before: usize) -> AliasReading {
+    read_row_alias(tokens, before).unwrap_or(AliasReading::None)
+}
+
+/// [`row_alias_before`] over the tokens, with `None` for the statement that has no alias
+/// clause at all — the shape the reading itself is written in, so each step can leave with `?`.
+fn read_row_alias(tokens: &[Token], before: usize) -> Option<AliasReading> {
+    let last = previous_significant(tokens, before)?;
+    // The column aliases, where the clause carries them: the name is in front of the list.
+    let (name_at, aliased) = match tokens.get(last)? {
+        Token::RParen => {
+            let open = opening_of(tokens, last)?;
+            (
+                previous_significant(tokens, open)?,
+                word_list(tokens, open, last),
+            )
+        }
+        _ => (last, Vec::new()),
+    };
+    let name = match tokens.get(name_at)? {
+        Token::Word(word) => word.value.clone(),
+        _ => return None,
+    };
+    let as_at = previous_significant(tokens, name_at)?;
+    if !is_keyword(tokens.get(as_at)?, "AS") {
+        return None;
+    }
+    // The alias is the one declared for the ROWS BEING INSERTED, so the clause follows the row
+    // list itself: an `AS` behind anything else is some other clause's own alias — the alias of
+    // a table a row-producing `SELECT` reads, say — which this pass leaves exactly as it is.
+    if !matches!(
+        tokens.get(previous_significant(tokens, as_at)?),
+        Some(Token::RParen)
+    ) {
+        return None;
+    }
+    let columns = inserted_columns(tokens);
+    if !aliased.is_empty() && aliased.len() > columns.len() {
+        return Some(AliasReading::Unreadable);
+    }
+    Some(AliasReading::Read(RowAlias {
+        at: as_at,
+        after: last + 1,
+        name,
+        columns: aliased.into_iter().zip(columns).collect(),
+    }))
+}
+
+/// The columns the insert names for the rows it carries — the list in front of its row list —
+/// in the order it named them; empty for an insert that names none.
+fn inserted_columns(tokens: &[Token]) -> Vec<String> {
+    let rows_at = tokens
+        .iter()
+        .position(|token| is_keyword(token, "VALUES") || is_keyword(token, "SELECT"));
+    let Some(open) = tokens
+        .iter()
+        .position(|token| matches!(token, Token::LParen))
+        .filter(|open| rows_at.is_none_or(|rows| *open < rows))
+    else {
+        return Vec::new();
+    };
+    match balanced_group(tokens, open) {
+        Some((_, after)) => word_list(tokens, open, after - 1),
+        None => Vec::new(),
+    }
+}
+
+/// The comma-separated NAMES the group between `open` and `close` lists, as they were written.
+fn word_list(tokens: &[Token], open: usize, close: usize) -> Vec<String> {
+    let mut depth = 0usize;
+    let mut named: Vec<String> = Vec::new();
+    for at in open..close {
+        match tokens.get(at) {
+            Some(Token::LParen) => depth += 1,
+            Some(Token::RParen) => depth = depth.saturating_sub(1),
+            Some(Token::Word(word)) if depth == 1 => named.push(word.value.clone()),
+            _ => {}
+        }
+    }
+    named
+}
+
+/// The index of the token before `at` that is not whitespace.
+fn previous_significant(tokens: &[Token], at: usize) -> Option<usize> {
+    tokens
+        .iter()
+        .take(at)
+        .rposition(|token| !matches!(token, Token::Whitespace(_)))
+}
+
+/// The index of the `(` that the `)` at `close` closes, counting back from it; `None` where
+/// the tokens in front of it open no group.
+fn opening_of(tokens: &[Token], close: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for at in (0..=close).rev() {
+        match tokens.get(at)? {
+            Token::RParen => depth += 1,
+            Token::LParen => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The COLUMN of the incoming row an upsert's assignment reads at `at` — the column of the
+/// TABLE, which is the row the engine addresses — and the index after the reference; `None`
+/// where the tokens there read something else.
+///
+/// The two spellings MySQL gives that row: the function `VALUES(<column>)`, and
+/// `<alias>.<column>` through the row alias the insert declared, where the name is the
+/// column's own or the alias the clause gave it ([`RowAlias::columns`]).
+fn incoming_row_column(
+    tokens: &[Token],
+    at: usize,
+    clause: &DuplicateKeyClause,
+) -> Option<(String, usize)> {
+    let token = tokens.get(at)?;
+    if is_keyword(token, "VALUES") {
+        let open = next_significant(tokens, at + 1)?;
+        if !matches!(tokens.get(open), Some(Token::LParen)) {
+            return None;
+        }
+        let column = next_significant(tokens, open + 1)?;
+        match tokens.get(column)? {
+            Token::Word(_) => {}
+            _ => return None,
+        }
+        let close = next_significant(tokens, column + 1)?;
+        if !matches!(tokens.get(close), Some(Token::RParen)) {
+            return None;
+        }
+        return Some((tokens.get(column)?.to_string(), close + 1));
+    }
+    let alias = clause.alias.as_ref()?;
+    // An unquoted identifier of either engine is case-insensitive, which is how every other
+    // name this pass reads is compared ([`is_keyword`]), so a reference that spells the alias
+    // in another case is the same reference.
+    match token {
+        Token::Word(word) if word.value.eq_ignore_ascii_case(&alias.name) => {}
+        _ => return None,
+    }
+    let period = next_significant(tokens, at + 1)?;
+    if !matches!(tokens.get(period), Some(Token::Period)) {
+        return None;
+    }
+    let column = next_significant(tokens, period + 1)?;
+    let named = match tokens.get(column)? {
+        Token::Word(word) => word.value.clone(),
+        _ => return None,
+    };
+    let written = alias
+        .columns
+        .iter()
+        .find(|(aliased, _)| aliased.eq_ignore_ascii_case(&named))
+        .map_or_else(|| tokens.get(column).map(ToString::to_string), |(_, column)| {
+            Some(column.clone())
+        })?;
+    Some((written, column + 1))
+}
 
 /// The `GROUP_CONCAT` call that starts at `from`, written as the engine's own aggregate, and
 /// the index after it — or `None` where the word is not a call of it.
@@ -233,11 +564,7 @@ fn follows_an_operand(tokens: &[Token], at: usize) -> bool {
         "RETURNING", "DISTINCT", "ALL", "USING",
     ];
 
-    let Some(before) = tokens
-        .iter()
-        .take(at)
-        .rposition(|token| !matches!(token, Token::Whitespace(_)))
-    else {
+    let Some(before) = previous_significant(tokens, at) else {
         return false;
     };
     match tokens.get(before) {
@@ -368,6 +695,80 @@ mod tests {
                 Some("INSERT OR IGNORE INTO kv VALUES (1, 'a')"),
             ),
             (
+                "the upsert clause, reading the incoming row with the function",
+                "INSERT INTO kv (id, val) VALUES (1, 'a') ON DUPLICATE KEY UPDATE val = VALUES(val)",
+                Some(
+                    "INSERT INTO kv (id, val) VALUES (1, 'a') ON CONFLICT DO UPDATE SET val = \
+                     excluded.val",
+                ),
+            ),
+            (
+                "it assigning several columns, one of them from the stored row",
+                "INSERT INTO kv (id, val, hits) VALUES (1, 'a', 0) ON DUPLICATE KEY UPDATE val = \
+                 VALUES(val), hits = hits + 1",
+                Some(
+                    "INSERT INTO kv (id, val, hits) VALUES (1, 'a', 0) ON CONFLICT DO UPDATE SET \
+                     val = excluded.val, hits = hits + 1",
+                ),
+            ),
+            (
+                "it reading the incoming row through a row alias",
+                "INSERT INTO kv (id, val) VALUES (1, 'a') AS new ON DUPLICATE KEY UPDATE val = \
+                 new.val",
+                Some(
+                    "INSERT INTO kv (id, val) VALUES (1, 'a') ON CONFLICT DO UPDATE SET val = \
+                     excluded.val",
+                ),
+            ),
+            (
+                "it reading it through a row alias with column aliases",
+                "INSERT INTO kv (id, val) VALUES (1, 'a') AS new (n, v) ON DUPLICATE KEY UPDATE \
+                 val = new.v",
+                Some(
+                    "INSERT INTO kv (id, val) VALUES (1, 'a') ON CONFLICT DO UPDATE SET val = \
+                     excluded.val",
+                ),
+            ),
+            (
+                "a reference spelling the row alias in another case",
+                "INSERT INTO kv (id, val) VALUES (1, 'a') AS new ON DUPLICATE KEY UPDATE val = \
+                 NEW.VAL",
+                Some(
+                    "INSERT INTO kv (id, val) VALUES (1, 'a') ON CONFLICT DO UPDATE SET val = \
+                     excluded.VAL",
+                ),
+            ),
+            (
+                "it on an insert whose rows come from a select, which this pass does not read",
+                "INSERT INTO kv (id, val) SELECT id, val FROM src AS s ON DUPLICATE KEY UPDATE \
+                 val = VALUES(val)",
+                None,
+            ),
+            (
+                "the insert of several rows, upserting on the key",
+                "INSERT INTO kv VALUES (1, 'a'), (2, 'b') ON DUPLICATE KEY UPDATE val = \
+                 VALUES(val)",
+                Some(
+                    "INSERT INTO kv VALUES (1, 'a'), (2, 'b') ON CONFLICT DO UPDATE SET val = \
+                     excluded.val",
+                ),
+            ),
+            (
+                "a conflict clause already written as the engine reads it",
+                "INSERT INTO kv VALUES (1, 'a') ON CONFLICT (id) DO UPDATE SET val = excluded.val",
+                None,
+            ),
+            (
+                "column aliases over an insert naming no columns, which this pass does not read",
+                "INSERT INTO kv VALUES (1, 'a') AS new (n, v) ON DUPLICATE KEY UPDATE val = new.v",
+                None,
+            ),
+            (
+                "a column named duplicate",
+                "SELECT duplicate FROM kv",
+                None,
+            ),
+            (
                 "the pseudo-table of a constant select",
                 "SELECT 1 + 1 AS two FROM DUAL",
                 Some("SELECT 1 + 1 AS two "),
@@ -430,7 +831,11 @@ mod tests {
     /// statement as it was — its own server would not read them either.
     #[test]
     fn a_postgres_session_keeps_its_statement() {
-        for sql in ["SELECT 7 DIV 2", "SELECT 1 FROM DUAL"] {
+        for sql in [
+            "SELECT 7 DIV 2",
+            "SELECT 1 FROM DUAL",
+            "INSERT INTO kv VALUES (1, 'a') ON DUPLICATE KEY UPDATE val = VALUES(val)",
+        ] {
             let actual = mysql_forms(EngineWire::Postgres, &tokens_of(sql));
             assert_eq!(
                 actual, None,
