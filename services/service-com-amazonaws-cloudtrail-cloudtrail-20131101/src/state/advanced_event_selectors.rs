@@ -132,6 +132,13 @@ const EVENT_DATA_STORE_FIELDS: &[&str] = &[
 /// events for. The three a BASIC event selector can also name
 /// ([`super::BASIC_DATA_RESOURCE_TYPES`]) are among them — advanced selectors reach every
 /// type, basic ones only those three.
+///
+/// It is the WHOLE documented set and not a selection of it: a value outside the set
+/// selects nothing and is refused ([`RESOURCES_TYPE_NOT_VALID_MESSAGE`]), so a documented
+/// type missing here refuses a trail a client may really configure. One service can
+/// publish data events for SEVERAL of its resource types — Step Functions does so for a
+/// state machine and for an activity — so a service already named here says nothing about
+/// its other types.
 pub const ADVANCED_DATA_RESOURCE_TYPES: &[&str] = &[
     "AWS::AppConfig::Configuration",
     "AWS::AppSync::GraphQLApi",
@@ -215,6 +222,7 @@ pub const ADVANCED_DATA_RESOURCE_TYPES: &[&str] = &[
     "AWS::SQS::Queue",
     "AWS::SSM::ManagedNode",
     "AWS::SSMMessages::ControlChannel",
+    "AWS::StepFunctions::Activity",
     "AWS::StepFunctions::StateMachine",
     "AWS::SWF::Domain",
     "AWS::ThinClient::Device",
