@@ -84,6 +84,23 @@ impl SetValue {
         left.collect_paths(into);
         right.collect_paths(into);
     }
+
+    /// Every location this right-hand side READS, whichever form it takes: the paths its
+    /// operands name, at any depth of the functions they nest.
+    ///
+    /// Wider than [`Self::collect_arithmetic_paths`], which answers only for the two operands
+    /// an arithmetic form has to read because those are the ones the item-size accounting
+    /// charges: a path is an attribute name the REQUEST stated whatever operand carries it,
+    /// which is what [`ParsedUpdate::named_attributes`] answers with.
+    pub(super) fn collect_operand_paths<'a>(&'a self, into: &mut Vec<&'a DocumentPath>) {
+        match self {
+            Self::Single(operand) => operand.collect_paths(into),
+            Self::Sum(left, right) | Self::Difference(left, right) => {
+                left.collect_paths(into);
+                right.collect_paths(into);
+            }
+        }
+    }
 }
 
 /// One operand of a `SET`: a path, a literal value, or one of the two documented
@@ -349,6 +366,32 @@ impl ParsedUpdate {
         }
         addressed.extend(read.into_iter().map(|path| path.attribute().to_string()));
         addressed
+    }
+
+    /// The top-level attributes this update NAMES: the attribute every action's target path
+    /// starts at, and the attribute every path an operand READS starts at — a path that
+    /// reaches inside an attribute names that attribute.
+    ///
+    /// What the request itself said about the item's attributes, which is what the condition
+    /// key reporting a call's attributes holds ([`super::super::authorization`]): a clause
+    /// over that key is decided against the names this update writes into, reaches inside or
+    /// takes something away from, together with the ones its operands read.
+    ///
+    /// Wider than [`Self::addressed_attributes`], which is the item-size accounting's reading
+    /// of the same clauses: that one charges only the operands an ARITHMETIC form has to read,
+    /// because those are the locations such a clause asks for, while every operand path of any
+    /// form is a name the request stated.
+    pub fn named_attributes(&self) -> ::std::collections::BTreeSet<String> {
+        let mut named: ::std::collections::BTreeSet<String> = ::std::collections::BTreeSet::new();
+        let mut read: Vec<&DocumentPath> = Vec::new();
+        for action in &self.actions {
+            named.insert(action.path().attribute().to_string());
+            if let UpdateAction::Set(_, value) = action {
+                value.collect_operand_paths(&mut read);
+            }
+        }
+        named.extend(read.into_iter().map(|path| path.attribute().to_string()));
+        named
     }
 
     /// Parse one `UpdateExpression`: the `SET`, `REMOVE`, `ADD` and `DELETE` sections,

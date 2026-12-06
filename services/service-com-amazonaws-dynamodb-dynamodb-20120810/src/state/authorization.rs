@@ -98,12 +98,13 @@
 //!   all ([`AddressedKeys::unknown`]) answers for nothing, because the value a clause would
 //!   be decided against is not established.
 //! * the attributes this call names — [`RequestKeys`], the top-level attribute names of the
-//!   projection a read asks for or of the item a write stores, which is what a fine-grained
+//!   projection a read asks for, of the item a write stores, or of the key an in-place change
+//!   addresses together with the attributes its clauses name, which is what a fine-grained
 //!   statement admits a caller to some of an item's attributes with. A call that names none
 //!   carries no value for the key; a call whose named set this cannot ENUMERATE — the
-//!   attributes an update expression or a PartiQL statement writes — answers for the key
-//!   with nothing at all, so a clause over it stays undecided rather than holding over an
-//!   empty set the request did not have.
+//!   attributes a PartiQL statement writes, or more names than one call publishes — answers
+//!   for the key with nothing at all, so a clause over it stays undecided rather than holding
+//!   over an empty set the request did not have.
 //! * the selection a read asks for — the `Select` a `Query` or `Scan` states or implies,
 //!   and the one a key-addressed read implies: the attributes it listed
 //!   (`SPECIFIC_ATTRIBUTES`) or every attribute of the item (`ALL_ATTRIBUTES`). A call that
@@ -712,6 +713,32 @@ impl RequestKeys {
             attributes: published_attributes(
                 maps.into_iter()
                     .flat_map(|map| map.keys().map(String::as_str)),
+            ),
+            select: None,
+            enclosing: None,
+            full_table_scan: None,
+        }
+    }
+
+    /// A write that CHANGES the item one key addresses rather than replacing it: it names the
+    /// key attributes of the `key` map it addresses the item by, together with the top-level
+    /// attributes its change names (`changed`, which is
+    /// [`super::ParsedUpdate::named_attributes`]), and selects nothing.
+    ///
+    /// Such a call answers for the attribute key exactly as a call that stores a whole item
+    /// does ([`Self::storing`]): the names come from the request's own text either way, so a
+    /// clause over them is decided rather than left wanting a value, and the ceiling on how
+    /// many names one call publishes applies alike.
+    #[must_use]
+    pub fn changing<'a, I: IntoIterator<Item = &'a str>>(
+        addressed: AddressedKeys,
+        key: &'a Item,
+        changed: I,
+    ) -> Self {
+        Self {
+            addressed,
+            attributes: published_attributes(
+                key.keys().map(String::as_str).chain(changed),
             ),
             select: None,
             enclosing: None,

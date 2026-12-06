@@ -1117,24 +1117,31 @@ fn check_element_shape(
 
 /// `AccessDeniedException` when the policies in force do not let `caller` perform the
 /// action `requested` performs on `table`, so authorization is decided before any item is
-/// read or keyed — against the partition the action addresses and, for a `Put`, the
-/// attributes the item it stores names. An `Update` names the attributes its expression
-/// writes as well, which is not enumerated here, so it answers for that key with nothing
-/// ([`crate::state::authorization::RequestKeys`]). The action is performed INSIDE this
-/// operation, which is what a statement admitting it only as part of a transaction tests
-/// ([`crate::state::authorization::EnclosingOperation`]).
+/// read or keyed — against the partition the action addresses and the attributes it names:
+/// for a `Put` the attributes the item it stores carries, and for an `Update` the key it
+/// addresses the item by together with the attributes its expression names, which `changing`
+/// is the parsed reading of ([`crate::state::authorization::RequestKeys`]). The action is
+/// performed INSIDE this operation, which is what a statement admitting it only as part of a
+/// transaction tests ([`crate::state::authorization::EnclosingOperation`]).
 fn deny(
     caller: &crate::state::authorization::Caller,
     table: &crate::state::Table,
     requested: &Requested<'_>,
+    changing: Option<&crate::state::ParsedUpdate>,
     now: ::std::time::SystemTime,
 ) -> Result<(), TransactWriteItemsError> {
     let addressed =
         crate::state::authorization::AddressedKeys::of_maps(table, [requested.addressed()]);
-    let keys = match requested {
-        Requested::Put(put) => {
+    let named = changing.map(crate::state::ParsedUpdate::named_attributes);
+    let keys = match (requested, named.as_ref()) {
+        (Requested::Put(put), _) => {
             crate::state::authorization::RequestKeys::storing(addressed, &put.item)
         }
+        (_, Some(named)) => crate::state::authorization::RequestKeys::changing(
+            addressed,
+            requested.addressed(),
+            named.iter().map(String::as_str),
+        ),
         _ => crate::state::authorization::RequestKeys::addressing(addressed),
     }
     .within(crate::state::authorization::EnclosingOperation::TransactWriteItems);
@@ -1607,7 +1614,7 @@ fn bind_element<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             let table = store
                 .active_table(region, &name, now)
                 .map_err(refused_call)?;
-            deny(caller, table, action, now).map_err(ElementRefusal::Call)?;
+            deny(caller, table, action, None, now).map_err(ElementRefusal::Call)?;
             // The half of the item-size quota that needs the table: the entry a local
             // secondary index of it would hold for this item is charged beside the item
             // ([`crate::state::Table::item_size_exceeded`]). The bytes the element
@@ -1640,7 +1647,7 @@ fn bind_element<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             let table = store
                 .active_table(region, &name, now)
                 .map_err(refused_call)?;
-            deny(caller, table, action, now).map_err(ElementRefusal::Call)?;
+            deny(caller, table, action, None, now).map_err(ElementRefusal::Call)?;
             Prepared {
                 key: table
                     .key_of_transact_key_map(&delete.key)
@@ -1653,7 +1660,7 @@ fn bind_element<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             let table = store
                 .active_table(region, &name, now)
                 .map_err(refused_call)?;
-            deny(caller, table, action, now).map_err(ElementRefusal::Call)?;
+            deny(caller, table, action, None, now).map_err(ElementRefusal::Call)?;
             Prepared {
                 key: table
                     .key_of_transact_key_map(&check.key)
@@ -1678,7 +1685,7 @@ fn bind_element<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             let table = store
                 .active_table(region, &name, now)
                 .map_err(refused_call)?;
-            deny(caller, table, action, now).map_err(ElementRefusal::Call)?;
+            deny(caller, table, action, Some(&applied), now).map_err(ElementRefusal::Call)?;
             Prepared {
                 key: table
                     .key_of_transact_key_map(&update.key)

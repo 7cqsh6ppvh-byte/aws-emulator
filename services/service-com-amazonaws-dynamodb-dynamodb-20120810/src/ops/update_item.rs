@@ -475,7 +475,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // WHO this request speaks for, resolved before this service's store is locked
-        // ([`crate::state::authorization`]).
+        // ([`crate::state::authorization`]). The attribute names this update states are read
+        // off the parsed change beside it, because they are part of what the authorization
+        // decision is made against ([`crate::state::ParsedUpdate::named_attributes`]).
+        let named_attributes = update.named_attributes();
         let caller = crate::state::request_caller(&*self.engine, ctx);
         let mut store = state.lock();
         store.apply_due_transitions(now);
@@ -483,13 +486,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let table = store.active_table(&region, &name, now).map_err(lift)?;
             // A table the policies in force do not let this caller write is not written
             // to at all: authorization is decided before the item is keyed, against the
-            // partition this update addresses.
-            if let Some(denial) = crate::state::authorization::denial_addressing(
+            // partition this update addresses and the attributes it names — the key it
+            // addresses the item by, and the attributes its clauses name.
+            if let Some(denial) = crate::state::authorization::denial_keys(
                 &caller,
                 table,
                 "dynamodb:UpdateItem",
                 now,
-                &crate::state::authorization::AddressedKeys::of_maps(table, [&input.key]),
+                &crate::state::authorization::RequestKeys::changing(
+                    crate::state::authorization::AddressedKeys::of_maps(table, [&input.key]),
+                    &input.key,
+                    named_attributes.iter().map(String::as_str),
+                ),
             ) {
                 return Err(crate::scaffolded::Scaffolded::access_denied(denial));
             }

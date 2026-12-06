@@ -181,9 +181,9 @@ fn item_of(partition: &str, attributes: &[&str]) -> Value {
     item
 }
 
-/// An `UpdateItem` whose expression writes one attribute: the attributes an update names
-/// are those of its expression, which the authorizer does not enumerate, so such a call
-/// answers for `dynamodb:Attributes` with nothing at all.
+/// An `UpdateItem` whose expression writes one attribute: the attributes such a call names
+/// are the key it addresses the item by together with the ones its clauses name, so it
+/// answers for `dynamodb:Attributes` with those.
 fn update_of(table: &str, partition: &str) -> Value {
     json!({
         "TableName": table,
@@ -422,12 +422,13 @@ async fn the_selection_a_read_states_decides_a_conditioned_statement() {
 }
 
 /// RULE: a call answers for the attributes it names — the top-level attribute name each
-/// projected path starts at, and every attribute name the item a write stores carries —
-/// and a call that names none carries no value for `dynamodb:Attributes`. A call whose
-/// named set is not enumerated — the attributes an UPDATE's expression writes — answers
-/// for the key with nothing, so a clause over it cannot be decided and the deny carrying it
-/// keeps refusing (the fail-closed reading of an undecided statement) instead of holding
-/// over an empty set the request did not have.
+/// projected path starts at, every attribute name the item a write stores carries, and for a
+/// change made in place the key attributes it addresses the item by together with the
+/// attributes its clauses name — and a call that names none carries no value for
+/// `dynamodb:Attributes`. A call whose named set is not enumerated — one naming more names
+/// than a call publishes — answers for the key with nothing, so a clause over it cannot be
+/// decided and the deny carrying it keeps refusing (the fail-closed reading of an undecided
+/// statement) instead of holding over an empty set the request did not have.
 #[tokio::test]
 async fn the_attributes_a_call_names_decide_a_conditioned_statement() {
     let router = emulator();
@@ -518,11 +519,80 @@ async fn the_attributes_a_call_names_decide_a_conditioned_statement() {
         action: Some("dynamodb:PutItem"),
     };
     let update = |denied| Probe {
-        case: "an update, whose named attributes are not enumerated",
+        case: "an update, which names the key it addresses and the attribute it writes",
         operation: "UpdateItem",
         body: update_of(table, "written"),
         denied,
         action: None,
+    };
+    let update_outside = |denied| Probe {
+        case: "an update whose clause writes an attribute outside the clause",
+        operation: "UpdateItem",
+        body: json!({
+            "TableName": table,
+            "Key": {"pk": {"S": "written"}},
+            "UpdateExpression": "SET w = :x",
+            "ExpressionAttributeValues": {":x": {"S": "updated"}},
+        }),
+        denied,
+        action: None,
+    };
+    let update_reading = |denied| Probe {
+        case: "an update whose operand READS an attribute outside the clause",
+        operation: "UpdateItem",
+        body: json!({
+            "TableName": table,
+            "Key": {"pk": {"S": "written"}},
+            "UpdateExpression": "SET v = if_not_exists(w, :x)",
+            "ExpressionAttributeValues": {":x": {"S": "updated"}},
+        }),
+        denied,
+        action: None,
+    };
+    let update_legacy = |denied| Probe {
+        case: "an update stating its change through the legacy member",
+        operation: "UpdateItem",
+        body: json!({
+            "TableName": table,
+            "Key": {"pk": {"S": "written"}},
+            "AttributeUpdates": {"v": {"Action": "PUT", "Value": {"S": "updated"}}},
+        }),
+        denied,
+        action: None,
+    };
+    let transacted_update = |denied| Probe {
+        case: "a transactional update naming the key and the attribute it writes",
+        operation: "TransactWriteItems",
+        body: json!({
+            "TransactItems": [{
+                "Update": {
+                    "TableName": table,
+                    "Key": {"pk": {"S": "written"}},
+                    "UpdateExpression": "SET v = :x",
+                    "ExpressionAttributeValues": {":x": {"S": "updated"}},
+                },
+            }],
+        }),
+        denied,
+        // A transactional `Update` performs `dynamodb:UpdateItem`, which is the action its
+        // refusal names.
+        action: Some("dynamodb:UpdateItem"),
+    };
+    let transacted_update_outside = |denied| Probe {
+        case: "a transactional update writing an attribute outside the clause",
+        operation: "TransactWriteItems",
+        body: json!({
+            "TransactItems": [{
+                "Update": {
+                    "TableName": table,
+                    "Key": {"pk": {"S": "written"}},
+                    "UpdateExpression": "SET w = :x",
+                    "ExpressionAttributeValues": {":x": {"S": "updated"}},
+                },
+            }],
+        }),
+        denied,
+        action: Some("dynamodb:UpdateItem"),
     };
     // The ceiling itself and one past it: a call that names at most that many attributes
     // answers for the key, and one that names more answers for it with nothing, which is
@@ -562,8 +632,16 @@ async fn the_attributes_a_call_names_decide_a_conditioned_statement() {
                 transacted_three(false),
                 at_the_ceiling(false),
                 past_the_ceiling(true),
-                // Undecided, so the deny is never weakened into permission.
+                // The key it addresses and the attribute it writes are both listed, so the
+                // clause selects it.
                 update(true),
+                update_legacy(true),
+                transacted_update(true),
+                // An attribute the clause does not list, whether the change writes it or an
+                // operand reads it, puts the call outside the clause.
+                update_outside(false),
+                update_reading(false),
+                transacted_update_outside(false),
             ],
         },
         ConditionCase {
@@ -577,7 +655,12 @@ async fn the_attributes_a_call_names_decide_a_conditioned_statement() {
                 stores_three(true),
                 batched_three(true),
                 transacted_three(true),
-                update(true),
+                // The names this update states are the key and the attribute it writes,
+                // neither of which the clause lists.
+                update(false),
+                update_outside(true),
+                update_reading(true),
+                transacted_update_outside(true),
             ],
         },
         ConditionCase {
