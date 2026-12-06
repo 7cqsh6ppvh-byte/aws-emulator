@@ -1010,7 +1010,8 @@ impl MatchExplanation {
 
 /// A candidate place and why it is one: its position in [`places`], the relevance
 /// of the match, and its distance in metres from the request's reference position
-/// (the `QueryPosition` or `BiasPosition`), or 0 when the request gave none.
+/// — the `QueryPosition`, the `BiasPosition`, or the centre of the circle the
+/// filter named — or 0 when the request named none of them.
 ///
 /// [`places`]: ComAmazonawsGeoplacesPlacesserviceState::places
 #[derive(Debug, Clone, Copy)]
@@ -3756,6 +3757,11 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
             candidates.retain(|candidate| self.places[candidate.index].within_bounding_box(box_));
         }
         if let Some(circle) = area.circle {
+            // A circle's `Center` is "the center position in World Geodetic System
+            // (WGS 84) format": it both bounds the area (a place farther from it
+            // than the radius is outside) and IS the centre of the search area, so
+            // the one distance measured here is both the containment test and the
+            // candidate's reported `Distance`.
             let center = check_position(CIRCLE_CENTER_MEMBER, &circle.center)?;
             // The centre is a reference position the request named, and the metres
             // the radius test measures from it are that candidate's `Distance`: the

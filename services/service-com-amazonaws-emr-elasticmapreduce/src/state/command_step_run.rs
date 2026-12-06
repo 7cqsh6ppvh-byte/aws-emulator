@@ -28,6 +28,11 @@
 //! bootstrap path both). What ONE command's transfers may spend is the transfers module's
 //! ([`super::step_command_transfers::TRANSFER_BUDGET`]), and the wait for the thread is that
 //! budget plus the grace that module gives one.
+//!
+//! The answer is written by that thread, under this store's guard and before it gives its claim
+//! up ([`CommandRecord`]) — not by whoever was waiting for it. A command's transfers are real
+//! effects on the object store, so a step must never be left owing an answer for a command that
+//! has already been performed: the next call would perform it, and its effects, a second time.
 
 use ::service_common::posix_shell_session::EnvironmentPrograms;
 
@@ -306,32 +311,62 @@ pub async fn resolve_due_step_commands<Eng: Send + Sync + 'static>(
         let Some(claim) = claimed(cluster_id, &plan.step_id) else {
             continue;
         };
-        // What the node is called, kept here because the node itself is moved into the thread
-        // the command is performed on.
-        let node_key = node.key.clone();
-        let Some(outcome) = performed_command(&plan, cli, catalog, sql, node, claim).await else {
-            // Nothing answered: the step stays owed an answer, so a later call performs the
-            // command rather than this one reporting an outcome nothing produced.
-            continue;
+        // WHERE THE ANSWER IS WRITTEN: by the performance itself, not by whoever is waiting for
+        // it. A command's transfers are real effects on the object store, so the answer of a
+        // performance this call stops waiting for is still its step's — and a step left owing
+        // an answer for a command that HAS been performed is one the next call performs all
+        // over again, which would make those effects twice.
+        let recorded = CommandRecord {
+            state: ::engine::ServiceState::clone(&state),
+            cluster_id: cluster_id.to_string(),
+            step_id: plan.step_id.clone(),
+            // What the node is called, kept here because the node itself is moved into the
+            // thread the command is performed on.
+            node_key: node.key.clone(),
         };
+        performed_command(&plan, cli, catalog, sql, node, claim, recorded).await;
         let mut store = state.lock();
-        if let Some(cluster) = store.clusters.get_mut(cluster_id) {
-            // What the command left on the node's local disk is the node's from now on: the
-            // command really wrote it, whoever reports the step next.
-            cluster.keep_node_disk(&node_key, outcome.disk);
-            if let Some(step) = cluster.step_mut(&plan.step_id) {
-                // Only a step that STILL awaits an answer takes this one: in the window the
-                // guard was released another call may have answered the same command, or the
-                // caller may have cancelled the step or its cluster, and neither is overwritten
-                // by an answer computed before that happened.
-                if step.awaits_command() {
-                    step.outcome = Some(outcome.outcome);
-                }
-            }
-        }
         // The steps can now reach the state their commands answered, if their spans have
         // already passed.
         run_due_steps(engine, &mut store, cluster_id, now);
+    }
+}
+
+/// WHERE a performed command's answer is written: this service's store, the step the command
+/// answers for, and the node whose local disk it is left holding.
+///
+/// Carried INTO the thread the command is performed on, so the answer is recorded by that
+/// performance rather than by the call that asked for it. That is what makes one command
+/// performed exactly once however many callers report the step and however long its own
+/// transfers take: the claim is held until the performance has recorded its answer
+/// ([`performed_command`]), so there is no instant at which a command that has already been
+/// performed is still owed one.
+struct CommandRecord {
+    state: ::engine::ServiceState<ComAmazonawsEmrElasticmapreduceState>,
+    cluster_id: String,
+    step_id: String,
+    node_key: String,
+}
+
+impl CommandRecord {
+    /// Record what the command came to: what it left on the node's local disk is the node's
+    /// from now on — the command really wrote it, whoever reports the step next — and the
+    /// status it exited with is the step's answer.
+    ///
+    /// Only a step that STILL awaits an answer takes this one: while the command was being
+    /// performed the caller may have cancelled the step or its cluster, and neither is
+    /// overwritten by an answer computed before that happened.
+    fn record(self, answer: CommandAnswer) {
+        let mut store = self.state.lock();
+        let Some(cluster) = store.clusters.get_mut(&self.cluster_id) else {
+            return;
+        };
+        cluster.keep_node_disk(&self.node_key, answer.disk);
+        if let Some(step) = cluster.step_mut(&self.step_id) {
+            if step.awaits_command() {
+                step.outcome = Some(answer.outcome);
+            }
+        }
     }
 }
 
@@ -341,13 +376,16 @@ fn claimed(cluster_id: &str, step_id: &str) -> Option<InFlight> {
     claimed_program(&format!("{cluster_id}/{step_id}"))
 }
 
-/// Perform ONE owed command and answer what its step ends in, or `None` when nothing answered
-/// for it at all.
+/// Perform ONE owed command and RECORD what its step ends in.
 ///
 /// The session is synchronous and makes calls of its own, so it is performed where every
 /// caller-supplied program of this crate is ([`performed_on_its_own_thread`]): on a thread with
 /// no runtime context of its own, holding `claim` and one of that module's permits, inside the
 /// budget one command's transfers have plus the grace it gives them.
+///
+/// The answer is written by that thread ([`CommandRecord::record`]) before it gives the claim
+/// up, so a call that stops waiting for a long-running command loses neither the answer nor
+/// the step: the step is answered for exactly once, by the one performance of its command.
 async fn performed_command(
     plan: &StepCommandPlan,
     cli: Option<StepObjectCli>,
@@ -355,18 +393,23 @@ async fn performed_command(
     sql: StepSqlCli,
     node: StepNode,
     claim: InFlight,
-) -> Option<CommandAnswer> {
+    recorded: CommandRecord,
+) {
     let command = plan.command.clone();
-    performed_on_its_own_thread(COMMAND_THREAD_NAME, TRANSFER_BUDGET, claim, move || {
+    let _answered = performed_on_its_own_thread(COMMAND_THREAD_NAME, TRANSFER_BUDGET, claim, move || {
         // A command the session answered for nothing of ends the step the way every
         // unaccounted-for submission of this service ends it: in the modelled failure
         // state saying its work was not run, never a status nothing produced — and leaves
         // the node's disk as it found it, because nothing ran to change it.
         let disk = node.disk.clone();
-        command_outcome(&command, cli, catalog, Some(sql), node).unwrap_or_else(|| CommandAnswer {
-            outcome: not_executed(),
-            disk,
-        })
+        let answer =
+            command_outcome(&command, cli, catalog, Some(sql), node).unwrap_or_else(|| {
+                CommandAnswer {
+                    outcome: not_executed(),
+                    disk,
+                }
+            });
+        recorded.record(answer);
     })
-    .await
+    .await;
 }
