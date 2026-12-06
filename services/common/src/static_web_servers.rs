@@ -3,16 +3,18 @@
 //! The STATIC WEB SERVERS a caller-supplied program can start, and the invocations that start
 //! them.
 //!
-//! Two services of this emulator run a program a caller supplied and then have to answer an
+//! Several services of this emulator run a program a caller supplied and then have to answer an
 //! HTTP request at the address that program's machine is reached at: an Amazon EC2 instance
 //! whose own user data "installs and starts a web server"
-//! (`service_com_amazonaws_ec2_amazonec2::state::guest_services`), and an Amazon ECS container
+//! (`service_com_amazonaws_ec2_amazonec2::state::guest_services`), an Amazon ECS container
 //! whose `command` — "the command that's passed to the container" — runs the server its image
-//! ships (`service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::container_servers`).
-//! Both ask the same two questions of the same program text: WHICH server one of these
+//! ships (`service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::container_servers`),
+//! and a pod of an Amazon EKS cluster whose container runs the same servers out of the same
+//! images (`service_com_amazonaws_eks_awswesleyfrontend::state::kubernetes_pod_servers`).
+//! They ask the same two questions of the same program text: WHICH server one of these
 //! invocations names, and WHERE that server listens and serves. This module is the one place
-//! those answers live, so the two cannot drift apart — a reading corrected here is corrected
-//! for both.
+//! those answers live, so they cannot drift apart — a reading corrected here is corrected
+//! for all of them.
 //!
 //! What a server is configured to do includes what it SHIPS: a distribution installs a server
 //! together with the directory its configuration serves and a page inside it
@@ -25,6 +27,8 @@
 //! guest's runtime and a container publishes it at its task's address, because that is the part
 //! that differs. Nothing here starts a process, opens a socket or reaches a host path: it reads
 //! an argument vector and answers what the server it names is configured to do.
+
+use super::posix_shell_files::ShellFiles;
 
 /// One web server, as a distribution's own package ships it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,9 +273,526 @@ pub fn served_module(arguments: &[String], working_directory: &str) -> Option<Se
     })
 }
 
+/// One web server an IMAGE ships, as that image's documented command runs it.
+///
+/// What the server IS — its name, the port its shipped configuration listens on and the
+/// document root a distribution's package of it serves — is read through the catalog of static
+/// web servers above ([`WEB_SERVER_PACKAGES`], which an Amazon EC2 guest's own package manager
+/// installs from). What is this entry's own is the part that is the IMAGE's rather than the
+/// package's: the names a container's command invokes it under, and the document root its own
+/// image serves where that differs from the package's.
+#[derive(Debug, Clone, Copy)]
+pub struct ImageWebServer {
+    /// The names a command may invoke it under: the server's own program name, and the
+    /// foreground wrappers its official image ships as its command.
+    pub invocations: &'static [&'static str],
+    /// The server in the catalog above this names, which carries its name, its port and the
+    /// document root the distribution's package serves.
+    pub package: &'static str,
+    /// The document root the server's OWN image serves, where that differs from the package's —
+    /// and `None` where the image serves the same directory.
+    pub image_document_root: Option<&'static str>,
+    /// The REPOSITORIES the server's official image is published under, as the path of a
+    /// reference naming it carries past the registry host: a container of one of them runs that
+    /// image, and a repository of someone else's that only happens to end in the same word does
+    /// not.
+    pub repositories: &'static [&'static str],
+    /// The command that image DECLARES, which is what runs in a container whose own
+    /// declaration overrides neither the entry point nor the command.
+    pub image_command: &'static [&'static str],
+}
+
+/// The web servers a container of this emulator can run.
+///
+/// The names are the two servers' own programs plus the foreground commands their official
+/// images are documented to run — `nginx -g 'daemon off;'` for the `nginx` image, and
+/// `httpd-foreground` for the `httpd` one, with `apache2-foreground` the same wrapper under the
+/// name the Debian-family image carries. Each image DECLARES exactly that command, which is
+/// what a container of it runs when its own declaration names none. The Apache HTTP Server's
+/// own image serves `/usr/local/apache2/htdocs` where the distribution's package serves
+/// `/var/www/html`, and the `nginx` image serves the same directory its package does, so it
+/// names no root of its own.
+///
+/// The repositories are where each official image is published: the Docker official image (both
+/// spellings of its repository, the bare name and the `library/` path a reference may carry in
+/// full), the same image in the public gallery's mirror of those images, and — for nginx — the
+/// publisher's own repository there.
+pub const IMAGE_WEB_SERVERS: &[ImageWebServer] = &[
+    ImageWebServer {
+        invocations: &["nginx", "nginx-debug"],
+        package: "nginx",
+        image_document_root: None,
+        repositories: &["nginx", "library/nginx", "docker/library/nginx", "nginx/nginx"],
+        image_command: &["nginx", "-g", "daemon off;"],
+    },
+    ImageWebServer {
+        invocations: &[
+            "httpd",
+            "httpd-foreground",
+            "apachectl",
+            "apache2",
+            "apache2-foreground",
+        ],
+        package: "httpd",
+        image_document_root: Some("/usr/local/apache2/htdocs"),
+        repositories: &["httpd", "library/httpd", "docker/library/httpd"],
+        image_command: &["httpd-foreground"],
+    },
+];
+
+/// The option a small server's invocation names its PORT with, and the one it names the
+/// directory it serves with.
+///
+/// BusyBox's own `httpd` usage is `httpd [-ifv[v]] [-c CONFFILE] [-p [IP:]PORT] [-u USER[:GRP]]
+/// [-r REALM] [-h HOME]`, so an invocation of it serves `HOME` on `PORT` rather than the
+/// directory and port the full server's shipped configuration carries. The applet and the full
+/// Apache HTTP Server are invoked under the SAME name — which of the two an image ships is not
+/// something this emulator can know — so both options are read only where an operand FOLLOWS
+/// them in the form BusyBox's own option takes: a path for the directory and a number for the
+/// port. The full server has no option of either letter that takes such an operand (its own `-h`
+/// asks for its usage and takes none), so an invocation carrying one is the applet's.
+pub const SERVED_DIRECTORY_OPTION: &str = "-h";
+/// See [`SERVED_DIRECTORY_OPTION`].
+pub const SERVED_PORT_OPTION: &str = "-p";
+
+/// The multi-call binary whose applets a small image's command invokes through it.
+pub const MULTI_CALL_BINARY: &str = "busybox";
+
+/// How many times one command may name the multi-call binary before the applet it runs.
+///
+/// THIS NUMBER IS THE EMULATOR'S: the applet name comes out of the argument vector, which is
+/// request-controlled, and the form the binary documents (`busybox <applet> [arguments...]`) is
+/// ONE indirection — so a vector that repeats it is peeled this far and no further, which is
+/// what keeps the reading's cost independent of the length a caller chose.
+pub const MAX_APPLET_INDIRECTIONS: usize = 2;
+
+/// A server one command is STARTING: where it listens, which directories it may serve, and
+/// whether it lists a directory that holds no index document.
+#[derive(Debug, Clone)]
+pub struct StartingServer {
+    /// What the server is named, which is what the record of it carries.
+    pub program: String,
+    /// The port it listens on.
+    pub port: i32,
+    /// The directories it may serve, most specific first: the one the workload HOLDS is the one
+    /// it serves ([`Self::document_root`]).
+    pub document_roots: Vec<String>,
+    /// Whether it answers a DIRECTORY that holds no index document with a listing of what that
+    /// directory holds: the interpreter's own HTTP server module does, and a web server image
+    /// does not — both ship with that setting as it is here.
+    pub lists_directories: bool,
+    /// Whether the invocation that starts it is the SMALL server's rather than the full server
+    /// the catalog's package names: the multi-call binary's applet of the same name, told apart
+    /// by the operand form its own options take ([`SERVED_PORT_OPTION`],
+    /// [`SERVED_DIRECTORY_OPTION`]).
+    ///
+    /// The two differ in what they WRITE as they start — the full server logs its startup
+    /// notices and the applet logs none — which is what the caller that delivers a server's
+    /// startup output decides by.
+    pub small_server: bool,
+}
+
+impl StartingServer {
+    /// The directory this server serves: the first of its candidates the workload's filesystem
+    /// holds as a directory, and the first candidate otherwise — which then holds nothing, so
+    /// the server answers nothing for every path.
+    #[must_use]
+    pub fn document_root(&self, files: &impl ShellFiles) -> String {
+        self.document_roots
+            .iter()
+            .find(|root| files.is_directory(root))
+            .or_else(|| self.document_roots.first())
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+/// The server the command `name` with `arguments` STARTS, or `None` for a command that starts
+/// none.
+///
+/// `working_directory` is the directory the program runs in, which is what the interpreter's
+/// module serves when the invocation names no directory of its own.
+///
+/// A program named by its absolute path is the same program: `/usr/sbin/nginx` and `nginx` are
+/// one, as a shell resolving a name on `PATH` finds.
+#[must_use]
+pub fn server_started_by(
+    name: &str,
+    arguments: &[String],
+    working_directory: &str,
+) -> Option<StartingServer> {
+    let (name, arguments) = applet_invoked(name, arguments)?;
+    if INTERPRETERS.contains(&name) {
+        // The port and the directory the interpreter's own HTTP server module was invoked for.
+        let served = served_module(arguments, working_directory)?;
+        return Some(StartingServer {
+            program: HTTP_SERVER_MODULE.to_string(),
+            port: served.port,
+            document_roots: vec![served.document_root],
+            // The module LISTS a directory that holds no index document, which is what
+            // `SimpleHTTPRequestHandler` answers such a request with.
+            lists_directories: true,
+            small_server: false,
+        });
+    }
+    let image = IMAGE_WEB_SERVERS
+        .iter()
+        .find(|server| server.invocations.contains(&name))?;
+    // What the server IS, out of the catalog above: its name, the port its shipped
+    // configuration listens on, and the document root a distribution's package of it serves.
+    let package = package_named(image.package)?;
+    Some(StartingServer {
+        program: package.name.to_string(),
+        // The port and the directory the INVOCATION names, where it names them
+        // ([`SERVED_PORT_OPTION`], [`SERVED_DIRECTORY_OPTION`]), and the shipped configuration's
+        // own otherwise.
+        port: named_port(arguments).unwrap_or(package.port),
+        document_roots: named_directory(arguments).map_or_else(
+            || {
+                // The image's own root first, where it serves one of its own, then the
+                // package's: WHICH of them the workload holds is what decides
+                // ([`StartingServer::document_root`]).
+                image
+                    .image_document_root
+                    .into_iter()
+                    .chain(::std::iter::once(package.document_root))
+                    .map(str::to_string)
+                    .collect()
+            },
+            |root| vec![root],
+        ),
+        lists_directories: false,
+        // An invocation carrying one of the applet's own operands is the applet's, which is the
+        // one reading this module has of the two servers that share a name (see
+        // [`SERVED_DIRECTORY_OPTION`]).
+        small_server: named_port(arguments).is_some() || named_directory(arguments).is_some(),
+    })
+}
+
+/// The command `name` with `arguments` resolves to once the MULTI-CALL binary in front of it is
+/// peeled off: the applet it names, with the words after that applet as its own.
+///
+/// A multi-call binary is invoked as itself with the applet's name as its first argument
+/// (BusyBox: "it can be invoked as `busybox <applet> [arguments...]`"), which names the same
+/// program as the applet's own link does. The indirection is peeled under a bound of this
+/// emulator's ([`MAX_APPLET_INDIRECTIONS`]) rather than as far as a vector asks: that form
+/// describes one indirection, and a vector repeating it past the bound names no program — which
+/// is what `None` says, as it does for a binary naming no applet at all.
+///
+/// A program named by its absolute path is the same program, so the name answered is its final
+/// path component.
+#[must_use]
+pub fn applet_invoked<'a>(
+    name: &'a str,
+    arguments: &'a [String],
+) -> Option<(&'a str, &'a [String])> {
+    let mut name = name.rsplit('/').next().unwrap_or(name);
+    let mut arguments = arguments;
+    let mut indirections: usize = 0;
+    while name == MULTI_CALL_BINARY {
+        if indirections >= MAX_APPLET_INDIRECTIONS {
+            return None;
+        }
+        indirections = indirections.saturating_add(1);
+        let (applet, rest) = arguments.split_first()?;
+        name = applet.rsplit('/').next().unwrap_or(applet);
+        arguments = rest;
+    }
+    Some((name, arguments))
+}
+
+/// The port an invocation names with [`SERVED_PORT_OPTION`], in either of the forms that option
+/// takes (`PORT` and `IP:PORT`) — `None` for an invocation that names none, and for one whose
+/// operand is no port a server could listen on ([`SERVED_PORTS`]), which leaves the server's own
+/// shipped port.
+#[must_use]
+pub fn named_port(arguments: &[String]) -> Option<i32> {
+    let mut words = arguments.iter();
+    while let Some(word) = words.next() {
+        if word != SERVED_PORT_OPTION {
+            continue;
+        }
+        let operand = words.next()?;
+        let port = operand.rsplit(':').next().unwrap_or(operand);
+        return port.parse().ok().filter(|port| SERVED_PORTS.contains(port));
+    }
+    None
+}
+
+/// The directory an invocation names with [`SERVED_DIRECTORY_OPTION`] — `None` for an
+/// invocation that names none, including one whose option carries no path operand at all.
+#[must_use]
+pub fn named_directory(arguments: &[String]) -> Option<String> {
+    let mut words = arguments.iter();
+    while let Some(word) = words.next() {
+        if word != SERVED_DIRECTORY_OPTION {
+            continue;
+        }
+        let operand = words.next()?;
+        if !operand.starts_with('/') {
+            return None;
+        }
+        return Some(operand.trim_end_matches('/').to_string());
+    }
+    None
+}
+
+/// The server of the catalog above whose master logs the startup notice below. The catalog
+/// carries it under this name ([`WEB_SERVER_PACKAGES`]), which is the name
+/// [`StartingServer::program`] holds for an invocation of it — the same way
+/// [`IMAGE_WEB_SERVERS`] names the package each image ships.
+const NGINX_SERVER: &str = "nginx";
+
+/// The OTHER server of that catalog, under the name it carries there — the Apache HTTP Server,
+/// whose own startup notice is below.
+const APACHE_SERVER: &str = "httpd";
+
+/// The notice the Apache HTTP Server logs as it starts under a configuration that names no
+/// `ServerName`: it has no name of its own to serve under, so it falls back to the address its
+/// host resolves to and says which one. The official image's shipped configuration names none
+/// and routes the error log this notice goes to onto the container's standard error, so the
+/// notice is one event of that container's log stream.
+///
+/// The text is the server's own, with its message id and the program that logged it; what the
+/// emulator fills in is the ADDRESS the server fell back to, which is the address of the
+/// workload the server runs in.
+const APACHE_SERVER_NAME_FALLBACK_ID: &str = "AH00558";
+
+/// The LEVEL the nginx master's startup notice is logged at, and the notice itself: once the
+/// worker processes the master forked are up it logs `start worker processes`, which is the
+/// point that server is serving from.
+const NGINX_NOTICE_LEVEL: &str = "notice";
+/// See [`NGINX_NOTICE_LEVEL`].
+pub const NGINX_WORKERS_STARTED: &str = "start worker processes";
+
+/// How the nginx error log spells the instant of a line — `2026/11/08 19:18:14` — which every
+/// line of that log begins with, before the level and the process that wrote it.
+const NGINX_LOG_INSTANT: &str = "%Y/%m/%d %H:%M:%S";
+
+/// The process a workload's server runs as, and its thread — the pair an nginx error-log line
+/// carries as `<pid>#<tid>`.
+///
+/// One session runs a container's whole program and forks nothing, so the server IS that
+/// session: the workload's main process, which a container runtime starts as process 1.
+const MAIN_PROCESS: u32 = 1;
+
+/// The address the interpreter's HTTP server module reports itself serving on: the one it binds
+/// when its invocation names no other, which is the address it prints.
+const MODULE_BOUND_ADDRESS: &str = "0.0.0.0";
+
+/// One line a server writes as it STARTS, and which of the workload's two streams it goes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartupLine {
+    /// The text of the line, without the newline that ends it.
+    pub text: String,
+    /// Whether the server writes it to standard ERROR rather than to standard output.
+    pub to_error: bool,
+}
+
+/// The lines the server `starting` writes as it begins serving, in the order it writes them.
+///
+/// Starting a server is not silent, and whatever collects a workload's output keeps what the
+/// server writes exactly as it keeps everything else the workload's program writes. What is
+/// written is each server's OWN output and nothing else:
+///
+/// * the nginx master logs its notices to the error log, each line `<instant> [<level>]
+///   <pid>#<tid>: <message>`, and that image routes the error log to the container's standard
+///   error — so the notice it logs once its workers are up ([`NGINX_WORKERS_STARTED`]) is one
+///   event of the workload's stream;
+/// * the Apache HTTP Server, which has no `ServerName` in the configuration its image ships,
+///   logs the notice naming the address it fell back to instead
+///   ([`APACHE_SERVER_NAME_FALLBACK_ID`]) — to the same error log, which that image routes to
+///   the container's standard error too;
+/// * the interpreter's own HTTP server module PRINTS the address and the port it is serving on,
+///   which is the one line that invocation writes, on its standard output;
+/// * a server whose startup output this emulator does not hold writes nothing here, so a stream
+///   holding none is a workload whose program wrote none. The small server sharing the Apache
+///   HTTP Server's name is such a server: it logs nothing as it starts, so an invocation that is
+///   the applet's ([`StartingServer::small_server`]) writes none of the full server's notices.
+///
+/// `at` is the instant the server started, which is what the line that carries one reports, and
+/// `address` is where the server is reached — the address of the workload it runs in, which is
+/// the one a server with no name of its own falls back to.
+#[must_use]
+pub fn startup_output(
+    starting: &StartingServer,
+    at: ::std::time::SystemTime,
+    address: &str,
+) -> Vec<StartupLine> {
+    if starting.program == NGINX_SERVER {
+        let instant = ::chrono::DateTime::<::chrono::Utc>::from(at)
+            .format(NGINX_LOG_INSTANT)
+            .to_string();
+        return vec![StartupLine {
+            text: format!(
+                "{instant} [{NGINX_NOTICE_LEVEL}] {MAIN_PROCESS}#\
+                 {MAIN_PROCESS}: {NGINX_WORKERS_STARTED}"
+            ),
+            to_error: true,
+        }];
+    }
+    if starting.program == APACHE_SERVER && !starting.small_server {
+        return vec![StartupLine {
+            text: format!(
+                "{APACHE_SERVER_NAME_FALLBACK_ID}: {APACHE_SERVER}: Could not reliably \
+                 determine the server's fully qualified domain name, using {address}. Set the \
+                 'ServerName' directive globally to suppress this message"
+            ),
+            to_error: true,
+        }];
+    }
+    if starting.program == HTTP_SERVER_MODULE {
+        let port = starting.port;
+        return vec![StartupLine {
+            text: format!(
+                "Serving HTTP on {MODULE_BOUND_ADDRESS} port {port} \
+                 (http://{MODULE_BOUND_ADDRESS}:{port}/) ..."
+            ),
+            to_error: false,
+        }];
+    }
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What one row expects of the command it names: the server's program, the port it listens
+    /// on, the first of the directories it may serve and whether it lists one — and `None` for
+    /// a command that starts no server at all.
+    type Started = Option<(&'static str, i32, &'static str, bool)>;
+
+    /// RULE: a command of the catalog starts a server on the port and directory that server
+    /// ships with, and every other command starts none.
+    ///
+    /// The rows span what the reading generalises over: both servers of the catalog, the
+    /// foreground wrapper names their images run them under, a program named by its absolute
+    /// path, a small server's own invocation of the port and directory it serves (and the same
+    /// applet through the multi-call binary), the interpreter's module with and without a port
+    /// and a directory of its own, and the commands that start no server at all (another
+    /// invocation of the interpreter, a utility, a name the catalog does not hold).
+    #[test]
+    fn a_command_of_the_catalog_starts_the_server_its_image_ships() {
+        let argv =
+            |words: &[&str]| -> Vec<String> { words.iter().map(|word| (*word).to_string()).collect() };
+        let rows: &[(&str, &str, Vec<String>, Started)] = &[
+            (
+                "the nginx image's own command",
+                "nginx",
+                argv(&["-g", "daemon off;"]),
+                Some(("nginx", 80, "/usr/share/nginx/html", false)),
+            ),
+            (
+                "the same server named by its absolute path",
+                "/usr/sbin/nginx",
+                argv(&[]),
+                Some(("nginx", 80, "/usr/share/nginx/html", false)),
+            ),
+            (
+                "the Apache HTTP Server image's foreground command",
+                "httpd-foreground",
+                argv(&[]),
+                Some(("httpd", 80, "/usr/local/apache2/htdocs", false)),
+            ),
+            (
+                "the same server under the Debian family's wrapper name",
+                "apache2-foreground",
+                argv(&[]),
+                Some(("httpd", 80, "/usr/local/apache2/htdocs", false)),
+            ),
+            (
+                "the small server's own invocation, which names its port and directory",
+                "httpd",
+                argv(&["-f", "-v", "-p", "80", "-h", "/www"]),
+                Some(("httpd", 80, "/www", false)),
+            ),
+            (
+                "the same applet invoked through the multi-call binary",
+                "busybox",
+                argv(&["httpd", "-f", "-p", "8080", "-h", "/srv/site"]),
+                Some(("httpd", 8080, "/srv/site", false)),
+            ),
+            (
+                "the multi-call binary repeated past the indirections it describes",
+                "busybox",
+                argv(&["busybox", "busybox", "httpd", "-f", "-p", "80", "-h", "/www"]),
+                None,
+            ),
+            (
+                "the multi-call binary naming no applet at all",
+                "busybox",
+                argv(&[]),
+                None,
+            ),
+            (
+                "the same invocation naming the port with an address of its own",
+                "httpd",
+                argv(&["-f", "-p", "0.0.0.0:8080", "-h", "/www"]),
+                Some(("httpd", 8080, "/www", false)),
+            ),
+            (
+                "an invocation naming a port no server could listen on",
+                "httpd",
+                argv(&["-f", "-p", "70000", "-h", "/www"]),
+                Some(("httpd", 80, "/www", false)),
+            ),
+            (
+                "the full server's own option of that letter, which takes no path",
+                "httpd-foreground",
+                argv(&["-h"]),
+                Some(("httpd", 80, "/usr/local/apache2/htdocs", false)),
+            ),
+            (
+                "the interpreter's module on a port and directory it names",
+                "python3",
+                argv(&["-m", "http.server", "8080", "--directory", "/srv/app"]),
+                Some(("http.server", 8080, "/srv/app", true)),
+            ),
+            (
+                "the same module naming neither",
+                "python3",
+                argv(&["-m", "http.server"]),
+                Some(("http.server", 8000, "/work", true)),
+            ),
+            (
+                "the same module on an address it binds",
+                "python",
+                argv(&["-m", "http.server", "--bind", "0.0.0.0", "80"]),
+                Some(("http.server", 80, "/work", true)),
+            ),
+            (
+                "another invocation of the interpreter",
+                "python3",
+                argv(&["app.py"]),
+                None,
+            ),
+            ("a utility of the session", "echo", argv(&["hello"]), None),
+            (
+                "a name the catalog does not hold",
+                "my-server",
+                argv(&["--serve"]),
+                None,
+            ),
+        ];
+        for (case, name, arguments, expected) in rows {
+            let started = server_started_by(name, arguments, "/work");
+            let read = started.as_ref().map(|server| {
+                (
+                    server.program.clone(),
+                    server.port,
+                    server.document_roots.first().cloned().unwrap_or_default(),
+                    server.lists_directories,
+                )
+            });
+            let wanted = expected
+                .map(|(program, port, root, lists)| (program.to_string(), port, root.to_string(), lists));
+            assert_eq!(
+                read, wanted,
+                "case {case:?}: expected {wanted:?}, got {read:?}"
+            );
+        }
+    }
 
     /// What a row expects of the name it names: the server's name, the port its shipped
     /// configuration listens on and the directory it serves — and `None` for a name that is no

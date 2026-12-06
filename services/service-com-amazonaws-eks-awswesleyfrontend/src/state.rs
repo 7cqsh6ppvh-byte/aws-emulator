@@ -4765,6 +4765,7 @@ pub mod kubernetes_openapi_protobuf;
 pub mod kubernetes_pod_addressing;
 pub mod kubernetes_pod_identity;
 pub mod kubernetes_pod_logs;
+pub mod kubernetes_pod_servers;
 pub mod kubernetes_pod_spec;
 pub mod kubernetes_protobuf;
 pub mod kubernetes_rbac;

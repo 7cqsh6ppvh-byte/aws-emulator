@@ -767,11 +767,12 @@ impl PodObject {
                         false,
                         false,
                     ),
-                    // It runs software Amazon EKS ships — a container of an add-on's
-                    // own workload — which the node started and which is still
-                    // running: no exit status of a program is reported for it,
-                    // because its program has not ended.
-                    (None, Some(run), Some(at), _) if run.runs_shipped_software() => (
+                    // Its program has NOT ENDED: software Amazon EKS ships — a container of
+                    // an add-on's own workload — or a SERVER the container's own program
+                    // started ([`super::kubernetes_pod_servers`]), which the node started
+                    // and which is still running: no exit status of a program is reported
+                    // for it, because its program has not ended.
+                    (None, Some(run), Some(at), _) if run.is_still_running() => (
                         ::serde_json::json!({ "running": { "startedAt": at } }),
                         true,
                         true,

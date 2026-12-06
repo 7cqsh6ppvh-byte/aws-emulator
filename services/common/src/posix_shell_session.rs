@@ -431,6 +431,19 @@ pub trait EnvironmentPrograms: ::std::fmt::Debug + Send + Sync {
             errors: Vec::new(),
         })
     }
+
+    /// Whether the program `name` with `arguments` RUNS ON once it has started, rather than
+    /// returning to the shell that ran it: a server started in the FOREGROUND does not return,
+    /// so it holds the program that started it — nothing written after it is performed, and the
+    /// session ends with the status this invocation answered.
+    ///
+    /// `false` by default, which is what a program that runs to its end does. It is asked only
+    /// of an environment that PERFORMED the invocation, so a catalog answers it for its own
+    /// programs alone.
+    fn runs_on(&self, name: &str, arguments: &[String]) -> bool {
+        let _ = (name, arguments);
+        false
+    }
 }
 
 /// ONE invocation of a program the environment provides, as the session performs it.
@@ -531,6 +544,12 @@ impl EnvironmentPrograms for LayeredPrograms {
         self.own
             .run_invocation(invocation, files)
             .or_else(|| self.supplied.run_invocation(invocation, files))
+    }
+
+    /// Either catalog's answer: the names the two provide are each catalog's own, so a program
+    /// that runs on is one of them answering for a program of its own.
+    fn runs_on(&self, name: &str, arguments: &[String]) -> bool {
+        self.own.runs_on(name, arguments) || self.supplied.runs_on(name, arguments)
     }
 }
 
@@ -4085,6 +4104,9 @@ impl ShellSession {
             let mut files = SessionFiles { session: self };
             programs.run_invocation(&invocation, &mut files)
         };
+        // Whether the program this environment performed RUNS ON rather than returning
+        // ([`EnvironmentPrograms::runs_on`]), read while its catalog is still in hand.
+        let runs_on = programs.runs_on(name, arguments);
         self.variables = environment;
         self.programs = Some(programs);
         let outcome = answered?;
@@ -4105,6 +4127,13 @@ impl ShellSession {
             if !self.write_stderr(&format!("{line}\n"), redirections) {
                 return Some(self.config.statuses.failure);
             }
+        }
+        // A program that does not RETURN holds the program that started it: nothing written
+        // after it is performed, so the session ends here with the status this invocation
+        // answered — the way a shell whose foreground server is still running performs nothing
+        // more of its script ([`EnvironmentPrograms::runs_on`]).
+        if runs_on {
+            self.exit_status = Some(outcome.status);
         }
         Some(outcome.status)
     }

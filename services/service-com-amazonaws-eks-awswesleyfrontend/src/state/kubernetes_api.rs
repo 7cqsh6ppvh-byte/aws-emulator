@@ -196,6 +196,13 @@ pub struct KubernetesApiPlane {
     /// elastic network interface
     /// ([`kubernetes_pod_addressing::settle_due_pod_addresses`]).
     addressing: kubernetes_pod_addressing::PodAddressPlane,
+    /// The register of the `address:port` pairs this emulator's workloads answer an HTTP
+    /// request at, where a SERVER a pod's container starts is published
+    /// ([`super::kubernetes_pod_servers`]): a pod's address is what a load balancer reaches
+    /// a Kubernetes workload at, so what is listening there is read back through the one
+    /// register every workload of this emulator publishes in. `None` for an engine that
+    /// vends none, whose pods then serve at no address.
+    pub(super) serving: Option<::service_common::served_http_addresses::ServedAddresses>,
     /// The LOG ROUTER of this cluster's Fargate capacity: what a pod a profile
     /// selected wrote is delivered to the destination the cluster's `aws-logging`
     /// ConfigMap names, as that profile's Pod execution role
@@ -345,6 +352,9 @@ pub async fn publish<Eng: Send + Sync + 'static>(
         // The records the cluster's networking plugin takes a pod's address out
         // of, taken over the same seam and held for the same reason.
         addressing: kubernetes_pod_addressing::PodAddressPlane::of(engine),
+        // The register a server one of this cluster's pods starts is published in, taken
+        // off the same shared engine and held for the same reason.
+        serving: ::service_common::served_http_addresses::ServedAddresses::of(engine),
         // The log router beside the pods this cluster's Fargate profiles run,
         // reached over the same callback and holding the stores each of its own
         // calls is decided by.

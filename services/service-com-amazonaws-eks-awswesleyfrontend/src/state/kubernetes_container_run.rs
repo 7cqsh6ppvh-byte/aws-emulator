@@ -110,6 +110,8 @@
 //! request worker, which is why this runs before the request to the cluster's API server
 //! is served at all ([`super::kubernetes_api::serve`]) rather than inside the routing.
 
+use ::std::sync::{Arc, Mutex};
+
 use ::service_common::posix_shell_session::{
     OutputLimits, SessionConfig, ShellSession, BUILT_IN_COMMANDS, VOLUME_COMMANDS,
 };
@@ -125,6 +127,7 @@ use super::kubernetes_fargate_logging::{
 use super::kubernetes_pod_logs::{
     MAX_LOG_BYTES_PER_POD, MAX_LOG_LINES_PER_CONTAINER, MAX_LOG_LINE_BYTES,
 };
+use super::kubernetes_pod_servers::{self, PodServing, StartedServer};
 use super::kubernetes_image_pull::{PullRegistries, PULL_REASON_FAILED};
 use super::kubernetes_objects::{
     ClusterObjects, POD_NO_CONTAINER_RUNTIME_MESSAGE, POD_PHASE_FAILED, POD_PHASE_SUCCEEDED,
@@ -223,26 +226,55 @@ pub enum ContainerRun {
     /// program has not ended — and nothing of its output is claimed either, because
     /// nothing of it was performed here.
     Shipped,
+    /// The declared vector was performed and it STARTED A SERVER, which is a program that
+    /// does not return ([`super::kubernetes_pod_servers`]): the container is running that
+    /// server, so no exit status is claimed for it either, and the pod is one whose
+    /// containers are running for as long as it holds the server.
+    Serving {
+        /// The server the container's program started, and what keeps it reachable at the
+        /// pod's own address — dropped with this record, which is the server stopping.
+        server: StartedServer,
+    },
 }
 
 impl ContainerRun {
     /// The status the program exited with, and `None` for a container nothing was
-    /// performed for — and for one running software this emulator ships, whose
-    /// program has not ended.
+    /// performed for — and for one whose program has NOT ENDED: software this emulator
+    /// ships, and a server the container's own program started.
     #[must_use]
     pub fn exit_status(&self) -> Option<i32> {
         match self {
             Self::Performed { status, .. } => Some(*status),
-            Self::NotPerformed | Self::Shipped => None,
+            Self::NotPerformed | Self::Shipped | Self::Serving { .. } => None,
         }
     }
 
-    /// Whether this container runs software Amazon EKS ships rather than a program a
-    /// caller declared ([`Self::Shipped`]), which is what a container reported as
-    /// still running is read off ([`super::kubernetes_objects`]).
+    /// Whether this container's program has NOT ENDED, which is what a container reported as
+    /// still running is read off ([`super::kubernetes_objects`]): software Amazon EKS ships
+    /// ([`Self::Shipped`]), and a SERVER the container's own program started
+    /// ([`Self::Serving`]), which is a program that does not return.
     #[must_use]
-    pub fn runs_shipped_software(&self) -> bool {
-        matches!(self, Self::Shipped)
+    pub fn is_still_running(&self) -> bool {
+        matches!(self, Self::Shipped | Self::Serving { .. })
+    }
+
+    /// The server this container is listening with, and `None` for a container that started
+    /// none.
+    #[must_use]
+    pub fn server(&self) -> Option<&StartedServer> {
+        match self {
+            Self::Serving { server, .. } => Some(server),
+            Self::Performed { .. } | Self::NotPerformed | Self::Shipped => None,
+        }
+    }
+
+    /// The same server, to be PUBLISHED at the pod's address once this run is the pod's
+    /// ([`StartedServer::listen`]).
+    fn server_mut(&mut self) -> Option<&mut StartedServer> {
+        match self {
+            Self::Serving { server, .. } => Some(server),
+            Self::Performed { .. } | Self::NotPerformed | Self::Shipped => None,
+        }
     }
 
     /// The `state.terminated.reason` a container whose program exited `status` reports:
@@ -261,7 +293,7 @@ impl ContainerRun {
     pub fn ran_for(&self) -> Duration {
         match self {
             Self::Performed { slept, .. } => (*slept).max(POD_CONTAINER_RUN_SPAN),
-            Self::NotPerformed | Self::Shipped => Duration::ZERO,
+            Self::NotPerformed | Self::Shipped | Self::Serving { .. } => Duration::ZERO,
         }
     }
 }
@@ -300,6 +332,25 @@ pub struct ContainerLogFile {
 }
 
 impl PodRunRecord {
+    /// PUBLISH the servers this pod's containers started at the pod's own `address`, in
+    /// `addresses` — the register every workload of this emulator is reached through
+    /// ([`super::kubernetes_pod_servers::StartedServer::listen`]).
+    ///
+    /// Called where the run is RECORDED on the pod, so the servers listening are the ones of
+    /// the record the pod carries; what keeps each of them there is held on that record, so a
+    /// pod that is given up leaves nothing listening behind it.
+    pub fn listen(
+        &mut self,
+        address: Option<&str>,
+        addresses: Option<&super::kubernetes_pod_servers::ServedAddresses>,
+    ) {
+        for (_, run) in &mut self.containers {
+            if let Some(server) = run.server_mut() {
+                server.listen(address, addresses);
+            }
+        }
+    }
+
     /// What the container `name`'s program did, and `None` for a name this pod declares
     /// no container of.
     #[must_use]
@@ -331,7 +382,9 @@ impl PodRunRecord {
             && self.containers.iter().all(|(_, run)| {
                 matches!(
                     run,
-                    ContainerRun::Performed { .. } | ContainerRun::Shipped
+                    ContainerRun::Performed { .. }
+                        | ContainerRun::Shipped
+                        | ContainerRun::Serving { .. }
                 )
             })
     }
@@ -426,6 +479,10 @@ struct DueRun {
     /// read off the cluster's objects while the store was held
     /// ([`super::kubernetes_cluster_dns`]).
     dns: PodDns,
+    /// Where a SERVER one of this pod's containers starts is reached: the pod's own address
+    /// and the register this emulator's workloads publish one in, read off the pod and the
+    /// engine while the store was held ([`super::kubernetes_pod_servers`]).
+    serving: PodServing,
     /// Where what this pod's containers write is DELIVERED, and `None` for a pod nothing
     /// delivers the output of — a pod that is not on Fargate capacity, and one on a cluster
     /// whose `aws-logging` ConfigMap configures no destination
@@ -575,6 +632,12 @@ pub async fn settle_due_runs(
 }
 
 /// Record what one pod's containers did, and the events its node's kubelet recorded.
+///
+/// The record this request performed is the pod's only if the pod is still there and carries
+/// none: a pod whose containers another request performed while this one was performing them
+/// keeps THAT outcome ([`RunRecorded::AlreadyRun`]), and this one's is given up — which is also
+/// what stops the server it started, because the handle that keeps one listening is taken only
+/// for the record that stands ([`StartedServer::listen`]).
 fn record_run(
     state: &::engine::ServiceState<ServiceStore>,
     key: &(String, String),
@@ -586,6 +649,9 @@ fn record_run(
     let Some(plane) = store.kubernetes_api.get_mut(key) else {
         return RunRecorded::PlaneGone;
     };
+    // The register a server of this cluster's pods is published in, taken before the pod is
+    // borrowed to record the run against it.
+    let addresses = plane.serving.clone();
     let Some(pod) = plane
         .objects
         .namespaces
@@ -599,7 +665,14 @@ fn record_run(
     if pod.run.is_some() || pod.uid != run.pod_uid {
         return RunRecorded::AlreadyRun;
     }
+    let address = pod.address.as_ref().map(|held| held.address.clone());
     pod.run = Some(record);
+    // The servers this pod's containers started are LISTENING at the pod's own address, now
+    // that this record is the pod's: what keeps each of them there is held on the record, so a
+    // pod that is given up leaves nothing listening behind it.
+    if let Some(held) = pod.run.as_mut() {
+        held.listen(address.as_deref(), addresses.as_ref());
+    }
     for event in events {
         plane.objects.record_event(&run.namespace, event);
     }
@@ -685,6 +758,12 @@ fn due_runs(
                     .objects
                     .pod_runs_shipped_software(namespace, pod_name),
                 dns: PodDns::of(&plane.objects, namespace, &pod.spec),
+                // Where a server this pod's containers start is reached: the address the
+                // cluster's networking plugin gave the pod, which is the address a client of
+                // this cluster's workloads reaches it at.
+                serving: PodServing::new(
+                    pod.address.as_ref().map(|held| held.address.clone()),
+                ),
                 logs,
             });
         }
@@ -860,8 +939,9 @@ fn declared_variables(container: &::serde_json::Value) -> BTreeMap<String, Strin
 /// is the command name. The catalog is the session's own: its built-in utilities, the
 /// text filters it performs, and the file utilities a session working over a tree
 /// provides (which is how `sh -c` is performed) — beside the programs the pod's own
-/// ENVIRONMENT installs into the container, which is the resolver a pod with cluster DNS
-/// runs ([`super::kubernetes_cluster_dns`]).
+/// ENVIRONMENT installs into the container: the resolver a pod with cluster DNS runs
+/// ([`super::kubernetes_cluster_dns`]) and the static web SERVERS a container's command
+/// starts ([`super::kubernetes_pod_servers`]).
 #[must_use]
 pub fn performable_program<'a>(program: &'a [String], dns: &PodDns) -> Option<&'a str> {
     let executable = program.first()?;
@@ -869,7 +949,8 @@ pub fn performable_program<'a>(program: &'a [String], dns: &PodDns) -> Option<&'
     let performed = BUILT_IN_COMMANDS.contains(&name)
         || VOLUME_COMMANDS.contains(&name)
         || ::service_common::posix_shell_text_filters::TEXT_FILTER_COMMANDS.contains(&name)
-        || dns.performs(name);
+        || dns.performs(name)
+        || kubernetes_pod_servers::starts_a_server(program);
     performed.then_some(name)
 }
 
@@ -886,11 +967,16 @@ pub fn performable_program<'a>(program: &'a [String], dns: &PodDns) -> Option<&'
 /// [`MAX_LOG_LINES_PER_CONTAINER`] and [`MAX_LOG_LINE_BYTES`], and what one POD's
 /// containers hold together by [`MAX_LOG_BYTES_PER_POD`], applied as the outcome is
 /// recorded ([`within_pod_log_budget`]).
+///
+/// A program that STARTED A SERVER did not return ([`super::kubernetes_pod_servers`]): the
+/// container is running that server, so the outcome is [`ContainerRun::Serving`] rather than
+/// an exit status, and what the program wrote before starting it is the log file it left.
 #[must_use]
 pub fn run_declared_program(
     program: &[String],
     variables: &BTreeMap<String, String>,
     dns: &PodDns,
+    serving: &PodServing,
 ) -> (ContainerRun, ContainerLogFile) {
     let Some(name) = performable_program(program, dns) else {
         return (ContainerRun::NotPerformed, ContainerLogFile::default());
@@ -909,13 +995,20 @@ pub fn run_declared_program(
     // mounts into it — so the session performs the file utilities over its own tree,
     // which is also what makes `sh -c` a program it can run.
     let mut session = ShellSession::new(variables.clone(), config).with_file_utilities();
-    // The container resolves names the way the kubelet configured it to: the resolver
-    // configuration written into the container's own file system, and the lookup client the
-    // pod's DNS installs ([`super::kubernetes_cluster_dns`]). A pod this emulator states no
-    // resolver configuration for gets neither.
-    if let Some(programs) = dns.programs() {
-        session = session.with_environment_programs(programs);
-    }
+    // What the pod's own ENVIRONMENT installs into the container, beside the shell's catalog:
+    // the static web SERVERS a container's command starts
+    // ([`super::kubernetes_pod_servers`]) and the resolver the kubelet configured it with
+    // ([`super::kubernetes_cluster_dns`]) — a pod this emulator states no resolver
+    // configuration for gets the servers alone. What this container STARTED is recorded where
+    // both the session and this function reach it, because a server does not return and the
+    // kubelet has to report the container that is running it.
+    let started: Arc<Mutex<Vec<StartedServer>>> = Arc::new(Mutex::new(Vec::new()));
+    let servers = serving.programs(Arc::clone(&started));
+    let programs = match dns.programs() {
+        Some(resolver) => ::service_common::posix_shell_session::layered(servers, resolver),
+        None => servers,
+    };
+    session = session.with_environment_programs(programs);
     if let Some(written) = dns.resolv_conf() {
         let _ = session.put_file(RESOLV_CONF_PATH, &written);
     }
@@ -939,11 +1032,21 @@ pub fn run_declared_program(
     written.extend(errors.iter().cloned());
     let truncated = written.len() > MAX_LOG_LINES_PER_CONTAINER;
     written.truncate(MAX_LOG_LINES_PER_CONTAINER);
-    (
-        ContainerRun::Performed {
+    // The SERVER this container's program started, if it started one: such a program does not
+    // return, so the container is running it rather than having exited with a status.
+    let server = started
+        .lock()
+        .ok()
+        .and_then(|mut started| started.pop());
+    let outcome = match server {
+        Some(server) => ContainerRun::Serving { server },
+        None => ContainerRun::Performed {
             status,
             slept: session.slept(),
         },
+    };
+    (
+        outcome,
         ContainerLogFile {
             lines: written,
             // A file that holds only the leading lines of what the container wrote ends at
@@ -989,10 +1092,17 @@ fn attempt(run: &DueRun) -> (PodRunRecord, Vec<EventObject>, Vec<ContainerOutput
         let (outcome, file) = if run.shipped_software {
             (ContainerRun::Shipped, ContainerLogFile::default())
         } else {
-            run_declared_program(&container.program, &container.variables, &run.dns)
+            run_declared_program(
+                &container.program,
+                &container.variables,
+                &run.dns,
+                &run.serving,
+            )
         };
         match outcome {
-            ContainerRun::Performed { .. } | ContainerRun::Shipped => {
+            ContainerRun::Performed { .. }
+            | ContainerRun::Shipped
+            | ContainerRun::Serving { .. } => {
                 // The two steps a kubelet records for a container whose image it has:
                 // it creates the container and then starts it.
                 for reason in [CONTAINER_REASON_CREATED, CONTAINER_REASON_STARTED] {

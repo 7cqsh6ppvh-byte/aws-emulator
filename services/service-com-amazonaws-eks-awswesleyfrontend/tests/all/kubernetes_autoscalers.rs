@@ -524,6 +524,17 @@ async fn an_autoscaler_round_trips_and_a_spec_its_bounds_cannot_be_read_from_is_
             json!(message),
             "case {case:?}: expected the sentence {message:?}, got {refused:?}"
         );
+        // A manifest admission refused is a manifest the cluster STORED NOTHING of: the name
+        // it carried holds no object, which is what a client reading it back finds.
+        let name = manifest["metadata"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let read = read_autoscaler(&config, case, &name).await;
+        assert_eq!(
+            read.status, 404,
+            "case {case:?}: a refused manifest leaves no object under {name:?}, got {read:?}"
+        );
     }
 
     // THE BOUNDS AT THEIR EDGES: an upper bound equal to the lower one, and one at

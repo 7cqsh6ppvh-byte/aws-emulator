@@ -11,7 +11,9 @@
 //! the published image itself for one of the public gallery's). The pod then reports what
 //! running that program did, exactly as it does for a program the manifest named: a
 //! program that exits with the status a completed program exits with leaves the pod
-//! `Succeeded` with `state.terminated.reason` `Completed`. A container whose image no
+//! `Succeeded` with `state.terminated.reason` `Completed`, and one that runs a web SERVER in
+//! the foreground does not return at all, so the container is running it and the pod reports
+//! `Running`. A container whose image no
 //! registry of this emulator states a program for, and one that declared PART of a vector
 //! of its own (its `args`, which replace the image's command rather than its entry point),
 //! are containers nothing was performed for: each reports the runtime's own reason for one
@@ -19,8 +21,9 @@
 //!
 //! The rows differ along what the rule generalises over: whether the manifest declares a
 //! command, arguments, both or neither; whether the image is one a registry of this
-//! emulator states a program for; which program that image declares (one the shared session
-//! performs and one it does not); and WHERE the reference that states no program points (a
+//! emulator states a program for; which program that image declares (a shell, and the web
+//! SERVER a server image's own command runs — a program that does not return, so the
+//! container is running it); and WHERE the reference that states no program points (a
 //! repository of the namespace that gallery mirrors whose releases this emulator does not
 //! hold, and a registry it holds nothing of at all). A release the gallery publishes no image
 //! of is refused at the PULL, before a program is in question, so that case belongs to the
@@ -56,6 +59,10 @@ enum Ended {
     Exited(i32),
     /// Nothing was performed for its container: no exit status is claimed.
     NeverStarted,
+    /// Its container's program is a SERVER run in the foreground, which does not return: the
+    /// container is running it, so it claims no exit status either and the pod stays in the
+    /// phase a pod whose containers are running reports.
+    Serving,
 }
 
 /// One row: the pod, the image its container runs, the command its manifest declares (if
@@ -131,13 +138,13 @@ const ROWS: &[Row] = &[
         phase: "Failed",
     },
     Row {
-        case: "no command, on an image whose declared program needs a server",
+        case: "no command, on an image whose declared program runs a server",
         pod: "image-server",
         image: "public.ecr.aws/docker/library/nginx:1.29",
         command: None,
         args: None,
-        ended: Ended::NeverStarted,
-        phase: "Failed",
+        ended: Ended::Serving,
+        phase: "Running",
     },
     Row {
         // The namespace that gallery mirrors publishes this repository, and this emulator
@@ -180,8 +187,8 @@ fn manifest(row: &Row) -> Value {
     })
 }
 
-/// Poll the pod `pod` until it reaches a terminal phase, and answer the last read.
-async fn concluded(config: &Kubeconfig, case: &str, pod: &str) -> ApiAnswer {
+/// Poll the pod `pod` until it reaches the phase `phase`, and answer the last read.
+async fn reached(config: &Kubeconfig, case: &str, pod: &str, phase: &str) -> ApiAnswer {
     let deadline = Instant::now() + DEADLINE;
     loop {
         let read = dial(
@@ -192,13 +199,12 @@ async fn concluded(config: &Kubeconfig, case: &str, pod: &str) -> ApiAnswer {
             None,
         )
         .await;
-        let phase = read.body["status"]["phase"].clone();
-        if phase == json!("Succeeded") || phase == json!("Failed") {
+        if read.body["status"]["phase"] == json!(phase) {
             return read;
         }
         assert!(
             Instant::now() < deadline,
-            "case {case:?}: expected the pod to terminate; the last answer was {read:?}"
+            "case {case:?}: expected the pod to reach {phase:?}; the last answer was {read:?}"
         );
         tokio::time::sleep(POLL_INTERVAL).await;
     }
@@ -251,7 +257,7 @@ async fn a_container_that_declares_no_program_runs_the_one_its_image_declares() 
             row.case
         );
 
-        let read = concluded(&config, row.case, row.pod).await;
+        let read = reached(&config, row.case, row.pod, row.phase).await;
         assert_eq!(
             read.body["status"]["phase"],
             json!(row.phase),
@@ -301,6 +307,28 @@ async fn a_container_that_declares_no_program_runs_the_one_its_image_declares() 
                     held["started"],
                     json!(false),
                     "case {:?}: a container that never ran was never started, got {held}",
+                    row.case
+                );
+            }
+            Ended::Serving => {
+                assert!(
+                    held["state"]["running"]["startedAt"].is_string(),
+                    "case {:?}: a container running the server its image declares reports when \
+                     it started, got {held}",
+                    row.case
+                );
+                assert_eq!(
+                    terminated,
+                    Value::Null,
+                    "case {:?}: a program that has not returned claims no exit status, got \
+                     {held}",
+                    row.case
+                );
+                assert_eq!(
+                    (held["started"].clone(), held["ready"].clone()),
+                    (json!(true), json!(true)),
+                    "case {:?}: a running container with no readiness probe is ready, got \
+                     {held}",
                     row.case
                 );
             }
