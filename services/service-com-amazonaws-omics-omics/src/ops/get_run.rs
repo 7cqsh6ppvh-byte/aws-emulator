@@ -316,9 +316,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             role_arn: Some(run.role_arn.clone()),
             name: run.name.clone(),
             run_group_id: run.run_group_id.clone(),
-            // Run batches are their own resource (`StartRunBatch` is still a 501 in
-            // this crate), so no run here belongs to one.
-            batch_id: None,
+            // The run batch that submitted this run, when one did: a run `StartRun`
+            // started belongs to no batch and reports none.
+            batch_id: run.batch_id.clone(),
             priority: run.priority,
             definition: run.definition.clone(),
             digest: run.digest.clone(),

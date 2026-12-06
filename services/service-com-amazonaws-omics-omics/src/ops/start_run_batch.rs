@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartRunBatch
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartRunBatch`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Starts a batch of workflow runs and PERSISTS the batch. The shared configuration's
+//! `workflowId` is resolved against the workflow store (an unknown one answers
+//! `ResourceNotFoundException`, HTTP 404), the batch gets a fresh numeric id, ARN and UUID,
+//! and `requestId` is this operation's `@idempotencyToken`: it is "a client token used to
+//! deduplicate retry requests and prevent duplicate batches from being created", so a token
+//! this service has already seen names the batch it created rather than adding a second
+//! one. That batch keeps the identity and the metadata it was created with, and the runs it
+//! goes on to submit are the ones the latest call under that token listed, until it has
+//! submitted a run — after which it is what it is and a repeated call changes nothing.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartRunBatch::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The batch is answered in the modelled `CREATING`, as its own documentation states, and
+//! the clock then walks it through `PENDING` and `SUBMITTING`: the runs the request listed
+//! are SUBMITTED into the one run store every run operation reads, so what the batch reports
+//! as started is a run `GetRun`, `ListRuns` and `CancelRun` serve. Each run's work is carried
+//! out here, the same way `StartRun` carries one out, so the run a batch submits reaches the
+//! terminal status its own performance establishes.
 //!
 //! ## Shape of an operation
 //!
@@ -181,18 +188,618 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartRunBatch` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartRunBatchErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartRunBatch"))
+        // `requestId`, `defaultRunSetting` and `batchRunSettings` are `@required`, every
+        // string length and pattern is modelled, `priority` and `storageCapacity` carry
+        // their 0..100000 ranges and `inlineSettings` its own 1..100 length, so the
+        // centralized walk refused anything outside them before this body ran. The `tags`
+        // maps carry NO modelled length, so their bound is here.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            StartRunBatchErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics run store is unavailable".to_string(),
+            })
+        })?;
+
+        let refuse_validation = |why: String| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                None,
+            );
+            StartRunBatchError::from(StartRunBatchErrorModeled::ValidationException(
+                ValidationException { message: why },
+            ))
+        };
+
+        // The batch's own tags, the tags every run of the batch carries, and the tags one
+        // run of it carries are three separate maps, each bounded by the same one rule.
+        for tags in [
+            input.tags.as_ref(),
+            input.default_run_setting.run_tags.as_ref(),
+        ] {
+            if let Some(why) = crate::state::tag_bounds_rejection(tags) {
+                return Err(refuse_validation(why));
+            }
+        }
+
+        // "Specify exactly one of inlineSettings or s3UriSettings" — the modelled union
+        // admits one, so the only choice here is which form this emulator can act on. The
+        // runs of an inline batch are in the request; the runs of an `s3UriSettings` batch
+        // are in a JSON file this emulator has no reader for, so that form answers 501 "not
+        // written yet" rather than a batch that would report runs nothing planned.
+        let settings = match &input.batch_run_settings {
+            BatchRunSettings::inlineSettings(settings) => settings.clone(),
+            BatchRunSettings::s3UriSettings(_) => {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx,
+                    crate::state::AuditOutcome::NotImplemented,
+                    None,
+                );
+                return Err(crate::scaffolded::Scaffolded::not_implemented(
+                    "StartRunBatch with the run settings in an Amazon S3 file (s3UriSettings)",
+                ));
+            }
+        };
+        for setting in &settings {
+            if let Some(why) = crate::state::tag_bounds_rejection(setting.run_tags.as_ref()) {
+                return Err(refuse_validation(why));
+            }
+        }
+        // "Use this to correlate results back to the input configuration": a value naming
+        // two of the batch's runs correlates nothing, so the ids the request lists must be
+        // distinct.
+        let mut seen = std::collections::BTreeSet::new();
+        for setting in &settings {
+            if !seen.insert(setting.run_setting_id.as_str()) {
+                return Err(refuse_validation(format!(
+                    "batchRunSettings names runSettingId {} more than once",
+                    setting.run_setting_id
+                )));
+            }
+        }
+
+        let region = crate::state::request_region(ctx.parts());
+        let now_ms = crate::state::now_epoch_millis();
+        let uuid = crate::state::fresh_uuid();
+
+        // Everything the START does under the store's lock is this one block, and the lock
+        // is released with it: what the batch's runs need is carried OUT of it, so the work
+        // below holds no lock on this service's state while it runs.
+        let (id, arn, uuid, status, tags, performed) = {
+            let mut store = state.lock();
+            store.settle(now_ms);
+
+            // `requestId` is "a client token used to deduplicate retry requests and prevent
+            // duplicate batches from being created": a token this service has already seen
+            // names the batch it created, so this call adds no second batch. The batch keeps
+            // the identity and the metadata it was created with, and the runs it goes on to
+            // submit are the ones THIS request lists — the token prevents a duplicate batch,
+            // not a changed submission.
+            let replayed = store.replayed(
+                crate::state::IdempotencyScope::StartRunBatch,
+                &input.request_id,
+            );
+            // Once that batch has submitted a run, its runs exist and nothing about it is
+            // re-planned: it is answered with as it stands.
+            if let Some(batch) = replayed
+                .and_then(|key| store.run_batches.get(&key))
+                .filter(|batch| !batch.entries.is_empty())
+            {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx,
+                    crate::state::AuditOutcome::NoChange,
+                    Some(&batch.id),
+                );
+                return Ok(StartRunBatchOutput {
+                    arn: Some(batch.arn.clone()),
+                    id: Some(batch.id.clone()),
+                    status: Some(batch.status.clone()),
+                    tags: batch.tags_output(),
+                    uuid: Some(batch.uuid.clone()),
+                });
+            }
+
+            // The shared configuration this call's runs are planned under: a batch's own
+            // `defaultRunSetting` was set by the call that created it, so a later call under
+            // the same token plans against THAT configuration and contributes only the runs
+            // it lists. A token this service has not seen plans against this request's own.
+            let held_default_run_setting = replayed
+                .and_then(|key| store.run_batches.get(&key))
+                .map(|batch| batch.default_run_setting.clone());
+            let default = held_default_run_setting
+                .as_ref()
+                .unwrap_or(&input.default_run_setting);
+            // `workflowType`'s own documentation: "If you are running a PRIVATE workflow
+            // (default), you do not need to include the workflow type."
+            let workflow_type = default
+                .workflow_type
+                .clone()
+                .unwrap_or_else(|| crate::state::DEFAULT_RUN_WORKFLOW_TYPE.to_string());
+
+            // Every member below REFERENCES a resource whose own create operation is still a
+            // 501 in this crate, so no value can name one that exists — the same rule, and
+            // the same answer, `StartRun` gives for them.
+            for (member, resource, value) in [
+                (
+                    "configurationName",
+                    "run configuration",
+                    default.configuration_name.as_deref(),
+                ),
+                (
+                    "workflowVersionName",
+                    "workflow version",
+                    default.workflow_version_name.as_deref(),
+                ),
+            ] {
+                if let Some(value) = value {
+                    crate::state::audit(
+                        Self::NAME,
+                        ctx,
+                        crate::state::AuditOutcome::NotFound,
+                        Some(value),
+                    );
+                    return Err(StartRunBatchErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: format!(
+                                "{member} names {resource} {value}, which does not exist in \
+                                 this region; {resource}s are not emulated yet"
+                            ),
+                        },
+                    )
+                    .into());
+                }
+            }
+
+            // `workflowOwnerId` asks for a workflow shared from another account; this
+            // emulator holds only its own account's workflows, so the workflow the request
+            // names is one it cannot resolve — the same condition, and the same sentence, as
+            // any other unresolved workflow.
+            if default
+                .workflow_owner_id
+                .as_deref()
+                .is_some_and(|owner| !crate::state::is_emulator_account(owner))
+            {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx,
+                    crate::state::AuditOutcome::NotFound,
+                    Some(&default.workflow_id),
+                );
+                return Err(StartRunBatchErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::workflow_not_found_message(&default.workflow_id),
+                    },
+                )
+                .into());
+            }
+
+            // Every run of the batch runs the stored workflow, so an id no workflow of that
+            // type carries is "not found" rather than a batch bound to nothing — including a
+            // workflow a `DeleteWorkflow` has already reclaimed, which is an id this store no
+            // longer holds.
+            let workflow = store
+                .workflow(&default.workflow_id)
+                .filter(|workflow| workflow.r#type == workflow_type)
+                .ok_or_else(|| {
+                    crate::state::audit(
+                        Self::NAME,
+                        ctx,
+                        crate::state::AuditOutcome::NotFound,
+                        Some(&default.workflow_id),
+                    );
+                    StartRunBatchErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: crate::state::workflow_not_found_message(
+                                &default.workflow_id,
+                            ),
+                        },
+                    )
+                })?;
+            // The batch records the workflow's CANONICAL id, not the text the request spelled
+            // it with, so every reader agrees with every other lookup.
+            let workflow_id = workflow.id.clone();
+            let workflow_uuid = Some(workflow.uuid.clone());
+            let workflow_name = workflow.name.clone();
+            let definition = workflow.definition.clone();
+            let digest = workflow.digest.clone();
+            let accelerators = workflow.accelerators.clone();
+            let engine = workflow.engine.clone();
+            let main = workflow.main.clone();
+            let definition_content = workflow.definition_content.clone();
+            let parameter_template = workflow.parameter_template.clone();
+            let workflow_storage_capacity = workflow.storage_capacity;
+            let workflow_storage_type = workflow.storage_type.clone();
+
+            // `cacheId` and `runGroupId` name resources this emulator DOES hold, so each is
+            // RESOLVED against its store: an id no record carries is "not found", and one
+            // that resolves binds every run of the batch to that record under its own
+            // canonical id.
+            let cache = match default.cache_id.as_deref() {
+                Some(cache_id) => Some(store.run_cache(cache_id).cloned().ok_or_else(|| {
+                    crate::state::audit(
+                        Self::NAME,
+                        ctx,
+                        crate::state::AuditOutcome::NotFound,
+                        Some(cache_id),
+                    );
+                    StartRunBatchErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: crate::state::run_cache_not_found_message(cache_id),
+                        },
+                    )
+                })?),
+                None => None,
+            };
+            let run_group_id = match default.run_group_id.as_deref() {
+                Some(requested) => Some(
+                    store
+                        .run_group(requested)
+                        .map(|group| group.id.clone())
+                        .ok_or_else(|| {
+                            crate::state::audit(
+                                Self::NAME,
+                                ctx,
+                                crate::state::AuditOutcome::NotFound,
+                                Some(requested),
+                            );
+                            StartRunBatchErrorModeled::ResourceNotFoundException(
+                                ResourceNotFoundException {
+                                    message: crate::state::run_group_not_found_message(requested),
+                                },
+                            )
+                        })?,
+                ),
+                None => None,
+            };
+
+            // One precedence order for every member a run of the batch resolves: the run's
+            // own setting, then the configuration the batch shares, then the workflow's
+            // default, then the value the member's own documentation names.
+            let storage_type = default
+                .storage_type
+                .clone()
+                .or(workflow_storage_type)
+                .unwrap_or_else(|| crate::state::DEFAULT_RUN_STORAGE_TYPE.to_string());
+            let storage_capacity = if storage_type == crate::state::STORAGE_TYPE_STATIC {
+                Some(
+                    default
+                        .storage_capacity
+                        .or(workflow_storage_capacity)
+                        .unwrap_or(crate::state::DEFAULT_RUN_STORAGE_CAPACITY),
+                )
+            } else {
+                None
+            };
+            let retention_mode = default
+                .retention_mode
+                .clone()
+                .unwrap_or_else(|| crate::state::DEFAULT_RUN_RETENTION_MODE.to_string());
+            // `DefaultRunSetting` models no `outputUriPrefixMode`, so every run of a batch
+            // lands under the mode that member's own documentation names for a request that
+            // did not specify one.
+            let output_uri_prefix_mode =
+                crate::state::DEFAULT_RUN_OUTPUT_URI_PREFIX_MODE.to_string();
+
+            // The batch's identity and the metadata it was created with: the record the
+            // token already names, or freshly minted values for a token this service has not
+            // seen. A batch's id, ARN, UUID, name, tags and creation instant are set by the
+            // call that created it and are not re-written by a later call under the same
+            // token.
+            let (key, id, arn, uuid, name, tags, status, creation_time_ms, status_due_at_ms) =
+                match replayed.and_then(|key| store.run_batches.get(&key).map(|batch| (key, batch)))
+                {
+                    Some((key, batch)) => (
+                        key,
+                        batch.id.clone(),
+                        batch.arn.clone(),
+                        batch.uuid.clone(),
+                        batch.name.clone(),
+                        batch.tags.clone(),
+                        batch.status.clone(),
+                        batch.creation_time_ms,
+                        batch.status_due_at_ms,
+                    ),
+                    None => {
+                        if store.run_batches.len() >= crate::state::MAX_RUN_BATCHES {
+                            crate::state::audit(
+                                Self::NAME,
+                                ctx,
+                                crate::state::AuditOutcome::QuotaExceeded,
+                                Some(&workflow_id),
+                            );
+                            return Err(
+                                StartRunBatchErrorModeled::ServiceQuotaExceededException(
+                                    ServiceQuotaExceededException {
+                                        message: format!(
+                                            "this account already holds the maximum of {} run \
+                                             batches",
+                                            crate::state::MAX_RUN_BATCHES
+                                        ),
+                                    },
+                                )
+                                .into(),
+                            );
+                        }
+                        let (key, id) = store.next_run_batch_id();
+                        let arn = crate::state::batch_arn(&region, &id);
+                        (
+                            key,
+                            id,
+                            arn,
+                            uuid.clone(),
+                            input.batch_name.clone(),
+                            input
+                                .tags
+                                .clone()
+                                .map(|tags| tags.into_iter().collect())
+                                .unwrap_or_default(),
+                            // "Returns CREATING while the batch is being initialized."
+                            crate::state::BATCH_STATUS_CREATING.to_string(),
+                            now_ms,
+                            // Armed below, once the runs this batch is to submit have been
+                            // carried out.
+                            None,
+                        )
+                    }
+                };
+
+            // PLAN the runs: one record per run setting, with the id, ARN and UUID it will
+            // carry already minted, so submitting it later is an insert and nothing about it
+            // is decided after this call answered.
+            let mut plan = Vec::with_capacity(settings.len());
+            for setting in &settings {
+                // A run needs a destination: the run's own `outputUri` when it names one,
+                // else the one the batch shares. A run setting that has neither names no
+                // destination at all, which is not a run this service can start.
+                let output_uri = setting
+                    .output_uri
+                    .clone()
+                    .or_else(|| default.output_uri.clone())
+                    .ok_or_else(|| {
+                        refuse_validation(format!(
+                            "run setting {} names no outputUri, and defaultRunSetting names \
+                             none either",
+                            setting.run_setting_id
+                        ))
+                    })?;
+                let parameters = setting
+                    .parameters
+                    .clone()
+                    .or_else(|| default.parameters.clone());
+                // "The run cannot include any parameters that are not defined in the
+                // parameter template": the template is the workflow's declared input
+                // surface, so a run of the batch naming anything outside it is refused
+                // rather than planned.
+                if let Some(undefined) =
+                    crate::state::undefined_parameters(&parameter_template, parameters.as_ref())
+                {
+                    return Err(refuse_validation(format!(
+                        "run setting {} names parameters [{undefined}], which the workflow's \
+                         parameterTemplate does not define",
+                        setting.run_setting_id
+                    )));
+                }
+                let (_, run_id) = store.next_run_id();
+                let run_arn = crate::state::run_arn(&region, &run_id);
+                let run_output_uri = crate::state::run_output_uri(
+                    &output_uri,
+                    &run_id,
+                    &output_uri_prefix_mode,
+                );
+                let run = crate::state::Run {
+                    id: run_id,
+                    arn: run_arn,
+                    uuid: crate::state::fresh_uuid(),
+                    workflow_id: workflow_id.clone(),
+                    workflow_type: workflow_type.clone(),
+                    workflow_uuid: workflow_uuid.clone(),
+                    workflow_name: workflow_name.clone(),
+                    // Refused above, so no run planned here can carry one.
+                    workflow_version_name: None,
+                    networking_mode: default.networking_mode.clone(),
+                    scratch_storage_mode: default.scratch_storage_mode.clone(),
+                    source_run_id: None,
+                    role_arn: default.role_arn.clone(),
+                    name: setting.name.clone().or_else(|| default.name.clone()),
+                    run_group_id: run_group_id.clone(),
+                    batch_id: Some(id.clone()),
+                    cache_id: cache.as_ref().map(|cache| cache.id.clone()),
+                    // The cache's own default applies when the batch names no behaviour,
+                    // exactly as it does for a single run.
+                    cache_behavior: default
+                        .cache_behavior
+                        .clone()
+                        .or_else(|| cache.as_ref().map(|cache| cache.cache_behavior.clone())),
+                    priority: setting.priority.or(default.priority),
+                    parameters,
+                    // `RunParameters` in a file is a `StartRun` member; a batch's run
+                    // settings carry the document itself.
+                    parameters_uri: None,
+                    engine_settings: setting
+                        .engine_settings
+                        .clone()
+                        .or_else(|| default.engine_settings.clone()),
+                    storage_capacity,
+                    storage_type: storage_type.clone(),
+                    output_uri,
+                    run_output_uri,
+                    output_uri_prefix_mode: output_uri_prefix_mode.clone(),
+                    requester_pays_enabled: default
+                        .requester_pays_enabled
+                        .unwrap_or(crate::state::DEFAULT_RUN_REQUESTER_PAYS_ENABLED),
+                    log_level: default.log_level.clone(),
+                    retention_mode: retention_mode.clone(),
+                    accelerators: accelerators.clone(),
+                    session_policy: default.session_policy.clone(),
+                    definition: definition.clone(),
+                    digest: digest.clone(),
+                    // Replaced by the performance below, before the batch's clock is armed:
+                    // until then nothing is owed, so no reader can reach a run submitted
+                    // from a performance that had not finished.
+                    execution: crate::state::RunExecution::default(),
+                    // A submitted run starts in the modelled non-terminal `PENDING` and walks
+                    // its own progression from the instant its submission falls due.
+                    status: crate::state::RUN_STATUS_SEQUENCE[0].to_string(),
+                    status_message: None,
+                    failure_reason: None,
+                    creation_time_ms: now_ms,
+                    start_time_ms: None,
+                    stop_time_ms: None,
+                    status_due_at_ms: None,
+                    // "These tags are not inherited by individual runs. To tag individual
+                    // runs, use defaultRunSetting.runTags" — and a run setting's own
+                    // `runTags` replace the batch's as a whole, never merge with them.
+                    tags: setting
+                        .run_tags
+                        .clone()
+                        .or_else(|| default.run_tags.clone())
+                        .map(|tags| tags.into_iter().collect())
+                        .unwrap_or_default(),
+                };
+                plan.push(crate::state::PlannedBatchRun {
+                    run_setting_id: setting.run_setting_id.clone(),
+                    run,
+                });
+            }
+
+            // The configuration the batch shares, as it was RESOLVED: the canonical ids of
+            // the resources it names and the defaults the request left to the service, so
+            // `GetBatch` reports what every run of the batch actually runs under.
+            let mut default_run_setting = default.clone();
+            default_run_setting.workflow_id = workflow_id.clone();
+            default_run_setting.workflow_type = Some(workflow_type.clone());
+            default_run_setting.cache_id = cache.as_ref().map(|cache| cache.id.clone());
+            default_run_setting.run_group_id = run_group_id.clone();
+            default_run_setting.storage_type = Some(storage_type.clone());
+            default_run_setting.storage_capacity = storage_capacity;
+            default_run_setting.retention_mode = Some(retention_mode.clone());
+
+            let batch = crate::state::RunBatch {
+                id: id.clone(),
+                arn: arn.clone(),
+                uuid: uuid.clone(),
+                name,
+                status,
+                tags,
+                default_run_setting,
+                workflow_id,
+                run_group_id,
+                total_runs: i32::try_from(plan.len()).unwrap_or(i32::MAX),
+                plan,
+                entries: Vec::new(),
+                creation_time_ms,
+                submitted_time_ms: None,
+                processed_time_ms: None,
+                failed_time_ms: None,
+                failure_reason: None,
+                status_due_at_ms,
+            };
+            let status = batch.status.clone();
+            let tags = batch.tags_output();
+            // Which runs the performances below belong to, by the ids this call minted for
+            // them, so no performance can land on a run it was not carried out for.
+            let performed: Vec<(String, Option<::aws_smithy_types::Document>)> = batch
+                .plan
+                .iter()
+                .map(|planned| (planned.run.id.clone(), planned.run.parameters.clone()))
+                .collect();
+            store.run_batches.insert(key, batch);
+            // The token names THIS batch, which is the one a later call under it answers
+            // with.
+            store.remember(
+                crate::state::IdempotencyScope::StartRunBatch,
+                input.request_id.clone(),
+                key,
+            );
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::RunBatchStarted,
+                Some(&id),
+            );
+            (
+                id,
+                arn,
+                uuid,
+                status,
+                tags,
+                // What the performances below are carried out from and with.
+                (engine, main, definition_content, performed),
+            )
+        };
+        let (engine, main, definition_content, performed) = performed;
+
+        // CARRY THE BATCH'S RUNS OUT, on a blocking thread rather than on this async worker,
+        // for the reason `StartRun` carries one run out there: the work is caller-supplied
+        // definition text, bounded in host state the definition cannot reach, and keeping it
+        // off the worker leaves this process responsive to every other request while it runs.
+        // Each run is performed with its OWN resolved parameters, so no two runs of the batch
+        // share an outcome they did not both establish — and the runs of one batch share ONE
+        // wall-clock budget (`MAX_BATCH_PERFORMANCE_TIME`), so the work a batch asks for is
+        // bounded as a whole and not only per run: a run left unperformed once the budget is
+        // spent is submitted carrying the outcome a run nothing was carried out for carries.
+        let executions = ::tokio::task::spawn_blocking(move || {
+            let budget_until = ::std::time::Instant::now() + crate::state::MAX_BATCH_PERFORMANCE_TIME;
+            performed
+                .into_iter()
+                .map(|(run_id, parameters)| {
+                    let execution = if ::std::time::Instant::now() < budget_until {
+                        crate::state::execute_run(
+                            engine.as_deref(),
+                            &definition_content,
+                            main.as_deref(),
+                            parameters.as_ref(),
+                        )
+                    } else {
+                        crate::state::RunExecution::default()
+                    };
+                    (run_id, execution)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+
+        // The batch's progression is owed FROM HERE: the runs it will submit have been
+        // carried out, so the clock is armed once and never before — which is why no reader
+        // can observe a submitted run whose performance had not finished. A batch a cancel
+        // reached in the meantime has drained its plan and carries its own due instant, so
+        // nothing is armed over it.
+        let settled_at_ms = crate::state::now_epoch_millis();
+        {
+            let mut store = state.lock();
+            if let Some(batch) = store.run_batch_mut(&id) {
+                for (run_id, execution) in executions {
+                    if let Some(planned) = batch
+                        .plan
+                        .iter_mut()
+                        .find(|planned| planned.run.id == run_id)
+                    {
+                        planned.run.execution = execution;
+                    }
+                }
+                if batch.status == crate::state::BATCH_STATUS_CREATING
+                    && batch.status_due_at_ms.is_none()
+                {
+                    batch.arm(settled_at_ms);
+                }
+            }
+        }
+
+        Ok(StartRunBatchOutput {
+            arn: Some(arn),
+            id: Some(id),
+            status: Some(status),
+            tags,
+            uuid: Some(uuid),
+        })
     }
 }

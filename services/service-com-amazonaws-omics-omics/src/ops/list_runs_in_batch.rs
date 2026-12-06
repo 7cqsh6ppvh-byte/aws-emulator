@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListRunsInBatch
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListRunsInBatch`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListRunsInBatch::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Lists the runs of the stored run batch the `batchId` names, in the order the start listed
+//! them: "Use this operation to map each runSettingId to its HealthOmics-generated runId, and
+//! to check the submission status of each run." A run the batch has not submitted yet is
+//! reported under its `runSettingId` with no run id, because no run has been started for it
+//! yet. An id no batch this emulator holds carries answers `ResourceNotFoundException` (HTTP
+//! 404).
 //!
 //! ## Shape of an operation
 //!
@@ -131,6 +128,53 @@ impl From<ListRunsInBatchErrorModeled> for ListRunsInBatchError {
     }
 }
 
+/// A page token naming the POSITION in the batch's own run order that the NEXT page starts
+/// at. The codec and the page bound are [`crate::state::encode_page_token`] /
+/// [`crate::state::decode_page_token`] and [`crate::state::MAX_LIST_PAGE_SIZE`], shared with
+/// this crate's other listings; this wrapper only renders an unreadable token as THIS
+/// operation's 400 refusal.
+fn decode_page_token(token: &str) -> Result<u64, ListRunsInBatchError> {
+    crate::state::decode_page_token(crate::state::RUNS_IN_BATCH_PAGE_TOKEN_TAG, token).ok_or_else(
+        || {
+            ListRunsInBatchErrorModeled::ValidationException(ValidationException {
+                message: "startingToken is not a pagination token issued by ListRunsInBatch"
+                    .to_string(),
+            })
+            .into()
+        },
+    )
+}
+
+/// One run of the batch as this listing's item: every member `RunBatchListItem` models, read
+/// from the batch's own entry for that run, so an item and the batch's submission summary
+/// cannot disagree about what became of it.
+fn reported(entry: &crate::state::BatchRunEntry) -> RunBatchListItem {
+    RunBatchListItem {
+        run_setting_id: Some(entry.run_setting_id.clone()),
+        run_id: entry.run_id.clone(),
+        run_internal_uuid: entry.run_uuid.clone(),
+        run_arn: entry.run_arn.clone(),
+        submission_status: Some(entry.submission_status().to_string()),
+        submission_failure_reason: entry.submission_failure_reason.clone(),
+        submission_failure_message: entry.submission_failure_message.clone(),
+    }
+}
+
+/// A run the batch has PLANNED but not submitted yet: it has a `runSettingId` and nothing
+/// else, because no run has been started for it and no submission has been made, so no run
+/// id and no `SubmissionStatus` is reported for it.
+fn planned(run_setting_id: &str) -> RunBatchListItem {
+    RunBatchListItem {
+        run_setting_id: Some(run_setting_id.to_string()),
+        run_id: None,
+        run_internal_uuid: None,
+        run_arn: None,
+        submission_status: None,
+        submission_failure_reason: None,
+        submission_failure_message: None,
+    }
+}
+
 /// The `ListRunsInBatch` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -167,18 +211,140 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListRunsInBatch` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListRunsInBatchErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListRunsInBatch"))
+        // Every branch below records the call through `crate::state::audit`, so one log
+        // reader sees the whole slice's traffic and not only its state changes.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            ListRunsInBatchErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics run store is unavailable".to_string(),
+            })
+        })?;
+
+        // "Only one filter per call is supported": a request naming two of them asks for a
+        // narrowing this operation does not serve, so it is refused rather than answered with
+        // one of the filters silently ignored.
+        let filters = [
+            input.submission_status.as_deref(),
+            input.run_setting_id.as_deref(),
+            input.run_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .count();
+        if filters > 1 {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&input.batch_id),
+            );
+            return Err(
+                ListRunsInBatchErrorModeled::ValidationException(ValidationException {
+                    message: "only one of submissionStatus, runSettingId and runId may be \
+                              specified"
+                        .to_string(),
+                })
+                .into(),
+            );
+        }
+
+        let page_size = input
+            .max_items
+            .map_or(crate::state::MAX_LIST_PAGE_SIZE, |requested| {
+                requested.clamp(1, crate::state::MAX_LIST_PAGE_SIZE as i32) as usize
+            });
+        let start = match input.starting_token.as_deref().map(decode_page_token) {
+            Some(Err(refusal)) => {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx,
+                    crate::state::AuditOutcome::ValidationRefused,
+                    None,
+                );
+                return Err(refusal);
+            }
+            Some(Ok(start)) => start,
+            None => 0,
+        };
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut store = state.lock();
+        store.settle(now_ms);
+
+        let batch = store.run_batch(&input.batch_id).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.batch_id),
+            );
+            ListRunsInBatchErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::batch_not_found_message(&input.batch_id),
+            })
+        })?;
+
+        // The batch's runs in the order the start listed them: the ones it has acted on, then
+        // the ones it has not submitted yet. A submission moves a run from the second group to
+        // the END of the first, so the order is the request's own throughout and a token that
+        // names a position resumes the same walk on a later call.
+        let order = batch
+            .entries
+            .iter()
+            .map(reported)
+            .chain(
+                batch
+                    .plan
+                    .iter()
+                    .map(|planned_run| planned(&planned_run.run_setting_id)),
+            )
+            .enumerate()
+            .skip(usize::try_from(start).unwrap_or(usize::MAX));
+
+        let mut runs = Vec::with_capacity(page_size.min(batch.total_runs.max(0) as usize));
+        let mut next_token = None;
+        for (position, item) in order {
+            let kept = input
+                .submission_status
+                .as_deref()
+                .is_none_or(|status| item.submission_status.as_deref() == Some(status))
+                && input
+                    .run_setting_id
+                    .as_deref()
+                    .is_none_or(|setting| item.run_setting_id.as_deref() == Some(setting))
+                && input
+                    .run_id
+                    .as_deref()
+                    .is_none_or(|run_id| item.run_id.as_deref() == Some(run_id));
+            if !kept {
+                continue;
+            }
+            // The first run that does not fit becomes the next page's start, and only then is
+            // a `nextToken` emitted — the last page carries none.
+            if runs.len() == page_size {
+                next_token = Some(crate::state::encode_page_token(
+                    crate::state::RUNS_IN_BATCH_PAGE_TOKEN_TAG,
+                    position as u64,
+                ));
+                break;
+            }
+            runs.push(item);
+        }
+
+        crate::state::audit(
+            Self::NAME,
+            ctx,
+            crate::state::AuditOutcome::Reported,
+            Some(&batch.id),
+        );
+
+        Ok(ListRunsInBatchOutput {
+            runs: Some(runs),
+            next_token,
+        })
     }
 }

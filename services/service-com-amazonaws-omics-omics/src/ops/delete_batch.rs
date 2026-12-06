@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteBatch
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteBatch`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteBatch::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Deletes the stored run batch the `batchId` names: "Deletes a run batch resource and its
+//! associated metadata. This operation does not delete the individual workflow runs", so the
+//! runs the batch submitted stay readable under their own ids and only the batch's record is
+//! reclaimed. "After DeleteBatch completes, the batch metadata is no longer accessible", so
+//! every later call naming that id answers `ResourceNotFoundException` (HTTP 404) — as does a
+//! delete of an id no batch ever carried. A batch that is still live does not satisfy that
+//! state requirement, so it answers `ValidationException` (HTTP 400).
 //!
 //! ## Shape of an operation
 //!
@@ -179,18 +177,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteBatch` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteBatchErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteBatch"))
+        // Every branch below records the call through `crate::state::audit`: a delete changes
+        // the store, so the log is where its effect stays attributable.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            DeleteBatchErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics run store is unavailable".to_string(),
+            })
+        })?;
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut store = state.lock();
+        // Settle first, so the state this call is judged against is the one every other
+        // reader would report: a batch the clock has already settled is deletable.
+        store.settle(now_ms);
+
+        let batch = store.run_batch(&input.batch_id).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.batch_id),
+            );
+            DeleteBatchErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::batch_not_found_message(&input.batch_id),
+            })
+        })?;
+        // "DeleteBatch requires the batch to be in a terminal state: PROCESSED, FAILED,
+        // CANCELLED, RUNS_DELETE_FAILED, or RUNS_DELETED." A batch still being set up, still
+        // submitting, still running its runs or still winding down does not satisfy that
+        // constraint, which is what the modelled `ValidationException` states — the same
+        // answer this API gives a `DeleteRun` whose run is still active, rather than the
+        // conflict wording reserved for a cancel or delete already in flight.
+        if !batch.deletable() {
+            let (id, status) = (batch.id.clone(), batch.status.clone());
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&id),
+            );
+            return Err(
+                DeleteBatchErrorModeled::ValidationException(ValidationException {
+                    message: crate::state::batch_not_deletable_message(&id, &status),
+                })
+                .into(),
+            );
+        }
+
+        let id = batch.id.clone();
+        store.remove_run_batch(&id);
+        crate::state::audit(
+            Self::NAME,
+            ctx,
+            crate::state::AuditOutcome::RunBatchDeleted,
+            Some(&id),
+        );
+
+        Ok(DeleteBatchOutput)
     }
 }

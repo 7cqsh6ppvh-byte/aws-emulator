@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetBatch
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetBatch`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reports the stored run batch the `batchId` names: its id, ARN, UUID, name, status,
+//! tags, the configuration every run of it shares, its submission and run summaries and
+//! the instants its own steps fell due. An id no batch this emulator holds carries answers
+//! `ResourceNotFoundException` (HTTP 404).
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetBatch::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reporting only: the one thing it writes is what the CLOCK already made due — the
+//! batch's own status steps, the submission of the runs it planned, and the statuses those
+//! runs owed — all of which was owed at the same instant whether or not anybody read it.
+//! Every count it reports is read off the batch's entries and off the RUN STORE, so a run
+//! it reports is one `GetRun` serves.
 //!
 //! ## Shape of an operation
 //!
@@ -180,18 +181,63 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetBatch` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetBatchErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetBatch"))
+        // Every branch below records the call through `crate::state::audit`, so one log
+        // reader sees the whole slice's traffic and not only its state changes.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            GetBatchErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics run store is unavailable".to_string(),
+            })
+        })?;
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut store = state.lock();
+        store.settle(now_ms);
+
+        let batch = store.run_batch(&input.batch_id).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.batch_id),
+            );
+            GetBatchErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::batch_not_found_message(&input.batch_id),
+            })
+        })?;
+        crate::state::audit(
+            Self::NAME,
+            ctx,
+            crate::state::AuditOutcome::Reported,
+            Some(&batch.id),
+        );
+
+        Ok(GetBatchOutput {
+            id: Some(batch.id.clone()),
+            arn: Some(batch.arn.clone()),
+            uuid: Some(batch.uuid.clone()),
+            name: batch.name.clone(),
+            status: Some(batch.status.clone()),
+            tags: batch.tags_output(),
+            total_runs: Some(batch.total_runs),
+            default_run_setting: Some(batch.default_run_setting.clone()),
+            submission_summary: Some(batch.submission_summary()),
+            run_summary: Some(store.batch_run_summary(batch)),
+            creation_time: Some(crate::state::timestamp(batch.creation_time_ms)),
+            // "The timestamp when all run submissions completed" / "when all run executions
+            // completed" / "when the batch transitioned to a FAILED status": each is
+            // reported only once that step has fallen due for this batch.
+            submitted_time: batch.submitted_time_ms.map(crate::state::timestamp),
+            processed_time: batch.processed_time_ms.map(crate::state::timestamp),
+            failed_time: batch.failed_time_ms.map(crate::state::timestamp),
+            // "Present only when status is FAILED" — the record carries a reason only for a
+            // batch whose own setup did not succeed.
+            failure_reason: batch.failure_reason.clone(),
+        })
     }
 }

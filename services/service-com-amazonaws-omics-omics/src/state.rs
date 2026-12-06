@@ -69,6 +69,11 @@ pub use workflow_execution::*;
 mod run_outputs;
 pub use run_outputs::*;
 
+/// The batch of runs one call starts, and how its own status, its submissions and the runs
+/// it starts are kept.
+mod run_batches;
+pub use run_batches::*;
+
 /// The ARN service namespace for this service (`arnNamespace`/sigv4 name `omics`).
 pub const ARN_SERVICE: &str = "omics";
 
@@ -1389,6 +1394,9 @@ pub struct Run {
     pub role_arn: String,
     pub name: Option<String>,
     pub run_group_id: Option<String>,
+    /// The run batch that started this run, when a `StartRunBatch` did: "The batch
+    /// identifier" `GetRun` reports. A run `StartRun` started belongs to no batch.
+    pub batch_id: Option<String>,
     pub cache_id: Option<String>,
     pub cache_behavior: Option<String>,
     pub priority: Option<i32>,
@@ -1748,6 +1756,7 @@ pub enum IdempotencyScope {
     CreateReferenceStore,
     CreateRunCache,
     CreateRunGroup,
+    StartRunBatch,
 }
 
 /// Per-service state for com-amazonaws-omics-omics. A handler reaches it through
@@ -1788,6 +1797,8 @@ pub struct ComAmazonawsOmicsOmicsState {
     /// created, so a replayed `@idempotencyToken` answers with the original resource
     /// instead of minting a second one.
     pub idempotency: HashMap<(IdempotencyScope, String), u64>,
+    /// Every run batch, keyed by its numeric id, in creation order for the same reason.
+    pub run_batches: BTreeMap<u64, RunBatch>,
     next_workflow_id: u64,
     next_run_id: u64,
     next_sequence_store_id: u64,
@@ -1797,6 +1808,7 @@ pub struct ComAmazonawsOmicsOmicsState {
     next_run_cache_id: u64,
     next_run_group_id: u64,
     next_share_key: u64,
+    next_run_batch_id: u64,
 }
 
 impl ComAmazonawsOmicsOmicsState {
@@ -1816,6 +1828,10 @@ impl ComAmazonawsOmicsOmicsState {
         for read_set in self.read_sets.values_mut() {
             read_set.settle(now_ms);
         }
+        // The batches settle LAST: a batch's own end state is read off the runs it submitted,
+        // so it is graded on the statuses every other reader would report, and the runs this
+        // settles INTO the store are settled as they are inserted.
+        self.settle_run_batches(now_ms);
         // A run cache owes the clock nothing: no value of the modelled
         // `RunCacheStatus` enum is a transient "being created" state, so a cache is
         // usable from the moment its create answered and no transition is ever due.
@@ -2250,6 +2266,7 @@ impl ComAmazonawsOmicsOmicsState {
             IdempotencyScope::CreateReferenceStore => self.reference_stores.contains_key(&id),
             IdempotencyScope::CreateRunCache => self.run_caches.contains_key(&id),
             IdempotencyScope::CreateRunGroup => self.run_groups.contains_key(&id),
+            IdempotencyScope::StartRunBatch => self.run_batches.contains_key(&id),
         };
         if still_held {
             return Some(id);
@@ -2271,6 +2288,7 @@ impl ComAmazonawsOmicsOmicsState {
             let reference_stores = &self.reference_stores;
             let run_caches = &self.run_caches;
             let run_groups = &self.run_groups;
+            let run_batches = &self.run_batches;
             self.idempotency.retain(|key, id| match key.0 {
                 IdempotencyScope::CreateWorkflow => workflows.contains_key(id),
                 IdempotencyScope::StartRun => runs.contains_key(id),
@@ -2278,6 +2296,7 @@ impl ComAmazonawsOmicsOmicsState {
                 IdempotencyScope::CreateReferenceStore => reference_stores.contains_key(id),
                 IdempotencyScope::CreateRunCache => run_caches.contains_key(id),
                 IdempotencyScope::CreateRunGroup => run_groups.contains_key(id),
+                IdempotencyScope::StartRunBatch => run_batches.contains_key(id),
             });
         }
         if self.idempotency.len() < MAX_IDEMPOTENCY_TOKENS {
@@ -2343,6 +2362,16 @@ pub const MULTIPART_READ_SET_UPLOAD_PAGE_TOKEN_TAG: &str = "mrsu_";
 /// The same, for `ListReadSets`. A read set is keyed by its numeric `readSetId`, so that
 /// listing's token names the read set the next page resumes at.
 pub const READ_SET_PAGE_TOKEN_TAG: &str = "rs_";
+
+/// The same, for `ListBatch`. A run batch is keyed by its numeric `BatchId`, so that
+/// listing's token names the batch the next page resumes at.
+pub const BATCH_PAGE_TOKEN_TAG: &str = "batch_";
+
+/// The same, for `ListRunsInBatch`. One run of a batch is keyed by its POSITION in the
+/// order the start listed it, so that listing's token names the position the next page
+/// resumes at; the tag is still distinct from every other, so no token can resume another
+/// listing's walk.
+pub const RUNS_IN_BATCH_PAGE_TOKEN_TAG: &str = "rib_";
 
 /// A page token naming the record the NEXT page of a listing starts at, by that
 /// record's own key.
@@ -2734,6 +2763,14 @@ pub enum AuditOutcome {
     WorkflowVersionDeleted,
     /// A run was minted and stored against a stored workflow.
     RunStarted,
+    /// A run batch was minted and stored, with the runs it is to submit planned and carried
+    /// out.
+    RunBatchStarted,
+    /// A stored run batch was cancelled: it submits nothing further, the runs it had
+    /// submitted are winding down, and the clock owes it the cancelled end state.
+    RunBatchCancelled,
+    /// A stored run batch was removed from the store.
+    RunBatchDeleted,
     /// A stored run was removed from the store.
     RunDeleted,
     /// A stored run was cancelled: it is winding down and the clock owes it the
@@ -2806,6 +2843,9 @@ impl AuditOutcome {
             Self::WorkflowVersionCreated => "workflow-version-created",
             Self::WorkflowVersionDeleted => "workflow-version-deleted",
             Self::RunStarted => "run-started",
+            Self::RunBatchStarted => "run-batch-started",
+            Self::RunBatchCancelled => "run-batch-cancelled",
+            Self::RunBatchDeleted => "run-batch-deleted",
             Self::RunDeleted => "run-deleted",
             Self::RunCancelled => "run-cancelled",
             Self::SequenceStoreCreated => "sequence-store-created",

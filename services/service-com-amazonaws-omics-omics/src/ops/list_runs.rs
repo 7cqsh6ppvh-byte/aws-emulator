@@ -226,27 +226,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle(now_ms);
 
-        // A `batchId` names a run batch, whose create (`StartRunBatch`) is still a 501 in
-        // this crate, so no stored run can belong to one — `StartRun` refuses that member
-        // for the same reason. The filter is refused rather than answered with an empty
-        // 200 page, which would read as "the batch exists and has no runs".
-        if let Some(value) = input.batch_id.as_deref() {
-            crate::state::audit(
-                Self::NAME,
-                ctx,
-                crate::state::AuditOutcome::NotFound,
-                Some(value),
-            );
-            return Err(ListRunsErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: format!(
-                        "batchId names run batch {value}, which does not exist in this \
-                         region; run batches are not emulated yet"
-                    ),
-                },
-            )
-            .into());
-        }
+        // A `batchId` names a run batch, which this crate now holds (`StartRunBatch`): an id
+        // no batch carries is "not found" rather than an empty page, and one that resolves
+        // narrows the listing to the runs that batch submitted. The batch's CANONICAL id is
+        // what the comparison uses, so the filter is insensitive to the spelling of a
+        // `^[0-9]+$` id in exactly the way every other lookup is.
+        let batch_id = match input.batch_id.as_deref() {
+            Some(requested) => Some(
+                store
+                    .run_batch(requested)
+                    .map(|batch| batch.id.clone())
+                    .ok_or_else(|| {
+                        crate::state::audit(
+                            Self::NAME,
+                            ctx,
+                            crate::state::AuditOutcome::NotFound,
+                            Some(requested),
+                        );
+                        ListRunsErrorModeled::ResourceNotFoundException(
+                            ResourceNotFoundException {
+                                message: crate::state::batch_not_found_message(requested),
+                            },
+                        )
+                    })?,
+            ),
+            None => None,
+        };
 
         // A `runGroupId` names a run group, which this crate holds: an id no group carries
         // is "not found" rather than an empty page, and one that resolves narrows the
@@ -289,7 +294,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .is_none_or(|status| run.status == status)
                 && run_group_id
                     .as_deref()
-                    .is_none_or(|group| run.run_group_id.as_deref() == Some(group));
+                    .is_none_or(|group| run.run_group_id.as_deref() == Some(group))
+                && batch_id
+                    .as_deref()
+                    .is_none_or(|batch| run.batch_id.as_deref() == Some(batch));
             if !kept {
                 continue;
             }
@@ -307,7 +315,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 id: Some(run.id.clone()),
                 status: Some(run.status.clone()),
                 workflow_id: Some(run.workflow_id.clone()),
-                batch_id: None,
+                batch_id: run.batch_id.clone(),
                 name: run.name.clone(),
                 priority: run.priority,
                 storage_capacity: run.storage_capacity,

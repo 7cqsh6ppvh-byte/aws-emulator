@@ -732,6 +732,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .clone()
                 .or_else(|| source.and_then(|run| run.name.clone())),
             run_group_id,
+            // A run `StartRun` started belongs to no batch: a batch's runs are the ones
+            // `StartRunBatch` submits.
+            batch_id: None,
             // The cache's CANONICAL id, not the text the request spelled it with, for
             // the same reason the workflow's is stored canonically.
             cache_id: cache.as_ref().map(|cache| cache.id.clone()),

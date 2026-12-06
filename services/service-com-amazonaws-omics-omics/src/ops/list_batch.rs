@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListBatch
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListBatch`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListBatch::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Lists the run batches this emulator holds, newest-last: the store's own key order IS
+//! creation order, so the walk is stable across calls and a `nextToken` simply names the
+//! batch the next page resumes at. `status`, `name` and `runGroupId` narrow the listing, and
+//! every item is read from the one stored record `GetBatch` answers from.
 //!
 //! ## Shape of an operation
 //!
@@ -123,6 +118,34 @@ impl From<ListBatchErrorModeled> for ListBatchError {
     }
 }
 
+/// A page token naming the run batch the NEXT page starts at. The codec and the page bound
+/// are [`crate::state::encode_page_token`] / [`crate::state::decode_page_token`] and
+/// [`crate::state::MAX_LIST_PAGE_SIZE`], shared with this crate's other listings; this
+/// wrapper only renders an unreadable token as THIS operation's 400 refusal.
+fn decode_page_token(token: &str) -> Result<u64, ListBatchError> {
+    crate::state::decode_page_token(crate::state::BATCH_PAGE_TOKEN_TAG, token).ok_or_else(|| {
+        ListBatchErrorModeled::ValidationException(ValidationException {
+            message: "startingToken is not a pagination token issued by ListBatch".to_string(),
+        })
+        .into()
+    })
+}
+
+/// One stored run batch as this listing's item: every member `BatchListItem` models, read
+/// from that record alone, so an item and `GetBatch` cannot disagree about the batch.
+fn reported(batch: &crate::state::RunBatch) -> BatchListItem {
+    BatchListItem {
+        id: Some(batch.id.clone()),
+        name: batch.name.clone(),
+        status: Some(batch.status.clone()),
+        // "The timestamp when the batch was created" — the same instant `GetBatch` reports as
+        // `creationTime`.
+        created_at: Some(crate::state::timestamp(batch.creation_time_ms)),
+        total_runs: Some(batch.total_runs),
+        workflow_id: Some(batch.workflow_id.clone()),
+    }
+}
+
 /// The `ListBatch` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -159,18 +182,88 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListBatch` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListBatchErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListBatch"))
+        // Every branch below records the call through `crate::state::audit`, so one log
+        // reader sees the whole slice's traffic and not only its state changes. A listing
+        // resolves no single resource, so its records carry
+        // `crate::state::AUDIT_NO_RESOURCE`.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            ListBatchErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics run store is unavailable".to_string(),
+            })
+        })?;
+
+        let page_size = input
+            .max_items
+            .map_or(crate::state::MAX_LIST_PAGE_SIZE, |requested| {
+                requested.clamp(1, crate::state::MAX_LIST_PAGE_SIZE as i32) as usize
+            });
+        let start = match input.starting_token.as_deref().map(decode_page_token) {
+            Some(Err(refusal)) => {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx,
+                    crate::state::AuditOutcome::ValidationRefused,
+                    None,
+                );
+                return Err(refusal);
+            }
+            Some(Ok(start)) => start,
+            None => 0,
+        };
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut store = state.lock();
+        store.settle(now_ms);
+
+        // Reserve no more than the store can actually yield.
+        let mut items = Vec::with_capacity(page_size.min(store.run_batches.len()));
+        let mut next_token = None;
+        // The store's key order IS creation order, so the walk is stable across calls and a
+        // token simply names the id the next page resumes at.
+        for (key, batch) in store.run_batches.range(start..) {
+            // Each filter narrows the listing to the batches carrying exactly that value; a
+            // batch the start left unnamed, or one that joined no run group, matches no
+            // requested name or group at all. A `runGroupId` is compared against the group's
+            // CANONICAL id, the one the start resolved, so the filter is insensitive to the
+            // spelling of a `^[0-9]+$` id in the way every other lookup is.
+            let kept = input
+                .status
+                .as_deref()
+                .is_none_or(|status| batch.status == status)
+                && input
+                    .name
+                    .as_deref()
+                    .is_none_or(|name| batch.name.as_deref() == Some(name))
+                && input.run_group_id.as_deref().is_none_or(|group| {
+                    crate::state::numeric_id(group)
+                        == batch.run_group_id.as_deref().and_then(crate::state::numeric_id)
+                });
+            if !kept {
+                continue;
+            }
+            // The first batch that does not fit becomes the next page's start, and only then
+            // is a `nextToken` emitted — the last page carries none.
+            if items.len() == page_size {
+                next_token = Some(crate::state::encode_page_token(
+                    crate::state::BATCH_PAGE_TOKEN_TAG,
+                    *key,
+                ));
+                break;
+            }
+            items.push(reported(batch));
+        }
+
+        crate::state::audit(Self::NAME, ctx, crate::state::AuditOutcome::Reported, None);
+
+        Ok(ListBatchOutput {
+            items: Some(items),
+            next_token,
+        })
     }
 }

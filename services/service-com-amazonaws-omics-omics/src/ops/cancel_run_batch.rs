@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CancelRunBatch
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CancelRunBatch`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CancelRunBatch::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Cancels the stored run batch the `batchId` names: the batch submits nothing further, the
+//! runs it had already submitted are asked to go no further (the same cancel `CancelRun`
+//! applies to one run), and the clock owes the batch its cancelled end state, so a caller
+//! reading straight afterwards still sees it winding down. An id no batch this emulator
+//! holds carries answers `ResourceNotFoundException` (HTTP 404); a batch in a state that
+//! admits no cancel answers `ValidationException` (HTTP 400).
 //!
 //! ## Shape of an operation
 //!
@@ -155,18 +152,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CancelRunBatch` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CancelRunBatchErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CancelRunBatch"))
+        // Every branch below records the call through `crate::state::audit`: a cancel changes
+        // the store, so the log is where its effect stays attributable.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            CancelRunBatchErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics run store is unavailable".to_string(),
+            })
+        })?;
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut store = state.lock();
+        // Settle first, so the state this call is judged against is the one every other
+        // reader would report.
+        store.settle(now_ms);
+
+        let batch = store.run_batch(&input.batch_id).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.batch_id),
+            );
+            CancelRunBatchErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::batch_not_found_message(&input.batch_id),
+            })
+        })?;
+        // "Cancel is only allowed on batches in PENDING, SUBMITTING, or INPROGRESS state"
+        // and "only one cancel or delete operation per batch is allowed at a time": a batch
+        // in any other state does not satisfy that constraint on the request, which is what
+        // the modelled `ValidationException` states — the same answer this API gives a
+        // `DeleteRun` whose run is still active, and a `DeleteBatch` whose batch is not
+        // terminal.
+        if !batch.cancellable() {
+            let (id, status) = (batch.id.clone(), batch.status.clone());
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&id),
+            );
+            return Err(
+                CancelRunBatchErrorModeled::ValidationException(ValidationException {
+                    message: crate::state::batch_not_cancellable_message(&id, &status),
+                })
+                .into(),
+            );
+        }
+
+        let id = batch.id.clone();
+        store.cancel_run_batch(&id, now_ms);
+        crate::state::audit(
+            Self::NAME,
+            ctx,
+            crate::state::AuditOutcome::RunBatchCancelled,
+            Some(&id),
+        );
+
+        Ok(CancelRunBatchOutput {})
     }
 }
