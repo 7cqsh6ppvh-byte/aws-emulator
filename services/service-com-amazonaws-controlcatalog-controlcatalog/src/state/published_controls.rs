@@ -1475,6 +1475,53 @@ pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
             (NIST_SP_800_53_R5, "SC-28"),
         ],
     },
+    ControlSeed {
+        slug: "require-ec2-security-group-no-public-admin-ingress",
+        // The control Amazon Web Services Control Tower publishes under the
+        // `CT.EC2.PR.4` designator, deployed as the CloudFormation hook that rejects a
+        // security group opening a remote server administration port to the internet.
+        //
+        // `name` and `description` below are NOT the catalog's published text: this
+        // crate holds no reading of those two members for this control, and they are
+        // @required output members, so they are worded here as this file words a
+        // proactive hook control (see the two rows above) — the emulator's wording for
+        // the class, naming the deployment the hook rejects. Every other published
+        // member of the row, the identifier and release instant in its published record
+        // included, is the catalog's own.
+        name: "Require an Amazon EC2 security group to restrict remote server \
+               administration ports at creation",
+        description: "Rejects a CloudFormation deployment that would create an Amazon \
+                      EC2 security group allowing ingress from 0.0.0.0/0 or ::/0 to the \
+                      remote server administration ports 22 and 3389.",
+        behavior: PROACTIVE,
+        severity: CRITICAL,
+        implementation_type: CLOUDFORMATION_HOOK,
+        implementation_identifier: None,
+        control_tower_identifier: None,
+        designators: &["CT.EC2.PR.4"],
+        scope: REGIONAL,
+        deployable_regions: GENERALLY_AVAILABLE_REGIONS,
+        parameters: NO_PARAMETERS,
+        // The hook evaluates the security group a template declares and the ingress rule
+        // declared against it, so the catalog publishes both resource types as governed.
+        governed_resources: &["AWS::EC2::SecurityGroup", "AWS::EC2::SecurityGroupIngress"],
+        governed_providers: AWS,
+        implements: "restrict-administrative-port-exposure",
+        frameworks: &[
+            // "Network integrity is protected".
+            (NIST_CSF_V1_1, "PR.AC-5"),
+            // "Boundary protection", and the enhancement over the access points traffic
+            // crosses the boundary at, numbered as the publication numbers enhancements.
+            (NIST_SP_800_53_R5, "SC-7"),
+            (NIST_SP_800_53_R5, "SC-7(5)"),
+            // "Information flow enforcement".
+            (NIST_SP_800_53_R5, "AC-4"),
+            // "Inbound traffic to the trusted network is restricted".
+            (PCI_DSS_V4_0, "1.3.1"),
+            // "Establish and maintain a secure network architecture".
+            (CIS_CONTROLS_V8_0, "12.2"),
+        ],
+    },
     // --- AWS Config managed rules: the rest of the Config-implemented catalog ----
     //
     // The catalog publishes a control for EVERY managed rule the implementing surface
@@ -2716,6 +2763,16 @@ pub(super) const PUBLISHED_CATALOG_RECORDS: &[PublishedCatalogRecord] = &[
         slug: "securityhub-config-1",
         identifier: "9r3or4f2x3aq1jrnma6ddfp2y",
         release_time: Some(1_779_840_000),
+    },
+    // The proactive control Control Tower publishes under its `CT.EC2.PR.4` designator,
+    // deployed as a CloudFormation hook. Both facts below are the catalog's own published
+    // record for that control: the identifier its published ARN carries and the instant
+    // the catalog publishes as the control's release time. Neither is derived from the
+    // row above or from anything in a request.
+    PublishedCatalogRecord {
+        slug: "require-ec2-security-group-no-public-admin-ingress",
+        identifier: "39o509cq5imkyls30q7qc6ynd",
+        release_time: Some(1_669_593_600),
     },
     // Two controls of the wider AWS Config-implemented surface: the catalog publishes
     // each of them under the identifier recorded here. Their release instants are a

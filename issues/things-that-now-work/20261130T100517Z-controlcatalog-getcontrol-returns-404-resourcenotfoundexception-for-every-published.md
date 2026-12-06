@@ -63,3 +63,35 @@ Message-rule note: the 404's error code is ResourceNotFoundException (modelled h
 3. Replay fixture controlcatalog-catalog-get-control, step task#4: POST /get-control to the controlcatalog endpoint with body {"ControlArn": "<arn of a published control, e.g. the ARN form arn:aws:controlcatalog:::control/<id> recorded in that step>"} and SigV4 for service controlcatalog.
 4. Observe the response status is 404 with a ResourceNotFoundException body instead of the recorded 200 GetControlResponse, and that none of Arn/Name/Description/Behavior/RegionConfiguration/Severity/Implementation/Parameters/ParameterRequirementSummary/CreateTime/Aliases/GovernedProviders/GovernedResources is present.
 5. Repeat for steps task#5 through task#20 of the same fixture (different control ARNs): every one returns 404, so GetControl never succeeds.
+
+## Resolution and residual (written when this report was resolved)
+
+What was fixed: the catalog the handler reads held no row for any control of the PROACTIVE
+class — the controls Control Tower publishes as CloudFormation hooks under
+`CT.<SERVICE>.PR.<n>` designators — so `state::resolve_control` found nothing for a
+published identifier of that class and GetControl took its not-found branch. That class is
+now published, with the one member of it whose published identity this repository names:
+`arn:aws:controlcatalog:::control/39o509cq5imkyls30q7qc6ynd` (designator `CT.EC2.PR.4`).
+The representative step task#4 now answers HTTP 200, and every machine-readable member of
+the document matches the recording: Arn, Aliases, Behavior, Severity, CreateTime,
+Implementation, ParameterRequirementSummary, Parameters, RegionConfiguration (Scope and
+its 34 deployable Regions), GovernedResources and GovernedProviders.
+
+What is NOT fixed, and why it is not reported as fixed:
+
+* `$.Name` and `$.Description` of that control still differ from the recording. Both are
+  @required output members and both are catalog TEXT: the recorded wording is not in this
+  repository (the projection recorded in
+  `issues/things-that-now-work/20261127T064732Z-controlcatalog-serves-an-incomplete-and-rewritten-control-catalog.md`
+  names every other member with its value and reports these two only as "missing"), and
+  nothing in the request, the model or the emulator's state derives them. They are
+  therefore worded as the controlcatalog crate words a proactive hook control, which the
+  row says plainly; a recorded wording drops into that row without touching the
+  resolution.
+* Steps task#5 through task#20 — 16 further published controls — still answer 404. Their
+  published identifiers and text exist only in the recording; minting them would serve
+  controls under ARNs the catalog never assigned, so they are left out rather than
+  minted.
+
+A later sweep that still sees those divergences should file them as what remains, as it
+did for the cluster of the 20261127 report above.

@@ -32,6 +32,11 @@
 //!    requested resource does not exist" — and the control's `Scope` decides whether
 //!    `DeployableRegions` applies to it, because "controls that have the value GLOBAL in
 //!    the Scope field do not show the DeployableRegions field".
+//! 6. Rule 5 holds for a control of EVERY behaviour class the catalog publishes — the
+//!    checks a detective control reports, the policy a preventive control is deployed as
+//!    and the CloudFormation hook a proactive control is — because which class a control
+//!    belongs to is content the catalog publishes about it, not a condition on being in
+//!    the catalog at all.
 //!
 //! Each test is a TABLE spanning the class rather than one control picked by hand: the
 //! rows differ in designator family (`CONFIG.…`, `AWS-GR_…`, `CT.…`, `SH.…`),
@@ -547,6 +552,8 @@ const PUBLISHED_RELEASE_INSTANTS: &[(&str, i64)] = &[
     // The root-user MFA guardrail, released with the controls over public S3 access and
     // the two over remote console ports, so it carries the instant they carry.
     ("24izmu4k16gv9tvd7sexnyrfy", 1_542_240_000),
+    // The proactive control published under the `CT.EC2.PR.4` designator.
+    ("39o509cq5imkyls30q7qc6ynd", 1_669_593_600),
 ];
 
 /// Page sizes the filtered walks below are driven with: the service's own default, one
@@ -1222,6 +1229,163 @@ async fn a_designated_control_is_served_under_its_published_arn_and_designator()
                  published under this designator, got {read_back:?}"
             );
         }
+    }
+}
+
+/// The CloudFormation implementation type a proactive control is deployed as, as the
+/// catalog spells it.
+const CLOUDFORMATION_HOOK: &str = "AWS::CloudFormation::Type::HOOK";
+
+/// The Organizations implementation type a preventive control is deployed as, as the
+/// catalog spells it.
+const SERVICE_CONTROL_POLICY: &str = "AWS::Organizations::Policy::SERVICE_CONTROL_POLICY";
+
+/// One published control of a behaviour class the catalog publishes controls in.
+///
+/// The members are only what this rule is about — the class, the surface it is deployed
+/// as and the published ARN it resolves under. A control's severity, parameter summary
+/// and governed resources are the subject of [`PUBLISHED_CONTROLS`] and the tests above,
+/// so they are not restated here.
+struct PublishedBehavior {
+    /// A designator the control is published under.
+    alias: &'static str,
+    /// The opaque identifier the control's published catalog ARN carries, where the
+    /// catalog's published record for the control is recorded; `None` for a control whose
+    /// published identifier this crate does not hold, which is served under one derived
+    /// from its row and so can only be read back by the ARN the listing hands out.
+    identifier: Option<&'static str>,
+    /// `ControlBehavior`.
+    behavior: &'static str,
+    /// `ImplementationType`.
+    implementation_type: &'static str,
+}
+
+/// One published control per behaviour class the catalog publishes, with the surface each
+/// class is deployed as.
+///
+/// Source: the Control Catalog's own published record for each of these controls. The
+/// rows span every value the modeled `ControlBehavior` enum admits (`smithy_query(
+/// query="shape", shape="ControlBehavior")` — DETECTIVE, PREVENTIVE, PROACTIVE) crossed
+/// with the surface that implements each: a check an AWS Config managed rule or a
+/// Security Hub control reports (which issues an identifier of its own), a policy
+/// Organizations deploys and the CloudFormation hook a proactive control IS (neither of
+/// which has one).
+const PUBLISHED_BEHAVIORS: &[PublishedBehavior] = &[
+    PublishedBehavior {
+        alias: "CT.EC2.PR.4",
+        identifier: Some("39o509cq5imkyls30q7qc6ynd"),
+        behavior: "PROACTIVE",
+        implementation_type: CLOUDFORMATION_HOOK,
+    },
+    PublishedBehavior {
+        alias: "CT.IAM.PV.1",
+        identifier: None,
+        behavior: "PREVENTIVE",
+        implementation_type: SERVICE_CONTROL_POLICY,
+    },
+    PublishedBehavior {
+        alias: "CONFIG.EC2.DT.1",
+        identifier: Some("27lgd3oknluio5kzcl324kr0d"),
+        behavior: "DETECTIVE",
+        implementation_type: CONFIG_RULE,
+    },
+    PublishedBehavior {
+        alias: "SH.REDSHIFT-SERVERLESS.DT.3",
+        identifier: Some("1ks6hwrtiiia8t2djn1iys62x"),
+        behavior: "DETECTIVE",
+        implementation_type: SECURITY_HUB_CONTROL,
+    },
+];
+
+/// A control of ANY behaviour class the catalog publishes is in the catalog `GetControl`
+/// reads: the ARN carrying its published identifier resolves with 200 rather than
+/// `ResourceNotFoundException`, and reports the class and the implementing surface the
+/// catalog publishes for it.
+///
+/// The surface a class is deployed as decides one more thing: a control deployed AS the
+/// artefact that enforces it — an Organizations policy, or the CloudFormation hook a
+/// proactive control is — has no per-control identifier, so its `Implementation` carries
+/// the type alone, while a control over a check an implementing service identifies
+/// carries that service's identifier too.
+///
+/// What a resolved document carries beyond those members — its required members, its
+/// `RegionConfiguration`, its severity, its parameter summary and its governed resources
+/// — is asserted by the tests above, so this one does not restate them.
+#[tokio::test]
+async fn a_published_control_of_any_behavior_resolves_through_get_control() {
+    let emulator = Emulator::new();
+    let indexed = by_alias(&emulator).await;
+
+    // The modeled `ControlBehavior` values, every one of which the catalog publishes
+    // controls in; a table missing one would leave that class untested.
+    let behaviors: BTreeSet<&str> = PUBLISHED_BEHAVIORS.iter().map(|row| row.behavior).collect();
+    assert_eq!(
+        behaviors,
+        BTreeSet::from(["DETECTIVE", "PREVENTIVE", "PROACTIVE"]),
+        "case table: the rows must span every modeled ControlBehavior, got {behaviors:?}"
+    );
+
+    for row in PUBLISHED_BEHAVIORS {
+        let case = row.alias;
+        let summary = indexed
+            .get(row.alias)
+            .unwrap_or_else(|| panic!("case {case}: the catalog must publish this control"));
+        let arn = summary["Arn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case}: a published control carries its ARN"))
+            .to_string();
+        if let Some(identifier) = row.identifier {
+            assert_eq!(
+                arn,
+                catalog_arn(identifier),
+                "case {case}: expected the catalog's own published ARN, got {arn}"
+            );
+        }
+
+        // The ARN a client harvests reads the control back, whole: the refusal
+        // `ResourceNotFoundException` is reserved for an ARN the catalog publishes no
+        // control under.
+        let (status, control) = emulator
+            .post("/get-control", &format!(r#"{{"ControlArn":"{arn}"}}"#))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: a published control ARN resolves, got {status} {:?}",
+            error_code(&control)
+        );
+        assert_eq!(
+            control["Behavior"].as_str(),
+            Some(row.behavior),
+            "case {case}: expected the published Behavior {}, got {:?}",
+            row.behavior,
+            control["Behavior"]
+        );
+        assert_eq!(
+            control["Implementation"]["Type"].as_str(),
+            Some(row.implementation_type),
+            "case {case}: expected the implementing surface {}, got {:?}",
+            row.implementation_type,
+            control["Implementation"]
+        );
+        // A control deployed AS the artefact that enforces it publishes no identifier of
+        // its own; one over a check the implementing service identifies publishes that
+        // service's identifier.
+        let deployed_artifact =
+            [CLOUDFORMATION_HOOK, SERVICE_CONTROL_POLICY].contains(&row.implementation_type);
+        assert_eq!(
+            control["Implementation"]["Identifier"].as_str().is_none(),
+            deployed_artifact,
+            "case {case}: a control deployed as {} publishes no identifier of its own, \
+             got {:?}",
+            row.implementation_type,
+            control["Implementation"]
+        );
+        assert!(
+            aliases(&control).contains(&row.alias.to_string()),
+            "case {case}: GetControl must report the designator the control is published \
+             under, got {:?}",
+            aliases(&control)
+        );
     }
 }
 
