@@ -278,10 +278,11 @@ struct Turn {
 }
 
 /// The conversations the rule is asserted over, each on a session of its own:
-/// the dialog of the harness's bot run to its close, the same dialog opened by a
-/// longer utterance, and a conversation of turns nothing of the locale matches.
-/// Across the rows the turns send no member at all, the empty map, several
-/// attributes, and keys and values outside ASCII.
+/// the dialog of the harness's bot run to its close — eliciting its slot,
+/// putting its confirmation question and closing on the answer — the same dialog
+/// opened by a longer utterance, and a conversation of turns nothing of the
+/// locale matches. Across the rows the turns send no member at all, the empty
+/// map, several attributes, and keys and values outside ASCII.
 fn conversations() -> Vec<(&'static str, Vec<Turn>)> {
     vec![
         (

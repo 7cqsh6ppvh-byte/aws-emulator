@@ -36,7 +36,8 @@ use crate::recognize_text_nlu::messages;
 /// Three members of the modelled `DialogActionType` enum
 /// (`smithy_query(query="shape",shape="DialogActionType")`: Close,
 /// ConfirmIntent, Delegate, ElicitIntent, ElicitSlot, None) — the steps a turn
-/// of this dialog ends on.
+/// of this dialog ends on: it asks for the slot while nothing has filled it, and
+/// puts the intent's confirmation question once something has.
 const ELICIT_SLOT: &str = "ElicitSlot";
 /// See [`ELICIT_SLOT`].
 const CONFIRM_INTENT: &str = "ConfirmIntent";
@@ -259,7 +260,7 @@ async fn a_turn_elicits_exactly_the_slot_it_reports_as_null() {
                 (action.as_str(), elicited.as_deref()),
                 (CONFIRM_INTENT, None),
                 "case {case:?}: the slot carries a value, so the dialog has nothing left to \
-                 elicit, got {state}"
+                 elicit and puts the intent's confirmation question, got {state}"
             );
             assert!(
                 !played.iter().any(|message| message == SLOT_PROMPT),

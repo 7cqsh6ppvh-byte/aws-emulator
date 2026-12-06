@@ -662,6 +662,10 @@ fn outcome_response(
     if played.is_empty() {
         return turn;
     }
+    // Rule 7 ([`nlu::rendered`]): these are the BOT AUTHOR's words, not a
+    // function's, so a `{SlotName}` in them stands for the value the dialog this
+    // turn reports holds for that slot.
+    let played = nlu::rendered(&played, &reported.slots.clone().unwrap_or_default());
     let mut store = store.lock();
     let Some(session) = store.sessions.get_mut(key) else {
         return turn;

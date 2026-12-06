@@ -27,9 +27,8 @@ use service_com_amazonaws_lexruntimev2_awsdeepsenseruntimeserviceapi2_0::state::
 };
 
 use crate::harness::{
-    response_content_type_not_accepted, Bot, Emulator, Reply, CLOSING_MESSAGE,
-    CONFIRMATION_PROMPT, INTENT, SLOT,
-    SLOT_PROMPT,
+    response_content_type_not_accepted, Bot, Emulator, Reply, CLOSING_MESSAGE, CONFIRMATION_PROMPT,
+    INTENT, SLOT, SLOT_PROMPT,
 };
 
 /// The media type an event-stream body carries, in both directions.

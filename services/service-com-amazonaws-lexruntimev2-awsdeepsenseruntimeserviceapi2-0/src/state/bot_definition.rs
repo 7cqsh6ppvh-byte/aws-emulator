@@ -26,7 +26,7 @@ use crate::ops::types::{
     Intent, Interpretation, Message, RuntimeHintDetails, RuntimeHints, SessionState,
 };
 use crate::state::bot_model::{BotLocaleModel, ModelIntent, ModelSlot};
-use crate::state::nlu::{active_intent, declared_slots, DIALOG_ACTION_ELICIT_SLOT};
+use crate::state::nlu::{active_intent, declared_slots, rendered, DIALOG_ACTION_ELICIT_SLOT};
 use crate::state::DIALOG_ACTION_CLOSE;
 use std::collections::HashMap;
 
@@ -277,18 +277,24 @@ impl BotLocaleModel {
     /// its `intentClosingSetting.closingResponse`. Every other dialog action has
     /// no message authored for it on the bot, so there is nothing to say and
     /// nothing is invented.
+    ///
+    /// Whichever message it is, it is sent with the dialog's own slot values
+    /// written into the references the author put in it
+    /// ([`crate::state::nlu::rendered`]) — the state carries the slots the
+    /// conversation has filled, and those are what a `{SlotName}` in the message
+    /// stands for.
     pub fn authored_messages(&self, state: &SessionState) -> Vec<Message> {
         let Some(action) = state.dialog_action.as_ref() else {
             return Vec::new();
         };
-        let Some(intent) = state
-            .intent
-            .as_ref()
-            .and_then(|named| self.intent(&named.name))
-        else {
+        let Some(named) = state.intent.as_ref() else {
             return Vec::new();
         };
-        match action.r#type.as_str() {
+        let Some(intent) = self.intent(&named.name) else {
+            return Vec::new();
+        };
+        let filled = named.slots.clone().unwrap_or_default();
+        let authored = match action.r#type.as_str() {
             DIALOG_ACTION_ELICIT_SLOT => action
                 .slot_to_elicit
                 .as_deref()
@@ -302,7 +308,8 @@ impl BotLocaleModel {
                 .unwrap_or_default(),
             DIALOG_ACTION_CLOSE => intent.closing_messages.clone(),
             _ => Vec::new(),
-        }
+        };
+        rendered(&authored, &filled)
     }
 }
 

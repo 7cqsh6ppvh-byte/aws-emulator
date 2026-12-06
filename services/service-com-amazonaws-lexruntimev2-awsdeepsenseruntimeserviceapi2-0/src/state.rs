@@ -21,8 +21,9 @@
 //! alias asks for one, [`speech`], the two ends of a SPOKEN turn — what the audio
 //! of a request is heard as, and the speech an audio `responseContentType` is
 //! answered with — [`built_in_utterances`], the utterances Amazon Lex itself
-//! supplies for an intent built on one of its built-in intents, and [`nlu`], the
-//! interpretation and dialog of one turn.
+//! supplies for an intent built on one of its built-in intents,
+//! [`confirmation`], the yes/no answer a turn gives an intent's confirmation
+//! question, and [`nlu`], the interpretation and dialog of one turn.
 
 pub mod bot_definition;
 pub mod bot_model;
@@ -31,6 +32,7 @@ pub mod built_in_utterances;
 pub mod code_hook;
 pub mod code_hook_grant;
 pub mod code_hook_reply;
+pub mod confirmation;
 pub mod conversation_log;
 pub mod headers;
 pub mod nlu;

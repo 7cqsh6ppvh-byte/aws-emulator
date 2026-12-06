@@ -78,9 +78,16 @@
 //!    answers the utterance and not by a later read of the session, which
 //!    reports what the recognition itself made of it
 //!    ([`with_inserted`]).
+//! 7. A message the bot sends is rendered with the conversation's own slot
+//!    values: a `{SlotName}` reference in an authored message — a slot's prompt,
+//!    the confirmation question, a declination, a closing response — stands for
+//!    the value the session holds for that slot of the intent ([`rendered`]), and
+//!    a reference to a slot nothing has filled has nothing to put in its place,
+//!    so it is sent as the author wrote it.
 
-use super::bot_model::{resolve_slot_value, BotLocaleModel, ModelIntent, ModelSlot};
 use super::bot_definition::DIALOG_ACTION_CONFIRM_INTENT;
+use super::bot_model::{resolve_slot_value, BotLocaleModel, ModelIntent, ModelSlot};
+use super::confirmation::{confirmation_answer, ConfirmationAnswer};
 use super::{DIALOG_ACTION_CLOSE, INTERPRETATION_SOURCE, MAX_UTTERANCE_CHARS};
 use crate::ops::types::{
     is_unfilled, ActiveContext, ConfidenceScore, DialogAction, Intent, Interpretation, Message,
@@ -557,7 +564,9 @@ fn plan_turn(
             .filter(|_| continued.is_some() && !restated),
     );
     let (intent_state, dialog_action) = (decided.intent_state, decided.dialog_action);
-    let messages = decided.messages;
+    // Rule 7: the messages the step sends carry the conversation's own slot
+    // values in the references the bot author put in them.
+    let messages = rendered(&decided.messages, &slots);
     let elicitation = decided.elicitation;
     let confirmation_state = decided.confirmation_state;
 
@@ -915,67 +924,11 @@ pub fn delegated_step(
         // the dialog was waiting on.
         None,
     ))
-}
-
-/// What a user's answer to an intent's confirmation question says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ConfirmationAnswer {
-    /// The user is ready for the intent to be fulfilled.
-    Confirmed,
-    /// The user declined it.
-    Denied,
-}
-
-/// The affirmations a yes-or-no question is answered with, folded to lower case.
-///
-/// The question an intent's confirmation asks "should have a yes or no answer"
-/// (`IntentConfirmationSetting$promptSpecification`) and the answer it records is
-/// one of `Confirmed`, `Denied` or `None` (`Intent$confirmationState`, whose
-/// member set is `CONFIRMATION_STATE_VALUES`), so what the dialog reads out of
-/// the words is which of the two the user said — these being the plain forms of
-/// yes and of no themselves, since nothing in the bot authors them.
-const AFFIRMATIONS: [&str; 12] = [
-    "yes",
-    "yeah",
-    "yep",
-    "yup",
-    "yea",
-    "sure",
-    "ok",
-    "okay",
-    "correct",
-    "right",
-    "affirmative",
-    "confirm",
-];
-
-/// The denials of the same question. See [`AFFIRMATIONS`].
-const DENIALS: [&str; 8] = [
-    "no",
-    "nope",
-    "nah",
-    "negative",
-    "incorrect",
-    "wrong",
-    "cancel",
-    "never",
-];
-
-/// Which answer `said` gives the confirmation question, or `None` for words that
-/// are neither — in which case Amazon Lex V2 has not read an answer and the
-/// question is asked again.
-///
-/// The words are read in the order they were said, so the first of them that is
-/// an answer is the answer: "no thanks" declines and "yes please" confirms.
-fn confirmation_answer(said: &str) -> Option<ConfirmationAnswer> {
-    tokens(said).into_iter().find_map(|token| {
-        if AFFIRMATIONS.contains(&token.folded.as_str()) {
-            return Some(ConfirmationAnswer::Confirmed);
-        }
-        if DENIALS.contains(&token.folded.as_str()) {
-            return Some(ConfirmationAnswer::Denied);
-        }
-        None
+    .map(|decided| DecidedStep {
+        // Rule 7: the step's messages carry the dialog's own slot values,
+        // whichever decision reached them.
+        messages: rendered(&decided.messages, &slots),
+        ..decided
     })
 }
 
@@ -1251,12 +1204,17 @@ fn failed_dialog(
                 ),
                 confirmation_state: None,
             }),
+            // The intent that took the turn starts from no slots of its own, so
+            // its closing response has no value of this conversation's to carry
+            // and is sent as the author wrote it (rule 7).
             authored_fallback
                 .map(|authored| authored.closing_messages.clone())
                 .unwrap_or_default(),
         )
     } else {
-        (failed, spent.failure_messages.clone())
+        let filled = failed.slots.clone().unwrap_or_default();
+        let messages = rendered(&spent.failure_messages, &filled);
+        (failed, messages)
     };
 
     TurnPlan {
@@ -1385,6 +1343,89 @@ fn close() -> DialogAction {
     }
 }
 
+/// The messages the bot sends, with the conversation's own slot values written
+/// into them (rule 7).
+///
+/// A bot author writes a message that refers to a slot of the intent as
+/// `{SlotName}` — the same way a sample utterance names the slot whose value is
+/// said in that position ([`slot_reference`]) — and what the user is sent is that
+/// message with the value the conversation holds for the slot in its place. The
+/// value is `Value$interpretedValue`, "the value that Amazon Lex V2 determines
+/// for the slot", which is the reading the dialog filled the slot with rather
+/// than the words that filled it; a reference to a slot nothing has filled, or to
+/// a name the intent does not declare, has no value to put there and is sent as
+/// the author wrote it.
+///
+/// Which entry of the map is the referenced slot's is decided as a slot of an
+/// intent is named anywhere else in this bot ([`value_of`]): without regard to
+/// case.
+///
+/// The text of one message is bounded: the authored message is as long as the
+/// control plane let the author write it, and a slot value as long as an
+/// utterance may be, so the references are filled while the message is within
+/// [`MAX_MESSAGE_CHARS`] and left standing beyond it. The TEXT is never cut — a
+/// message the bot authored is sent whole, whatever it says.
+pub(super) fn rendered(messages: &[Message], slots: &HashMap<String, Slot>) -> Vec<Message> {
+    messages
+        .iter()
+        .map(|message| Message {
+            content: message
+                .content
+                .as_deref()
+                .map(|content| with_slot_values(content, slots)),
+            content_type: message.content_type.clone(),
+            // A response card's own text is sent to the user too — its title and
+            // the subtitle under it — so a slot reference in either is filled
+            // the same way. A button's text and the value it sends back are the
+            // card's own wiring, not a sentence to the user.
+            image_response_card: message.image_response_card.as_ref().map(|card| {
+                let mut card = card.clone();
+                card.title = with_slot_values(&card.title, slots);
+                card.subtitle = card
+                    .subtitle
+                    .as_deref()
+                    .map(|subtitle| with_slot_values(subtitle, slots));
+                card
+            }),
+        })
+        .collect()
+}
+
+/// The longest text [`rendered`] fills slot references in: the modelled
+/// `Message$content` is `len 1..1024`, so this is the length of a message the
+/// author could have written out in full.
+const MAX_MESSAGE_CHARS: usize = 1024;
+
+/// One authored text with the conversation's slot values written into it.
+fn with_slot_values(text: &str, slots: &HashMap<String, Slot>) -> String {
+    let mut rendered = String::with_capacity(text.len());
+    let mut rest = text;
+    while rendered.len() < MAX_MESSAGE_CHARS {
+        let Some(open) = rest.find('{') else {
+            break;
+        };
+        let Some(close) = rest[open..].find('}').map(|offset| open + offset) else {
+            break;
+        };
+        rendered.push_str(&rest[..open]);
+        let name = rest[open + 1..close].trim();
+        match value_of(slots, name)
+            .and_then(|slot| slot.value.as_ref())
+            .map(|value| value.interpreted_value.as_str())
+        {
+            // The value the conversation holds for the slot the author
+            // referenced.
+            Some(value) => rendered.push_str(value),
+            // Nothing is held for that name, so there is nothing to put in the
+            // reference's place and it stands as the author wrote it.
+            None => rendered.push_str(&rest[open..=close]),
+        }
+        rest = &rest[close + 1..];
+    }
+    rendered.push_str(rest);
+    rendered
+}
+
 /// A slot holding one value: "when the value is `Scalar`, it indicates that the
 /// `value` field contains a single value" (`Slot$shape`), which is what a slot
 /// filled from one answer holds.
@@ -1447,17 +1488,17 @@ fn eliciting(state: &SessionState) -> Option<String> {
 /// One word of an utterance: what the user wrote, and the form it is compared
 /// in.
 #[derive(Debug, Clone)]
-struct Token {
+pub(super) struct Token {
     /// The word as the user wrote it, with the punctuation around it dropped —
     /// this is what a slot value reports as its `originalValue`.
     said: String,
     /// The same word folded for comparison, since neither case nor the
     /// punctuation around a word changes what was said.
-    folded: String,
+    pub(super) folded: String,
 }
 
 /// The words of an utterance, at most [`MAX_UTTERANCE_WORDS`] of them.
-fn tokens(text: &str) -> Vec<Token> {
+pub(super) fn tokens(text: &str) -> Vec<Token> {
     text.split_whitespace()
         .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
         .filter(|word| !word.is_empty())
@@ -1638,4 +1679,123 @@ fn overlap(pattern: &[PatternToken], said: &[Token]) -> f64 {
     // Two decimals, the precision the modelled score is stated to ("ranges
     // between 0.00 and 1.00").
     (shared as f64 / longer as f64 * 100.0).round() / 100.0
+}
+
+#[cfg(test)]
+mod tests {
+    //! Rule 7 over the forms an authored message takes, where the end-to-end
+    //! dialog that sends one is driven in `tests/all/intent_confirmation.rs`.
+
+    use super::*;
+    use crate::ops::types::ImageResponseCard;
+
+    /// The slot the conversation filled, and one it declares without a value:
+    /// "if a slot has not been filled, the value is null" (`Intent$slots`).
+    fn conversation() -> HashMap<String, Slot> {
+        HashMap::from([
+            (
+                "RoomKind".to_string(),
+                filled(Value {
+                    original_value: Some("a suite".to_string()),
+                    interpreted_value: "suite".to_string(),
+                    resolved_values: Some(vec!["suite".to_string()]),
+                }),
+            ),
+            ("Nights".to_string(), unfilled()),
+        ])
+    }
+
+    /// One plain-text message, as the control plane hands one over.
+    fn plain(content: &str) -> Message {
+        Message {
+            content: Some(content.to_string()),
+            content_type: "PlainText".to_string(),
+            image_response_card: None,
+        }
+    }
+
+    #[test]
+    fn a_slot_reference_carries_the_value_the_conversation_holds() {
+        // (case, the authored text, the text the user is sent)
+        let rows: [(&str, &str, &str); 8] = [
+            (
+                "a reference to a slot the conversation filled",
+                "Shall I book a {RoomKind} room?",
+                "Shall I book a suite room?",
+            ),
+            (
+                "a slot named in another case, which is the same slot",
+                "Shall I book a {roomkind} room?",
+                "Shall I book a suite room?",
+            ),
+            (
+                "the same slot referenced more than once",
+                "A {RoomKind} room it is, {RoomKind} for one night.",
+                "A suite room it is, suite for one night.",
+            ),
+            (
+                "a reference to a slot nothing has filled",
+                "For {Nights} nights?",
+                "For {Nights} nights?",
+            ),
+            (
+                "a reference to a name the intent does not declare",
+                "Booking at {Hotel}.",
+                "Booking at {Hotel}.",
+            ),
+            (
+                "a message that refers to no slot at all",
+                "Your room is booked.",
+                "Your room is booked.",
+            ),
+            (
+                "a brace the author never closed",
+                "Shall I book a {RoomKind room?",
+                "Shall I book a {RoomKind room?",
+            ),
+            (
+                "a reference written with space around the name",
+                "Shall I book a { RoomKind } room?",
+                "Shall I book a suite room?",
+            ),
+        ];
+        let slots = conversation();
+        for (case, authored, owed) in rows {
+            let sent = rendered(&[plain(authored)], &slots);
+            let content = sent
+                .first()
+                .and_then(|message| message.content.clone())
+                .unwrap_or_default();
+            assert_eq!(
+                content, owed,
+                "case {case:?}: expected {owed:?}, got {content:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_response_card_carries_the_same_values_in_its_own_text() {
+        let message = Message {
+            content: None,
+            content_type: "ImageResponseCard".to_string(),
+            image_response_card: Some(ImageResponseCard {
+                title: "Book a {RoomKind} room".to_string(),
+                subtitle: Some("For {Nights} nights".to_string()),
+                image_url: None,
+                buttons: None,
+            }),
+        };
+        let sent = rendered(&[message], &conversation());
+        let card = sent
+            .first()
+            .and_then(|message| message.image_response_card.clone())
+            .unwrap_or_default();
+        assert_eq!(
+            (card.title.as_str(), card.subtitle.as_deref()),
+            // The title's reference is filled; the subtitle names a slot the
+            // conversation has no value for, so it stands as authored.
+            ("Book a suite room", Some("For {Nights} nights")),
+            "a card's title and subtitle carry the dialog's slot values, got {card:?}"
+        );
+    }
 }
