@@ -70,7 +70,10 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// The listing a refusal states `CompressionFormat`'s value set in, which is the order the
 /// service's own table is walked in (`src/service/enum_value_sets.rs`).
-const STATED_LISTING: &str = "ZIP, ZSTD, HADOOP_SNAPPY, Snappy, GZIP, UNCOMPRESSED";
+///
+/// `pub(crate)` so a sibling suite expecting that clause words it the same way rather than
+/// carrying a second copy of the listing.
+pub(crate) const STATED_LISTING: &str = "ZIP, ZSTD, HADOOP_SNAPPY, Snappy, GZIP, UNCOMPRESSED";
 
 // =============================================================================
 // 1. The overlay restates the snapshot exactly, but for the value it adds
@@ -358,7 +361,10 @@ struct CreatePosition {
 }
 
 /// An extended Amazon S3 destination configuring `format`.
-fn extended_configuration(format: &str) -> Value {
+///
+/// This helper and the three below it are `pub(crate)` so a sibling suite reaches a
+/// compression format at the same members through the same request bodies.
+pub(crate) fn extended_configuration(format: &str) -> Value {
     json!({
         "ExtendedS3DestinationConfiguration": {
             "RoleARN": ROLE_ARN,
@@ -369,7 +375,7 @@ fn extended_configuration(format: &str) -> Value {
 }
 
 /// The deprecated Amazon S3 destination configuring `format`.
-fn legacy_configuration(format: &str) -> Value {
+pub(crate) fn legacy_configuration(format: &str) -> Value {
     json!({
         "S3DestinationConfiguration": {
             "RoleARN": ROLE_ARN,
@@ -381,7 +387,7 @@ fn legacy_configuration(format: &str) -> Value {
 
 /// An extended destination whose BACKUP configuration asks for `format`, one structure
 /// deeper than the destination's own member.
-fn backup_configuration(format: &str) -> Value {
+pub(crate) fn backup_configuration(format: &str) -> Value {
     json!({
         "ExtendedS3DestinationConfiguration": {
             "RoleARN": ROLE_ARN,
@@ -398,7 +404,7 @@ fn backup_configuration(format: &str) -> Value {
 
 /// A Splunk destination whose backing Amazon S3 configuration asks for `format`: the same
 /// type under another destination entirely.
-fn splunk_configuration(format: &str) -> Value {
+pub(crate) fn splunk_configuration(format: &str) -> Value {
     json!({
         "SplunkDestinationConfiguration": {
             "HECEndpoint": "https://splunk.example.com:8088",
