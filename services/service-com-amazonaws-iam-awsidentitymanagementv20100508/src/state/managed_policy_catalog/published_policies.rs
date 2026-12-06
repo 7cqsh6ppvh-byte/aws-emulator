@@ -528,8 +528,13 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
     // The operator grant AWS publishes for a Lambda MANAGED EC2 capacity provider at the
     // account ROOT: the attachment a client puts on the role it hands Lambda as the capacity
     // provider's operator role. Its ARN is the one a client addresses it by
-    // (`arn:aws:iam::aws:policy/AWSLambdaManagedEC2ResourceOperator`), and the text of the
-    // grant is one this project has not read, so the entry carries none.
+    // (`arn:aws:iam::aws:policy/AWSLambdaManagedEC2ResourceOperator`). Its document is carried
+    // because the serving service proves the role against it, and it states the calls the role
+    // is documented to need and nothing beyond them: the role is the one "the capacity
+    // provider uses to manage compute instances and other Amazon Web Services resources"
+    // (`CapacityProviderPermissionsConfig$CapacityProviderOperatorRoleArn`) in the VPC the
+    // provider was configured with — the instance operations of the compute it manages, and
+    // the reads of the VPC resources those instances are launched in.
     AwsManagedPolicy {
         path: "/",
         policy_name: "AWSLambdaManagedEC2ResourceOperator",
@@ -538,7 +543,7 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         published: "2025-11-20T18:14:37Z",
         revised: "2025-11-20T18:14:37Z",
         is_attachable: true,
-        document: None,
+        document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:RunInstances","ec2:TerminateInstances","ec2:DescribeInstances","ec2:DescribeInstanceTypes","ec2:DescribeSubnets","ec2:DescribeSecurityGroups","ec2:DescribeVpcs"],"Resource":"*"}]}"#),
     },
     // The operator grant AWS publishes for a Lambda network connector at the account ROOT:
     // the attachment a client puts on the role it operates one through. Its document is

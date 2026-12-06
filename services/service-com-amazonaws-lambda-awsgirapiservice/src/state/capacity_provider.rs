@@ -184,8 +184,11 @@ pub fn propagated_tag_key_refusal(propagate_tags: Option<&super::PropagateTags>)
 /// question failed, because a caller that may not use the role is not told whether it
 /// exists.
 ///
-/// The question it answers is [`operator_role_is_unassumable`], which is the reading this
-/// surface takes; only this sentence is the capacity-provider surface's own.
+/// The two questions it answers are [`operator_role_is_unassumable`] — this service cannot
+/// ASSUME the role — and [`operator_role_withholds_vpc_reads`] — it can assume the role but
+/// the role's own permissions do not let it read the VPC configuration the provider was handed
+/// — which are the two halves of "the operator role is invalid or doesn't have sufficient
+/// permissions"; only this sentence is the capacity-provider surface's own.
 pub const OPERATOR_ROLE_INVALID_MESSAGE: &str =
     "The operator role is invalid or doesn't have sufficient permissions. Verify the role \
      and permissions and try again.";
@@ -233,6 +236,72 @@ pub async fn operator_role_is_unassumable(
         super::EXECUTION_ROLE_PRINCIPAL,
     )
     .await
+}
+
+/// The ARN vendor field of the compute the operator role manages, which is the service the
+/// reads below are actions of.
+const EC2_ARN_NAMESPACE: &str = "ec2";
+
+/// The EC2 reads this service makes UNDER the operator role before a provider is created, as
+/// `(action, the resources of this account it is made on)`.
+///
+/// A capacity provider is handed a VPC configuration — "the network settings for compute
+/// instances managed by the capacity provider", whose members are the subnets and the security
+/// groups those instances are launched with (`smithy_query(query="shape",
+/// shape="CapacityProviderVpcConfig")`) — and it reads that configuration AS the operator role,
+/// which is "the IAM role that the capacity provider uses to manage compute instances and
+/// other Amazon Web Services resources"
+/// (`smithy_query(query="doc",shape="CapacityProviderPermissionsConfig",
+/// member="CapacityProviderOperatorRoleArn")`). These two reads are that reading: the subnets
+/// and the security groups the request named. A role whose permissions allow neither cannot
+/// read what the create was handed, which is why the create is refused rather than stored.
+///
+/// The resource of each is the account's own resources of that type, spelled as the ARN this
+/// emulator mints for one (`engine::emulator_arn`), because an EC2 describe is authorized
+/// against the resources it would report.
+const OPERATOR_ROLE_VPC_READS: &[(&str, &str)] = &[
+    ("ec2:DescribeSubnets", "subnet/*"),
+    ("ec2:DescribeSecurityGroups", "security-group/*"),
+];
+
+/// Whether IAM ANSWERED that the permissions in force on `operator_role_arn` do not let this
+/// service READ the VPC configuration a capacity provider is handed — the create is then
+/// refused with [`OPERATOR_ROLE_INVALID_MESSAGE`] and nothing is stored.
+///
+/// Being able to ASSUME the role ([`operator_role_is_unassumable`]) is only half of what makes
+/// an operator role usable: the provider manages its compute UNDER that role, so every call it
+/// makes for the provider is authorized against the role's own permissions rather than against
+/// the caller's. A role that grants none of [`OPERATOR_ROLE_VPC_READS`] cannot read the VPC
+/// configuration the request handed it, so the provider could never be stood up — and AWS
+/// refuses the create rather than leaving a provider behind that is waiting on a role it
+/// cannot operate with.
+///
+/// It is the ONE reading of what a caller-supplied role may do that this tree shares
+/// (`service_common::iam_role::role_withholds_action`, the simulation of the principal's
+/// policies put to the service that HOLDS them), so this module states only WHICH calls are
+/// proved and on WHICH resources. A decision is read only where IAM made one: a value that
+/// names no role of this account, an emulator with no IAM mounted, and an answer this emulator
+/// could not read all refuse nothing, exactly as the assume half reads them.
+pub async fn operator_role_withholds_vpc_reads(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    operator_role_arn: &str,
+) -> bool {
+    for (action, resource) in OPERATOR_ROLE_VPC_READS {
+        let on = ::engine::emulator_arn(EC2_ARN_NAMESPACE, region, resource);
+        if ::service_common::iam_role::role_withholds_action(
+            ctx,
+            region,
+            operator_role_arn,
+            action,
+            &on,
+        )
+        .await
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Why a request that hands this service an operator role of ANOTHER account is refused.

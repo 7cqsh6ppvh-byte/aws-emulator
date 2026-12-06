@@ -25,10 +25,12 @@
 //!
 //! The OPERATOR ROLE the request names is resolved against this account's IAM before
 //! anything is stored, because the provider manages compute AS that role: a role this
-//! account's IAM holds none of, and one it holds whose stored trust policy does not admit
-//! this service, are both refused `InvalidParameterValueException` with nothing persisted
-//! (see `crate::state::capacity_provider::OPERATOR_ROLE_INVALID_MESSAGE`), while a role
-//! nothing is KNOWN about — an unreadable answer, or no IAM mounted to ask — is served.
+//! account's IAM holds none of, one it holds whose stored trust policy does not admit
+//! this service, and one it can assume whose own permissions do not let it READ the VPC
+//! configuration this request handed it, are all refused `InvalidParameterValueException`
+//! with nothing persisted (see
+//! `crate::state::capacity_provider::OPERATOR_ROLE_INVALID_MESSAGE`), while a role nothing
+//! is KNOWN about — an unreadable answer, or no IAM mounted to ask — is served.
 //! Ahead of that, a role ARN of ANOTHER account is refused `AccessDeniedException` (HTTP
 //! 403, `crate::state::capacity_provider::CROSS_ACCOUNT_PASS_ROLE_MESSAGE`): handing the
 //! role over is an `iam:PassRole`, which only the account HOLDING the role can grant.
@@ -287,6 +289,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         if crate::state::capacity_provider::operator_role_is_unassumable(
+            ctx,
+            &region,
+            &input.permissions_config.capacity_provider_operator_role_arn,
+        )
+        .await
+        {
+            return Err(invalid_parameter(
+                crate::state::capacity_provider::OPERATOR_ROLE_INVALID_MESSAGE.to_string(),
+            ));
+        }
+
+        // Being able to assume the role is only half of what makes it usable: the provider
+        // reads the VPC configuration this request handed it AS that role, and every call it
+        // makes under the role is authorized against the ROLE's own permissions. So the
+        // permissions in force on it are put to IAM as well, and a role whose policy set
+        // allows neither of the two reads of that configuration is refused with the same
+        // sentence and nothing stored
+        // (`crate::state::capacity_provider::operator_role_withholds_vpc_reads`, which states
+        // which reads are proved and that only a decision IAM MADE refuses). It stands behind
+        // the assume question, because a role this service cannot assume at all is never the
+        // subject of a question about what it may do.
+        if crate::state::capacity_provider::operator_role_withholds_vpc_reads(
             ctx,
             &region,
             &input.permissions_config.capacity_provider_operator_role_arn,

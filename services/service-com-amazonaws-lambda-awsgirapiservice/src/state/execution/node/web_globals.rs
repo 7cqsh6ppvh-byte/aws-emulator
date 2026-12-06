@@ -13,7 +13,9 @@
 //! dispatch, a byte container, a clock reading — with one exception: `fetch` is the ONE request
 //! a handler sends itself, carried by the same `http` core module a handler that builds the
 //! request by hand uses, so both go through the one seam the host bounds and no second route
-//! out of a run exists.
+//! out of a run exists. A fetch of a scheme that is NOT a network scheme is no request at all:
+//! a `data:` URL carries its own bytes and `about:blank` is the empty document, so both are
+//! read where the data already is, in process, and nothing is dispatched to that client.
 //!
 //! It is installed by the runtime BEFORE any module of the deployment package is loaded
 //! ([`super::runtime`]'s `installGlobals`), which is where a managed runtime has these names:
@@ -580,9 +582,120 @@ globalThis.__installWebGlobals = function (require) {
     };
     FormData.prototype[Symbol.iterator] = FormData.prototype.entries;
 
+    // The bytes a `data:` URL holds, and the media type it states them under — the data URL
+    // processor of the URL standard, over the serialisation of the URL with its fragment
+    // removed:
+    //
+    // * everything up to the first `,` is the media type, and a URL carrying no `,` at all
+    //   holds nothing (`null` here, which is the failure the processor answers);
+    // * a media type ending in `;base64` (whatever case, with trailing whitespace allowed)
+    //   says the data is base64; what remains is percent-decoded first in either case;
+    // * a media type that is empty, or that opens with its own parameter, is
+    //   `text/plain;charset=US-ASCII`, which is the type the standard states for a URL that
+    //   names none.
+    function dataUrl(text) {
+        var held = String(text);
+        var fragment = held.indexOf('#');
+        if (fragment >= 0) {
+            held = held.slice(0, fragment);
+        }
+        var body = held.slice('data:'.length);
+        var comma = body.indexOf(',');
+        if (comma < 0) {
+            return null;
+        }
+        var type = body.slice(0, comma).replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
+        var data = body.slice(comma + 1);
+        var base64 = /;[\t\n\f\r ]*base64$/i.exec(type);
+        if (base64 !== null) {
+            type = type.slice(0, type.length - base64[0].length).replace(/[\t\n\f\r ]+$/, '');
+        }
+        // The data is percent-encoded text in both forms, so it is decoded as bytes before
+        // anything reads it as base64. A sequence that is no valid escape is kept as it
+        // stands, which is what the standard's percent decoding does.
+        var decoded = percentDecoded(data);
+        var bytes = base64 === null
+            ? decoded
+            : Buffer.from(decoded.toString('latin1').replace(/[\t\n\f\r ]/g, ''), 'base64');
+        if (type.charAt(0) === ';') {
+            type = 'text/plain' + type;
+        }
+        if (type === '') {
+            type = 'text/plain;charset=US-ASCII';
+        }
+        // A media type is serialised with its essence lower-cased, whatever case the URL
+        // spelled it in; its parameters are kept as they were stated.
+        var semicolon = type.indexOf(';');
+        var essence = semicolon < 0 ? type : type.slice(0, semicolon);
+        type = essence.toLowerCase() + (semicolon < 0 ? '' : type.slice(semicolon));
+        return { type: type, bytes: bytes };
+    }
+
+    // The bytes a percent-encoded string holds: every `%XX` is the byte it names, and every
+    // other code point its UTF-8 bytes.
+    //
+    // This is the standard's percent decoding, which is defined over BYTES: `%ff` names the
+    // byte 0xff, which is no UTF-8 text at all, and a `%` that no two hex digits follow is
+    // the character it is. The language's own `decodeURIComponent` is neither — it answers
+    // text and raises on both of those — so it cannot read the body of a data URL.
+    function percentDecoded(text) {
+        var chunks = [];
+        var plain = '';
+        var index = 0;
+        while (index < text.length) {
+            var escape = text.charAt(index) === '%'
+                ? /^%([0-9a-fA-F]{2})/.exec(text.slice(index, index + 3))
+                : null;
+            if (escape === null) {
+                plain += text.charAt(index);
+                index += 1;
+            } else {
+                chunks.push(Buffer.from(plain, 'utf8'));
+                plain = '';
+                chunks.push(Buffer.from([parseInt(escape[1], 16)]));
+                index += 3;
+            }
+        }
+        chunks.push(Buffer.from(plain, 'utf8'));
+        return Buffer.concat(chunks);
+    }
+
+    // The answer a fetch of a NON-NETWORK scheme is served with IN PROCESS, or `null` for a
+    // scheme that is fetched over the network after all.
+    //
+    // A fetch is defined over schemes beyond `http(s)`, and those are read where the data
+    // already is rather than dispatched to a client: a `data:` URL carries its own bytes, so
+    // the response is those bytes under the media type the URL states, and `about:blank` is
+    // the empty document. Both answer `200 OK` with no network involved; every other scheme
+    // this runtime cannot read is a network error, which is the `fetch failed` rejection the
+    // caller below words.
+    function fetchedInProcess(request, address) {
+        if (address.protocol === 'data:') {
+            var held = dataUrl(request.url);
+            if (held === null) {
+                return null;
+            }
+            return new Response(held.bytes, {
+                status: 200,
+                headers: [['content-type', held.type]],
+                url: request.url
+            });
+        }
+        if (address.protocol === 'about:' && address.pathname === 'blank') {
+            return new Response(Buffer.alloc(0), {
+                status: 200,
+                headers: [['content-type', 'text/html;charset=utf-8']],
+                url: request.url
+            });
+        }
+        return null;
+    }
+
     // `fetch`: ONE request, sent by the very client a handler that builds the request by hand
     // uses — the `http`/`https` core module, whose single seam into the host the host itself
-    // bounds. Nothing here opens a connection of its own.
+    // bounds. Nothing here opens a connection of its own, and a scheme that is no network
+    // scheme at all is read in process ([`fetchedInProcess`]) rather than handed to that
+    // client.
     function fetch(resource, init) {
         var request;
         try {
@@ -603,6 +716,15 @@ globalThis.__installWebGlobals = function (require) {
                 address = new URL(request.url);
             } catch (error) {
                 reject(new TypeError('Failed to parse URL from ' + request.url));
+                return;
+            }
+            if (address.protocol !== 'http:' && address.protocol !== 'https:') {
+                var answered = fetchedInProcess(request, address);
+                if (answered === null) {
+                    failed(new TypeError('fetch failed'));
+                } else {
+                    resolve(answered);
+                }
                 return;
             }
             var client = address.protocol === 'https:' ? require('https') : require('http');

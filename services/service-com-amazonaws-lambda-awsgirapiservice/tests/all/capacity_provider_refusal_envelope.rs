@@ -38,7 +38,7 @@ use service_com_amazonaws_lambda_awsgirapiservice::state::capacity_provider::{
 use service_com_amazonaws_lambda_awsgirapiservice::state::ComAmazonawsLambdaAwsgirapiserviceState;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::capacity_provider_operator_role::{given_role, router_with_iam, trust};
+use crate::capacity_provider_operator_role::{given_operator_role, router_with_iam};
 use crate::capacity_provider_refusal_messages::make_removal_due;
 use crate::function_lifecycle::{
     json_call, make_activation_due, router_on, Answer, ACCOUNT, REGION,
@@ -52,9 +52,6 @@ const CAPACITY_PROVIDERS_URI: &str = "/2025-11-30/capacity-providers";
 /// The class of fault a request the CALLER can fix is reported under, as the `Type` member
 /// of this service's error shapes spells it.
 const USER_FAULT: &str = "User";
-
-/// The service principal an operator role has to let assume it.
-const LAMBDA_PRINCIPAL: &str = "lambda.amazonaws.com";
 
 /// A well-formed operator role ARN of THIS account, which an emulator with no IAM mounted
 /// knows nothing against and therefore serves.
@@ -319,11 +316,10 @@ struct CreateCase {
 #[tokio::test]
 async fn a_create_naming_an_unusable_operator_role_is_refused_with_the_user_class() {
     let (router, engine) = router_with_iam();
-    let held = given_role(
+    let held = given_operator_role(
         &router,
         "a role this service may manage compute as",
         "capacity-envelope-operator",
-        &trust("Allow", LAMBDA_PRINCIPAL),
     )
     .await;
 

@@ -6,11 +6,12 @@
 //! against this account's IAM records before it writes, and refuses the create with
 //! `InvalidParameterValueException` (HTTP 400) — persisting nothing — when IAM ANSWERS that
 //! the role is one this service cannot manage compute as: this account's IAM holds no role
-//! under the name the ARN carries, or the role it does hold carries a trust policy that does
-//! NOT let `lambda.amazonaws.com` perform `sts:AssumeRole` on it. The provider manages
-//! compute instances AS that role, and the role is part of what the client provisions here,
-//! so neither an absent record nor a trust policy that withholds the assume can be the role
-//! a stored provider names.
+//! under the name the ARN carries, the role it does hold carries a trust policy that does
+//! NOT let `lambda.amazonaws.com` perform `sts:AssumeRole` on it, or the permissions in force
+//! on that role do not allow the EC2 reads of the VPC configuration the create was handed.
+//! The provider manages compute instances AS that role, and the role is part of what the
+//! client provisions here, so neither an absent record, nor a trust policy that withholds the
+//! assume, nor a policy set that withholds the reads can be the role a stored provider names.
 //!
 //! That ABSENT-record half is what separates this surface from a function's EXECUTION role,
 //! which `all/lambda_execution_role_trust.rs` pins to the weaker reading: an execution role
@@ -35,10 +36,12 @@
 //!
 //! The role is resolved against the ACCOUNT's IAM records, which is why this suite lives
 //! here: each role is created through the real `CreateRole` on the same engine that serves
-//! Lambda, so what the check reads is the document IAM persisted and not a copy. The rows
-//! span what is particular to this surface: whether IAM holds the role at all, whether the
-//! trust policy admits this service, and whose account the ARN names — this one, or another
-//! one whose role no principal here may pass.
+//! Lambda, and the grant a client puts on such a role is attached through the real
+//! `AttachRolePolicy` from AWS's own published namespace, so what the check reads is the trust
+//! document and the policy set IAM persisted and not a copy. The rows span what is particular
+//! to this surface: whether IAM holds the role at all, whether the trust policy admits this
+//! service, whether the role is allowed to operate the compute, and whose account the ARN
+//! names — this one, or another one whose role no principal here may pass.
 
 use std::sync::Arc;
 
@@ -68,6 +71,12 @@ const OPERATOR_ROLE_INVALID: &str =
 
 /// AWS's refusal of a pass of another account's role, which only that account can grant.
 const CROSS_ACCOUNT_PASS_ROLE: &str = "Cross-account pass role is not allowed.";
+
+/// The grant AWS publishes for the role a client hands Lambda as a capacity provider's
+/// operator role, at the ARN a client attaches it by: the attachment that lets the role
+/// operate the provider's compute.
+const PUBLISHED_OPERATOR_GRANT: &str =
+    "arn:aws:iam::aws:policy/AWSLambdaManagedEC2ResourceOperator";
 
 /// One emulator carrying both services over ONE shared engine, exactly as the production
 /// router builds them.
@@ -165,6 +174,22 @@ async fn create_role(router: &MultiServiceRouter, case: &str, name: &str, docume
     element(&created, "Arn")
 }
 
+/// Put the grant AWS publishes for a capacity provider's operator role on the role `name`,
+/// through IAM's own `AttachRolePolicy`: the attachment a client provisions such a role with.
+async fn attach_grant(router: &MultiServiceRouter, case: &str, name: &str) {
+    let (status, attached) = iam(
+        router,
+        "AttachRolePolicy",
+        &[("RoleName", name), ("PolicyArn", PUBLISHED_OPERATOR_GRANT)],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the published grant to go onto the role, got {status}: \
+         {attached}"
+    );
+}
+
 /// A trust policy with one statement naming `principal` under `effect` for `action`.
 fn trust(effect: &str, action: Value, principal: Value) -> String {
     json!({
@@ -192,8 +217,12 @@ fn create_body(name: &str, role: &str) -> Value {
 
 /// How a row names the operator role it creates a provider with.
 enum Role {
-    /// A role IAM holds, created with this trust document.
+    /// A role IAM holds, created with this trust document and carrying the published operator
+    /// grant.
     Held(String),
+    /// A role IAM holds, created with this trust document and carrying NO permissions policy
+    /// at all.
+    HeldWithoutGrant(String),
     /// A well-formed role ARN of THIS account that IAM holds no role for.
     AbsentFromIam,
     /// A well-formed role ARN of ANOTHER account, in the partition the row names.
@@ -296,6 +325,21 @@ fn rows() -> Vec<Row> {
             outcome: Outcome::OperatorRoleInvalid,
         },
         Row {
+            // Being assumable is only half of it: the provider reads the VPC configuration it
+            // was handed AS this role, so a role whose own policy set allows none of those
+            // reads cannot operate the compute and the create is refused with the same
+            // sentence. The permissions half is pinned over its own table by the owning
+            // crate's `capacity_provider_operator_role_permissions.rs`; this row is it across
+            // the two services, with the grant provisioned through IAM's own API.
+            case: "a role lambda may assume that carries no grant to operate the compute",
+            role: Role::HeldWithoutGrant(trust(
+                "Allow",
+                json!("sts:AssumeRole"),
+                json!({ "Service": LAMBDA_PRINCIPAL }),
+            )),
+            outcome: Outcome::OperatorRoleInvalid,
+        },
+        Row {
             // "This account's IAM holds no role under that name" IS an answer about the
             // role the caller named here: the role a provider manages compute as is part of
             // what the client provisions in this account, and this operation is recorded
@@ -344,6 +388,12 @@ async fn create_capacity_provider_refuses_an_operator_role_lambda_cannot_assume(
     for (index, row) in rows().into_iter().enumerate() {
         let role_arn = match &row.role {
             Role::Held(document) => {
+                let name = format!("capacity-operator-{index}");
+                let held = create_role(&router, row.case, &name, document).await;
+                attach_grant(&router, row.case, &name).await;
+                held
+            }
+            Role::HeldWithoutGrant(document) => {
                 create_role(
                     &router,
                     row.case,

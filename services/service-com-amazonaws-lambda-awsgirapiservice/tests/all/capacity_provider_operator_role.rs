@@ -11,6 +11,13 @@
 //! nothing is KNOWN about a role of THIS account the create is SERVED: an emulator with no
 //! IAM mounted to ask at all, and an answer this emulator could not read.
 //!
+//! The OTHER half of that same refusal — a role this service can assume whose own permissions
+//! do not let it read the VPC configuration the create was handed — is pinned by
+//! `capacity_provider_operator_role_permissions.rs` over its own table, which is why every
+//! role this suite expects a create to be SERVED with carries the grant AWS publishes for a
+//! capacity provider's operator role ([`given_operator_role`]): the two halves share one
+//! sentence, and a row about the assume must not be answered by the permissions.
+//!
 //! SECOND RULE, ahead of the first: a role ARN of ANOTHER account is refused
 //! `AccessDeniedException` (HTTP 403) with the fixed sentence `Cross-account pass role is
 //! not allowed.`, persisting nothing. The create HANDS the role to this service, which is an
@@ -144,6 +151,56 @@ pub(crate) fn trust(effect: &str, principal: &str) -> Value {
     })
 }
 
+/// The grant AWS publishes for the role a client hands Lambda as a capacity provider's
+/// operator role, at the ARN a client attaches it by.
+pub(crate) const PUBLISHED_OPERATOR_GRANT: &str =
+    "arn:aws:iam::aws:policy/AWSLambdaManagedEC2ResourceOperator";
+
+/// Put the published operator grant on the role `name`, which is the attachment a client
+/// provisions such a role with.
+pub(crate) async fn attach_published_grant(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+) {
+    let body = format!(
+        "Action=AttachRolePolicy&Version=2010-05-08&RoleName={}&PolicyArn={}",
+        form_encode(name),
+        form_encode(PUBLISHED_OPERATOR_GRANT),
+    );
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", "iam.amazonaws.com")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(bytes::Bytes::from(body))
+        .expect("the test request must build");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let xml = String::from_utf8_lossy(response.body()).to_string();
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the published operator grant must go onto the role, got {status} {xml}"
+    );
+}
+
+/// Create one role this service can really manage a provider's compute as: trusted by this
+/// service AND carrying the grant AWS publishes for the role, which is what a client
+/// provisions such a role with. Answers the ARN IAM persisted.
+///
+/// `pub(crate)` because the create's SERVED answer is the control of several suites
+/// (`capacity_provider_refusal_envelope.rs` among them), and a role those suites provision any
+/// other way is refused on its permissions rather than served.
+pub(crate) async fn given_operator_role(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+) -> String {
+    let role_arn = given_role(router, case, name, &trust("Allow", LAMBDA_PRINCIPAL)).await;
+    attach_published_grant(router, case, name).await;
+    role_arn
+}
+
 /// `CreateCapacityProvider` naming `role_arn`: the status, the wire error code and the body.
 async fn create_provider(
     router: &MultiServiceRouter,
@@ -199,7 +256,8 @@ fn holds_provider(engine: &Arc<engine::InMemoryEngine>, name: &str) -> bool {
 
 /// What one row says about the operator role the create names.
 enum Role {
-    /// This account's IAM holds the role, with this trust policy.
+    /// This account's IAM holds the role, with this trust policy — and the grant AWS
+    /// publishes for an operator role, so the create's answer turns on the trust alone.
     Held(Value),
     /// The ARN names a role of this account that IAM holds nothing under.
     AbsentFromIam,
@@ -304,7 +362,13 @@ async fn create_capacity_provider_judges_the_operator_role_iam_answered_about() 
         let (router, engine) = router_with_iam();
         let role_arn = match &role {
             Role::Held(document) => {
-                given_role(&router, case, &format!("capacity-operator-{index}"), document).await
+                let name = format!("capacity-operator-{index}");
+                let held = given_role(&router, case, &name, document).await;
+                // The permissions half of this surface's refusal is another suite's subject
+                // (see this module's docs), so every held role carries the published grant
+                // and what each row turns on is its TRUST policy.
+                attach_published_grant(&router, case, &name).await;
+                held
             }
             Role::AbsentFromIam => {
                 "arn:aws:iam::000000000000:role/capacity-operator-never-created".to_string()

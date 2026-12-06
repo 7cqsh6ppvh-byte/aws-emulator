@@ -291,6 +291,35 @@ async fn given_role(router: &MultiServiceRouter, case: &str, role: &str, princip
     );
 }
 
+/// Create the role `role` with a trust policy admitting `principal` through `iam:CreateRole`,
+/// and put the grant AWS publishes for a capacity provider's operator role on it.
+///
+/// The create resolves the operator role against IAM before it writes — it must be assumable
+/// AND allowed to read the VPC configuration it is handed — so the fixture role of this suite
+/// is provisioned the way a client provisions one; what this suite is about is the CALLER's own
+/// authorization, which no state of the operator role must answer instead.
+async fn given_operator_role(router: &MultiServiceRouter, case: &str, role: &str, principal: &str) {
+    given_role(router, case, role, principal).await;
+    let (status, body) = query(
+        router,
+        "iam",
+        "2010-05-08",
+        "AttachRolePolicy",
+        &[
+            ("RoleName", role.to_string()),
+            (
+                "PolicyArn",
+                "arn:aws:iam::aws:policy/AWSLambdaManagedEC2ResourceOperator".to_string(),
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the published operator grant must go onto the role, got {status} {body}"
+    );
+}
+
 /// Put `document` on `role` as its inline policy through `iam:PutRolePolicy`, which REPLACES
 /// the policy of that name.
 async fn given_role_policy(
@@ -626,7 +655,7 @@ fn assert_refused(
 #[tokio::test]
 async fn a_caller_the_documents_do_not_allow_is_refused_and_changes_nothing() {
     let router = router_with_identity();
-    given_role(&router, "the fixture", OPERATOR_ROLE_NAME, LAMBDA_PRINCIPAL).await;
+    given_operator_role(&router, "the fixture", OPERATOR_ROLE_NAME, LAMBDA_PRINCIPAL).await;
     // One role for every row: no ceiling is in force here and `PutRolePolicy` REPLACES the
     // policy of that name, so each row is judged on its own document alone.
     let role = "capacity-provider-caller";
@@ -720,7 +749,7 @@ async fn a_caller_the_documents_do_not_allow_is_refused_and_changes_nothing() {
 #[tokio::test]
 async fn a_grant_of_exactly_the_action_on_exactly_the_resource_serves_the_call() {
     let router = router_with_identity();
-    given_role(&router, "the fixture", OPERATOR_ROLE_NAME, LAMBDA_PRINCIPAL).await;
+    given_operator_role(&router, "the fixture", OPERATOR_ROLE_NAME, LAMBDA_PRINCIPAL).await;
     let role = "capacity-provider-grantee";
     let session_key = given_assumed_role(
         &router,
@@ -820,7 +849,7 @@ async fn a_grant_of_exactly_the_action_on_exactly_the_resource_serves_the_call()
 #[tokio::test]
 async fn the_grant_has_to_be_written_about_the_provider_the_request_addresses() {
     let router = router_with_identity();
-    given_role(&router, "the fixture", OPERATOR_ROLE_NAME, LAMBDA_PRINCIPAL).await;
+    given_operator_role(&router, "the fixture", OPERATOR_ROLE_NAME, LAMBDA_PRINCIPAL).await;
     let role = "capacity-provider-scoped";
     let session_key = given_assumed_role(
         &router,

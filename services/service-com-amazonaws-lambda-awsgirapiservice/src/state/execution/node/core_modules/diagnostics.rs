@@ -15,8 +15,12 @@
 //!   GRANULARITY is the one reading of time this engine has — the millisecond clock `Date` is
 //!   read from — so a measure over work that takes less than a millisecond reports zero rather
 //!   than a sub-millisecond figure nothing measured.
-//! * `AsyncLocalStorage` is a real store: what `run` was given is what `getStore` answers for
-//!   the extent of that call and for every callback made inside it. The asynchronous
+//! * `AsyncLocalStorage` is a real store, and it is a store of the WORK rather than of the
+//!   call stack: what `run` was given is what `getStore` answers for the extent of that call,
+//!   for every callback made inside it, and for the continuation of that call after an
+//!   `await` — which is what the standard mechanism for request-scoped context promises. Two
+//!   contexts whose work is interleaved stay separate, because the context is carried by the
+//!   asynchronous work each of them started (`super::super::async_context`). The asynchronous
 //!   RESOURCE events node reports beside it — `createHook`'s `init`/`before`/`after` — are
 //!   events this runtime does not report, so a hook registered here is never called; it is
 //!   registered all the same, because a program that installs one and never reads it is a
@@ -199,17 +203,23 @@ module.exports = {
 pub(super) const ASYNC_HOOKS_SOURCE: &str = r##"
 'use strict';
 
+// The runtime's own async-context manager: the store a call is made under, kept across the
+// suspension and resumption of the work that call started. It is the RUNTIME's, so a store
+// entered here is the same store every other view of this context reads
+// (see `super::super::async_context`).
+var context = globalThis.__lambdaRuntime.asyncContext;
+
 // The id of the "asynchronous resource" one call is inside. An execution environment of this
 // emulator runs one invocation at a time, so what a program reads here is the one id of the
 // work it is doing, and a store entered inside it nests under it.
 var nextId = 1;
 var depth = [];
 
-// "This class creates stores that stay coherent through asynchronous operations": the stack of
-// stores one storage holds, innermost last, so a nested `run` sees its own store and the outer
-// one sees the outer store again when it returns.
+// "This class creates stores that stay coherent through asynchronous operations": the store is
+// held in the CONTEXT of the call rather than on the storage, so a call that suspends and
+// resumes reads back the store it entered with, and two contexts whose work is interleaved
+// each read their own.
 function AsyncLocalStorage() {
-    this._stores = [];
     this._disabled = false;
 }
 
@@ -218,66 +228,75 @@ AsyncLocalStorage.prototype.run = function (store, callback) {
         throw new TypeError('The "callback" argument must be of type function.');
     }
     var args = Array.prototype.slice.call(arguments, 2);
-    this._stores.push(store);
+    var held = context.enter(this, store);
     nextId += 1;
     depth.push(nextId);
+    var answered;
     try {
-        return callback.apply(undefined, args);
+        answered = callback.apply(undefined, args);
     } finally {
-        this._stores.pop();
+        context.restore(held);
         depth.pop();
     }
+    // What this call answers is awaited by its CALLER, so the promise it answers belongs to
+    // the caller's context: the work that continues after that await is the caller's and
+    // reads the caller's store rather than the one this call entered.
+    return context.inherit(answered);
 };
 
-// "Runs a function synchronously outside of a context": the stores are set aside for the
-// extent of the call and restored afterwards.
+// "Runs a function synchronously outside of a context": this storage's store is set aside for
+// the extent of the call and restored afterwards.
 AsyncLocalStorage.prototype.exit = function (callback) {
     var args = Array.prototype.slice.call(arguments, 1);
-    var held = this._stores;
-    this._stores = [];
+    var held = context.exit(this);
+    var answered;
     try {
-        return callback.apply(undefined, args);
+        answered = callback.apply(undefined, args);
     } finally {
-        this._stores = held;
+        context.restore(held);
     }
+    return context.inherit(answered);
 };
 
 AsyncLocalStorage.prototype.getStore = function () {
-    if (this._disabled || this._stores.length === 0) {
+    if (this._disabled) {
         return undefined;
     }
-    return this._stores[this._stores.length - 1];
+    return context.storeOf(this);
 };
 
 // "Transitions into the context for the remainder of the current synchronous execution and
-// then persists the store through any following asynchronous calls".
+// then persists the store through any following asynchronous calls": the store is entered with
+// no call to leave it again, so it stays in the context from here on.
 AsyncLocalStorage.prototype.enterWith = function (store) {
-    this._stores.push(store);
+    context.enter(this, store);
 };
 
 AsyncLocalStorage.prototype.disable = function () {
     this._disabled = true;
-    this._stores = [];
 };
 
 AsyncLocalStorage.bind = function (callback) {
-    return callback;
+    return context.bind(callback);
 };
 
 AsyncLocalStorage.snapshot = function () {
+    var frame = context.current();
     return function (callback) {
         var args = Array.prototype.slice.call(arguments, 1);
-        return callback.apply(undefined, args);
+        return context.runIn(frame, callback, undefined, args);
     };
 };
 
 // "The AsyncResource class is designed to be extended by the embedder's async resources":
-// what it carries is its own id and the type it was created with; the lifecycle events a hook
+// what it carries is its own id, the type it was created with and the CONTEXT it was created
+// in — which is the context the calls it runs are made under. The lifecycle events a hook
 // would be told about are events this runtime does not report (see this module's docs).
 function AsyncResource(type) {
     nextId += 1;
     this._type = String(type);
     this._id = nextId;
+    this._context = context.current();
 }
 
 AsyncResource.prototype.asyncId = function () { return this._id; };
@@ -286,10 +305,15 @@ AsyncResource.prototype.triggerAsyncId = function () {
 };
 AsyncResource.prototype.runInAsyncScope = function (callback, bound) {
     var args = Array.prototype.slice.call(arguments, 2);
-    return callback.apply(bound, args);
+    return context.runIn(this._context, callback, bound, args);
 };
 AsyncResource.prototype.emitDestroy = function () { return this; };
-AsyncResource.prototype.bind = function (callback) { return callback; };
+AsyncResource.prototype.bind = function (callback) {
+    var frame = this._context;
+    return function () {
+        return context.runIn(frame, callback, this, Array.prototype.slice.call(arguments));
+    };
+};
 
 module.exports = {
     AsyncLocalStorage: AsyncLocalStorage,

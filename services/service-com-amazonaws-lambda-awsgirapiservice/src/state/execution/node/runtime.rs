@@ -39,6 +39,10 @@
 //! * `importNotFound(base, name)` — the error an IMPORT of a specifier that resolves to
 //!   nothing fails with, which the host raises from its own resolver (that resolver serves
 //!   `import` alone; a `require` is resolved inside the runtime itself).
+//! * `promiseEvent(kind, promise, parent)` — one promise event the engine reported, which is
+//!   how the store a call is made under survives the suspension and resumption of the work
+//!   that call started ([`super::async_context`]); `asyncContext` beside it is the manager
+//!   those events are kept in, which the `async_hooks` core module reads a store out of.
 
 /// The JavaScript source of the runtime, evaluated once per invocation in a fresh engine.
 pub(super) const RUNTIME_SOURCE: &str = r##"
@@ -83,6 +87,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     var hostEncode = globalThis.__hostEncode;
     var hostDecode = globalThis.__hostDecode;
     var hostBeginInvocation = globalThis.__hostBeginInvocation;
+    var hostAsyncContext = globalThis.__hostAsyncContext;
     delete globalThis.__hostLog;
     delete globalThis.__hostRecord;
     delete globalThis.__hostStreamWrite;
@@ -118,6 +123,15 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     delete globalThis.__hostEncode;
     delete globalThis.__hostDecode;
     delete globalThis.__hostBeginInvocation;
+    delete globalThis.__hostAsyncContext;
+
+    // The ASYNC CONTEXT this runtime propagates through the asynchronous work a call starts
+    // ([`super::async_context`]): installed as a unit of its own, taken off the global object
+    // here, and published on the protocol object below — so the engine can report its promise
+    // events to it and the `async_hooks` core module can read a store out of it, while guest
+    // code reaches it through that module alone.
+    var asyncContext = globalThis.__installAsyncContext(hostAsyncContext);
+    delete globalThis.__installAsyncContext;
 
     // Dynamic import is the one way a module of the package is loaded as an ES module. It
     // is compiled here, once, so a run never depends on it being available at any later
@@ -1315,7 +1329,10 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         var timer = {
             id: nextTimerId,
             due: Date.now() + milliseconds,
-            callback: callback,
+            // A timer's callback runs under the context the call that SCHEDULED it was made
+            // under, which is the whole point of a context that survives asynchronous work
+            // ([`super::async_context`]).
+            callback: asyncContext.bind(callback),
             args: args,
             every: repeating ? Math.max(1, milliseconds) : null
         };
@@ -2904,6 +2921,11 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
 
     globalThis.__lambdaRuntime = Object.freeze({
         start: start,
+        // The ASYNC CONTEXT manager ([`super::async_context`]): the store a call is made
+        // under, which the `async_hooks` core module's `AsyncLocalStorage` is the program's
+        // view of, and the promise events the host reports to it.
+        asyncContext: asyncContext,
+        promiseEvent: asyncContext.promiseEvent,
         poll: function () {
             return state !== null && state.settled ? state.result : null;
         },

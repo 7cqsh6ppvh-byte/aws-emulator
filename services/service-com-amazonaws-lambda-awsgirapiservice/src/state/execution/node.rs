@@ -80,6 +80,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use rquickjs::function::Func;
 use rquickjs::loader::{ImportAttributes, Loader, Resolver};
+use rquickjs::promise::PromiseHookType;
 use rquickjs::{CatchResultExt, Context, Ctx, Function, Module, Object, Runtime, Value};
 
 use super::aws_api::{Answer, AwsAccess, CallerIdentity, Refusal, MAX_CALLS_PER_RUN};
@@ -122,6 +123,9 @@ mod intl;
 
 /// The runtime source a handler runs under.
 mod runtime;
+
+/// The async context a run propagates through its asynchronous work.
+mod async_context;
 
 use core_modules::core_module_source;
 
@@ -193,6 +197,11 @@ const RUNTIME_WEB_UNIT: &str = "node:internal/webglobals";
 /// The unit the source of the `WebAssembly` namespace is compiled as ([`wasm_global`]), held
 /// under the same internal module namespace for the same reason.
 const RUNTIME_WASM_UNIT: &str = "node:internal/wasm";
+
+/// The unit the source of the ASYNC CONTEXT manager is compiled as ([`async_context`]),
+/// held under that same internal namespace: the store a call is made under is a facility of
+/// the runtime's own internals, and a frame taken inside it names one.
+const RUNTIME_ASYNC_CONTEXT_UNIT: &str = "node:internal/async_context";
 
 /// One invocation to run: the package, the handler, and everything the runtime reports to
 /// it.
@@ -372,6 +381,33 @@ impl Standing {
         )));
         // The only module resolution there is: this package's files and the core modules.
         engine.set_loader(RuntimeResolver, RuntimeLoader);
+        // The promise events the runtime's ASYNC CONTEXT is kept by ([`async_context`]): a
+        // promise is created under the context in flight and its reactions — the resumption
+        // of an `await` among them — run under the context it carries, and neither event is
+        // one any JavaScript of this runtime takes part in, so the engine reports both.
+        //
+        // Nothing is reported until a program has entered a store: the switch is off until
+        // the storage turns it on ([`install_host`]'s tracking function), so a run that holds
+        // no context pays no call per promise.
+        let tracked = Arc::clone(&session);
+        engine.set_promise_hook(Some(Box::new(
+            move |ctx: Ctx<'_>, kind: PromiseHookType, promise: Value<'_>, parent: Value<'_>| {
+                if !tracked.tracks_async_context() {
+                    return;
+                }
+                let event = match kind {
+                    PromiseHookType::Init => "init",
+                    PromiseHookType::Before => "before",
+                    PromiseHookType::After => "after",
+                    // Settling a promise is what QUEUES the work that continues it, which is
+                    // where the context that work runs under is handed over
+                    // ([`async_context`]).
+                    PromiseHookType::Resolve => "resolve",
+                };
+                let _: Result<(), String> =
+                    runtime_call(&ctx, "promiseEvent", (event, promise, parent));
+            },
+        )));
         let context = match Context::full(&engine) {
             Ok(context) => context,
             Err(error) => return Err(failed(format!("the engine did not start: {error}"))),
@@ -385,6 +421,14 @@ impl Standing {
         );
         let prepared = context.with(|ctx| -> Result<(), String> {
             install_host(&ctx, &session, &sources)?;
+            // The async-context manager is evaluated BEFORE the runtime, because the runtime
+            // takes it off the global object as it stands up and publishes it on its own
+            // protocol object ([`async_context`]).
+            evaluate_runtime_unit(
+                &ctx,
+                RUNTIME_ASYNC_CONTEXT_UNIT,
+                async_context::ASYNC_CONTEXT_SOURCE,
+            )?;
             evaluate_runtime_unit(&ctx, RUNTIME_ENTRY_UNIT, runtime::RUNTIME_SOURCE)?;
             // `Intl` and the local-zone reading of `Date`, which stand on the zone database the
             // host looks a zone's offset up in ([`intl`]).
@@ -527,6 +571,15 @@ struct Session {
     /// invocation is bound, so each invocation gets its own allowance however many the
     /// environment has served.
     children: AtomicU64,
+    /// Whether the engine's promise events are being reported to the runtime's async-context
+    /// manager ([`async_context`]).
+    ///
+    /// Off until a program enters a store, which is what turns it on: the manager asks for
+    /// the events the first time an `AsyncLocalStorage` is entered, so a run that holds no
+    /// context never pays a call per promise. It belongs to the ENVIRONMENT rather than to
+    /// one invocation, because the module that entered the store is loaded once and serves
+    /// every invocation after it.
+    async_context: AtomicBool,
 }
 
 impl Session {
@@ -597,6 +650,18 @@ impl Session {
     /// Claim one of this invocation's children, reporting how many it had already started.
     fn claim_child(&self) -> u64 {
         self.children.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Whether the engine's promise events are to be reported to the async-context manager
+    /// ([`Self::async_context`]).
+    fn tracks_async_context(&self) -> bool {
+        self.async_context.load(Ordering::Relaxed)
+    }
+
+    /// Report the engine's promise events from here on, which is what the manager asks for
+    /// the first time a store is entered.
+    fn track_async_context(&self, tracking: bool) {
+        self.async_context.store(tracking, Ordering::Relaxed);
     }
 }
 
@@ -841,6 +906,18 @@ fn install_host(
             }),
         )
         .map_err(|error| format!("the response stream could not be installed: {error}"))?;
+    // The switch the async-context manager turns on the first time a program enters a store
+    // ([`async_context`]): from then on the engine's promise events are reported to it, which
+    // is what keeps a store across the suspension and resumption of asynchronous work. It is
+    // the only thing a run can tell the host about its contexts — the contexts themselves are
+    // the run's own values and never cross.
+    let tracking = Arc::clone(session);
+    globals
+        .set(
+            "__hostAsyncContext",
+            Func::from(move |reporting: bool| tracking.track_async_context(reporting)),
+        )
+        .map_err(|error| format!("the async context could not be installed: {error}"))?;
     let held = Arc::clone(sources);
     globals
         .set(
