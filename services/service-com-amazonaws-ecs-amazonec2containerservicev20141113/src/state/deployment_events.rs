@@ -228,12 +228,19 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
 /// ([`super::task_events::publish_events`]): one `PutEvents` per window of entries, best
 /// effort, with nothing about an operation's own answer depending on it.
 pub(super) async fn publish_deployment_state_changes(
-    client: &::aws_sdk_eventbridge::Client,
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
     changes: &[DeploymentStateChange],
 ) {
     let entries: Vec<(&str, SystemTime, &::serde_json::Value)> = changes
         .iter()
         .map(|change| (change.service_arn.as_str(), change.at, &change.detail))
         .collect();
-    super::task_events::publish_events(client, DEPLOYMENT_STATE_CHANGE_DETAIL_TYPE, &entries).await;
+    super::task_events::publish_events(
+        callback,
+        region,
+        DEPLOYMENT_STATE_CHANGE_DETAIL_TYPE,
+        &entries,
+    )
+    .await;
 }

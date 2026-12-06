@@ -346,7 +346,8 @@ fn attribute_detail(attribute: &Attribute) -> ::serde_json::Value {
 /// ([`super::task_events::publish_events`]): one `PutEvents` per window of entries, best
 /// effort, with nothing about an operation's own answer depending on it.
 pub(super) async fn publish_container_instance_state_changes(
-    client: &::aws_sdk_eventbridge::Client,
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
     changes: &[ContainerInstanceStateChange],
 ) {
     let entries: Vec<(&str, SystemTime, &::serde_json::Value)> = changes
@@ -360,7 +361,8 @@ pub(super) async fn publish_container_instance_state_changes(
         })
         .collect();
     super::task_events::publish_events(
-        client,
+        callback,
+        region,
         CONTAINER_INSTANCE_STATE_CHANGE_DETAIL_TYPE,
         &entries,
     )

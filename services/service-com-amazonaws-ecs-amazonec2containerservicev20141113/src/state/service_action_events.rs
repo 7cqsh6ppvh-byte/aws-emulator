@@ -258,12 +258,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
 /// one `PutEvents` per window of entries, best effort, with nothing about an operation's own
 /// answer depending on it.
 pub(super) async fn publish_service_actions(
-    client: &::aws_sdk_eventbridge::Client,
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
     actions: &[ServiceActionEvent],
 ) {
     let entries: Vec<(&str, SystemTime, &::serde_json::Value)> = actions
         .iter()
         .map(|action| (action.resource_arn.as_str(), action.at, &action.detail))
         .collect();
-    super::task_events::publish_events(client, SERVICE_ACTION_DETAIL_TYPE, &entries).await;
+    super::task_events::publish_events(callback, region, SERVICE_ACTION_DETAIL_TYPE, &entries)
+        .await;
 }

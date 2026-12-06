@@ -720,7 +720,6 @@ async fn publish_pending<Eng: Send + Sync + 'static>(
     let Some(state) = service_state(engine) else {
         return;
     };
-    let client = ::service_common::eventbridge_client::eventbridge_client(callback, region);
     loop {
         let (changes, actions, deployments, instances) = {
             let mut store = state.lock();
@@ -748,25 +747,53 @@ async fn publish_pending<Eng: Send + Sync + 'static>(
         {
             return;
         }
-        publish_batch(&client, &changes).await;
-        super::service_action_events::publish_service_actions(&client, &actions).await;
-        super::deployment_events::publish_deployment_state_changes(&client, &deployments).await;
+        publish_batch(callback, region, &changes).await;
+        super::service_action_events::publish_service_actions(callback, region, &actions).await;
+        super::deployment_events::publish_deployment_state_changes(
+            callback,
+            region,
+            &deployments,
+        )
+        .await;
         super::container_instance_events::publish_container_instance_state_changes(
-            &client, &instances,
+            callback, region, &instances,
         )
         .await;
     }
 }
 
 /// Publish one drain of task state changes.
-async fn publish_batch(client: &::aws_sdk_eventbridge::Client, changes: &[TaskStateChange]) {
+async fn publish_batch(
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    changes: &[TaskStateChange],
+) {
     let entries: Vec<(&str, SystemTime, &::serde_json::Value)> = changes
         .iter()
         // The event names the resource it is about, which is what a rule filtering on
         // `resources` reads.
         .map(|change| (change.task_arn.as_str(), change.at, &change.detail))
         .collect();
-    publish_events(client, TASK_STATE_CHANGE_DETAIL_TYPE, &entries).await;
+    publish_events(callback, region, TASK_STATE_CHANGE_DETAIL_TYPE, &entries).await;
+}
+
+/// The REGION an event about `resource_arn` is published in: the Region that resource itself
+/// lives in, read off its own ARN, and `fallback` for a resource named by anything that is
+/// not an ARN.
+///
+/// An event bus — and every rule on it — is a REGIONAL resource, so the Region a publication
+/// is made in decides which rules can ever see it. The resource the event is about is the one
+/// fact that answers it: a service, task or container instance belongs to the Region its ARN
+/// names, and the client watching it holds its rule in that same Region. Reading it off the
+/// publisher instead would make the destination whichever Region happened to make the call
+/// that started the publishing pass — and that pass outlives the request that started it
+/// ([`drive_task_clock`]), so one call to a second Region's endpoint would send every later
+/// event of every Region there, where no rule of the resource's own Region could match it.
+fn event_region<'arn>(resource_arn: &'arn str, fallback: &'arn str) -> &'arn str {
+    super::request_arn::RequestArn::parse(resource_arn)
+        .map(|arn| arn.region)
+        .filter(|region| !region.is_empty())
+        .unwrap_or(fallback)
 }
 
 /// Publish `entries` under ONE `detail-type`, in `PutEvents` requests of at most
@@ -776,35 +803,58 @@ async fn publish_batch(client: &::aws_sdk_eventbridge::Client, changes: &[TaskSt
 /// service scheduler — the event is published onto the account's default event bus
 /// ([`DEFAULT_EVENT_BUS`]) under this service's own `source` ([`EVENT_SOURCE`]), naming the
 /// resource it is about in `resources` and the instant it happened at in `time`.
+///
+/// Each entry is published in the Region its own resource lives in ([`event_region`]), so a
+/// drain holding the moves of several Regions' resources is published as one `PutEvents` per
+/// Region rather than all of it into one; `region` is what an entry naming no Region of its
+/// own falls back to.
 pub(super) async fn publish_events(
-    client: &::aws_sdk_eventbridge::Client,
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
     detail_type: &str,
     entries: &[(&str, SystemTime, &::serde_json::Value)],
 ) {
-    for window in entries.chunks(MAX_PUT_EVENTS_ENTRIES) {
-        let mut request = client.put_events();
-        for (resource_arn, at, detail) in window {
-            let entry = ::aws_sdk_eventbridge::types::PutEventsRequestEntry::builder()
-                .event_bus_name(DEFAULT_EVENT_BUS)
-                .source(EVENT_SOURCE)
-                .detail_type(detail_type)
-                // The event's `time` is WHEN it happened, not when the queue was drained:
-                // `PutEventsRequestEntry$Time` is "the time stamp of the event, per RFC3339.
-                // If no time stamp is provided, the time stamp of the PutEvents call is
-                // used."
-                .time(::aws_sdk_eventbridge::primitives::DateTime::from_millis(
-                    epoch_millis(*at),
-                ))
-                .resources(*resource_arn)
-                .detail(detail.to_string())
-                .build();
-            request = request.entries(entry);
+    // The Regions this drain publishes into, in the order their first entry moved, so the
+    // entries of one Region keep the order the records moved in.
+    let mut regions: Vec<&str> = Vec::new();
+    for (resource_arn, _, _) in entries {
+        let publishing_in = event_region(resource_arn, region);
+        if !regions.contains(&publishing_in) {
+            regions.push(publishing_in);
         }
-        if let Err(error) = request.send().await {
-            ::tracing::warn!(
-                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                "an ECS {detail_type} event could not be published to EventBridge"
-            );
+    }
+    for publishing_in in regions {
+        let client =
+            ::service_common::eventbridge_client::eventbridge_client(callback, publishing_in);
+        let owed: Vec<&(&str, SystemTime, &::serde_json::Value)> = entries
+            .iter()
+            .filter(|(resource_arn, _, _)| event_region(resource_arn, region) == publishing_in)
+            .collect();
+        for window in owed.chunks(MAX_PUT_EVENTS_ENTRIES) {
+            let mut request = client.put_events();
+            for (resource_arn, at, detail) in window {
+                let entry = ::aws_sdk_eventbridge::types::PutEventsRequestEntry::builder()
+                    .event_bus_name(DEFAULT_EVENT_BUS)
+                    .source(EVENT_SOURCE)
+                    .detail_type(detail_type)
+                    // The event's `time` is WHEN it happened, not when the queue was drained:
+                    // `PutEventsRequestEntry$Time` is "the time stamp of the event, per
+                    // RFC3339. If no time stamp is provided, the time stamp of the PutEvents
+                    // call is used."
+                    .time(::aws_sdk_eventbridge::primitives::DateTime::from_millis(
+                        epoch_millis(*at),
+                    ))
+                    .resources(*resource_arn)
+                    .detail(detail.to_string())
+                    .build();
+                request = request.entries(entry);
+            }
+            if let Err(error) = request.send().await {
+                ::tracing::warn!(
+                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                    "an ECS {detail_type} event could not be published to EventBridge"
+                );
+            }
         }
     }
 }
