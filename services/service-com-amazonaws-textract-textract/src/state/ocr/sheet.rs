@@ -24,7 +24,11 @@
 //! Every one of those steps is a measurement of pixels a camera or a scanner really
 //! produced, so none of them is held to a tone being flat. The band's tone and the spread
 //! around it are both read off the band's own pixels ([`Band`]), so a frame lit unevenly
-//! across the raster is still the one tone it is; a row or a column carries the band while
+//! across the raster — or across a shadow falling over it — is still the one tone it is,
+//! however far those pixels spread: what bounds that margin is the CHECK on what the band
+//! leaves ([`SHEET_CARRIES_BAND`]) rather than a ceiling on the margin itself, so a margin
+//! wide enough to swallow the sheet reports no page instead of the wrong one; a row or a
+//! column carries the band while
 //! all but a speck of it does ([`BAND_SPECKS`]), so the dust on a platen, the ringing a lossy
 //! coding leaves along the sheet's edge and a stray bright pixel do not stop the band being
 //! taken in; and each corner is read as the tone its own small patch agrees on, not as the
@@ -58,10 +62,15 @@ const SAME_TONE: f32 = 10.0;
 ///
 /// What makes the margin a measurement rather than a constant: a frame photographed under
 /// even light varies by a level or two and is held to [`SAME_TONE`], while one lit from the
-/// side varies across the raster by much more and is still the one tone it is. The margin is
-/// held under [`MIN_INK_CONTRAST`], the separation at which two levels are a page's ink and
-/// its ground rather than one tone plus noise, so no band can reach as far as the page's own
-/// ink however its own pixels vary.
+/// side, or across a shadow, varies across the raster by much more and is still the one tone
+/// it is — so the margin follows the band's own pixels however far they spread, and a sheet
+/// is told from the ground around it at the ground's own evenness rather than at an evenness
+/// no photograph carries.
+///
+/// The margin needs no ceiling of its own, because what the band leaves is CHECKED against
+/// it ([`SHEET_CARRIES_BAND`]): a margin wide enough to reach as far as the sheet's own
+/// ground, or as far as the page's ink, makes what taking the band in leaves carry that
+/// band's tone, and then no page is reported inside the raster at all.
 const BAND_SPREAD: f32 = 2.5;
 
 /// How much of the raster's border must carry one tone for that tone to be a band at all, as
@@ -326,9 +335,11 @@ fn border_band(gray: &GrayImage, whole: &Bounds) -> Option<Band> {
     let tone = median(&mut levels)?;
     let mut spreads: Vec<f32> = levels.iter().map(|level| (level - tone).abs()).collect();
     let spread = median(&mut spreads).unwrap_or(0.0);
-    // Never as far as the page's own ink can lie from its ground, whatever the band's pixels
-    // do: a band that reached that far could take a page's marks for its own tone.
-    let tolerance = (BAND_SPREAD * spread).clamp(SAME_TONE, MIN_INK_CONTRAST);
+    // As far as the band's own pixels spread, and never under [`SAME_TONE`]: the margin is
+    // measured off the band rather than fixed, so a ground lit across the raster is the one
+    // tone it is. What that margin leaves is checked against it below, which is what bounds
+    // it (see [`BAND_SPREAD`]).
+    let tolerance = (BAND_SPREAD * spread).max(SAME_TONE);
     let band = Band { tone, tolerance };
     let carried = levels.iter().filter(|level| band.carries(**level)).count();
     if (carried as f32 / levels.len() as f32) < BORDER_IS_ONE_TONE {

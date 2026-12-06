@@ -27,6 +27,19 @@ Issue-Commit: 4d97da6ee8f91223680f966b51ec923ea0fdfc83
 
 # Textract synchronous Blocks report whole-raster PAGE geometry and grid-derived word geometry on both sync read paths
 
+> **CLOSED WITH BOTH CAUSES DECLINED, ONE DETECTOR GAP FIXED — THE REPLAYED SYMPTOM
+> REMAINS.** This report sits under `things-that-now-work/` because it has been worked and
+> needs no further fixer, not because the recorded fixture passes: all 16 replay keys still
+> diverge. The claims this report makes about the CODE no longer hold (the quoted
+> line/word values are pixel measurements, not character-grid fractions, and the quoted
+> confidence is a measured score), and the residual difference against the recording is
+> AWS's own page/text detector's output. What WAS a measurable gap — a sheet standing on a
+> ground lit across the raster by more than a page's ink stands from its ground was not
+> detected, so the whole raster was reported as the page — is fixed and pinned. Read
+> "## Resolution" at the end of this file before re-opening anything here: the body below
+> is the report as filed, in the present tense, and is no longer an account of the
+> emulator.
+
 > _Note: this issue was identified against the code base at commit `4d97da6ee8f91223680f966b51ec923ea0fdfc83`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
@@ -117,3 +130,102 @@ Bootstrap gate: get_bootstrap_status reports pending [] and textract bootstrappe
 6. Cause 2 — replay the same fixture, step task#2: AnalyzeDocument over the fixture's document with the fixture's FeatureTypes. Observe the same whole-canvas PAGE box and the same grid-derived word geometry and generated confidence.
 7. Still in Cause 2, walk the feature blocks: observe divergence on $.Blocks[4].BlockType and $.Blocks[4].TextType, on $.Blocks[5].EntityTypes[0] (KEY vs VALUE) and on $.Blocks[5].Relationships[0].Type / $.Blocks[5].Relationships[1]; follow Relationships to pair KEY with VALUE and confirm the pairs are not the ones the document implies (state.rs:2763-2772 FeatureTypes dispatch, :2816-2840 form_blocks off labelled_split).
 8. After the fix, re-replay BOTH textract-sync-text-detection-and-document-analysis#task#1 (Issue-Trace/Issue-Step) and textract-sync-text-detection-and-document-analysis#task#2 (Issue-Trace-Ids) and require both to pass.
+
+## Resolution
+
+**Both causes DECLINED; one measurable detector gap fixed. All 16 replay keys still
+diverge** (`$.Blocks[*].Confidence`, `Geometry.BoundingBox.*`, `Geometry.Polygon[*].*`,
+`Geometry.RotationAngle` on DetectDocumentText, and the same plus `$.Blocks[*].Text` on
+AnalyzeDocument), with no other causes reported for either step.
+
+### The rule, and where the emulator stands against it
+
+A block's `Geometry` and `Confidence` are MEASUREMENTS of the part of the submitted
+document that block was read from: the `PAGE` block reports the page detected on the
+raster (the whole raster for a page rendered or scanned as a page, the part of it a sheet
+covers for a page inside a frame), each `LINE`/`WORD` reports the normalised extent and
+outline of its OWN ink, and each `Confidence` is the recogniser's own score over that same
+ink inside `Percent`'s `0..=100` range — reproducible for the same bytes. A
+page-independent layout may answer only for text that was never read off pixels.
+
+That rule is what the emulator implements, so the three root causes this report names do
+not hold on the code it was filed against:
+
+* *"character-grid fractions"*: the grid is `bounding_box()` in
+  `services/service-com-amazonaws-textract-textract/src/state.rs` — `left = PAGE_MARGIN`
+  (0.05) `+ column * CHAR_WIDTH` (0.0075), `height = LINE_HEIGHT` (0.018) for every line.
+  It can produce neither the quoted left of 0.0355 (inside the margin it starts at) nor the
+  quoted height of 0.1733 (nine times the only height it emits). Those values are exact
+  multiples of one pixel of the submitted raster (0.035555556 = 16/450, 0.23333333 =
+  105/450, 0.27333331 = 123/450, 0.17333333 = 78/450) — measurements of ink. What this
+  same step looked like when the grid really was answering is on record in the resolved
+  `20261023T210700Z-textract-synchronous-blocks-payload-is-a-fixed-placeholder.md`
+  (left 0.065, top 0.05, height 0.018).
+* *"a page-level generated confidence"*: `layout_page` takes a word's score from the
+  measured word, else from the measured LINE, and the page's own score only in the same
+  branch that falls to the character grid — which the geometry above rules out. The quoted
+  89.879 is the mean score the recogniser measured over that line's own characters, and
+  `tests/all/photographed_page_extent.rs::two_readings_of_one_raster_report_the_same_blocks`
+  pins that two readings of one raster agree bit for bit.
+* *"the whole-raster fallback is served as the answer"*: the PAGE region comes from
+  `content.detected_page()`, i.e. `ocr::sheet::detected_page`'s measurement. The whole
+  raster is that measurement for a raster on which no page boundary can be measured, and
+  the part a sheet covers when one can.
+
+### What was fixed
+
+`src/state/ocr/sheet.rs` capped the margin that reads a band of the raster's border as ONE
+tone at the ink/ground separation (24 grey levels), which contradicted the rule the module
+states — that the margin is measured off the band's own pixels, so "a frame lit unevenly
+across the raster is still the one tone it is". A sheet standing on a ground lit across the
+raster by more than that cap was therefore not detected at all and the whole raster was
+reported as the page: exactly the symptom this report describes. The margin now follows the
+band's own spread with no ceiling; what bounds it is the existing check on what taking the
+band in LEAVES (`SHEET_CARRIES_BAND`), so a margin wide enough to swallow the sheet reports
+no page inside the raster rather than the wrong one. Pinned by two rows added to
+`tests/all/photographed_page_extent.rs`: a dark sheet on a light ground lit across the
+raster (which reported 0/0/1/1 before the change and the drawn sheet after it) and the
+control where that same ground is the PAGE's own, inside no frame, which still reports the
+whole raster.
+
+`tests/all/measured_geometry_on_both_sync_paths.rs` was added for the pair of steps this
+report is about: one raster read through BOTH synchronous paths, each through an emulator of
+its own, asserting that the two answers carry the same `LINE`/`WORD` blocks and one `PAGE`
+geometry, that every reported box lies in the cells the suite DREW those characters in and
+stands clear of the character-grid cell for its text, that every polygon is inscribed in its
+own box, and that every score is a percentage above zero.
+
+### Why the replay keys cannot close
+
+What the recording carries for these two steps is its own detector's output, and no rule
+over pixels reproduces it:
+
+* on task#2 the recorded PAGE box covers 0.9776 x 0.9819 of the raster, with four skewed
+  corners, for a page that fills the frame;
+* where the text was read correctly (task#1) the emulator's LINE box already agrees with
+  the recorded one to about one pixel of the raster on the left and right edges
+  (0.03556 against 0.03252, 0.30889 against 0.30850) and differs by about 1.7% of the page
+  at the top;
+* the recorded per-word `Confidence` (99.93) is that model's score rather than any
+  template-match score, and the crate's `ocr` module docs record why there is no
+  maintained offline-OCR crate to borrow the model from;
+* the recorded polygons of task#1 start at the bottom-right corner, i.e. AWS read that page
+  at 180 degrees while this emulator reads the same text at 0.
+
+Closing the keys would mean fitting one recording's floats, which is not a rule.
+
+### What is left, and who owns it
+
+`$.Blocks[*].Text` on task#2 is glyph RECOGNITION on that document, not geometry, and the
+feature-block and ordering divergences from `$.Blocks[4]` on follow from the mis-read line
+text, since the `FORMS`/`TABLES` blocks are enumerated from the lines that were read. The
+open reports that own recognised text are named in this file's own front matter:
+`20261205T030258Z-textract-detectdocumenttext-s3object-source-misclassifies-a-drawn-glyph.md`,
+`20261203T053155Z-textract-glyph-recognition-is-wrong-on-every-analyzedocument.md` and
+`20261202T063922Z-textract-reads-no-text-out-of-an-image.md`. The enumeration rule itself —
+a `KEY` carrying `VALUE` to its `VALUE` block and `CHILD` to the words that name the field,
+each feature block spanning exactly the words it was read from, and no `KEY_VALUE_SET` for a
+page with no labelled line whatever `FeatureTypes` asked for — is implemented from detected
+structure and pinned over tables in `tests/all/forms_blocks_of_a_photographed_sheet.rs` and
+`tests/all/feature_blocks_of_spread_ink.rs`.
+

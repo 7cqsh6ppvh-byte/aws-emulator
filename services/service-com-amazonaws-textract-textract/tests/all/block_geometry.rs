@@ -62,7 +62,7 @@ impl Rect {
     }
 
     /// Whether this box lies inside `outer`, with `tol` of slack on every side.
-    fn within(&self, outer: &Rect, tol: f64) -> bool {
+    pub(crate) fn within(&self, outer: &Rect, tol: f64) -> bool {
         self.left >= outer.left - tol
             && self.top >= outer.top - tol
             && self.right() <= outer.right() + tol
@@ -130,7 +130,7 @@ fn confidence_of(block: &Value) -> Option<f64> {
 }
 
 /// The blocks a block names as its children, in the order it names them.
-fn children<'a>(blocks: &'a [Value], parent: &Value) -> Vec<&'a Value> {
+pub(crate) fn children<'a>(blocks: &'a [Value], parent: &Value) -> Vec<&'a Value> {
     parent
         .get("Relationships")
         .and_then(Value::as_array)
@@ -171,7 +171,7 @@ fn union(rects: &[Rect]) -> Rect {
 
 /// The character columns of each whitespace-separated word of a line: its first column,
 /// its last column, and its text.
-fn word_columns(line: &str) -> Vec<(usize, usize, String)> {
+pub(crate) fn word_columns(line: &str) -> Vec<(usize, usize, String)> {
     let mut out: Vec<(usize, usize, String)> = Vec::new();
     for (column, ch) in line.chars().enumerate() {
         match (ch.is_whitespace(), out.last_mut()) {
@@ -192,7 +192,14 @@ fn word_columns(line: &str) -> Vec<(usize, usize, String)> {
 /// The renderer puts character `c` of row `r` in the cell
 /// `margin + c * CELL * scale` by `margin + r * PITCH * scale`, `CELL * scale` pixels on
 /// a side, so this is the rectangle the word's ink must be found inside.
-fn drawn(paper: Paper, width: u32, height: u32, row: usize, first: usize, last: usize) -> Rect {
+pub(crate) fn drawn(
+    paper: Paper,
+    width: u32,
+    height: u32,
+    row: usize,
+    first: usize,
+    last: usize,
+) -> Rect {
     let page_width = f64::from(width);
     let page_height = f64::from(height);
     let left = (paper.margin + first * CELL * paper.scale) as f64 / page_width;
@@ -287,7 +294,11 @@ struct GeometryCase {
 
 /// Mixed case, digits, a labelled field and punctuation: more than one glyph class, and
 /// words of several lengths so one line's words cannot share a box.
-fn sample_lines() -> Vec<&'static str> {
+///
+/// `pub(crate)`: the suite that reads one document through BOTH synchronous paths
+/// (`crate::measured_geometry_on_both_sync_paths`) draws its pages from these same lines, so
+/// the drawn-cell arithmetic above describes the pages of both.
+pub(crate) fn sample_lines() -> Vec<&'static str> {
     vec![
         "SIMPARITY LEDGER",
         "Account Number: 48213",

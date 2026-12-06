@@ -15,13 +15,14 @@
 //! ground, never because the ground around the sheet was not flat enough to measure.
 //!
 //! The rows of the table differ along what the rule generalises over: how the ground around
-//! the sheet varies (lit evenly, lit unevenly across the raster, carrying specks of another
-//! tone), whether the sheet lies square with the raster, whether it carries marks at all,
+//! the sheet varies (lit evenly, lit unevenly across the raster, lit across it by more than
+//! the page's own ink stands from its ground, carrying specks of another tone), whether the
+//! sheet lies square with the raster, whether it carries marks at all,
 //! the polarity of the sheet against that ground, the coding the raster arrived in (lossless
 //! and lossy), whether the sheet is bounded on every side, and the read path it is read
-//! through. Two rows are CONTROLS, where the measurement says the page covers the whole
-//! raster: a page whose OWN ground is what varies, and a sheet running off the raster's
-//! corner, whose boundary is not measured at all.
+//! through. Three rows are CONTROLS, where the measurement says the page covers the whole
+//! raster: a page whose OWN ground is what varies — evenly lit or not — and a sheet running
+//! off the raster's corner, whose boundary is not measured at all.
 
 use image::{GrayImage, ImageFormat, Luma};
 use serde_json::{json, Value};
@@ -132,6 +133,22 @@ fn cases() -> Vec<Case> {
         // The same sheet on a ground of one tone: the reading does not depend on the ground
         // varying, either.
         Case::framed("a sheet on a ground of one even tone"),
+        // The crux again, at the spread a PHOTOGRAPH really carries: the ground runs from one
+        // level to another across the raster by more than a page's ink stands from its own
+        // ground, which is what a sheet lit from one side or lying across a shadow stands on.
+        // It is one ground all the same, and the sheet standing clear of it is the page — the
+        // margin that reads it as one tone is measured off its own pixels rather than capped,
+        // and what bounds that margin is the control row below, where taking a band that wide
+        // in leaves the page's own ground behind.
+        Case {
+            paper: Paper {
+                background: 60,
+                ink: 255,
+                ..Paper::plain()
+            },
+            ground: (190, 250),
+            ..Case::framed("a dark sheet on a light ground lit across the raster")
+        },
         // A ground carrying specks of another tone — dust, a dead pixel, the grain of a
         // photograph. Each speck stands clear of the ground's own tone, so none of them
         // carries it, and a page is detected over the sheet all the same.
@@ -186,6 +203,19 @@ fn cases() -> Vec<Case> {
             at: (40, 40),
             expect: Expect::WholeRaster,
             ..Case::framed("a page whose own ground is lit unevenly, inside no frame")
+        },
+        // CONTROL: the same, with the ground running across the raster as widely as the
+        // framed row above. A margin wide enough to read that ground as one tone takes the
+        // page's own margins in as far as its marks, and what that leaves is that same
+        // ground — so no page is reported inside the raster, and the whole of what was
+        // examined for one is the answer.
+        Case {
+            sheet: false,
+            paper: Paper::plain(),
+            ground: (190, 250),
+            at: (40, 40),
+            expect: Expect::WholeRaster,
+            ..Case::framed("a page whose own ground is lit across the raster, inside no frame")
         },
         // CONTROL: the sheet runs off the raster's top-left corner, so part of the border is
         // sheet and part of it is the ground beside it. Where the sheet ends is then not
