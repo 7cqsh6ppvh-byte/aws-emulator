@@ -23,7 +23,7 @@
 //! `notification_rule_lifecycle` already builds: one shared engine behind the same
 //! `MultiServiceRouter` dispatch the emulator serves production requests with.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_codestarnotifications_codestarnotifications_20191015 as codestar;
@@ -632,6 +632,286 @@ async fn a_rule_holds_a_bounded_number_of_tags() {
                 "case {case:?}: a refused call must store nothing, got {described}"
             );
         }
+    }
+}
+
+/// The text this service states for a request that names more tags than one rule holds:
+/// the bound is read off the constant rather than written as a literal.
+fn over_tag_limit_message() -> String {
+    format!(
+        "A notification rule holds at most {} tags",
+        codestar::state::MAX_TAGS_PER_RULE
+    )
+}
+
+/// A `Tags` map that gives every key the same value: the keys are what these rows vary.
+fn tags_object(keys: &[String]) -> Value {
+    Value::Object(keys.iter().map(|key| (key.clone(), json!("v"))).collect())
+}
+
+/// One row of the check-order table: the case, how many tag keys the request supplies,
+/// how many of those carry the reserved prefix, and the error code expected — `None` for
+/// a row that must be accepted.
+type CheckOrderRow = (&'static str, usize, usize, Option<&'static str>);
+
+/// The keys one row supplies: `reserved` of them carrying the reserved prefix, spread
+/// evenly through the set rather than placed first, so no row depends on where in the
+/// submitted set a reserved key sits.
+fn supplied_keys(count: usize, reserved: usize) -> Vec<String> {
+    // The reserved keys sit `stride` apart, so they are spread through the set rather than
+    // bunched at its start; a row that reserves none of them spreads none.
+    let stride = count.checked_div(reserved).unwrap_or(0).max(1);
+    (0..count)
+        .map(|index| {
+            if reserved > 0 && index % stride == 0 && index / stride < reserved {
+                format!("aws:key-{index}")
+            } else {
+                format!("key-{index}")
+            }
+        })
+        .collect()
+}
+
+/// The keys of a submitted set that carry the reserved prefix, as the refusal lists them:
+/// in key order and without repeats.
+fn reserved_of(keys: &[String]) -> Vec<&str> {
+    keys.iter()
+        .map(String::as_str)
+        .filter(|key| key.starts_with("aws:"))
+        .collect::<BTreeSet<&str>>()
+        .into_iter()
+        .collect()
+}
+
+/// RULE: the two conditions a caller-supplied set of tag keys can break are tested in ONE
+/// order on every path that supplies them — the per-request count bound is a property of
+/// the request as a whole, so it is refused before any individual key is inspected — which
+/// is what makes one broken condition answer with one modelled error and one sentence
+/// whichever path supplied the keys.
+///
+/// The rows differ in how many keys are supplied (over the bound by one, twice it, far
+/// over it, exactly it, under it, a single key), in how many of them carry the reserved
+/// prefix (none, one, several, every key) and in where in the set those sit; each row is
+/// driven through all three paths that take tag keys from a caller — the create path, the
+/// path that applies tags and the path that removes them.
+#[tokio::test]
+async fn the_tag_count_bound_is_refused_before_any_key_on_every_tag_supplying_path() {
+    let emulator = Emulator::new();
+    let max = codestar::state::MAX_TAGS_PER_RULE;
+
+    let rows: &[CheckOrderRow] = &[
+        (
+            "over the bound by one, no reserved key",
+            max + 1,
+            0,
+            Some("LimitExceededException"),
+        ),
+        (
+            "over the bound by one, one reserved key",
+            max + 1,
+            1,
+            Some("LimitExceededException"),
+        ),
+        (
+            "twice the bound, three reserved keys spread through the set",
+            max * 2,
+            3,
+            Some("LimitExceededException"),
+        ),
+        (
+            "far over the bound, every key reserved",
+            max * 4,
+            max * 4,
+            Some("LimitExceededException"),
+        ),
+        (
+            "exactly the bound, one reserved key",
+            max,
+            1,
+            Some("ValidationException"),
+        ),
+        (
+            "half the bound, two reserved keys",
+            max / 2,
+            2,
+            Some("ValidationException"),
+        ),
+        ("a single reserved key", 1, 1, Some("ValidationException")),
+        ("exactly the bound, no reserved key", max, 0, None),
+    ];
+
+    for (index, (case, count, reserved, expected_code)) in rows.iter().enumerate() {
+        let keys = supplied_keys(*count, *reserved);
+        let listed = reserved_of(&keys);
+        assert_eq!(
+            listed.len(),
+            *reserved,
+            "case {case:?}: the row must supply {reserved} reserved keys, got {listed:?}"
+        );
+        let expected_message = match *expected_code {
+            Some("LimitExceededException") => over_tag_limit_message(),
+            Some(_) => reserved_message(&listed),
+            None => String::new(),
+        };
+
+        // The CREATE path: the map arrives with the rule it would be stored on.
+        let create_name = format!("check-order-create-{index}");
+        let mut body = create_body(&create_name, &[]);
+        body["Tags"] = tags_object(&keys);
+        let (status, answer) = emulator.post("/createNotificationRule", &body).await;
+        match *expected_code {
+            Some(code) => {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: /createNotificationRule expected 400, got {status} with {answer}"
+                );
+                assert_eq!(
+                    error_code(&answer),
+                    code,
+                    "case {case:?}: /createNotificationRule expected {code}, got {answer}"
+                );
+                let stated = message(&answer);
+                assert_eq!(
+                    stated, expected_message,
+                    "case {case:?}: /createNotificationRule expected {expected_message:?}, got {stated:?}"
+                );
+                // The refused create minted nothing, so the name it named is still free.
+                let retried = emulator
+                    .ok(
+                        case,
+                        "/createNotificationRule",
+                        &create_body(&create_name, &[("team", "dev")]),
+                    )
+                    .await;
+                assert!(
+                    !string(&retried, "Arn").is_empty(),
+                    "case {case:?}: the refused create must leave the name free, got {retried}"
+                );
+            }
+            None => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: /createNotificationRule expected 200, got {status} with {answer}"
+                );
+                let arn = string(&answer, "Arn");
+                let described = emulator
+                    .ok(case, "/describeNotificationRule", &json!({ "Arn": arn }))
+                    .await;
+                assert_eq!(
+                    tags_of(&described).len(),
+                    *count,
+                    "case {case:?}: the created rule must hold {count} tags, got {described}"
+                );
+            }
+        }
+
+        // The path that APPLIES tags to a rule that already stands.
+        let created = emulator
+            .ok(
+                case,
+                "/createNotificationRule",
+                &create_body(&format!("check-order-tag-{index}"), &[]),
+            )
+            .await;
+        let tagged_arn = string(&created, "Arn");
+        let (status, answer) = emulator
+            .post(
+                "/tagResource",
+                &json!({ "Arn": tagged_arn, "Tags": tags_object(&keys) }),
+            )
+            .await;
+        match *expected_code {
+            Some(code) => {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: /tagResource expected 400, got {status} with {answer}"
+                );
+                assert_eq!(
+                    error_code(&answer),
+                    code,
+                    "case {case:?}: /tagResource expected {code}, got {answer}"
+                );
+                let stated = message(&answer);
+                assert_eq!(
+                    stated, expected_message,
+                    "case {case:?}: /tagResource expected {expected_message:?}, got {stated:?}"
+                );
+                let described = emulator
+                    .ok(
+                        case,
+                        "/describeNotificationRule",
+                        &json!({ "Arn": tagged_arn }),
+                    )
+                    .await;
+                assert!(
+                    tags_of(&described).is_empty(),
+                    "case {case:?}: a refused tagging must store nothing, got {described}"
+                );
+            }
+            None => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: /tagResource expected 200, got {status} with {answer}"
+                );
+                assert_eq!(
+                    tags_of(&answer).len(),
+                    *count,
+                    "case {case:?}: the tagged rule must hold {count} tags, got {answer}"
+                );
+            }
+        }
+
+        // The path that REMOVES tags by key, which supplies keys and no values.
+        let created = emulator
+            .ok(
+                case,
+                "/createNotificationRule",
+                &create_body(&format!("check-order-untag-{index}"), &[("team", "dev")]),
+            )
+            .await;
+        let untagged_arn = string(&created, "Arn");
+        let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let (status, answer) = emulator
+            .post(&untag_path(&untagged_arn, &key_refs), &json!({}))
+            .await;
+        match *expected_code {
+            Some(code) => {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: /untagResource expected 400, got {status} with {answer}"
+                );
+                assert_eq!(
+                    error_code(&answer),
+                    code,
+                    "case {case:?}: /untagResource expected {code}, got {answer}"
+                );
+                let stated = message(&answer);
+                assert_eq!(
+                    stated, expected_message,
+                    "case {case:?}: /untagResource expected {expected_message:?}, got {stated:?}"
+                );
+            }
+            None => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: /untagResource expected 200, got {status} with {answer}"
+                );
+            }
+        }
+        // Either way the removal path left the one tag the rule holds alone: none of the
+        // supplied keys names it.
+        let described = emulator
+            .ok(
+                case,
+                "/describeNotificationRule",
+                &json!({ "Arn": untagged_arn }),
+            )
+            .await;
+        assert_eq!(
+            tags_of(&described),
+            tag_map(&[("team", "dev")]),
+            "case {case:?}: the rule must still hold its own tag, got {described}"
+        );
     }
 }
 

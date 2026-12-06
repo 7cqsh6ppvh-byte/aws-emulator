@@ -1195,6 +1195,48 @@ pub fn reserved_tag_key_refusal<'a>(keys: impl IntoIterator<Item = &'a str>) -> 
     Some(reserved_tag_keys(&listed))
 }
 
+/// Why a caller-supplied set of tag keys is refused — which carries, besides the text,
+/// the error CLASS the condition belongs to, because the two conditions a submitted set
+/// of keys can break are two different modelled errors.
+///
+/// Each handler words the variant in its own operation's error enum, so one condition is
+/// answered with one error code wherever a caller supplies tag keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TagKeysRefusal {
+    /// The request names more tag keys than one rule holds at all — the per-rule count
+    /// bound, which every path words as `LimitExceededException`.
+    OverLimit(String),
+    /// The request names one or more tag keys the service keeps for itself, which every
+    /// path words as `ValidationException`.
+    ReservedKey(String),
+}
+
+impl TagKeysRefusal {
+    /// The refusal text, which the handler puts in the modelled error of its own class.
+    pub fn into_message(self) -> String {
+        match self {
+            Self::OverLimit(message) | Self::ReservedKey(message) => message,
+        }
+    }
+}
+
+/// The refusal for a caller-supplied set of tag keys, in the ONE order this service
+/// applies the two tests, or `None` when the set breaks neither.
+///
+/// This is the one place that ORDER lives, so no path that supplies tag keys — naming
+/// them to apply or to remove — can answer a given violated condition with a different
+/// error than another path does.
+pub fn tag_keys_refusal<'a>(keys: impl IntoIterator<Item = &'a str>) -> Option<TagKeysRefusal> {
+    let keys: Vec<&str> = keys.into_iter().collect();
+    // The count bound is a property of the request as a WHOLE: a request naming more tag
+    // keys than one rule can hold can never succeed, so it is refused before any single
+    // one of its keys is looked at.
+    if keys.len() > MAX_TAGS_PER_RULE {
+        return Some(TagKeysRefusal::OverLimit(over_tag_limit()));
+    }
+    reserved_tag_key_refusal(keys).map(TagKeysRefusal::ReservedKey)
+}
+
 /// The tags a rule stores, refusing the key names the API documents as reserved.
 ///
 /// `CreateNotificationRule$Tags`: "A list of tags to apply to this notification rule.
@@ -1202,19 +1244,21 @@ pub fn reserved_tag_key_refusal<'a>(keys: impl IntoIterator<Item = &'a str>) -> 
 /// ones carrying [`RESERVED_TAG_KEY_PREFIX`], and the refusal names EVERY submitted key
 /// that carries it rather than stopping at the first.
 ///
-/// `Err` carries the reason, which each handler words in its own modelled error.
+/// `Err` carries the refusal ([`tag_keys_refusal`]), which each handler words in the
+/// modelled error of the class the refusal names.
 pub fn rule_tags_from(
     tags: Option<&HashMap<String, String>>,
-) -> Result<BTreeMap<String, String>, String> {
+) -> Result<BTreeMap<String, String>, TagKeysRefusal> {
     let mut stored = BTreeMap::new();
     for (key, value) in tags.into_iter().flatten() {
         stored.insert(key.clone(), value.clone());
     }
-    // The key test is the one every tagging path applies, through the one helper: which
-    // keys the refusal lists — and in which order — does not depend on the order the
-    // request's map happened to iterate in.
-    if let Some(message) = reserved_tag_key_refusal(stored.keys().map(String::as_str)) {
-        return Err(message);
+    // Both tests are the ones every tagging path applies, through the one helper, in the
+    // one order: the count bound first, then the keys. Which keys the refusal lists — and
+    // in which order — does not depend on the order the request's map happened to iterate
+    // in.
+    if let Some(refusal) = tag_keys_refusal(stored.keys().map(String::as_str)) {
+        return Err(refusal);
     }
     Ok(stored)
 }

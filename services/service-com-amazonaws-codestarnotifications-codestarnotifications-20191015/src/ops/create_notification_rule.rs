@@ -150,6 +150,24 @@ fn misconfigured(message: impl Into<String>) -> CreateNotificationRuleError {
     .into()
 }
 
+/// The modelled error a refused tag map is answered with: the class comes from the
+/// condition the map broke, as [`crate::state::tag_keys_refusal`] names it, so this path
+/// answers each condition with the same error code as every other path that takes tag
+/// keys from a caller.
+fn refused_tags(refusal: crate::state::TagKeysRefusal) -> CreateNotificationRuleError {
+    match refusal {
+        // "Limits apply to accounts, notification rules, notifications, resources, and
+        // targets" — the per-rule tag bound is one of them.
+        crate::state::TagKeysRefusal::OverLimit(message) => {
+            CreateNotificationRuleErrorModeled::LimitExceededException(LimitExceededException {
+                message: Some(message),
+            })
+            .into()
+        }
+        crate::state::TagKeysRefusal::ReservedKey(message) => invalid(message),
+    }
+}
+
 /// The `CreateNotificationRule` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -223,22 +241,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid(reason));
         }
         let targets = st::rule_targets_from(&input.targets).map_err(misconfigured)?;
-        let tags = st::rule_tags_from(input.tags.as_ref()).map_err(invalid)?;
         // A rule holds a bounded number of tags, for the same reason the store holds a
         // bounded number of rules: tagging is caller-driven growth of a stored resource.
-        if tags.len() > st::MAX_TAGS_PER_RULE {
-            return Err(
-                CreateNotificationRuleErrorModeled::LimitExceededException(
-                    LimitExceededException {
-                        message: Some(format!(
-                            "A notification rule holds at most {} tags",
-                            st::MAX_TAGS_PER_RULE
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
+        // That bound and the reserved-key rule are both applied by the one shared helper,
+        // in the one order every tag-supplying path applies them — the count bound is a
+        // property of the request as a whole, so it is refused before any of the map's
+        // keys is looked at — and each condition is worded in the error class it belongs
+        // to.
+        let tags = st::rule_tags_from(input.tags.as_ref()).map_err(refused_tags)?;
 
         // The parameters this token is allowed to replay: anything else under the same
         // token is the "repeated with a changed parameter" the member documents. The

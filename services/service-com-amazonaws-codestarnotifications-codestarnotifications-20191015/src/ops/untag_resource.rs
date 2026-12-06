@@ -140,6 +140,17 @@ fn over_tag_limit() -> UntagResourceError {
     .into()
 }
 
+/// The modelled error a refused set of tag keys is answered with: the class comes from
+/// the condition the set broke, as [`crate::state::tag_keys_refusal`] names it, so this
+/// path answers each condition with the same error code as every other path that takes
+/// tag keys from a caller.
+fn refused_tag_keys(refusal: crate::state::TagKeysRefusal) -> UntagResourceError {
+    match refusal {
+        crate::state::TagKeysRefusal::OverLimit(_) => over_tag_limit(),
+        crate::state::TagKeysRefusal::ReservedKey(message) => invalid(message),
+    }
+}
+
 /// The `UntagResource` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -187,23 +198,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_authorized(&input.arn));
         }
 
-        // The bound precedes the work: a rule holds at most `MAX_TAGS_PER_RULE` tags, so a
-        // request naming more keys than that names keys no rule can hold, and it is
-        // refused before anything is walked.
-        if input.tag_keys.len() > st::MAX_TAGS_PER_RULE {
-            return Err(over_tag_limit());
-        }
-        // The reserved-prefix test belongs to a caller-supplied TAG KEY, not to one
-        // operation, so the path that names keys to remove applies it — and words the
-        // refusal — through the same helper the paths that name keys to apply use.
-        //
-        // It follows the count bound, as it does on the path that supplies keys: the bound
-        // is a property of the request as a whole, so a request that breaks it is refused
-        // before any of its keys is looked at.
-        if let Some(message) =
-            st::reserved_tag_key_refusal(input.tag_keys.iter().map(String::as_str))
-        {
-            return Err(invalid(message));
+        // Both tests a caller-supplied set of tag keys is subject to belong to the KEYS,
+        // not to one operation, so the path that names keys to remove applies them — and
+        // words each refusal — through the same helper the paths that name keys to apply
+        // use, in the same order: the count bound is a property of the request as a whole,
+        // so a request that breaks it is refused before any of its keys is looked at, and
+        // the reserved-prefix test follows it.
+        if let Some(refusal) = st::tag_keys_refusal(input.tag_keys.iter().map(String::as_str)) {
+            return Err(refused_tag_keys(refusal));
         }
 
         let Some(state) = st::service_state(&*self.engine) else {

@@ -139,6 +139,17 @@ fn over_tag_limit() -> TagResourceError {
     .into()
 }
 
+/// The modelled error a refused tag map is answered with: the class comes from the
+/// condition the map broke, as [`crate::state::tag_keys_refusal`] names it, so this path
+/// answers each condition with the same error code as every other path that takes tag
+/// keys from a caller.
+fn refused_tags(refusal: crate::state::TagKeysRefusal) -> TagResourceError {
+    match refusal {
+        crate::state::TagKeysRefusal::OverLimit(_) => over_tag_limit(),
+        crate::state::TagKeysRefusal::ReservedKey(message) => invalid(message),
+    }
+}
+
 /// The `TagResource` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -186,15 +197,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_authorized(&input.arn));
         }
 
-        // The bound precedes the work: a request naming more tags than one rule may hold
-        // can never succeed, so it is refused before anything is built from it.
-        if input.tags.len() > st::MAX_TAGS_PER_RULE {
-            return Err(over_tag_limit());
-        }
-        // The documented key rule ("Tag key names cannot start with \"aws\"") is the one
-        // the create path applies to the same map, so it is applied — and worded — by the
-        // same helper.
-        let supplied = st::rule_tags_from(Some(&input.tags)).map_err(invalid)?;
+        // Both tests the supplied map is subject to are applied by the one shared helper,
+        // in the one order every tag-supplying path applies them: the count bound precedes
+        // the work, because a request naming more tags than one rule may hold can never
+        // succeed and is refused before anything is built from it, and the documented key
+        // rule ("Tag key names cannot start with \"aws\"") follows it.
+        let supplied = st::rule_tags_from(Some(&input.tags)).map_err(refused_tags)?;
 
         let Some(state) = st::service_state(&*self.engine) else {
             // This service's store is the shared `InMemoryEngine`. Mounted on any other
