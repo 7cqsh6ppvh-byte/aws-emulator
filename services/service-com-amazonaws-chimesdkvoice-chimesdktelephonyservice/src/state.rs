@@ -51,7 +51,9 @@ pub use outbound_host::{announced_outbound_host, is_outbound_host};
 /// termination routes under a connector's own path write and report.
 mod termination;
 
-pub use termination::{voice_connector_termination_not_found, TerminationRecord};
+pub use termination::{
+    termination_not_found, voice_connector_termination_not_found, TerminationRecord,
+};
 
 /// A Voice Connector's TERMINATION CREDENTIALS — the SIP credential set the routes under a
 /// connector's own termination path write, report and remove entries from.

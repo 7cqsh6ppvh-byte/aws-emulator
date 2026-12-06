@@ -4,13 +4,16 @@
 //! is refused with when the connector id it addresses names no stored connector.
 //!
 //! The rule pinned here: this service words a not-found refusal for the RESOURCE PATH the
-//! request addressed, not for the service as a whole. The read of a connector's termination
-//! SETTINGS resolves two things — the connector and the configuration held on it — so its
-//! refusal names both and quotes the id; the read of that connector's termination CREDENTIALS
-//! states its own sentence, which names the connector alone and carries the id unquoted; and
-//! the read of the connector ITSELF states a third. Status (404) and error class
-//! (`NotFoundException`) are the model's and are the same for every one of those paths, so
-//! the message is the only thing that tells a client which lookup failed.
+//! request addressed, and for the resource under it that it could not resolve. The read of a
+//! connector's termination SETTINGS resolves two things — the connector and the configuration
+//! held on it — so a connector id that resolves to nothing is refused with a sentence naming
+//! both and quoting the id, while a STORED connector holding no configuration is refused with
+//! a sentence naming the settings alone and carrying the id unquoted; the read of that
+//! connector's termination CREDENTIALS states its own sentence, which names the connector
+//! alone and carries the id unquoted; and the read of the connector ITSELF states a fourth.
+//! Status (404) and error class (`NotFoundException`) are the model's and are the same for
+//! every one of those paths, so the message is the only thing that tells a client which lookup
+//! failed.
 //!
 //! The table spans the id forms the modelled `VoiceConnectorId` pattern admits (both lengths
 //! of the short form, its digit-only and mixed spellings, and the UUID form in two
@@ -39,6 +42,12 @@ fn expected_termination_message(voice_connector_id: &str) -> String {
 /// naming the connector it could not resolve with the id unquoted.
 fn expected_credentials_message(voice_connector_id: &str) -> String {
     format!("Could not find VoiceConnector for {voice_connector_id}")
+}
+
+/// The sentence the termination SETTINGS read states when the connector IS stored and holds no
+/// configuration: the settings alone are the miss, and the connector's id is unquoted.
+fn expected_missing_settings_message(voice_connector_id: &str) -> String {
+    format!("Could not find Termination for VoiceConnector {voice_connector_id}")
 }
 
 /// The two reads under a connector's termination path, each with the sentence worded for it:
@@ -172,9 +181,11 @@ async fn the_sub_resource_reads_and_the_connector_read_state_different_sentences
     }
 }
 
-/// The sentence is stated for a MISS only: a connector the store holds is read 200 on both
-/// sub-resource paths whether or not anything wrote to them, and the same id states each
-/// path's own sentence once a delete has removed the connector.
+/// The sentence is stated for a MISS only: a connector the store holds is read 200 on each
+/// sub-resource path that HOLDS something — and the settings path, whose resource is the
+/// configuration itself, states the sentence for a missing configuration until a write stores
+/// one. Once a delete has removed the connector, the same id states each path's own
+/// connector-miss sentence.
 #[tokio::test]
 async fn a_stored_connector_is_read_rather_than_refused() {
     let router = emulator();
@@ -205,19 +216,41 @@ async fn a_stored_connector_is_read_rather_than_refused() {
         .to_string();
     let path = format!("/voice-connectors/{id}/termination");
 
-    // Nothing written yet: the connector resolves, so each sub-resource read is a 200 report
-    // of "none" rather than a not-found sentence.
-    for (read_case, read_path, _) in sub_resource_reads(&id) {
-        let unwritten = call(&router, "GET", &read_path, None).await;
-        assert_eq!(
-            unwritten.status,
-            200,
-            "case {case:?}: expected HTTP 200 from {read_case} of a connector holding nothing, \
-             got {} with body {:?}",
-            unwritten.status,
-            String::from_utf8_lossy(&unwritten.body)
-        );
-    }
+    // Nothing written yet: the connector resolves, so the credentials read is a 200 report of
+    // "none" — a connector holds a credential SET, empty until a write fills it. The settings
+    // read addresses the configuration itself, which does not exist yet, so it is the miss
+    // worded for a stored connector holding none.
+    let unwritten_settings = call(&router, "GET", &path, None).await;
+    assert_eq!(
+        unwritten_settings.status,
+        404,
+        "case {case:?}: expected HTTP 404 from the settings read of a connector holding none, \
+         got {} with body {:?}",
+        unwritten_settings.status,
+        String::from_utf8_lossy(&unwritten_settings.body)
+    );
+    let unwritten_message = message_of(&unwritten_settings, case);
+    assert_eq!(
+        unwritten_message,
+        expected_missing_settings_message(&id),
+        "case {case:?}: expected the missing-settings sentence {:?}, got {unwritten_message:?}",
+        expected_missing_settings_message(&id)
+    );
+    let unwritten_credentials = call(
+        &router,
+        "GET",
+        &format!("/voice-connectors/{id}/termination/credentials"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        unwritten_credentials.status,
+        200,
+        "case {case:?}: expected HTTP 200 from the credentials read of a connector holding \
+         none, got {} with body {:?}",
+        unwritten_credentials.status,
+        String::from_utf8_lossy(&unwritten_credentials.body)
+    );
 
     let written = call(
         &router,

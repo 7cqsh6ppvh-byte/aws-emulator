@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteVoiceConnectorTermination
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteVoiceConnectorTermination`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteVoiceConnectorTermination::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes the termination configuration held on the addressed Voice Connector, leaving that
+//! connector and every OTHER sub-resource of it — its termination credentials among them —
+//! where they are. Answers HTTP 204 with no body, so a following
+//! `GetVoiceConnectorTermination` reports the connector as holding no settings again. A
+//! connector that holds no configuration is already in the asked-for state and is answered
+//! the same way, and a connector id no record holds is a `NotFoundException` (404).
 //!
 //! ## Shape of an operation
 //!
@@ -174,18 +171,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteVoiceConnectorTermination` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteVoiceConnectorTerminationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteVoiceConnectorTermination"))
+        // `ctx` carries request metadata only. The emulator verifies the request
+        // signature centrally before dispatch, and this operation models no principal
+        // to authorize against, so nothing here reads it.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DeleteVoiceConnectorTerminationErrorModeled::ServiceFailureException(
+                    crate::state::store_unavailable(),
+                )
+                .into(),
+            );
+        };
+
+        // The termination settings are a sub-resource of the connector the path addresses, so
+        // the delete resolves that connector first: a well-formed id that names no stored
+        // connector is the 404, and nothing is removed for it. The sentence is the one this
+        // service words for a request that WRITES under a connector's own path — the connector
+        // it could not resolve — which is what the write of these same settings and the writes
+        // under the credentials path beside them state too; only the READS of a sub-resource
+        // word their refusal for the sub-resource as well.
+        let mut store = state.lock();
+        let Some(record) = store.voice_connectors.get_mut(&input.voice_connector_id) else {
+            return Err(DeleteVoiceConnectorTerminationErrorModeled::NotFoundException(
+                crate::state::voice_connector_not_found(&input.voice_connector_id),
+            )
+            .into());
+        };
+
+        // Only the termination configuration leaves the record: the connector itself and every
+        // other sub-resource held on it — its termination credentials among them — stay stored,
+        // and a later write of termination settings starts from this service's defaults rather
+        // than from the configuration this call removed. A connector that holds no
+        // configuration already satisfies the request, so it is answered the same way rather
+        // than refused.
+        record.termination = None;
+        drop(store);
+
+        Ok(DeleteVoiceConnectorTerminationOutput)
     }
 }

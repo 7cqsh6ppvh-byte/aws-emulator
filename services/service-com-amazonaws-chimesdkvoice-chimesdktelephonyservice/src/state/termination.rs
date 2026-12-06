@@ -13,7 +13,9 @@
 //! nobody wrote for it.
 //!
 //! The record below is what a write stores and a read projects, so the write's answer and
-//! every later read of the same connector report one configuration.
+//! every later read of the same connector report one configuration. A connector that holds no
+//! record holds no termination settings, which is a MISS for the read of that sub-resource
+//! rather than an empty report — the two sentences below word the two ways that miss happens.
 
 use crate::ops::types::{NotFoundException, Termination};
 
@@ -64,6 +66,21 @@ pub struct TerminationRecord {
 pub fn voice_connector_termination_not_found(voice_connector_id: &str) -> NotFoundException {
     super::not_found(format!(
         "Could not find VoiceConnector or Termination for voiceConnector '{voice_connector_id}'"
+    ))
+}
+
+/// `NotFoundException`'s payload for a read of termination settings whose connector IS stored
+/// but holds no configuration — one nothing ever wrote, or one a delete removed.
+///
+/// The read resolves two resources, and the wire names the one it could not resolve: the
+/// connector was found, so this sentence states the missing TERMINATION and carries the
+/// connector's id unquoted, which is neither the sentence stated when the connector itself is
+/// the miss ([`voice_connector_termination_not_found`]) nor the top-level connector read's
+/// ([`super::voice_connector_not_found`]). Each path, and each miss under it, is worded once
+/// here rather than sharing one sentence.
+pub fn termination_not_found(voice_connector_id: &str) -> NotFoundException {
+    super::not_found(format!(
+        "Could not find Termination for VoiceConnector {voice_connector_id}"
     ))
 }
 

@@ -2,9 +2,11 @@
 
 //! @op GetVoiceConnectorTermination
 //! Reports the termination configuration stored on the addressed Voice Connector, exactly as
-//! `PutVoiceConnectorTermination` wrote it. A connector that holds none is answered 200 with
-//! the output's optional `Termination` member absent; a connector id no record holds is a
-//! `NotFoundException` (404).
+//! `PutVoiceConnectorTermination` wrote it. The read resolves TWO resources — the connector,
+//! and the termination configuration held on it — and a miss on EITHER is a
+//! `NotFoundException` (404), each worded for the resource that was missing: a connector id no
+//! record holds, and a stored connector whose settings nothing has written or whose settings
+//! `DeleteVoiceConnectorTermination` removed.
 //!
 //! ## Shape of an operation
 //!
@@ -173,14 +175,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // Nothing is written here: a connector whose termination settings were never put
-        // holds none, and the read reports that by leaving the output's optional
-        // `Termination` member out rather than by inventing a configuration for it.
+        // The CONFIGURATION is the resource this path addresses, so a stored connector that
+        // holds none is a miss as much as a connector id that resolves to nothing — one
+        // nothing ever wrote, and one a delete removed, alike. The connector WAS resolved
+        // here, so the sentence names the termination settings alone. Nothing is written: a
+        // configuration nobody wrote is not invented for the read.
+        let Some(termination) = record.termination.as_ref() else {
+            return Err(GetVoiceConnectorTerminationErrorModeled::NotFoundException(
+                crate::state::termination_not_found(&input.voice_connector_id),
+            )
+            .into());
+        };
+
         Ok(GetVoiceConnectorTerminationOutput {
-            termination: record
-                .termination
-                .as_ref()
-                .map(crate::state::TerminationRecord::to_shape),
+            termination: Some(termination.to_shape()),
         })
     }
 }

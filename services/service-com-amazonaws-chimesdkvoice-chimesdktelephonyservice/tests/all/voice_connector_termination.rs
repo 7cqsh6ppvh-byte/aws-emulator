@@ -17,8 +17,8 @@
 //!    several list entries in an order of their own, a calling number written with and
 //!    without its leading plus) and a re-write that drops members the previous one named;
 //! 2. the settings belong to the connector the path addresses: a connector nothing has
-//!    written settings for reports none, two connectors report their own, and a deleted
-//!    connector takes its settings with it;
+//!    written settings for holds none and so is a miss on the read, two connectors report
+//!    their own, and a deleted connector takes its settings with it;
 //! 3. a well-formed connector id that names no stored connector is refused — on the write and
 //!    on the read alike — with the class the model declares for a lookup failure, and nothing
 //!    is written for it;
@@ -349,8 +349,8 @@ async fn the_configuration_belongs_to_the_connector_the_path_addresses() {
     let first = create_connector(&router, case, "first-connector").await;
     let second = create_connector(&router, case, "second-connector").await;
 
-    // A connector nothing has written settings for holds none, and the read says so rather
-    // than reporting a configuration nobody wrote.
+    // A connector nothing has written settings for holds none, and the read of the
+    // configuration is a miss on it rather than a report of one nobody wrote.
     let unwritten = call(
         &router,
         "GET",
@@ -360,15 +360,18 @@ async fn the_configuration_belongs_to_the_connector_the_path_addresses() {
     .await;
     assert_eq!(
         unwritten.status,
-        200,
-        "case {case:?}: expected HTTP 200 for a connector with no termination settings, got {} with body {:?}",
+        404,
+        "case {case:?}: expected HTTP 404 for a connector with no termination settings, got {} with body {:?}",
         unwritten.status,
         String::from_utf8_lossy(&unwritten.body)
     );
     assert_eq!(
-        unwritten.json(case),
-        json!({}),
-        "case {case:?}: expected no Termination member for a connector with no settings, got {}",
+        unwritten.json(case)["Message"],
+        json!(format!(
+            "Could not find Termination for VoiceConnector {untouched}"
+        )),
+        "case {case:?}: expected the refusal to name the missing settings of the connector it \
+         resolved, got {}",
         unwritten.json(case)
     );
 
@@ -425,9 +428,10 @@ async fn the_configuration_belongs_to_the_connector_the_path_addresses() {
     )
     .await;
     assert_eq!(
-        still_unwritten.json(case),
-        json!({}),
-        "case {case:?}: expected the untouched connector to still hold no settings, got {}",
+        still_unwritten.status, 404,
+        "case {case:?}: expected the untouched connector to still hold no settings, got {} with \
+         body {}",
+        still_unwritten.status,
         still_unwritten.json(case)
     );
 
