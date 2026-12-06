@@ -61,6 +61,7 @@ use smithy_server_runtime::{
     PreDispatchProtocol, Service,
 };
 
+use super::api_usage::Metered;
 use super::iam_authorization::IamAuthorized;
 use super::representable_integers::WithRepresentableIntegers;
 use super::{BehindWebAcl, WithSubmittedValues};
@@ -676,7 +677,11 @@ macro_rules! call_kind {
 /// [`IamAuthorized`], so an operation the model requires a signature for is served only to
 /// a caller IAM allows to perform it — and the call it refuses is recorded by
 /// [`record_refused_at_authorization`], which is why the gate is told the row's kind;
-/// [`BehindWebAcl`], so a pool with a web ACL associated is decided by that web ACL first;
+/// [`Metered`], so the call is counted into the account's API usage however it was answered,
+/// the authorization refusal included ([`super::api_usage`]);
+/// [`BehindWebAcl`], so a pool with a web ACL associated is decided by that web ACL first —
+/// outside the metering layer, because a request that web ACL blocked is a call this API
+/// never served;
 /// and, outermost, [`RequestIdReportingOperation::header`], so every response names the
 /// request it answers — which is the id the record carries.
 macro_rules! audited {
@@ -687,6 +692,7 @@ macro_rules! audited {
         $(
             {
                 let for_web_acl = ::std::sync::Arc::clone($engine);
+                let for_usage = ::std::sync::Arc::clone($engine);
                 let for_iam = ::std::sync::Arc::clone($engine);
                 $table.serve_behind(
                     ReportingTheAddressedUser::new(
@@ -698,16 +704,20 @@ macro_rules! audited {
                         RequestIdReportingOperation::header(BehindWebAcl::new(
                             stringify!($operation),
                             for_web_acl,
-                            ::std::boxed::Box::new(IamAuthorized::new(
+                            ::std::boxed::Box::new(Metered::new(
                                 stringify!($operation),
-                                for_iam,
-                                call_kind!($kind),
-                                ::std::boxed::Box::new(WithRepresentableIntegers::new(
-                                    <crate::ops::$module::$operation<Eng> as Operation>::INPUT_SCHEMA,
-                                    ::std::boxed::Box::new(WithSubmittedValues::new(audited))
+                                for_usage,
+                                ::std::boxed::Box::new(IamAuthorized::new(
+                                    stringify!($operation),
+                                    for_iam,
+                                    call_kind!($kind),
+                                    ::std::boxed::Box::new(WithRepresentableIntegers::new(
+                                        <crate::ops::$module::$operation<Eng> as Operation>::INPUT_SCHEMA,
+                                        ::std::boxed::Box::new(WithSubmittedValues::new(audited))
+                                            as ::std::boxed::Box<dyn ErasedOperation>,
+                                    ))
                                         as ::std::boxed::Box<dyn ErasedOperation>,
-                                ))
-                                    as ::std::boxed::Box<dyn ErasedOperation>,
+                                )) as ::std::boxed::Box<dyn ErasedOperation>,
                             )) as ::std::boxed::Box<dyn ErasedOperation>,
                         ))
                     },

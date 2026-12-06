@@ -223,7 +223,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::auth_metrics::Counter::TokenRefresh,
             // This operation models no `UserPoolId`: the app client names the pool.
             None,
-            &client_id,
+            crate::state::auth_metrics::AppClient::Named(&client_id),
             crate::state::auth_metrics::attempt_of(&answered, |output| {
                 output.authentication_result.is_some()
             }),

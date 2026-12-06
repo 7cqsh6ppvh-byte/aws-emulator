@@ -25,12 +25,20 @@
 //!
 //! Which series a call contributes to follows what it attempted, not which operation
 //! served it ([`Counter`]): a sign-in lands in [`SIGN_IN_SUCCESSES`], a refresh-token
-//! exchange in [`TOKEN_REFRESH_SUCCESSES`] and a self-service registration in
-//! [`SIGN_UP_SUCCESSES`]. Each is keyed on the PAIR of dimensions
-//! [`USER_POOL_DIMENSION`] + [`USER_POOL_CLIENT_DIMENSION`] — the pool and the app client
-//! the attempt ran against. A dimension set is part of a metric's identity, so an app
-//! client nothing was attempted against has no datapoints at all rather than a share of
-//! the pool's.
+//! exchange in [`TOKEN_REFRESH_SUCCESSES`] and a registration in [`SIGN_UP_SUCCESSES`].
+//! Each is keyed on the PAIR of dimensions [`USER_POOL_DIMENSION`] +
+//! [`USER_POOL_CLIENT_DIMENSION`] — the pool and the app client the attempt ran against. A
+//! dimension set is part of a metric's identity, so an app client nothing was attempted
+//! against has no datapoints at all rather than a share of the pool's.
+//!
+//! An attempt that ran against no app client of the pool still belongs to one of the pool's
+//! series, because the dimension says WHICH app client and every value it can take is one
+//! the vocabulary already holds ([`AppClient`]): an administrative call authorizes itself
+//! with IAM credentials and so has no app client at all, which the dimension states as
+//! [`ADMINISTRATIVE_CLIENT`]; a call naming a client id the pool holds no app client for
+//! names one that does not exist, which the dimension states as [`INVALID_CLIENT`]. Neither
+//! value is an id, and the id such a call named is never a dimension value of its own — a
+//! caller cannot be allowed to mint series in a pool's namespace by naming ids at it.
 //!
 //! # The risk outcome
 //!
@@ -63,8 +71,20 @@ pub const NAMESPACE: &str = "AWS/Cognito";
 /// The dimension naming the user pool an authentication counter belongs to, by pool id.
 pub const USER_POOL_DIMENSION: &str = "UserPool";
 
-/// The dimension naming the app client the attempt ran against, by client id.
+/// The dimension naming the app client the attempt ran against, by client id — or by one of
+/// the two values that name no client id at all ([`AppClient`]).
 pub const USER_POOL_CLIENT_DIMENSION: &str = "UserPoolClient";
+
+/// The [`USER_POOL_CLIENT_DIMENSION`] value of an attempt made with no app client: an
+/// administrative call is authorized by IAM credentials rather than by an app client, so
+/// there is no client id for the dimension to carry and the series that holds those attempts
+/// is the pool's administrative one.
+pub const ADMINISTRATIVE_CLIENT: &str = "Admin";
+
+/// The [`USER_POOL_CLIENT_DIMENSION`] value of an attempt that named an app client the pool
+/// does not have: the series records that a client id was named and identified no app client
+/// of the pool, and the id itself is never a dimension value.
+pub const INVALID_CLIENT: &str = "Invalid";
 
 /// The dimension naming the operation a risk evaluation was made for.
 pub const OPERATION_DIMENSION: &str = "Operation";
@@ -125,7 +145,8 @@ pub enum Counter {
     SignIn,
     /// Exchanging a refresh token for a fresh access and id token.
     TokenRefresh,
-    /// Registering a user through an app client.
+    /// Registering a user: a self-service registration made through an app client, and an
+    /// administrative create, which registers a user with no app client at all.
     Registration,
 }
 
@@ -168,6 +189,44 @@ impl Counter {
     }
 }
 
+/// WHICH app client an attempt ran against, which is what
+/// [`USER_POOL_CLIENT_DIMENSION`] names it by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppClient<'a> {
+    /// The request named this app client, whether or not the pool has one under that id.
+    Named(&'a str),
+    /// The call ran against no app client at all: it is authorized by IAM credentials, so
+    /// there is no app client for the request to name.
+    Administrative,
+}
+
+impl AppClient<'_> {
+    /// The [`USER_POOL_CLIENT_DIMENSION`] value this attempt is observed under in `pool`:
+    /// the app client's own id where the pool HAS that client, and otherwise the value for
+    /// what the attempt ran against instead of one — [`ADMINISTRATIVE_CLIENT`] for a call
+    /// with no app client, [`INVALID_CLIENT`] for one that named a client the pool does not
+    /// have.
+    fn dimension_value(self, pool: &super::UserPool) -> String {
+        match self {
+            Self::Named(client_id) if pool.clients.contains_key(client_id) => client_id.to_string(),
+            Self::Named(_) => INVALID_CLIENT.to_string(),
+            Self::Administrative => ADMINISTRATIVE_CLIENT.to_string(),
+        }
+    }
+
+    /// Whether a pool with threat protection on EVALUATES this attempt as an event of the
+    /// user it was made for, which is what the risk series reports the outcome of.
+    ///
+    /// What threat protection evaluates is the traffic a user's own session makes through an
+    /// app client — the request's device and address are what it has to judge. A call made
+    /// with no app client presents neither, and the user whose account it is made no request
+    /// at all, so the pool logs no event of that user for it ([`super::auth_events`]) and
+    /// there is no evaluation to report.
+    fn is_an_evaluated_event(self) -> bool {
+        matches!(self, Self::Named(_))
+    }
+}
+
 /// What a call did to the attempt it was given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Attempt {
@@ -198,10 +257,12 @@ pub fn attempt_of<Out, Err>(
 /// and app client it ran against.
 ///
 /// `user_pool_id` is the pool the REQUEST named, for an operation that models one, and
-/// `None` where the app client alone names the pool; either way the dimensions come from the
-/// pool this service STORES that app client in, so an attempt against an app client no pool
-/// holds — or one the named pool does not hold — publishes nothing: there is no series for
-/// it to belong to.
+/// `None` where the app client alone names the pool. A pool neither of those resolves —
+/// a request naming a pool this service does not hold, and one whose app client belongs to
+/// no stored pool — publishes nothing: there is no pool for the observation to be about.
+/// Which app client of that pool the attempt ran against is the other half of the series'
+/// identity, and every attempt has one of the values that answer it ([`AppClient`]), so a
+/// resolved pool always has a series for the attempt to belong to.
 ///
 /// Call it with no state guard of this service held, so the two services' stores are never
 /// locked at once. Nothing is published on an engine that holds no CloudWatch store to
@@ -212,7 +273,7 @@ pub fn record<Eng: Send + Sync + 'static>(
     engine: &Eng,
     counter: Counter,
     user_pool_id: Option<&str>,
-    client_id: &str,
+    client: AppClient<'_>,
     attempt: Attempt,
     at: SystemTime,
 ) {
@@ -229,15 +290,24 @@ pub fn record<Eng: Send + Sync + 'static>(
     };
     let addressing = {
         let guard = state.lock();
-        let pool = match user_pool_id {
-            Some(user_pool_id) => guard
-                .pool(user_pool_id)
-                .filter(|pool| pool.clients.contains_key(client_id)),
-            None => guard.pool_of_client(client_id),
+        let pool = match (user_pool_id, client) {
+            (Some(user_pool_id), _) => guard.pool(user_pool_id),
+            // Nothing but the app client names the pool, so an id no stored pool holds a
+            // client under addresses no pool at all.
+            (None, AppClient::Named(client_id)) => guard.pool_of_client(client_id),
+            // A call with no app client and no pool in its request addresses no pool
+            // either, and this service models none.
+            (None, AppClient::Administrative) => None,
         };
-        pool.map(|pool| (pool.id.clone(), pool.add_ons_enabled()))
+        pool.map(|pool| {
+            (
+                pool.id.clone(),
+                pool.add_ons_enabled(),
+                client.dimension_value(pool),
+            )
+        })
     };
-    let Some((user_pool_id, evaluates_risk)) = addressing else {
+    let Some((user_pool_id, evaluates_risk, client_dimension)) = addressing else {
         return;
     };
 
@@ -246,14 +316,14 @@ pub fn record<Eng: Send + Sync + 'static>(
             metric_name: counter.metric_name(),
             dimensions: [
                 (USER_POOL_DIMENSION, user_pool_id.clone()),
-                (USER_POOL_CLIENT_DIMENSION, client_id.to_string()),
+                (USER_POOL_CLIENT_DIMENSION, client_dimension),
             ],
         },
         value,
     )];
     // The pool evaluated the event it just served, and this emulator has no risk signal for
     // that evaluation to find, so the outcome is that it found none.
-    if evaluates_risk && attempt == Attempt::Completed {
+    if evaluates_risk && attempt == Attempt::Completed && client.is_an_evaluated_event() {
         if let Some(operation) = counter.risk_operation() {
             published.push((
                 MetricIdentity {

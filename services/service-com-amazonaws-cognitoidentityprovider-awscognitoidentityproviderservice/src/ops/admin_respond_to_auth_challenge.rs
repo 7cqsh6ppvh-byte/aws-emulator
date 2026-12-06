@@ -390,7 +390,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             crate::state::auth_metrics::Counter::SignIn,
             Some(&user_pool_id),
-            &client_id,
+            crate::state::auth_metrics::AppClient::Named(&client_id),
             attempt,
             ::std::time::SystemTime::now(),
         );

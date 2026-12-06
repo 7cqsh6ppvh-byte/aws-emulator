@@ -113,6 +113,16 @@
 //!
 //! Nothing else about a response changes: the status, the other headers and every byte of
 //! the body stay as the renderer wrote them.
+//!
+//! ## The usage this service meters its own calls into
+//!
+//! An account's API usage is published in the reserved `AWS/Usage` namespace, and a user
+//! pool's API is metered there by CATEGORY: the combined calls of each category of
+//! operations, which is the series the account's own request-rate limit for that category is
+//! measured on. The count is owed by every answer, whichever layer built it, so it is taken
+//! by [`api_usage::Metered`] — one wrapper round each row of the table every request is
+//! served from — rather than by any one handler, and the series it lands in belongs to
+//! [`crate::state::api_usage`].
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
@@ -181,6 +191,10 @@ pub mod iam_authorization;
 /// recorded in the account's event history where CloudTrail's `LookupEvents` reads it. The
 /// table every request is served from is built there ([`management_events::audited_table`]).
 pub mod management_events;
+
+/// The layer that counts every call this service answers into the API usage of the account
+/// ([`crate::state::api_usage`]).
+pub mod api_usage;
 
 /// The error code Amazon Cognito answers a bad parameter with, and the code this service
 /// gives a refusal the framework made before any handler ran. Restated beside the message

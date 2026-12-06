@@ -16,6 +16,11 @@
 //! instead of being sent by this service, carrying the temporary password it invites its
 //! recipient to sign in with ([`crate::state::lambda_triggers::custom_sender`]).
 //!
+//! A create REGISTERS a user, so it is also an OBSERVATION the pool publishes into its
+//! `AWS/Cognito` registration series — under the app-client dimension value for an attempt
+//! made with no app client, which an administrative call is
+//! ([`crate::state::auth_metrics`]).
+//!
 //!
 //! ## Shape of an operation
 //!
@@ -278,6 +283,63 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The create is served first and OBSERVED after: a create REGISTERS a user, so the
+        // pool it registers that user in counts it in its registration series — and an
+        // administrative create is made with no app client, which is what the series says
+        // about it ([`crate::state::auth_metrics`]).
+        let user_pool_id = input.user_pool_id.clone();
+        let answered = self.administratively_create(input, ctx).await;
+        if let Some(attempt) = registration_attempt(&answered) {
+            crate::state::auth_metrics::record(
+                &*self.engine,
+                crate::state::auth_metrics::Counter::Registration,
+                Some(&user_pool_id),
+                crate::state::auth_metrics::AppClient::Administrative,
+                attempt,
+                ::std::time::SystemTime::now(),
+            );
+        }
+        answered.map(|served| served.answer)
+    }
+}
+
+/// What one served call did to the registration it was asked for.
+struct Served {
+    /// The answer the call owes its caller.
+    answer: AdminCreateUserOutput,
+    /// Whether the call REGISTERED the user it answered with, which is what makes it a
+    /// registration the pool observes.
+    registered: bool,
+}
+
+/// What `answered` contributes to the pool's registration series, or `None` for a call that
+/// attempted no registration at all.
+///
+/// A create that stored the account completed the registration, and one the service refused
+/// registered nobody — the two outcomes the counters are of. A `RESEND` attempted no
+/// registration: it "resend[s] the invitation message to a user that already exists"
+/// (`AdminCreateUser.MessageAction`), so the registration it names was already observed when
+/// that user was created and this call is no second attempt at it.
+fn registration_attempt(
+    answered: &Result<Served, AdminCreateUserError>,
+) -> Option<crate::state::auth_metrics::Attempt> {
+    match answered {
+        Ok(Served {
+            registered: true, ..
+        }) => Some(crate::state::auth_metrics::Attempt::Completed),
+        Ok(_) => None,
+        Err(_) => Some(crate::state::auth_metrics::Attempt::Refused),
+    }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminCreateUser<Eng> {
+    /// Serve the create itself: the account this call registers, or the invitation a
+    /// `RESEND` sent again.
+    async fn administratively_create(
+        &self,
+        input: AdminCreateUserInput,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+    ) -> Result<Served, AdminCreateUserError> {
         // IAM credentials authorize this operation rather than an app client, so the event
         // any trigger it fires carries names no app client of its own.
         let caller = crate::state::lambda_triggers::Caller::of(ctx.parts(), None);
@@ -291,7 +353,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // delivered the same way the first one was.
                 self.deliver_invitation(&input, ctx, caller, invitation.as_ref())
                     .await?;
-                return Ok(*answer);
+                return Ok(Served {
+                    answer: *answer,
+                    registered: false,
+                });
             }
             Planned::Create(creating) => creating,
         };
@@ -318,7 +383,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // sends no invitation at all hands over nothing.
         self.deliver_invitation(&input, ctx, caller, invitation.as_ref())
             .await?;
-        Ok(created)
+        Ok(Served {
+            answer: created,
+            registered: true,
+        })
     }
 }
 

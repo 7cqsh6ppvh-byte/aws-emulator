@@ -365,7 +365,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             counter,
             // This operation models no `UserPoolId`: the app client names the pool.
             None,
-            &client_id,
+            crate::state::auth_metrics::AppClient::Named(&client_id),
             attempt,
             ::std::time::SystemTime::now(),
         );

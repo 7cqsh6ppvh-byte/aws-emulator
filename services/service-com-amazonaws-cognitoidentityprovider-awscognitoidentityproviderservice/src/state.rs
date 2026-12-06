@@ -10,6 +10,9 @@
 /// The threat-protection event log of a pool's users: the authentication events a
 /// pool with its add-ons switched on records, and the feedback left on one.
 pub mod auth_events;
+/// The account's API usage this service meters its own calls into: the `AWS/Usage` call
+/// count of the API category each served call belongs to.
+pub mod api_usage;
 /// The CloudWatch series a pool's own authentication and registration traffic publishes:
 /// what one terminated attempt observes, and where that observation is stored.
 pub mod auth_metrics;
