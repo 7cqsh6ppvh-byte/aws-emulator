@@ -6,21 +6,27 @@
 //!
 //! Source for each row: the AgentCore control-plane model, whose creates publish the members
 //! a CloudFormation resource of that type returns and whose `@pattern`s fix the form of each
-//! identifier and ARN. `Ref` returns the resource's own identifier — the type's primary
-//! identifier, which for a resource whose every call binds the resource it lives under is the
-//! PAIR of the two — and `Fn::GetAtt` reads the identifier and the ARN.
+//! identifier and ARN. `Ref` returns the type's primary identifier — for every type of this
+//! family whose create answers an ARN of the resource ITSELF, that ARN, which carries each
+//! label the resource's own calls bind, the resource it lives under among them; for the two
+//! that publish no ARN of their own (a gateway's rate limit and its rule), the PAIR of the
+//! gateway and the resource's own id — and `Fn::GetAtt` reads the identifier, the ARN and the
+//! status.
 //!
 //! Every identifier here is a STAND-IN: that control plane MINTS the id each of its creates
 //! answers, so what a declaration is resolved against until the create has answered is
 //! computed here, and [`crate::state::provisioning`] then re-points it — and the attributes
 //! built around it — at what the create really answered
-//! ([`crate::state::provisioner::bedrock_agentcore_estate`]). The members those responses
-//! carry that describe a resource's RUNNING state (a status, a timestamp, a failure reason, a
-//! portal's URL) are no property of the type and are not carried.
+//! ([`crate::state::provisioner::bedrock_agentcore_estate`]). The STATUS such a read reports
+//! is a value of the type — one only that control plane can state, so what is computed here is
+//! a stand-in for it too, and the deployment publishes the status that service reports once the
+//! resource is up. The other members those responses carry that describe a resource's running
+//! state (a timestamp, a failure reason, a portal's URL) are no property of the type and are
+//! not carried.
 
 use super::*;
 
-use crate::state::provisioner::bedrock_agentcore_estate::Resource;
+use crate::state::provisioner::bedrock_agentcore_estate::{Resource, STATUS_ATTRIBUTE};
 
 /// The token vault every credential provider of this control plane is held in, which its
 /// ARN nests the provider under
@@ -55,6 +61,18 @@ pub(super) fn estate_return_values(
     budget: &mut Budget,
 ) -> (String, BTreeMap<String, String>) {
     let mut attributes = BTreeMap::new();
+    // The status this type publishes, where it publishes one: the state only the control plane
+    // can state, which is re-pointed at what that service reports once the resource is up
+    // ([`crate::state::provisioner::bedrock_agentcore_estate::agentcore_estate_ready_attributes`]).
+    if resource_kind
+        .attribute_names()
+        .contains(&STATUS_ATTRIBUTE)
+    {
+        attributes.insert(
+            STATUS_ATTRIBUTE.to_string(),
+            service_assigned_document(name, STATUS_ATTRIBUTE),
+        );
+    }
     // The resource this one lives under, as the declaration states it: a `Ref` to a gateway,
     // a policy engine or a runtime of the same stack carries what that type publishes as its
     // identity by the time this is read, so it is reduced to the label the parent's own calls
@@ -73,12 +91,13 @@ pub(super) fn estate_return_values(
     match resource_kind {
         // A `BrowserProfileId` is `^[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10}$` — the agent
         // runtime's label alphabet — and the ARN nests the profile under
-        // `browser-profile/`.
+        // `browser-profile/`, which is the identity this type's `Ref` returns.
         Resource::BrowserProfile => {
             let id = minted_id(name, 'p');
-            attributes.insert("ProfileId".to_string(), id.clone());
-            attributes.insert("ProfileArn".to_string(), estate_arn(resource_kind, region, &id));
-            (id, attributes)
+            let arn = estate_arn(resource_kind, region, &id);
+            attributes.insert("ProfileId".to_string(), id);
+            attributes.insert("ProfileArn".to_string(), arn.clone());
+            (arn, attributes)
         }
         // A `ConfigurationBundleId` is `^[a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9]{10}$` — the
         // memory's label alphabet — and the create also answers the `versionId` of the first
@@ -95,34 +114,34 @@ pub(super) fn estate_return_values(
             );
             (arn, attributes)
         }
-        // A `ConsentPortalIdType` is `^[a-zA-Z0-9\-_]{1,50}-[A-Za-z0-9]{10}$`.
+        // A `ConsentPortalIdType` is `^[a-zA-Z0-9\-_]{1,50}-[A-Za-z0-9]{10}$`, and the ARN
+        // built around it is the identity this type's `Ref` returns.
         Resource::ConsentPortal => {
             let id = minted_id(name, 'c');
-            attributes.insert("ConsentPortalId".to_string(), id.clone());
-            attributes.insert(
-                "ConsentPortalArn".to_string(),
-                estate_arn(resource_kind, region, &id),
-            );
-            (id, attributes)
+            let arn = estate_arn(resource_kind, region, &id);
+            attributes.insert("ConsentPortalId".to_string(), id);
+            attributes.insert("ConsentPortalArn".to_string(), arn.clone());
+            (arn, attributes)
         }
-        // A `DatasetId` is `^[a-zA-Z0-9_-]{1,110}$`.
+        // A `DatasetId` is `^[a-zA-Z0-9_-]{1,110}$`. This type's `Ref` returns the dataset's
+        // ARN, which carries that id as its last segment.
         Resource::Dataset => {
             let id = minted_id(name, 'd');
-            attributes.insert("DatasetId".to_string(), id.clone());
-            attributes.insert("DatasetArn".to_string(), estate_arn(resource_kind, region, &id));
-            (id, attributes)
+            let arn = estate_arn(resource_kind, region, &id);
+            attributes.insert("DatasetId".to_string(), id);
+            attributes.insert("DatasetArn".to_string(), arn.clone());
+            (arn, attributes)
         }
         // An `EvaluatorId` a customer created is
         // `^[a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9]{10}$` (the other two forms its pattern
-        // admits name a built-in or a third-party evaluator, which no template declares).
+        // admits name a built-in or a third-party evaluator, which no template declares), and
+        // the ARN built around it is the identity this type's `Ref` returns.
         Resource::Evaluator => {
             let id = minted_id(name, 'e');
-            attributes.insert("EvaluatorId".to_string(), id.clone());
-            attributes.insert(
-                "EvaluatorArn".to_string(),
-                estate_arn(resource_kind, region, &id),
-            );
-            (id, attributes)
+            let arn = estate_arn(resource_kind, region, &id);
+            attributes.insert("EvaluatorId".to_string(), id);
+            attributes.insert("EvaluatorArn".to_string(), arn.clone());
+            (arn, attributes)
         }
         // A rate limit is addressed by the GATEWAY holding it and its own `rateLimitId`, so
         // its identity is the pair. That id is the one member of this family a declaration may
@@ -153,53 +172,50 @@ pub(super) fn estate_return_values(
         }
         // A credential provider is NAMED, not id'd: `CreateOauth2CredentialProvider` takes a
         // `name` (`^[a-zA-Z0-9\-_]+$`, which CloudFormation's generated
-        // `<stack>-<logical id>-<unique id>` name is inside) and every call on one takes it,
-        // so the name IS the identity. The ARN nests the provider under the token vault
-        // holding it.
+        // `<stack>-<logical id>-<unique id>` name is inside) and every call on one takes it.
+        // The ARN nests the provider under the token vault holding it, and that ARN — which
+        // the create answers as the provider's `@required` identity — is what this type's
+        // `Ref` returns, with the name as its last path segment.
         Resource::Oauth2CredentialProvider => {
-            attributes.insert("Name".to_string(), name.to_string());
-            attributes.insert(
-                "CredentialProviderArn".to_string(),
-                ::emulator_server::emulator_arn(
-                    AGENTCORE_ARN_SERVICE,
-                    region,
-                    &format!(
-                        "{}/{AGENTCORE_TOKEN_VAULT}/{OAUTH2_CREDENTIAL_PROVIDER_SEGMENT}/{name}",
-                        resource_kind.arn_segment()
-                    ),
+            let arn = ::emulator_server::emulator_arn(
+                AGENTCORE_ARN_SERVICE,
+                region,
+                &format!(
+                    "{}/{AGENTCORE_TOKEN_VAULT}/{OAUTH2_CREDENTIAL_PROVIDER_SEGMENT}/{name}",
+                    resource_kind.arn_segment()
                 ),
             );
-            (name.to_string(), attributes)
+            attributes.insert("Name".to_string(), name.to_string());
+            attributes.insert("CredentialProviderArn".to_string(), arn.clone());
+            (arn, attributes)
         }
-        // An `OnlineEvaluationConfigId` is `^[a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9]{10}$`.
+        // An `OnlineEvaluationConfigId` is `^[a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9]{10}$`,
+        // and the ARN built around it is the identity this type's `Ref` returns.
         Resource::OnlineEvaluationConfig => {
             let id = minted_id(name, 'o');
-            attributes.insert("OnlineEvaluationConfigId".to_string(), id.clone());
-            attributes.insert(
-                "OnlineEvaluationConfigArn".to_string(),
-                estate_arn(resource_kind, region, &id),
-            );
-            (id, attributes)
+            let arn = estate_arn(resource_kind, region, &id);
+            attributes.insert("OnlineEvaluationConfigId".to_string(), id);
+            attributes.insert("OnlineEvaluationConfigArn".to_string(), arn.clone());
+            (arn, attributes)
         }
-        // A policy is addressed by the policy ENGINE evaluating it and its own `policyId`, so
-        // its identity is the pair. A `ResourceId` of that plane is
-        // `^[A-Za-z][A-Za-z0-9_]*-[a-z0-9_]{10}$` — the agent runtime's label alphabet, with a
-        // lower-case suffix — and the ARN nests the policy under its engine.
+        // A policy is addressed by the policy ENGINE evaluating it and its own `policyId`. A
+        // `ResourceId` of that plane is `^[A-Za-z][A-Za-z0-9_]*-[a-z0-9_]{10}$` — the agent
+        // runtime's label alphabet, with a lower-case suffix — and the ARN nests the policy
+        // under its engine, so that one ARN carries both labels and is the identity this
+        // type's `Ref` returns.
         Resource::Policy => {
             let id = minted_id(name, 'p');
-            attributes.insert("PolicyId".to_string(), id.clone());
-            attributes.insert(
-                "PolicyArn".to_string(),
-                ::emulator_server::emulator_arn(
-                    AGENTCORE_ARN_SERVICE,
-                    region,
-                    &format!(
-                        "{}/{parent}/{POLICY_SEGMENT}/{id}",
-                        resource_kind.arn_segment()
-                    ),
+            let arn = ::emulator_server::emulator_arn(
+                AGENTCORE_ARN_SERVICE,
+                region,
+                &format!(
+                    "{}/{parent}/{POLICY_SEGMENT}/{id}",
+                    resource_kind.arn_segment()
                 ),
             );
-            (composite_identity_pair(&parent, &id), attributes)
+            attributes.insert("PolicyId".to_string(), id);
+            attributes.insert("PolicyArn".to_string(), arn.clone());
+            (arn, attributes)
         }
         // The ENGINE those policies are evaluated by, under a `ResourceId` of the same form.
         // This type's `Ref` returns the engine's ARN, which carries that id as its last
@@ -220,10 +236,13 @@ pub(super) fn estate_return_values(
             attributes,
         ),
         // An endpoint is addressed by the agent RUNTIME serving it and its own NAME (an
-        // `EndpointName`, `^[a-zA-Z][a-zA-Z0-9_]{0,47}$`), so its identity is the pair and the
-        // name is the endpoint's own half. The create answers the ARN of the endpoint, the ARN
-        // of the runtime it serves and the runtime version it points at, which for an endpoint
-        // of a runtime a template has just declared is that runtime's first.
+        // `EndpointName`, `^[a-zA-Z][a-zA-Z0-9_]{0,47}$`), and the ARN the create answers nests
+        // it under that runtime — so that ARN carries both labels and is what this type's
+        // `Ref` returns. The create also answers the ARN of the runtime it serves and the
+        // runtime version it points at, which for an endpoint of a runtime a template has just
+        // declared is that runtime's first; the `id` the control plane mints for the endpoint
+        // is an `AgentRuntimeEndpointId`
+        // (`^[a-zA-Z][a-zA-Z0-9_]{0,99}-[a-zA-Z0-9]{10}$`) that only its READ reports.
         Resource::RuntimeEndpoint => {
             let endpoint = agentcore_label(name, runtime_label_char, false, 'e');
             let runtime_arn = ::emulator_server::emulator_arn(
@@ -231,16 +250,15 @@ pub(super) fn estate_return_values(
                 region,
                 &format!("{}/{parent}", resource_kind.arn_segment()),
             );
-            attributes.insert(
-                "AgentRuntimeEndpointArn".to_string(),
-                format!("{runtime_arn}/{RUNTIME_ENDPOINT_SEGMENT}/{endpoint}"),
-            );
+            let endpoint_arn = format!("{runtime_arn}/{RUNTIME_ENDPOINT_SEGMENT}/{endpoint}");
+            attributes.insert("AgentRuntimeEndpointArn".to_string(), endpoint_arn.clone());
             attributes.insert("AgentRuntimeArn".to_string(), runtime_arn);
+            attributes.insert("Id".to_string(), minted_id(&endpoint, 'e'));
             attributes.insert(
                 "TargetVersion".to_string(),
                 FIRST_AGENTCORE_RUNTIME_VERSION.to_string(),
             );
-            (composite_identity_pair(&parent, &endpoint), attributes)
+            (endpoint_arn, attributes)
         }
     }
 }

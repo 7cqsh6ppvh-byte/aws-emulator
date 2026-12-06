@@ -917,22 +917,36 @@ mod tests {
             || "Asia/Karachi".to_string(),
         )
         .expect("the functions define");
-        let local: String = conn
-            .query_row("SELECT NOW()", [], |row| row.get(0))
-            .expect("NOW() is defined");
-        let utc: String = conn
-            .query_row("SELECT UTC_TIMESTAMP()", [], |row| row.get(0))
-            .expect("UTC_TIMESTAMP() is defined");
         let seconds = |rendered: &str| {
             epoch_seconds_of(rendered).unwrap_or_else(|| {
                 panic!("case \"a rendered reading\": {rendered:?} must be a date and time")
             })
         };
-        let difference = seconds(&local) - seconds(&utc);
+        // Each call reads the clock for itself, so a SECOND BOUNDARY falling between the two
+        // queries leaves the later reading one second on: the pair is taken again until both
+        // readings land in the same second, which is the condition the offset is a fact about.
+        // A zone wired to the wrong clock fails every attempt, and the last pair is what the
+        // assertion below reports.
+        const ATTEMPTS: usize = 16;
+        let mut last = (String::new(), String::new());
+        for _ in 0..ATTEMPTS {
+            let local: String = conn
+                .query_row("SELECT NOW()", [], |row| row.get(0))
+                .expect("NOW() is defined");
+            let utc: String = conn
+                .query_row("SELECT UTC_TIMESTAMP()", [], |row| row.get(0))
+                .expect("UTC_TIMESTAMP() is defined");
+            if seconds(&local) - seconds(&utc) == 5 * 3_600 {
+                return;
+            }
+            last = (local, utc);
+        }
+        let (local, utc) = last;
         assert_eq!(
-            difference, 5 * 3_600,
+            seconds(&local) - seconds(&utc),
+            5 * 3_600,
             "case \"NOW() against UTC_TIMESTAMP() in a +05 zone\": expected the zone's \
-             offset, got {difference} between {local:?} and {utc:?}"
+             offset between {local:?} and {utc:?}"
         );
     }
 

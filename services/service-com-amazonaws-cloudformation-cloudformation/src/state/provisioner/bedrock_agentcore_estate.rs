@@ -99,10 +99,20 @@ enum Identity {
     /// the identity this type's `Ref` returns, whose LAST path segment is the identifier its
     /// own calls bind.
     MintedArn(&'static str),
-    /// The NAME the resource was created under, which is what every call on one takes.
-    Named,
+    /// The same ARN, for a type whose identifier is the NAME the resource was created under:
+    /// the ARN's last path segment is that name, so what the type publishes as its identity is
+    /// the ARN and what its own calls take is the name inside it.
+    NamedArn(&'static str),
     /// A value the DECLARATION states: the resource a document is attached to.
     Declared(&'static str),
+}
+
+impl Identity {
+    /// Whether this identity is one of the ARNs the control plane mints, which carries the
+    /// labels the type's own calls bind rather than being one of them.
+    fn is_arn(self) -> bool {
+        matches!(self, Self::MintedArn(_) | Self::NamedArn(_))
+    }
 }
 
 /// Everything one type of this family differs from the others in.
@@ -131,6 +141,15 @@ struct Descriptor {
     text_valued_maps: bool,
     /// Whether the tag set reaches the create as its own `tags` map.
     takes_tags: bool,
+    /// The `@required` BOOLEAN members of this create a declaration need not state, with the
+    /// value the provider sends where it states none, as `(member, value)`.
+    ///
+    /// A create that requires a FLAG the resource type does not make the author state is
+    /// deployed with the value that type is created in: a request leaving the member out is
+    /// refused for a null member, so the stack would fail every such resource. A declaration
+    /// that DOES state the property wins, since the walk above has already put it in the
+    /// request.
+    required_flags: &'static [(&'static str, bool)],
     /// The members an answered resource reports, as `(attribute, member)` — the values this
     /// type publishes as return values, in the order the attribute map holds them.
     attributes: &'static [(&'static str, &'static str)],
@@ -168,6 +187,16 @@ const STATUS_REASON_MEMBER: &str = "statusReason";
 
 /// The plain `Name` property of the types whose API member is `name`.
 const NAME_PROPERTY: &str = "Name";
+
+/// The attribute a type of this family whose read reports a `status` publishes it under: the
+/// state the control plane reports the resource in, which only that service can state — and
+/// which it fills in while it brings the resource up, so the value a stack publishes for it is
+/// the one that service reports once the resource is ready
+/// ([`agentcore_estate_ready_attributes`]).
+///
+/// Visible to the crate's state because the stand-in the naming rules compute for it is built
+/// around this same name ([`super::super::template::return_values`]).
+pub(in crate::state) const STATUS_ATTRIBUTE: &str = "Status";
 
 /// The statuses every one of these families still reports a resource SETTLING in: the two
 /// each of those status enums documents for a resource its own service is still working on
@@ -219,8 +248,13 @@ impl Resource {
                 keyed_maps: &[],
                 text_valued_maps: false,
                 takes_tags: true,
-                attributes: &[("ProfileArn", "profileArn"), ("ProfileId", "profileId")],
-                identity: Identity::Minted("ProfileId"),
+                required_flags: &[],
+                attributes: &[
+                    ("ProfileArn", "profileArn"),
+                    ("ProfileId", "profileId"),
+                    (STATUS_ATTRIBUTE, STATUS_MEMBER),
+                ],
+                identity: Identity::MintedArn("ProfileArn"),
                 ready: Some(PROFILE_READY),
                 settling: PROFILE_SETTLING,
                 failure: Diagnosis::None,
@@ -255,6 +289,7 @@ impl Resource {
                 keyed_maps: &[("Components", "components")],
                 text_valued_maps: true,
                 takes_tags: true,
+                required_flags: &[],
                 attributes: &[
                     ("BundleArn", "bundleArn"),
                     ("BundleId", "bundleId"),
@@ -296,11 +331,13 @@ impl Resource {
                 keyed_maps: &[],
                 text_valued_maps: false,
                 takes_tags: true,
+                required_flags: &[],
                 attributes: &[
                     ("ConsentPortalArn", "consentPortalArn"),
                     ("ConsentPortalId", "consentPortalId"),
+                    (STATUS_ATTRIBUTE, STATUS_MEMBER),
                 ],
-                identity: Identity::Minted("ConsentPortalId"),
+                identity: Identity::MintedArn("ConsentPortalArn"),
                 ready: Some(ESTATE_ACTIVE),
                 settling: ESTATE_SETTLING,
                 failure: Diagnosis::StatusReason,
@@ -313,7 +350,9 @@ impl Resource {
             },
             // `CreateDataset` "returns immediately with status CREATING. Poll GetDataset
             // until status transitions to ACTIVE or CREATE_FAILED", so the resource's
-            // creation is held open until that service reports it `ACTIVE`.
+            // creation is held open until that service reports it `ACTIVE`. This type's `Ref`
+            // returns the dataset's ARN, which carries the `datasetId` its own calls bind as
+            // its last segment.
             Self::Dataset => Descriptor {
                 create: Call {
                     operation: "CreateDataset",
@@ -336,8 +375,13 @@ impl Resource {
                 keyed_maps: &[],
                 text_valued_maps: false,
                 takes_tags: true,
-                attributes: &[("DatasetArn", "datasetArn"), ("DatasetId", "datasetId")],
-                identity: Identity::Minted("DatasetId"),
+                required_flags: &[],
+                attributes: &[
+                    ("DatasetArn", "datasetArn"),
+                    ("DatasetId", "datasetId"),
+                    (STATUS_ATTRIBUTE, STATUS_MEMBER),
+                ],
+                identity: Identity::MintedArn("DatasetArn"),
                 ready: Some(ESTATE_ACTIVE),
                 settling: ESTATE_SETTLING,
                 failure: Diagnosis::FailureReason,
@@ -372,11 +416,13 @@ impl Resource {
                 keyed_maps: &[],
                 text_valued_maps: false,
                 takes_tags: true,
+                required_flags: &[],
                 attributes: &[
                     ("EvaluatorArn", "evaluatorArn"),
                     ("EvaluatorId", "evaluatorId"),
+                    (STATUS_ATTRIBUTE, STATUS_MEMBER),
                 ],
-                identity: Identity::Minted("EvaluatorId"),
+                identity: Identity::MintedArn("EvaluatorArn"),
                 ready: Some(ESTATE_ACTIVE),
                 settling: ESTATE_SETTLING,
                 failure: Diagnosis::None,
@@ -411,7 +457,11 @@ impl Resource {
                 keyed_maps: &[],
                 text_valued_maps: false,
                 takes_tags: false,
-                attributes: &[("RateLimitId", "rateLimitId")],
+                required_flags: &[],
+                attributes: &[
+                    ("RateLimitId", "rateLimitId"),
+                    (STATUS_ATTRIBUTE, STATUS_MEMBER),
+                ],
                 identity: Identity::Minted("RateLimitId"),
                 ready: Some(ESTATE_ACTIVE),
                 settling: ESTATE_SETTLING,
@@ -443,7 +493,12 @@ impl Resource {
                 keyed_maps: &[],
                 text_valued_maps: false,
                 takes_tags: false,
-                attributes: &[("GatewayArn", "gatewayArn"), ("RuleId", "ruleId")],
+                required_flags: &[],
+                attributes: &[
+                    ("GatewayArn", "gatewayArn"),
+                    ("RuleId", "ruleId"),
+                    (STATUS_ATTRIBUTE, STATUS_MEMBER),
+                ],
                 identity: Identity::Minted("RuleId"),
                 ready: Some(ESTATE_ACTIVE),
                 settling: ESTATE_SETTLING,
@@ -452,8 +507,10 @@ impl Resource {
                 described: "a gateway rule",
             },
             // The credential provider's three calls are bound under `/identities/` and carry
-            // the provider's NAME in the body: that name is the identity, since every call on
-            // one takes it.
+            // the provider's NAME in the body: that name is the label every call on one takes,
+            // and the identity the type publishes is the `credentialProviderArn` its create
+            // answers — which is `@required` on that answer and nests the provider under the
+            // token vault holding it, so the name is the ARN's last path segment.
             Self::Oauth2CredentialProvider => Descriptor {
                 create: Call {
                     operation: "CreateOauth2CredentialProvider",
@@ -476,11 +533,13 @@ impl Resource {
                 keyed_maps: &[],
                 text_valued_maps: false,
                 takes_tags: true,
+                required_flags: &[],
                 attributes: &[
                     ("CredentialProviderArn", "credentialProviderArn"),
                     (NAME_PROPERTY, "name"),
+                    (STATUS_ATTRIBUTE, STATUS_MEMBER),
                 ],
-                identity: Identity::Named,
+                identity: Identity::NamedArn("CredentialProviderArn"),
                 ready: Some(PROFILE_READY),
                 settling: ESTATE_SETTLING,
                 failure: Diagnosis::FailureReason,
@@ -518,11 +577,17 @@ impl Resource {
                 keyed_maps: &[],
                 text_valued_maps: false,
                 takes_tags: true,
+                // `enableOnCreate` is `@required` on this create and is the one member of
+                // the family a declaration need not state: the value sent for a declaration
+                // that states none is the one that starts NO evaluation, so a deployment never
+                // reports an evaluation running that the template did not ask for.
+                required_flags: &[("enableOnCreate", false)],
                 attributes: &[
                     ("OnlineEvaluationConfigArn", "onlineEvaluationConfigArn"),
                     ("OnlineEvaluationConfigId", "onlineEvaluationConfigId"),
+                    (STATUS_ATTRIBUTE, STATUS_MEMBER),
                 ],
-                identity: Identity::Minted("OnlineEvaluationConfigId"),
+                identity: Identity::MintedArn("OnlineEvaluationConfigArn"),
                 ready: Some(ESTATE_ACTIVE),
                 settling: ESTATE_SETTLING,
                 failure: Diagnosis::FailureReason,
@@ -557,8 +622,13 @@ impl Resource {
                 keyed_maps: &[],
                 text_valued_maps: false,
                 takes_tags: false,
-                attributes: &[("PolicyArn", "policyArn"), ("PolicyId", "policyId")],
-                identity: Identity::Minted("PolicyId"),
+                required_flags: &[],
+                attributes: &[
+                    ("PolicyArn", "policyArn"),
+                    ("PolicyId", "policyId"),
+                    (STATUS_ATTRIBUTE, STATUS_MEMBER),
+                ],
+                identity: Identity::MintedArn("PolicyArn"),
                 ready: Some(ESTATE_ACTIVE),
                 settling: ESTATE_SETTLING,
                 failure: Diagnosis::StatusReasons,
@@ -590,9 +660,11 @@ impl Resource {
                 keyed_maps: &[],
                 text_valued_maps: false,
                 takes_tags: true,
+                required_flags: &[],
                 attributes: &[
                     ("PolicyEngineArn", "policyEngineArn"),
                     ("PolicyEngineId", "policyEngineId"),
+                    (STATUS_ATTRIBUTE, STATUS_MEMBER),
                 ],
                 identity: Identity::MintedArn("PolicyEngineArn"),
                 ready: Some(ESTATE_ACTIVE),
@@ -627,6 +699,7 @@ impl Resource {
                 keyed_maps: &[],
                 text_valued_maps: false,
                 takes_tags: false,
+                required_flags: &[],
                 attributes: &[],
                 identity: Identity::Declared(RESOURCE_ARN_PROPERTY),
                 ready: None,
@@ -637,9 +710,12 @@ impl Resource {
             },
             // An endpoint is a child of an agent RUNTIME, addressed by the runtime and the
             // endpoint's own NAME — the two labels `GetAgentRuntimeEndpoint` and
-            // `DeleteAgentRuntimeEndpoint` bind — so this resource's identity is the two
-            // joined. Its create answers `202 Accepted` with the endpoint `CREATING`: it
-            // serves no invocation in that status.
+            // `DeleteAgentRuntimeEndpoint` bind — and the identity the type publishes is the
+            // `agentRuntimeEndpointArn` its create answers, which nests the endpoint under its
+            // runtime (`runtime/<runtime>/runtime-endpoint/<endpoint>`) and so carries both
+            // labels. Its create answers `202 Accepted` with the endpoint `CREATING`: it
+            // serves no invocation in that status, and the `id` that service mints for it is
+            // reported by the READ rather than by the create.
             Self::RuntimeEndpoint => Descriptor {
                 create: Call {
                     operation: "CreateAgentRuntimeEndpoint",
@@ -662,12 +738,15 @@ impl Resource {
                 keyed_maps: &[],
                 text_valued_maps: false,
                 takes_tags: true,
+                required_flags: &[],
                 attributes: &[
                     ("AgentRuntimeArn", "agentRuntimeArn"),
                     ("AgentRuntimeEndpointArn", "agentRuntimeEndpointArn"),
+                    ("Id", "id"),
+                    (STATUS_ATTRIBUTE, STATUS_MEMBER),
                     ("TargetVersion", "targetVersion"),
                 ],
-                identity: Identity::Named,
+                identity: Identity::NamedArn("AgentRuntimeEndpointArn"),
                 ready: Some(PROFILE_READY),
                 settling: ESTATE_SETTLING,
                 failure: Diagnosis::FailureReason,
@@ -684,23 +763,31 @@ impl Resource {
     /// is what keeps the two from drifting apart.
     pub(in crate::state) fn attribute_names(self) -> &'static [&'static str] {
         match self {
-            Self::BrowserProfile => &["ProfileArn", "ProfileId"],
+            Self::BrowserProfile => &["ProfileArn", "ProfileId", STATUS_ATTRIBUTE],
             Self::ConfigurationBundle => &["BundleArn", "BundleId", "VersionId"],
-            Self::ConsentPortal => &["ConsentPortalArn", "ConsentPortalId"],
-            Self::Dataset => &["DatasetArn", "DatasetId"],
-            Self::Evaluator => &["EvaluatorArn", "EvaluatorId"],
-            Self::GatewayRateLimit => &["RateLimitId"],
-            Self::GatewayRule => &["GatewayArn", "RuleId"],
-            Self::Oauth2CredentialProvider => &["CredentialProviderArn", NAME_PROPERTY],
-            Self::OnlineEvaluationConfig => {
-                &["OnlineEvaluationConfigArn", "OnlineEvaluationConfigId"]
+            Self::ConsentPortal => {
+                &["ConsentPortalArn", "ConsentPortalId", STATUS_ATTRIBUTE]
             }
-            Self::Policy => &["PolicyArn", "PolicyId"],
-            Self::PolicyEngine => &["PolicyEngineArn", "PolicyEngineId"],
+            Self::Dataset => &["DatasetArn", "DatasetId", STATUS_ATTRIBUTE],
+            Self::Evaluator => &["EvaluatorArn", "EvaluatorId", STATUS_ATTRIBUTE],
+            Self::GatewayRateLimit => &["RateLimitId", STATUS_ATTRIBUTE],
+            Self::GatewayRule => &["GatewayArn", "RuleId", STATUS_ATTRIBUTE],
+            Self::Oauth2CredentialProvider => {
+                &["CredentialProviderArn", NAME_PROPERTY, STATUS_ATTRIBUTE]
+            }
+            Self::OnlineEvaluationConfig => &[
+                "OnlineEvaluationConfigArn",
+                "OnlineEvaluationConfigId",
+                STATUS_ATTRIBUTE,
+            ],
+            Self::Policy => &["PolicyArn", "PolicyId", STATUS_ATTRIBUTE],
+            Self::PolicyEngine => &["PolicyEngineArn", "PolicyEngineId", STATUS_ATTRIBUTE],
             Self::AttachedPolicy => &[],
             Self::RuntimeEndpoint => &[
                 "AgentRuntimeArn",
                 "AgentRuntimeEndpointArn",
+                "Id",
+                STATUS_ATTRIBUTE,
                 "TargetVersion",
             ],
         }
@@ -735,8 +822,10 @@ impl Resource {
     /// control plane minted rather than the name the declaration states.
     pub(in crate::state) fn id_attribute(self) -> Option<&'static str> {
         match self.descriptor().identity {
-            Identity::Minted(attribute) | Identity::MintedArn(attribute) => Some(attribute),
-            Identity::Named | Identity::Declared(_) => None,
+            Identity::Minted(attribute)
+            | Identity::MintedArn(attribute)
+            | Identity::NamedArn(attribute) => Some(attribute),
+            Identity::Declared(_) => None,
         }
     }
 
@@ -750,7 +839,7 @@ impl Resource {
     pub(in crate::state) fn identity_is_minted(self) -> bool {
         matches!(
             self.descriptor().identity,
-            Identity::Minted(_) | Identity::MintedArn(_)
+            Identity::Minted(_) | Identity::MintedArn(_) | Identity::NamedArn(_)
         )
     }
 }
@@ -821,7 +910,7 @@ pub(super) async fn create_agentcore_estate_resource(
     // declaration states: there is no identifier to mint and nothing to put it under.
     let declared_identity = match descriptor.identity {
         Identity::Declared(property) => declared_scalar(declared, property),
-        Identity::Minted(_) | Identity::MintedArn(_) | Identity::Named => String::new(),
+        Identity::Minted(_) | Identity::MintedArn(_) | Identity::NamedArn(_) => String::new(),
     };
     let answered = call_rest_json_named(
         ctx,
@@ -835,11 +924,12 @@ pub(super) async fn create_agentcore_estate_resource(
     .await?;
     let attributes = reported_attributes(&answered, descriptor.attributes);
     let own = match descriptor.identity {
-        Identity::Minted(attribute) | Identity::MintedArn(attribute) => attributes
+        Identity::Minted(attribute)
+        | Identity::MintedArn(attribute)
+        | Identity::NamedArn(attribute) => attributes
             .get(attribute)
             .cloned()
             .ok_or_else(|| no_identifier_answered(descriptor.described))?,
-        Identity::Named => name.unwrap_or_default(),
         Identity::Declared(_) => declared_identity,
     };
     Ok(Created {
@@ -879,6 +969,36 @@ pub(super) async fn agentcore_estate_readiness(
     ))
 }
 
+/// The values the control plane publishes for one of these resources now that it reports the
+/// resource UP: the type's own attributes read off that READ.
+///
+/// A create answering a transient status cannot carry a value the control plane fills in while
+/// it brings the resource up — an agent runtime endpoint's own `id`, which only
+/// `GetAgentRuntimeEndpoint` reports, and the status every one of these reads ends in — so
+/// those are read off the resource once that service reports it ready, which is the instant
+/// CloudFormation resolves the stack's outputs over
+/// ([`crate::state::StoredStack::record_ready_attributes`]).
+///
+/// A type whose create leaves nothing to wait for is never asked: its create's answer is
+/// already the whole of what it publishes.
+pub(super) async fn agentcore_estate_ready_attributes(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource_kind: Resource,
+    physical_resource_id: &str,
+) -> Result<BTreeMap<String, String>, Refusal> {
+    let descriptor = resource_kind.descriptor();
+    if descriptor.ready.is_none() {
+        return Ok(BTreeMap::new());
+    }
+    Ok(
+        read_agentcore_estate_resource(ctx, region, resource_kind, physical_resource_id)
+            .await?
+            .map(|answered| reported_attributes(&answered, descriptor.attributes))
+            .unwrap_or_default(),
+    )
+}
+
 /// Delete the resource a stack created, by the identity it was created under.
 pub(super) async fn delete_agentcore_estate_resource(
     ctx: &smithy_server_runtime::OperationContext<'_>,
@@ -910,12 +1030,21 @@ pub(super) async fn delete_agentcore_estate_resource(
 /// Whether the control plane has finished REMOVING the resource a stack deleted: these
 /// deletes answer with the resource in a `DELETING` status, so it is still there when the
 /// delete answers and the deletion is finished once that service no longer holds it.
+///
+/// A type whose reads report NO status has no such phase — its create leaves the resource
+/// ready and its delete takes it away — so its deletion is finished when the delete answered.
+/// For one of those the read is no evidence about the deletion at all: a resource POLICY is a
+/// document on another resource, and that resource going on existing without the document says
+/// the removal is done rather than still under way.
 pub(super) async fn agentcore_estate_removal(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     resource_kind: Resource,
     physical_resource_id: &str,
 ) -> Result<Removal, Refusal> {
+    if resource_kind.descriptor().ready.is_none() {
+        return Ok(Removal::Gone);
+    }
     match read_agentcore_estate_resource(ctx, region, resource_kind, physical_resource_id).await? {
         None => Ok(Removal::Gone),
         Some(answered) => Ok(Removal::Pending(
@@ -993,12 +1122,13 @@ async fn estate_call(
 /// name its declaration states, or — for a declaration that states none — what
 /// CloudFormation's naming rules computed for the resource.
 ///
-/// For a type whose identity IS that name the computed value is the name itself, taken whole:
+/// For a type whose identifier IS that name the computed value is the name itself, taken whole:
 /// the generated `<stack>-<logical id>-<unique id>` identifier is already inside the alphabet
 /// those name members admit, and for a CHILD resource it is the resource's own half of the
-/// identity rather than the parent's. For every other type the computed identifier is a
-/// minted-looking `<label>-<suffix>`, whose LABEL half is the name
-/// ([`agentcore_name`]).
+/// identity rather than the parent's — which is what [`estate_identity_parts`] reads back out of
+/// the identity, whether the type publishes that name itself or the ARN carrying it. For every
+/// other type the computed identifier is a minted-looking `<label>-<suffix>`, whose LABEL half
+/// is the name ([`agentcore_name`]).
 fn estate_name(
     descriptor: &Descriptor,
     declared: &Value,
@@ -1009,17 +1139,15 @@ fn estate_name(
     if !stated.is_empty() {
         return Some(stated);
     }
-    if descriptor.identity != Identity::Named {
+    if !matches!(descriptor.identity, Identity::NamedArn(_)) {
         return Some(agentcore_name(declared, property, resource));
     }
     let identity = resource.physical_resource_id.as_str();
-    let own = match descriptor.parent_property {
-        Some(_) => template::composite_identity_pair_parts(identity)
+    Some(
+        estate_identity_parts(descriptor, identity)
             .map(|(_, own)| own)
-            .unwrap_or(identity),
-        None => identity,
-    };
-    Some(own.to_string())
+            .unwrap_or_else(|| identity.to_string()),
+    )
 }
 
 /// One declared property document as the request members this create takes: the whole
@@ -1062,6 +1190,13 @@ fn estate_request(
     }
     if let (Some((_, member)), Some(name)) = (descriptor.name, name) {
         request.insert(member.to_string(), Value::String(name.to_string()));
+    }
+    // ...and the flags the create requires that the declaration states nothing about: a member
+    // the declaration DID state is already in the request and is left as it stands.
+    for (member, flag) in descriptor.required_flags {
+        if !request.contains_key(*member) {
+            request.insert((*member).to_string(), Value::Bool(*flag));
+        }
     }
     Ok(request)
 }
@@ -1120,10 +1255,14 @@ fn bound_uri(uri: &str, parent: &str, own: &str) -> String {
 /// The physical resource id of one of these resources: the identifier it was created under,
 /// or — for a type whose every call binds the resource it lives under BESIDE it — the pair of
 /// the two, which is the type's primary identifier.
+///
+/// A type whose identity is one of the ARNs the control plane minted publishes that ARN: it
+/// already carries every label its own calls bind, nesting the resource under the one it lives
+/// under where it has one, so there is no pair to compose.
 fn estate_identity(descriptor: &Descriptor, parent: &str, own: &str) -> String {
     match descriptor.parent_property {
-        Some(_) => template::composite_identity_pair(parent, own),
-        None => own.to_string(),
+        Some(_) if !descriptor.identity.is_arn() => template::composite_identity_pair(parent, own),
+        _ => own.to_string(),
     }
 }
 
@@ -1131,19 +1270,41 @@ fn estate_identity(descriptor: &Descriptor, parent: &str, own: &str) -> String {
 /// physical id ([`estate_identity`]); `None` for a value that is not one of this type's
 /// identities, which is what keeps a call from being addressed with a value of another shape.
 ///
-/// For a type whose identity is the ARN the control plane minted, that label is the ARN's
-/// last path segment — the identifier the ARN carries, which is what its own calls take.
+/// For a type whose identity is one of the ARNs the control plane minted, both labels are read
+/// out of that ARN's resource path ([`arn_labels`]).
 fn estate_identity_parts(descriptor: &Descriptor, identity: &str) -> Option<(String, String)> {
-    let (parent, own) = match descriptor.parent_property {
+    if descriptor.identity.is_arn() {
+        return Some(arn_labels(descriptor, identity));
+    }
+    match descriptor.parent_property {
         Some(_) => template::composite_identity_pair_parts(identity)
-            .map(|(parent, own)| (parent.to_string(), own.to_string()))?,
-        None => (String::new(), identity.to_string()),
+            .map(|(parent, own)| (parent.to_string(), own.to_string())),
+        None => Some((String::new(), identity.to_string())),
+    }
+}
+
+/// The labels one of this family's ARNs carries: the identifier the resource's own calls bind,
+/// which is the ARN's LAST path segment ([`referenced_identifier`], the one reading of a value
+/// that NAMES one of these resources), and — for a type whose calls bind the resource it lives
+/// under beside it — that resource's identifier, which the ARN nests this one beneath
+/// (`…:runtime/<runtime>/runtime-endpoint/<endpoint>`,
+/// `…:token-vault/<vault>/oauth2credentialprovider/<name>`).
+///
+/// The parent is read out of the resource portion past the ARN's last `:`, so the path is read
+/// the same way whatever partition, Region or account the ARN names. A value that is not an ARN
+/// at all carries one segment, which is answered as the resource's own label with no parent —
+/// the same answer the identifier itself gives.
+fn arn_labels(descriptor: &Descriptor, identity: &str) -> (String, String) {
+    let path = identity.rsplit(':').next().unwrap_or(identity);
+    // The type's own segment, then the resource it lives under, then this resource's: the
+    // parent is the SECOND, for a type that has one.
+    let mut segments = path.split('/');
+    segments.next();
+    let parent = match descriptor.parent_property {
+        Some(_) => segments.next().unwrap_or_default().to_string(),
+        None => String::new(),
     };
-    let own = match descriptor.identity {
-        Identity::MintedArn(_) => referenced_identifier(&own).to_string(),
-        Identity::Minted(_) | Identity::Named | Identity::Declared(_) => own,
-    };
-    Some((parent, own))
+    (parent, referenced_identifier(identity).to_string())
 }
 
 /// Why the control plane put a resource in the status it reports, as that family's own answer
@@ -1219,19 +1380,40 @@ mod tests {
     }
 
     /// A type whose every call binds the resource it lives under states that parent, and the
-    /// identity it is addressed by is the PAIR of the two — which is what the deletes and the
-    /// reads split back apart.
+    /// identity it is addressed by carries both labels — which is what the deletes and the
+    /// reads split back apart: the PAIR for a type whose identity is an identifier, and the
+    /// ARN's own path for a type whose identity is one of the ARNs the control plane minted.
     #[test]
-    fn a_child_resources_identity_is_the_pair_its_calls_bind() {
+    fn an_identity_splits_into_the_labels_its_calls_bind() {
+        // The ARN of a resource of the type, as that family's `arnReference` patterns spell
+        // one: the type's own segment, the resource it lives under where it has one, and the
+        // resource's own label last.
+        let arn_of = |resource_kind: &Resource, parent: &str, own: &str| match resource_kind
+            .descriptor()
+            .parent_property
+        {
+            Some(_) => format!(
+                "arn:aws:bedrock-agentcore:us-east-1:000000000000:{}/{parent}/a-child/{own}",
+                resource_kind.arn_segment()
+            ),
+            None => format!(
+                "arn:aws:bedrock-agentcore:us-east-1:000000000000:{}/{own}",
+                resource_kind.arn_segment()
+            ),
+        };
         for resource_kind in EVERY_ESTATE_RESOURCE {
             let descriptor = resource_kind.descriptor();
-            let identity = estate_identity(&descriptor, "a-parent", "an-own-id");
-            let parts = estate_identity_parts(&descriptor, &identity);
-            let expected = Some(("a-parent".to_string(), "an-own-id".to_string()));
-            let expected = match descriptor.parent_property {
-                Some(_) => expected,
-                None => Some((String::new(), "an-own-id".to_string())),
+            let own = match descriptor.identity.is_arn() {
+                true => arn_of(resource_kind, "a-parent", "an-own-id"),
+                false => "an-own-id".to_string(),
             };
+            let identity = estate_identity(&descriptor, "a-parent", &own);
+            let parts = estate_identity_parts(&descriptor, &identity);
+            let parent = match descriptor.parent_property {
+                Some(_) => "a-parent".to_string(),
+                None => String::new(),
+            };
+            let expected = Some((parent, "an-own-id".to_string()));
             assert_eq!(
                 parts, expected,
                 "case {resource_kind:?}: expected the identity {identity:?} to split into \

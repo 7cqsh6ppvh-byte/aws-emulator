@@ -19,7 +19,7 @@ use super::*;
 use crate::ops::types::{
     ClusteringConfig, CreateOnlineEvaluationConfigInput, CreateOnlineEvaluationConfigOutput,
     DataSourceConfig, DeleteOnlineEvaluationConfigOutput, EvaluatorReference,
-    GetOnlineEvaluationConfigOutput, Insight, OutputConfig, Rule,
+    GetOnlineEvaluationConfigOutput, Insight, OnlineEvaluationConfigSummary, OutputConfig, Rule,
     UpdateOnlineEvaluationConfigInput, UpdateOnlineEvaluationConfigOutput,
 };
 
@@ -460,6 +460,31 @@ impl OnlineEvaluationConfigRecord {
             created_at: timestamp(self.created_at),
             updated_at: timestamp(self.updated_at),
             failure_reason: None,
+        }
+    }
+
+    /// This configuration as one entry of `ListOnlineEvaluationConfigs`' page: the summary
+    /// members that listing reports, off the same record the reads report, so a listing and a
+    /// read cannot disagree about a configuration's status or its execution status.
+    ///
+    /// `OnlineEvaluationConfigSummary` carries the basic metadata and nothing of the rule or
+    /// the data source the whole read reports
+    /// (`smithy_query shape=OnlineEvaluationConfigSummary`), so what a client lists the
+    /// configurations by — the id, the ARN, the name and the two statuses — is here and the
+    /// configuration itself is read through `GetOnlineEvaluationConfig`.
+    pub fn summary(&self, now: SystemTime) -> OnlineEvaluationConfigSummary {
+        OnlineEvaluationConfigSummary {
+            online_evaluation_config_arn: self.online_evaluation_config_arn.clone(),
+            online_evaluation_config_id: self.online_evaluation_config_id.clone(),
+            online_evaluation_config_name: self.name.clone(),
+            description: self.description.clone(),
+            status: self.status_at(now).to_string(),
+            execution_status: self.execution_status.clone(),
+            created_at: timestamp(self.created_at),
+            updated_at: timestamp(self.updated_at),
+            failure_reason: None,
+            insights: self.insights.clone(),
+            clustering_config: self.clustering_config.clone(),
         }
     }
 }

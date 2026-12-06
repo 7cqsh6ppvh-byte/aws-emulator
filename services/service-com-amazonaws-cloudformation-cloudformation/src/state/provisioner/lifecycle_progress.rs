@@ -805,6 +805,20 @@ impl Provisioner {
             Self::SyntheticsCanary => {
                 canary_ready_attributes(ctx, region, physical_resource_id).await
             }
+            // Each of the rest of the Amazon Bedrock AgentCore estate whose create answers a
+            // transient status publishes a value that create could not carry: the status the
+            // control plane ends up reporting the resource in, and — for a runtime endpoint —
+            // the `id` only `GetAgentRuntimeEndpoint` reports. Both are read off the resource
+            // once that service reports it up ([`agentcore_estate_ready_attributes`]).
+            Self::BedrockAgentCoreEstate(resource_kind) => {
+                Box::pin(agentcore_estate_ready_attributes(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             _ => Ok(BTreeMap::new()),
         }
     }

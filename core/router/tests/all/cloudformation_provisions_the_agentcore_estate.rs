@@ -346,8 +346,8 @@ struct Row {
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "a dataset, whose create is bound to the collection and answers the id it \
-                   minted",
+            case: "a dataset, whose create is bound to the collection and answers the ARN it \
+                   minted around the id",
             stack_name: "agentcore-estate-dataset",
             resource_type: "AWS::BedrockAgentCore::Dataset",
             properties: json!({
@@ -357,7 +357,7 @@ fn rows() -> Vec<Row> {
                 "Source": inline_examples()
             }),
             attributes: &["DatasetArn", "DatasetId"],
-            ref_output: "DatasetId",
+            ref_output: "DatasetArn",
             address_output: "DatasetId",
             read_uri: |id| format!("/datasets/{id}"),
             reported: &[("DatasetId", "datasetId"), ("DatasetArn", "datasetArn")],
@@ -373,7 +373,7 @@ fn rows() -> Vec<Row> {
                 "EvaluatorConfig": llm_as_a_judge()
             }),
             attributes: &["EvaluatorArn", "EvaluatorId"],
-            ref_output: "EvaluatorId",
+            ref_output: "EvaluatorArn",
             address_output: "EvaluatorId",
             read_uri: |id| format!("/evaluators/{id}"),
             reported: &[
@@ -390,7 +390,7 @@ fn rows() -> Vec<Row> {
                 "Description": "deployed by a CloudFormation stack"
             }),
             attributes: &["ProfileArn", "ProfileId"],
-            ref_output: "ProfileId",
+            ref_output: "ProfileArn",
             address_output: "ProfileId",
             read_uri: |id| format!("/browser-profiles/{id}"),
             reported: &[("ProfileId", "profileId"), ("ProfileArn", "profileArn")],
@@ -680,8 +680,8 @@ async fn a_policy_is_created_on_the_engine_the_template_names() {
     let engine_id = published(case, &body, "EngineId");
     let policy_id = published(case, &body, "PolicyId");
     // The declaration named its engine with a `Ref`, which answers the engine's ARN: a policy is
-    // created on the engine that ARN names, and the identity it is addressed by is the pair of
-    // the LABEL its own calls bind and its own id.
+    // created on the engine that ARN names, and the identity it is addressed by is the ARN the
+    // control plane minted for it, which nests it under that engine.
     assert_eq!(
         published(case, &body, "EngineRef"),
         format!(
@@ -692,9 +692,9 @@ async fn a_policy_is_created_on_the_engine_the_template_names() {
     );
     assert_eq!(
         published(case, &body, "PolicyRef"),
-        format!("{engine_id}|{policy_id}"),
-        "case {case:?}: expected a policy's `Ref` to answer the engine and its own id, got \
-         {body}"
+        published(case, &body, "PolicyArn"),
+        "case {case:?}: expected a policy's `Ref` to answer the ARN the control plane minted \
+         for it, which nests it under its engine, got {body}"
     );
 
     let (status, reported) = agentcore(
@@ -765,9 +765,9 @@ async fn an_endpoint_is_created_on_the_runtime_the_template_names() {
     let runtime_id = published(case, &body, "RuntimeId");
     assert_eq!(
         published(case, &body, "EndpointRef"),
-        format!("{runtime_id}|estateEndpoint"),
-        "case {case:?}: expected an endpoint's `Ref` to answer the runtime and the name it \
-         was created under, got {body}"
+        published(case, &body, "EndpointArn"),
+        "case {case:?}: expected an endpoint's `Ref` to answer the ARN the control plane \
+         minted for it, which nests it under its runtime, got {body}"
     );
     assert_eq!(
         published(case, &body, "TargetVersion"),
@@ -829,7 +829,9 @@ async fn deleting_the_stack_deletes_the_estate_it_created() {
             }
         },
         "Outputs": {
-            "DatasetId": {"Value": {"Ref": "Dataset"}},
+            // The dataset's own `Ref` is its ARN, so the id the control plane's read binds is
+            // read off the type's own attribute, exactly as the engine's is.
+            "DatasetId": {"Value": {"Fn::GetAtt": ["Dataset", "DatasetId"]}},
             // The engine's own `Ref` is its ARN, so the id the control plane's read binds is
             // read off the type's own attribute.
             "EngineId": {"Value": {"Fn::GetAtt": ["Engine", "PolicyEngineId"]}}
