@@ -24,7 +24,9 @@
 //!   sentence ([`specified_resource_not_found`]) and, for an operation that reports WHICH
 //!   kind of resource it could not resolve, [`resource_not_found_of_type`]; for a
 //!   resource of ANOTHER service a request referenced by its ARN and that service does not
-//!   hold, [`referenced_resource_not_found`]; and, for the metric REPORT endpoints, whose
+//!   hold, [`referenced_resource_not_found`]; for a storage-configuration association an
+//!   operation was asked to CHANGE and the instance does not hold,
+//!   [`storage_config_not_found`]; and, for the metric REPORT endpoints, whose
 //!   refusal reports OWNERSHIP of the identifier they addressed rather than the kind of
 //!   resource that was missing, [`instance_not_owned`];
 //! * a value a member-level constraint refuses, stated in the validation envelope
@@ -84,6 +86,32 @@ pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource not found";
 pub fn resource_not_found() -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: Some(RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+    }
+}
+
+/// The `Message` a Connect `ResourceNotFoundException` carries when an operation that
+/// MUTATES an instance's storage configuration cannot resolve the association it was asked
+/// to act on: the configuration is named as the kind of resource that is missing.
+///
+/// Entirely fixed text — it quotes neither the `AssociationId` nor the `InstanceId` nor the
+/// resource type the request carried — and it is a DIFFERENT sentence from
+/// [`RESOURCE_NOT_FOUND_MESSAGE`], which is what the READS of that same association state:
+/// the two are not interchangeable, and which one an operation states follows whether that
+/// operation changes the association or only reports it.
+pub const STORAGE_CONFIG_NOT_FOUND_MESSAGE: &str = "Storage Config not found";
+
+/// Connect's refusal for a storage-configuration association an operation was asked to
+/// CHANGE and this instance does not hold — one it was never associated with, one a
+/// disassociation already removed, and one addressed under a resource type it does not store
+/// ([`STORAGE_CONFIG_NOT_FOUND_MESSAGE`]).
+///
+/// The storage-config mutations word their modelled 404 here, so the service has exactly one
+/// spelling of that refusal. The INSTANCE those operations resolve first is another resource
+/// and keeps the service's fixed [`resource_not_found`] sentence, as does a read of the
+/// association.
+pub fn storage_config_not_found() -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(STORAGE_CONFIG_NOT_FOUND_MESSAGE.to_string()),
     }
 }
 
@@ -928,6 +956,30 @@ mod tests {
             assert_ne!(
                 REFERENCED_RESOURCE_NOT_FOUND_MESSAGE, other,
                 "the referenced-resource sentence is not {other:?}"
+            );
+        }
+    }
+
+    /// The sentence a storage-configuration association an operation was asked to CHANGE
+    /// carries: fixed text with no variable part, and a sentence of its own — none of this
+    /// service's other not-found sentences is the same string.
+    #[test]
+    fn a_storage_config_not_found_is_its_own_fixed_sentence() {
+        let actual = storage_config_not_found().message;
+        assert_eq!(
+            actual.as_deref(),
+            Some("Storage Config not found"),
+            "got {actual:?}"
+        );
+        for other in [
+            RESOURCE_NOT_FOUND_MESSAGE,
+            SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE,
+            REFERENCED_RESOURCE_NOT_FOUND_MESSAGE,
+            INSTANCE_NOT_FOUND_MESSAGE,
+        ] {
+            assert_ne!(
+                STORAGE_CONFIG_NOT_FOUND_MESSAGE, other,
+                "the storage-configuration sentence is not {other:?}"
             );
         }
     }

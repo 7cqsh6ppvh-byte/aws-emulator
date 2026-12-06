@@ -15,11 +15,14 @@
 //!   configurations they were associated with;
 //! * an instance or an association that does not exist, and an association paired with
 //!   another resource type, remove nothing and are refused with that same error —
-//!   never a 501;
+//!   never a 501 — the instance miss stating the service's fixed `Resource not found`
+//!   and the association miss the storage configuration's own `Storage Config not
+//!   found`, since a removal is asked to CHANGE that association;
 //! * once removed, the association names nothing: repeating the disassociation, reading
-//!   it and updating it are all that same refusal, while the resource type is free
-//!   again, so associating it a second time is no longer a conflict and mints a NEW
-//!   association id;
+//!   it and updating it are all a modelled 404 — the two mutations wording it as the
+//!   missing storage configuration and the read as the service's missing resource —
+//!   while the resource type is free again, so associating it a second time is no
+//!   longer a conflict and mints a NEW association id;
 //! * the storage an attached file is kept in is published onto the chats the Connect
 //!   Participant Service serves for the instance, so disassociating it withdraws
 //!   attachment sharing from a chat already running, while disassociating any other
@@ -258,8 +261,13 @@ async fn associate_every_row(connect: &Connect, instance_id: &str) -> Vec<String
     ids
 }
 
-/// Assert that `answer` is this service's modelled not-found refusal.
-fn assert_not_found(label: &str, answer: &Answer) {
+/// The sentence a MUTATION of a storage configuration states for an association the
+/// instance does not hold, written out here rather than read off the implementation so
+/// the suite pins the text itself.
+const STORAGE_CONFIG_NOT_FOUND: &str = "Storage Config not found";
+
+/// Assert that `answer` is the modelled not-found refusal carrying `expected`.
+fn assert_not_found_with(label: &str, answer: &Answer, expected: &str) {
     assert_eq!(
         answer.status, 404,
         "{label}: expected HTTP 404, got {} {}",
@@ -273,9 +281,15 @@ fn assert_not_found(label: &str, answer: &Answer) {
     );
     let actual = message_of(&answer.body);
     assert_eq!(
-        actual, RESOURCE_NOT_FOUND,
-        "{label}: expected message {RESOURCE_NOT_FOUND:?}, got {actual:?}"
+        actual, expected,
+        "{label}: expected message {expected:?}, got {actual:?}"
     );
+}
+
+/// Assert that `answer` is the modelled not-found refusal a READ of a missing resource
+/// states: the service's one fixed sentence.
+fn assert_not_found(label: &str, answer: &Answer) {
+    assert_not_found_with(label, answer, RESOURCE_NOT_FOUND);
 }
 
 /// The table is written by hand, so it is pinned to the model's own value lists: a row
@@ -388,22 +402,25 @@ async fn an_unknown_instance_or_association_disassociates_nothing() {
                 connect
                     .disassociate_storage(ABSENT_ID, association_id, case.resource_type)
                     .await,
+                RESOURCE_NOT_FOUND,
             ),
             (
                 "an unknown association",
                 connect
                     .disassociate_storage(&instance_id, ABSENT_ID, case.resource_type)
                     .await,
+                STORAGE_CONFIG_NOT_FOUND,
             ),
             (
                 "an association addressed under another resource type",
                 connect
                     .disassociate_storage(&instance_id, association_id, other_resource_type)
                     .await,
+                STORAGE_CONFIG_NOT_FOUND,
             ),
         ];
-        for (label, answer) in refusals {
-            assert_not_found(&format!("case {case:?} with {label}"), &answer);
+        for (label, answer, expected) in refusals {
+            assert_not_found_with(&format!("case {case:?} with {label}"), &answer, expected);
         }
 
         // Every refusal left the configuration the association was given — the one
@@ -452,12 +469,14 @@ async fn a_removed_association_names_nothing_and_frees_its_resource_type() {
                 connect
                     .disassociate_storage(&instance_id, association_id, case.resource_type)
                     .await,
+                STORAGE_CONFIG_NOT_FOUND,
             ),
             (
                 "a read of the removed association",
                 connect
                     .describe_storage(&instance_id, association_id, case.resource_type)
                     .await,
+                RESOURCE_NOT_FOUND,
             ),
             (
                 "an update of the removed association",
@@ -469,10 +488,11 @@ async fn a_removed_association_names_nothing_and_frees_its_resource_type() {
                         json!({ "StorageConfig": storage_config(*case, "updated") }),
                     )
                     .await,
+                STORAGE_CONFIG_NOT_FOUND,
             ),
         ];
-        for (label, answer) in gone {
-            assert_not_found(&format!("case {case:?} with {label}"), &answer);
+        for (label, answer, expected) in gone {
+            assert_not_found_with(&format!("case {case:?} with {label}"), &answer, expected);
         }
 
         // The resource type stores nothing now, so associating it is a first

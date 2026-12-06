@@ -192,9 +192,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An EXISTING configuration is removed, so both resources the request names are
         // resolved first: the instance that holds the configuration, and then the
-        // association that identifies it. Connect states ONE not-found sentence for
-        // every resource (`crate::state::resource_not_found`), quoting nothing the
-        // request carried, so both refusals are the same words as the reads'.
+        // association that identifies it. The two are different resources, so they are
+        // refused in different words: the instance takes the service's one fixed
+        // not-found sentence (`crate::state::resource_not_found`), and the association
+        // a CHANGE was asked of takes the storage configuration's own
+        // (`crate::state::storage_config_not_found`) — the sentence the reads of that
+        // same association do NOT state. Neither quotes anything the request carried.
         let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
             DisassociateInstanceStorageConfigErrorModeled::ResourceNotFoundException(
                 crate::state::resource_not_found(),
@@ -215,7 +218,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .remove_storage_config(&input.association_id, &input.resource_type)
             .ok_or_else(|| {
                 DisassociateInstanceStorageConfigErrorModeled::ResourceNotFoundException(
-                    crate::state::resource_not_found(),
+                    crate::state::storage_config_not_found(),
                 )
             })?;
 

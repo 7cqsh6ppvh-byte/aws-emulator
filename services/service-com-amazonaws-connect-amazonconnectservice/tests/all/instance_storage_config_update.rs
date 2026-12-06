@@ -16,7 +16,10 @@
 //!   `ClientToken`, leaves the same configuration and no second association;
 //! * an instance or an association that does not exist, and an association paired
 //!   with another resource type, update nothing and are refused with the modelled
-//!   `ResourceNotFoundException` (HTTP 404) — never a 501;
+//!   `ResourceNotFoundException` (HTTP 404) — never a 501 — the instance miss stating
+//!   the service's fixed `Resource not found` and the association miss the storage
+//!   configuration's own `Storage Config not found`, since an update is asked to
+//!   CHANGE that association;
 //! * a replacement that does not carry the member its `StorageType` names is refused
 //!   with the modelled `InvalidParameterException` (HTTP 400), and leaves the
 //!   configuration that was already stored.
@@ -35,6 +38,10 @@ const ABSENT_ID: &str = "11111111-2222-3333-4444-555555555555";
 /// The fixed sentence this service states for a resource it does not hold, written out
 /// here rather than read off the implementation so the suite pins the text itself.
 const RESOURCE_NOT_FOUND: &str = "Resource not found";
+
+/// The fixed sentence a MUTATION of a storage configuration states for an association
+/// the instance does not hold, written out here for the same reason.
+const STORAGE_CONFIG_NOT_FOUND: &str = "Storage Config not found";
 
 /// Which configuration of a row is meant: the one the association stored, or the one
 /// the update replaces it with. Every value a row sends differs between the two, so a
@@ -493,6 +500,7 @@ async fn an_unknown_instance_or_association_updates_nothing() {
                     update_body(*case, Phase::Updated, None),
                 )
                 .await,
+                RESOURCE_NOT_FOUND,
             ),
             (
                 "an unknown association",
@@ -504,6 +512,7 @@ async fn an_unknown_instance_or_association_updates_nothing() {
                     update_body(*case, Phase::Updated, None),
                 )
                 .await,
+                STORAGE_CONFIG_NOT_FOUND,
             ),
             (
                 "an association addressed under another resource type",
@@ -515,10 +524,11 @@ async fn an_unknown_instance_or_association_updates_nothing() {
                     update_body(*case, Phase::Updated, None),
                 )
                 .await,
+                STORAGE_CONFIG_NOT_FOUND,
             ),
         ];
 
-        for (label, answer) in refusals {
+        for (label, answer, expected) in refusals {
             assert_eq!(
                 answer.status, 404,
                 "case {case:?} with {label}: expected HTTP 404, got {} {}",
@@ -532,8 +542,8 @@ async fn an_unknown_instance_or_association_updates_nothing() {
             );
             let actual = message_of(&answer.body);
             assert_eq!(
-                actual, RESOURCE_NOT_FOUND,
-                "case {case:?} with {label}: expected message {RESOURCE_NOT_FOUND:?}, got \
+                actual, expected,
+                "case {case:?} with {label}: expected message {expected:?}, got \
                  {actual:?}"
             );
         }
