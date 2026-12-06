@@ -18,6 +18,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{self, error_code, fault_message};
+// The OpenID Connect suite owns this test crate's builder for a token an issuer OUTSIDE
+// this emulator minted, and the `exp` claim of a token the clock has not run out on.
+use crate::oidc_identity_source_authorization::{live, token};
 
 /// A password satisfying a default user pool's password policy.
 const PASSWORD: &str = "Passw0rd!2024";
@@ -1838,4 +1841,507 @@ async fn a_token_in_the_member_of_the_other_kind_is_refused_as_the_wrong_member(
             }
         }
     }
+}
+
+/// The three sources one issuer gets below, each as `(principalEntityType,
+/// groupConfiguration.groupEntityType)`: a token is judged by the source that accepts the
+/// client it was issued to, so the pair the answer reports — the principal's entity type
+/// and the group type the determining policy is written over — is what says WHICH source
+/// governed the call.
+const SOURCE_TYPES: [(&str, &str); 3] = [
+    (PRINCIPAL_TYPE, GROUP_TYPE),
+    ("App::Admin", "App::AdminGroup"),
+    ("App::Service", "App::ServiceGroup"),
+];
+
+/// Create an identity source for `pool` in `store` that accepts `client_ids`, generates
+/// principals of `principal_type` and maps the pool's groups to `group_type`; prove the
+/// store persisted it by reading it back, and return its id.
+async fn typed_source(
+    router: &MultiServiceRouter,
+    store: &str,
+    pool: &str,
+    client_ids: &[&str],
+    (principal_type, group_type): (&str, &str),
+) -> String {
+    let created = harness::ok(
+        router,
+        "CreateIdentitySource",
+        &json!({
+            "policyStoreId": store,
+            "principalEntityType": principal_type,
+            "configuration": {
+                "cognitoUserPoolConfiguration": {
+                    "userPoolArn": harness::user_pool_arn(harness::SIGNING_REGION, pool),
+                    "clientIds": client_ids,
+                    "groupConfiguration": { "groupEntityType": group_type },
+                }
+            },
+        }),
+    )
+    .await;
+    let identity_source_id = created["identitySourceId"]
+        .as_str()
+        .expect("a minted identitySourceId")
+        .to_string();
+    let read_back = harness::ok(
+        router,
+        "GetIdentitySource",
+        &json!({ "policyStoreId": store, "identitySourceId": identity_source_id }),
+    )
+    .await;
+    assert_eq!(
+        (
+            read_back["principalEntityType"].as_str(),
+            read_back["configuration"]["cognitoUserPoolConfiguration"]["groupConfiguration"]
+                ["groupEntityType"]
+                .as_str(),
+        ),
+        (Some(principal_type), Some(group_type)),
+        "the source a decision is read under must be the persisted one, got {read_back}"
+    );
+    identity_source_id
+}
+
+/// Put `username` in [`PERMITTED_GROUP`] and return the tokens the pool issues it through
+/// `client` afterwards, so the token carries the group claim.
+async fn in_group_through(
+    router: &MultiServiceRouter,
+    pool: &str,
+    client: &str,
+    username: &str,
+) -> (String, String) {
+    harness::cognito(
+        router,
+        "AdminAddUserToGroup",
+        &json!({ "UserPoolId": pool, "Username": username, "GroupName": PERMITTED_GROUP }),
+    )
+    .await;
+    reauthenticate(router, pool, client, username).await
+}
+
+/// What one presented token must be judged as, when the store holds several identity
+/// sources for its issuer.
+enum Judged {
+    /// By the source generating this principal entity type, which the token's identity
+    /// carries this entity id under, and whose group mapping makes this policy the
+    /// determining one.
+    By {
+        principal_type: &'static str,
+        entity_id: String,
+        determining: String,
+    },
+    /// By none of them: no source for the issuer accepts the client the token was issued
+    /// to, so the call is refused rather than decided.
+    AudienceRefused,
+}
+
+/// A presented token is judged by the identity source of its issuer that ACCEPTS the
+/// client the token was issued to — not by whichever source for that issuer the store
+/// happens to hold first.
+///
+/// A policy store may hold several identity sources naming one issuer, and they may differ
+/// in the clients they accept, the principal entity type they generate and the entity type
+/// they map the issuer's groups to. The source that processes a token is the one that takes
+/// it in the member it arrived in and accepts its client, and everything the decision takes
+/// from a source — the principal's type, the type its groups map to, and the entity types
+/// the request's own `entities` may not supply — is THAT source's.
+///
+/// The rows differ along what the rule generalises over: which of three sources for one
+/// issuer accepts the token's client (the one holding the first, the middle and the last
+/// position of the store's own ordering), which member carried the token, the operation
+/// that read it (the single-request call and the batch), and a client no source accepts.
+/// Each table runs against two stores whose sources were created in OPPOSITE orders, so a
+/// judgement that followed the store's ordering rather than the token's client shows up as
+/// two different answers to one row.
+#[tokio::test]
+async fn a_token_is_judged_by_the_source_for_its_issuer_that_accepts_its_client() {
+    let (router, _engine) = harness::router_with_engine();
+    let pool = harness::user_pool(&router, "avp-shared-issuer-pool").await;
+
+    // One app client per source, plus one no source lists at all.
+    let mut clients: Vec<String> = Vec::new();
+    for name in ["first", "middle", "last", "unlisted"] {
+        clients.push(app_client(&router, &pool, &format!("avp-{name}-client")).await);
+    }
+
+    // One user per app client, each in the permitted group, so the client a token was
+    // issued to is the only thing that differs between the rows. The first sign-in creates
+    // the group; the rest join it and are issued their tokens afterwards.
+    let mut callers: Vec<SignedIn> = Vec::new();
+    for (index, client) in clients.iter().enumerate() {
+        let username = format!("user-{index}");
+        let groups: &[&str] = if index == 0 { &[PERMITTED_GROUP] } else { &[] };
+        let signed = sign_in(&router, &pool, client, &username, groups, &json!([])).await;
+        let signed = if index == 0 {
+            signed
+        } else {
+            let (access_token, id_token) =
+                in_group_through(&router, &pool, client, &username).await;
+            SignedIn {
+                access_token,
+                id_token,
+                ..signed
+            }
+        };
+        callers.push(signed);
+    }
+
+    // Two stores holding the SAME three sources for this one pool, created in opposite
+    // orders. Each store also holds one policy per source's group type, so which policy
+    // determines a decision says which source the token was read under.
+    let mut stores: Vec<(&str, String, Vec<String>)> = Vec::new();
+    for (creation_order, order) in [("ascending", [0_usize, 1, 2]), ("descending", [2, 1, 0])] {
+        let store = harness::store_with_validation_off(&router).await;
+        for index in order {
+            typed_source(
+                &router,
+                &store,
+                &pool,
+                &[clients[index].as_str()],
+                SOURCE_TYPES[index],
+            )
+            .await;
+        }
+        let mut permits = Vec::new();
+        for (_, group_type) in SOURCE_TYPES {
+            permits.push(policy(&router, &store, group_permit(group_type, &pool)).await);
+        }
+        stores.push((creation_order, store, permits));
+    }
+
+    for (creation_order, store, permits) in &stores {
+        let mut rows: Vec<(String, &str, &str, Judged)> = Vec::new();
+        for (index, (principal_type, _)) in SOURCE_TYPES.into_iter().enumerate() {
+            for (member, token) in [
+                ("identityToken", &callers[index].id_token),
+                ("accessToken", &callers[index].access_token),
+            ] {
+                rows.push((
+                    format!("a token in {member} issued to the client only source {index} lists"),
+                    member,
+                    token.as_str(),
+                    Judged::By {
+                        principal_type,
+                        entity_id: callers[index].entity_id(),
+                        determining: permits[index].clone(),
+                    },
+                ));
+            }
+        }
+        for (member, token) in [
+            ("identityToken", &callers[3].id_token),
+            ("accessToken", &callers[3].access_token),
+        ] {
+            rows.push((
+                format!("a token in {member} issued to a client no source of the issuer lists"),
+                member,
+                token.as_str(),
+                Judged::AudienceRefused,
+            ));
+        }
+
+        for (row, member, token, judged) in rows {
+            let mut tokens = serde_json::Map::new();
+            tokens.insert(member.to_string(), json!(token));
+            let single = request(store, Value::Object(tokens.clone()));
+            let mut batched = json!({
+                "policyStoreId": store,
+                "requests": [{
+                    "action": { "actionType": "App::Action", "actionId": "read" },
+                    "resource": { "entityType": "App::Doc", "entityId": DOCUMENT },
+                }],
+            });
+            for (name, value) in &tokens {
+                batched[name.clone()] = value.clone();
+            }
+
+            for (operation, body) in [
+                ("IsAuthorizedWithToken", &single),
+                ("BatchIsAuthorizedWithToken", &batched),
+            ] {
+                let case =
+                    format!("{row}, in a store whose sources were created in {creation_order} \
+                             order, through {operation}");
+                let (status, answered) = harness::call(&router, operation, body).await;
+                match &judged {
+                    Judged::By {
+                        principal_type,
+                        entity_id,
+                        determining,
+                    } => {
+                        assert_eq!(
+                            status, 200,
+                            "case {case:?}: expected a decision, got {status} with {answered}"
+                        );
+                        assert_eq!(
+                            answered["principal"],
+                            json!({ "entityType": principal_type, "entityId": entity_id }),
+                            "case {case:?}: expected the principal the accepting source \
+                             generates, got {answered}"
+                        );
+                        let result = if operation == "IsAuthorizedWithToken" {
+                            answered.clone()
+                        } else {
+                            answered["results"][0].clone()
+                        };
+                        assert_eq!(
+                            result["decision"].as_str(),
+                            Some("ALLOW"),
+                            "case {case:?}: the policy over the accepting source's group type \
+                             must permit, got {answered}"
+                        );
+                        let reported: Vec<String> = result["determiningPolicies"]
+                            .as_array()
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .filter_map(|item| {
+                                        item["policyId"].as_str().map(str::to_string)
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        assert_eq!(
+                            reported,
+                            vec![determining.clone()],
+                            "case {case:?}: expected the policy over the accepting source's \
+                             group type to be the determining one, got {answered}"
+                        );
+                    }
+                    Judged::AudienceRefused => {
+                        assert_eq!(
+                            (status, error_code(&answered).as_str()),
+                            (400, "ValidationException"),
+                            "case {case:?}: expected a 400 ValidationException, got {status} \
+                             with {answered}"
+                        );
+                        assert_eq!(
+                            fault_message(&answered),
+                            AUDIENCE_NOT_ACCEPTED,
+                            "case {case:?}: expected exactly {AUDIENCE_NOT_ACCEPTED:?}, got \
+                             {answered}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // The entity types an `entities` payload may not supply are the GOVERNING source's
+        // own: a call presenting the middle source's token may supply neither that source's
+        // principal type nor the type it maps the pool's groups to.
+        for entity_type in [SOURCE_TYPES[1].0, SOURCE_TYPES[1].1] {
+            let mut body = request(store, json!({ "identityToken": callers[1].id_token }));
+            body["entities"] = json!({
+                "entityList": [{
+                    "identifier": {
+                        "entityType": entity_type,
+                        "entityId": callers[1].entity_id(),
+                    },
+                }],
+            });
+            let (status, answered) = harness::call(&router, "IsAuthorizedWithToken", &body).await;
+            let case = format!(
+                "an entity of {entity_type}, the type the accepting source owns, in a store \
+                 whose sources were created in {creation_order} order"
+            );
+            assert_eq!(
+                (status, error_code(&answered).as_str()),
+                (400, "ValidationException"),
+                "case {case:?}: expected a 400 ValidationException, got {status} with {answered}"
+            );
+            let named: Vec<String> = harness::field_list(&answered)
+                .into_iter()
+                .map(|(path, _)| path)
+                .collect();
+            assert_eq!(
+                named,
+                vec!["/entities".to_string()],
+                "case {case:?}: expected fieldList to name the entities member, got {answered}"
+            );
+        }
+    }
+}
+
+/// The issuer two OpenID Connect sources of one store below both name.
+const SHARED_OIDC_ISSUER: &str = "https://oidc.example.net/shared-tenant";
+
+/// One OpenID Connect source of [`SHARED_OIDC_ISSUER`]: the principal entity type it
+/// generates, the prefix its entity ids carry, the claim it reads its principal out of and
+/// the one client whose ID tokens it accepts.
+struct OidcSource {
+    principal_type: &'static str,
+    prefix: &'static str,
+    principal_claim: &'static str,
+    client_id: &'static str,
+}
+
+/// The two sources, differing in every dimension a source decides about a token it
+/// trusts the issuer of.
+const SHARED_ISSUER_SOURCES: [OidcSource; 2] = [
+    OidcSource {
+        principal_type: "Ext::User",
+        prefix: "ProviderOne",
+        principal_claim: "sub",
+        client_id: "client-one",
+    },
+    OidcSource {
+        principal_type: "Ext::Admin",
+        prefix: "ProviderTwo",
+        principal_claim: "preferred_username",
+        client_id: "client-two",
+    },
+];
+
+/// The same rule for an OpenID Connect issuer: a store may hold several sources naming one
+/// `issuer` and processing the same token member, and the client the token was issued to is
+/// what picks the one it is read under — so the claim that names its principal, the prefix
+/// its entity id carries and its entity type are all that source's.
+///
+/// The rows differ along what the rule generalises over: which of the two sources accepts
+/// the token's audience, a client neither accepts, and a member neither source processes.
+#[tokio::test]
+async fn an_oidc_token_is_judged_by_the_source_for_its_issuer_that_accepts_its_audience() {
+    let router = harness::router();
+    let store = harness::store_with_validation_off(&router).await;
+
+    // The subject and the preferred username of ONE identity, so what differs between the
+    // rows is which source reads the token rather than who presented it.
+    let subject = "carlos";
+    let preferred_username = "carlos.p";
+
+    let mut permits: Vec<String> = Vec::new();
+    for source in &SHARED_ISSUER_SOURCES {
+        harness::ok(
+            &router,
+            "CreateIdentitySource",
+            &json!({
+                "policyStoreId": store,
+                "principalEntityType": source.principal_type,
+                "configuration": {
+                    "openIdConnectConfiguration": {
+                        "issuer": SHARED_OIDC_ISSUER,
+                        "entityIdPrefix": source.prefix,
+                        "tokenSelection": {
+                            "identityTokenOnly": {
+                                "principalIdClaim": source.principal_claim,
+                                "clientIds": [source.client_id],
+                            }
+                        },
+                    }
+                },
+            }),
+        )
+        .await;
+        let claimed = if source.principal_claim == "sub" {
+            subject
+        } else {
+            preferred_username
+        };
+        permits.push(
+            policy(
+                &router,
+                &store,
+                format!(
+                    "permit(principal == {}::\"{}|{claimed}\", \
+                     action == App::Action::\"read\", \
+                     resource == App::Doc::\"{DOCUMENT}\");",
+                    source.principal_type, source.prefix
+                ),
+            )
+            .await,
+        );
+    }
+
+    let claims = |audience: &str| {
+        json!({
+            "iss": SHARED_OIDC_ISSUER,
+            "aud": audience,
+            "sub": subject,
+            "preferred_username": preferred_username,
+            "exp": live(),
+        })
+    };
+
+    for (index, source) in SHARED_ISSUER_SOURCES.iter().enumerate() {
+        let case = format!("an ID token issued to {}", source.client_id);
+        let claimed = if source.principal_claim == "sub" {
+            subject
+        } else {
+            preferred_username
+        };
+        let answered = harness::ok(
+            &router,
+            "IsAuthorizedWithToken",
+            &request(
+                &store,
+                json!({ "identityToken": token(&claims(source.client_id)) }),
+            ),
+        )
+        .await;
+        assert_eq!(
+            answered["principal"],
+            json!({
+                "entityType": source.principal_type,
+                "entityId": format!("{}|{claimed}", source.prefix),
+            }),
+            "case {case:?}: expected the principal the accepting source's own claim and \
+             prefix name, got {answered}"
+        );
+        assert_eq!(
+            answered["decision"].as_str(),
+            Some("ALLOW"),
+            "case {case:?}: the policy over that principal must permit, got {answered}"
+        );
+        assert_eq!(
+            answered["determiningPolicies"][0]["policyId"].as_str(),
+            Some(permits[index].as_str()),
+            "case {case:?}: expected the accepting source's own policy to determine, got \
+             {answered}"
+        );
+    }
+
+    let (status, answered) = harness::call(
+        &router,
+        "IsAuthorizedWithToken",
+        &request(
+            &store,
+            json!({ "identityToken": token(&claims("client-three")) }),
+        ),
+    )
+    .await;
+    let case = "an ID token issued to a client neither source accepts";
+    assert_eq!(
+        (status, error_code(&answered).as_str()),
+        (400, "ValidationException"),
+        "case {case:?}: expected a 400 ValidationException, got {status} with {answered}"
+    );
+    assert_eq!(
+        fault_message(&answered),
+        AUDIENCE_NOT_ACCEPTED,
+        "case {case:?}: expected exactly {AUDIENCE_NOT_ACCEPTED:?}, got {answered}"
+    );
+
+    // The member still discriminates: neither source processes an access token, so the
+    // store holds no identity source for the issuer of one presented as such.
+    let (status, answered) = harness::call(
+        &router,
+        "IsAuthorizedWithToken",
+        &request(
+            &store,
+            json!({ "accessToken": token(&claims(SHARED_ISSUER_SOURCES[0].client_id)) }),
+        ),
+    )
+    .await;
+    let case = "an access token of an issuer both sources process ID tokens of";
+    assert_eq!(
+        (status, error_code(&answered).as_str()),
+        (404, "ResourceNotFoundException"),
+        "case {case:?}: expected a 404 ResourceNotFoundException, got {status} with {answered}"
+    );
+    assert_eq!(
+        fault_message(&answered),
+        no_identity_source_message(SHARED_OIDC_ISSUER, &store),
+        "case {case:?}: expected the sentence naming the issuer and the store, got {answered}"
+    );
 }

@@ -397,6 +397,12 @@ fn token_body(presented: &str) -> Vec<u8> {
 /// all — and only then are its remaining claims read. `engine` is the shared engine the
 /// issuer's published key set is read from.
 ///
+/// A store may hold more than one identity source for one issuer, so the claims are read
+/// under the source that PROCESSES this token — the one that takes it in the member it
+/// arrived in and accepts the client it was issued to ([`candidate_sources`],
+/// [`processing_source`]) — and the principal's entity type, the type its groups map to and
+/// the claims the reading consumes are that source's.
+///
 /// A signature is checked against the key set the token's ISSUER publishes, and the key
 /// sets readable at all are the ones issuers this emulator HOSTS publish in this same
 /// process ([`published_key_set`]). An identity source may name a provider the emulator
@@ -428,8 +434,10 @@ pub fn verify<Eng: Send + Sync + 'static>(
         .filter(|issuer| !issuer.is_empty())
         .ok_or_else(|| refuse("the token names no issuer".to_string()))?
         .to_string();
-    let source = matching_source(store, &issuer, kind)
-        .ok_or_else(|| TokenRefusal::NoIdentitySource(issuer.clone()))?;
+    let candidates = candidate_sources(store, &issuer, kind);
+    if candidates.is_empty() {
+        return Err(TokenRefusal::NoIdentitySource(issuer));
+    }
 
     match published_key_set(engine, &issuer) {
         Some(key_set) => {
@@ -461,7 +469,7 @@ pub fn verify<Eng: Send + Sync + 'static>(
         }
         // An issuer this emulator HOSTS has its key set in this same process, so failing to
         // read it is this service's own fault and nothing was decided about the token.
-        None if emulator_hosts_issuer(source) => {
+        None if candidates.iter().any(|source| emulator_hosts_issuer(source)) => {
             return Err(TokenRefusal::NotCheckable {
                 issuer,
                 reason: "it publishes no key set this service can read".to_string(),
@@ -475,24 +483,11 @@ pub fn verify<Eng: Send + Sync + 'static>(
 
     // Past here the token has met every check this service could make of it: the claims of
     // a token an issuer whose key set is readable here signed, and otherwise the claims of
-    // a well-formed token naming an issuer the store's own identity source trusts.
-    if let Some(expected) = expected_token_use(source, kind) {
-        let claimed = read.claim_str(TOKEN_USE_CLAIM).unwrap_or_default();
-        if claimed != expected {
-            // A token whose claim names the OTHER member's kind is one the call put in the
-            // wrong member, which its own refusal class says; a claim naming no kind this
-            // API takes is a token that does not verify, because no member would take it.
-            return Err(match TokenKind::of_token_use(claimed) {
-                Some(received) => TokenRefusal::WrongMember { kind, received },
-                None => refuse(format!(
-                    "its {TOKEN_USE_CLAIM} claim is {claimed:?}, not {expected:?}"
-                )),
-            });
-        }
-    }
-    if !audience_accepted(source, &read) {
-        return Err(TokenRefusal::AudienceNotAccepted { kind });
-    }
+    // a well-formed token naming an issuer the store's own identity source trusts. WHICH of
+    // the store's sources for that issuer processes it is decided next, and everything the
+    // reading below takes from a source — the principal's type, the type its groups map to,
+    // the claims it consumes — comes from that ONE source.
+    let source = processing_source(&candidates, &read, kind)?;
     check_window(&read, now).map_err(refuse)?;
 
     let principal = principal_entity(source, &read).map_err(refuse)?;
@@ -515,27 +510,36 @@ pub fn verify<Eng: Send + Sync + 'static>(
     })
 }
 
-/// The identity source of `store` that issued a token claiming `issuer`, when the source
-/// also accepts a token presented in `kind`'s member.
+/// EVERY identity source of `store` that trusts the issuer a token claims and takes a
+/// token presented in `kind`'s member — the sources a presented token could be processed
+/// by, in the order the store holds them.
 ///
 /// An identity source IS an issuer this store trusts, so matching one is what makes a
-/// token's claims usable here and what decides which entity types its principal carries.
-/// A token whose issuer matches none references an identity source the store does not
-/// hold, which is a resource that does not exist rather than a token that is wrong.
+/// token's claims usable here. A token whose issuer matches none references an identity
+/// source the store does not hold, which is a resource that does not exist rather than a
+/// token that is wrong.
+///
+/// A store may hold SEVERAL sources naming one issuer — nothing in the API makes an issuer
+/// or a provider unique within a store — and they may differ in every dimension that
+/// decides a token: the clients they accept, the principal type they generate, the type
+/// they map groups to. So this reports all of them and [`processing_source`] is what picks
+/// the one that can process THIS token; a single-source store is that same rule with one
+/// candidate.
+///
 /// An OpenID Connect source "processes either identity (ID) or access tokens"
-/// (`OpenIdConnectTokenSelection`), never both, so one presented in the other member
-/// matches no source rather than being read under the wrong rule.
+/// (`OpenIdConnectTokenSelection`), never both, so one presented in the other member is no
+/// candidate rather than being read under the wrong rule.
 ///
 /// A user-pool source trusts the POOL its ARN names, and a pool issues on the endpoint
 /// each of its callers reached it at, so the token's issuer is read with the user-pool
 /// service's own reading of which issuers that pool publishes rather than compared to the
 /// one URL this source reports.
-fn matching_source<'s>(
+fn candidate_sources<'s>(
     store: &'s PolicyStore,
     issuer: &str,
     kind: TokenKind,
-) -> Option<&'s IdentitySource> {
-    store.identity_sources.values().find(|source| {
+) -> Vec<&'s IdentitySource> {
+    let processes_token = |source: &&IdentitySource| {
         match &source.configuration {
             IdentitySourceConfiguration::CognitoUserPool(cognito) => {
                 ::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice
@@ -551,7 +555,81 @@ fn matching_source<'s>(
                     }
             }
         }
-    })
+    };
+    store
+        .identity_sources
+        .values()
+        .filter(processes_token)
+        .collect()
+}
+
+/// The one source among `candidates` that PROCESSES this token, or why none of them can.
+///
+/// A source processes a token only when it accepts everything about it the source itself
+/// decides: the purpose the provider stamped on it ([`expected_token_use`]) and the client
+/// it was issued to ([`audience_accepted`]). Those are properties of the PAIR, so a store
+/// holding more than one source for an issuer has each of them asked in turn and the first
+/// that accepts the token is the source the token is read under — which is what makes a
+/// second source for one issuer govern the tokens it was configured for, instead of being
+/// shadowed by whichever source the store happens to hold first.
+///
+/// A token no candidate accepts is refused, and the reason reported is the FIRST candidate's
+/// — the refusal a store holding that one source alone would have answered — because the
+/// caller repairs a token the store's trust configuration does not accept, not the order the
+/// store holds its sources in.
+fn processing_source<'s>(
+    candidates: &[&'s IdentitySource],
+    read: &::service_common::jwt::CompactJws,
+    kind: TokenKind,
+) -> Result<&'s IdentitySource, TokenRefusal> {
+    let mut refused = None;
+    for source in candidates.iter().copied() {
+        match source_refusal(source, read, kind) {
+            None => return Ok(source),
+            Some(refusal) => {
+                if refused.is_none() {
+                    refused = Some(refusal);
+                }
+            }
+        }
+    }
+    Err(refused.unwrap_or_else(|| {
+        // Unreachable: a token with no candidate source at all is refused as the identity
+        // source it references not existing, before any source is asked about it.
+        TokenRefusal::not_verified(kind, "no identity source of this policy store processes it")
+    }))
+}
+
+/// Why `source` does not process the token `read` arrived in `kind`'s member with, or
+/// `None` for a source that does.
+///
+/// The two rules a SOURCE decides about a token it trusts the issuer of, in the order a
+/// verifier applies them: the token is of the kind the member takes, and it was issued to a
+/// client the source accepts.
+fn source_refusal(
+    source: &IdentitySource,
+    read: &::service_common::jwt::CompactJws,
+    kind: TokenKind,
+) -> Option<TokenRefusal> {
+    if let Some(expected) = expected_token_use(source, kind) {
+        let claimed = read.claim_str(TOKEN_USE_CLAIM).unwrap_or_default();
+        if claimed != expected {
+            // A token whose claim names the OTHER member's kind is one the call put in the
+            // wrong member, which its own refusal class says; a claim naming no kind this
+            // API takes is a token that does not verify, because no member would take it.
+            return Some(match TokenKind::of_token_use(claimed) {
+                Some(received) => TokenRefusal::WrongMember { kind, received },
+                None => TokenRefusal::not_verified(
+                    kind,
+                    format!("its {TOKEN_USE_CLAIM} claim is {claimed:?}, not {expected:?}"),
+                ),
+            });
+        }
+    }
+    if !audience_accepted(source, read) {
+        return Some(TokenRefusal::AudienceNotAccepted { kind });
+    }
+    None
 }
 
 /// The `token_use` claim a token of `kind` must carry for `source`, when the provider
@@ -561,7 +639,7 @@ fn matching_source<'s>(
 /// and the operation documents refusing a token presented in the wrong member. An OpenID
 /// Connect provider is not required to stamp anything — which of its tokens a policy store
 /// processes is the source's own `tokenSelection`, already applied by
-/// [`matching_source`] — so no claim is required of it.
+/// [`candidate_sources`] — so no claim is required of it.
 fn expected_token_use(source: &IdentitySource, kind: TokenKind) -> Option<&'static str> {
     match &source.configuration {
         IdentitySourceConfiguration::CognitoUserPool(_) => Some(kind.token_use()),
