@@ -1235,10 +1235,24 @@ pub struct OpenIdConnectProviderRecord {
     /// the provider's ARN is built from, which is also the issuer form a client
     /// compares an OIDC token's `iss` claim against.
     ///
-    /// A read reports this text exactly as the create registered it
-    /// ([`registered_open_id_connect_url`]): it is the provider's identity and caller
-    /// input, not an address this emulator mints.
+    /// This text is the provider's IDENTITY: the value the create registered
+    /// ([`registered_open_id_connect_url`]), which the ARN keying this record is derived
+    /// from and which a second create collides with. What a READ of the provider reports
+    /// is built from it ([`OpenIdConnectProviderRecord::reported_url`]), because the
+    /// reported URL is also the address a relying party fetches the provider's OIDC
+    /// metadata at.
     pub url: String,
+    /// The `host[:port]` of THIS emulator the create of this provider was served at, as
+    /// the address the provider's issuer is announced on
+    /// ([`OpenIdConnectProviderRecord::reported_url`]).
+    ///
+    /// Settled once, when the provider is registered, and kept with it for the reason the
+    /// create date is: the endpoint an in-process call reports and the one a served request
+    /// reports need not be the same string, and the issuer a client configured a trust
+    /// relationship against must not move under it. `None` for a provider registered on an
+    /// emulator with no address of its own to announce, whose issuer is then reported as
+    /// registered.
+    pub announced_authority: Option<String>,
     /// "A list of client IDs (also known as audiences) that are associated with the
     /// specified IAM OIDC provider resource object"
     /// (`GetOpenIDConnectProvider$ClientIDList`), in the order they were registered.

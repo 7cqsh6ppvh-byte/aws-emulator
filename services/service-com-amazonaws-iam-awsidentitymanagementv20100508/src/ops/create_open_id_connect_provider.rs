@@ -397,6 +397,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             arn.clone(),
             crate::state::OpenIdConnectProviderRecord {
                 url,
+                // The address of THIS emulator this create was served at, settled here and
+                // kept with the provider: a read of the provider announces its issuer on
+                // that address whenever the registered issuer is one of AWS's own hosts,
+                // since the service hosting such an issuer is emulated here and publishes
+                // it at this emulator's endpoint
+                // (`crate::state::OpenIdConnectProviderRecord::reported_url`). `None` on an
+                // emulator with no address of its own to announce — an in-process call with
+                // no socket behind it — where there is no endpoint to publish and the
+                // issuer is reported as registered.
+                announced_authority:
+                    ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(
+                        ctx.parts(),
+                    )
+                    .or_else(|| {
+                        ::service_common::data_plane_addressing::served_endpoint_authority(
+                            ctx.endpoint().as_str(),
+                        )
+                    }),
                 client_id_list,
                 thumbprint_list,
                 create_date: crate::state::now(),
