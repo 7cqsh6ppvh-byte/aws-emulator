@@ -29,7 +29,7 @@
 use ::serde_json::{Map as JsonMap, Value as Json};
 
 use crate::service::graphql_api::mapping_template::utilities::dynamodb::{
-    attribute_value, BINARY_SET, LIST, MAP, NUMBER, NUMBER_SET, STRING_SET,
+    attribute_value, LIST, MAP,
 };
 use crate::service::graphql_api::mapping_template::weigh;
 
@@ -384,35 +384,6 @@ fn marked_value(value: &Json) -> Option<&Json> {
         1 => members.get(VALUE_MARKER),
         _ => None,
     }
-}
-
-/// Which attribute type a value one of this module's typed helpers built holds, or `None` for a
-/// value no such helper built.
-///
-/// What reads it is the rule an update's `ADD` is defined over
-/// ([`expressions`]): an operand's own attribute type says whether that action applies to it.
-fn marked_type(value: &Json) -> Option<&str> {
-    let marked = marked_value(value)?.as_object()?;
-    marked.keys().next().map(String::as_str)
-}
-
-/// Whether DynamoDB's `ADD` is defined over `operand`: a number, or a set of numbers, strings
-/// or binary values — "the ADD action supports only number and set data types".
-///
-/// The operand is what the operation was CALLED with, so it is a plain value — a number states
-/// a number — unless it is a typed value one of this module's own helpers built, in which case
-/// its attribute type says what it is ([`marked_type`]), or the caller marshalled it itself.
-pub fn adds_to_an_attribute(operand: &Json) -> bool {
-    if operand.is_number() {
-        return true;
-    }
-    let is_a_set = |kind: &str| matches!(kind, NUMBER | NUMBER_SET | STRING_SET | BINARY_SET);
-    if let Some(kind) = marked_type(operand) {
-        return is_a_set(kind);
-    }
-    operand.as_object().is_some_and(|members| {
-        members.len() == 1 && members.keys().any(|kind| is_a_set(kind))
-    })
 }
 
 /// Carry the expression `member` of the payload states, built by `build`, where it states one.

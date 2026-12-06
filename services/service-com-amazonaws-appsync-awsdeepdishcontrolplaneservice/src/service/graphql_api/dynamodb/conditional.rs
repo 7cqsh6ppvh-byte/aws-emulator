@@ -352,11 +352,12 @@ pub(super) fn handling_failed(refusal: &Refused) -> Refused {
     let message = match stated {
         Some(sentence) => format!(
             "{sentence}{}{HANDLING_FAILED}",
-            ::service_common::relayed_refusal::relay_detail(
+            ::service_common::relayed_refusal::relay_detail_of(
                 ::service_common::relayed_refusal::RelayedCall::once(
                     RELAYED_SERVICE,
                     CONDITION_FAILED_STATUS,
-                )
+                ),
+                &minted_request_id(),
             )
         ),
         None => format!("{}{HANDLING_FAILED}", refusal.message),

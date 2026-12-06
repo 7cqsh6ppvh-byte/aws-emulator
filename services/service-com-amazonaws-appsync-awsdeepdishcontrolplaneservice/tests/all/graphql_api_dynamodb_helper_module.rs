@@ -18,10 +18,12 @@
 //! The rows span what the rule generalises over: the HELPER (`put`, `get`, `scan`, `update`
 //! with an `operations` change, and `remove`), the import FORM each resolver reaches it through
 //! (a namespace import, a named one, the default one), and the values a payload carries (a key,
-//! an item of several attributes, a filter object, a counter the stored item does not have
-//! yet). What the table holds is read back through DynamoDB's OWN api, so a write that did not
-//! reach it cannot pass, and the signed mutation's delivery to a real-time subscriber is read
-//! off that subscriber's own socket.
+//! an item of several attributes, a filter object, a counter the stored item does not have yet —
+//! which is arithmetic on an attribute that is not there, so the table refuses it and the field
+//! reports that refusal; what each `operations` value DOES to the stored item is the subject of
+//! [`crate::graphql_api_dynamodb_update_operations`]). What the table holds is read back through
+//! DynamoDB's OWN api, so a write that did not reach it cannot pass, and the signed mutation's
+//! delivery to a real-time subscriber is read off that subscriber's own socket.
 //!
 //! `ctx.identity` is part of the same flow: the item the mutation writes carries the account
 //! the call signed as, which only a request whose SigV4 material was evaluated can report.
@@ -85,12 +87,15 @@ async fn each_imported_dynamodb_helper_builds_the_call_its_resolver_makes_agains
     let subscribed = "ideas";
     let mut subscriber = subscriber(&graphql, &realtime, subscribed).await;
 
-    /// One row: the document a client POSTs and the `data` the endpoint must answer it with.
+    /// One row: the document a client POSTs, the `data` the endpoint must answer it with, and
+    /// whether the field it selects is one the table REFUSES the call of — which is answered 200
+    /// with the field resolved to null and an error of the table's own class beside it.
     struct Row {
         case: &'static str,
         document: &'static str,
         variables: Value,
         data: Value,
+        refused: bool,
     }
     // The rows run in order, each reading or changing what the ones before it wrote: that is
     // what makes a read's answer the write's own rather than a value the endpoint invented.
@@ -107,6 +112,7 @@ async fn each_imported_dynamodb_helper_builds_the_call_its_resolver_makes_agains
                 "body": "first",
                 "author": account,
             }}),
+            refused: false,
         },
         Row {
             case: "put again, on another board and with a body of its own",
@@ -120,6 +126,7 @@ async fn each_imported_dynamodb_helper_builds_the_call_its_resolver_makes_agains
                 "body": "a longer second body",
                 "author": account,
             }}),
+            refused: false,
         },
         Row {
             case: "get through a named import, reading back consistently what the put wrote",
@@ -131,47 +138,67 @@ async fn each_imported_dynamodb_helper_builds_the_call_its_resolver_makes_agains
                 "body": "first",
                 "author": account,
             }}),
+            refused: false,
         },
         Row {
             case: "scan through the default import, filtered to one board",
             document: "query Read($board: String!) { listNotes(board: $board) { id body } }",
             variables: json!({"board": "todo"}),
             data: json!({"listNotes": [{"id": "N-2", "body": "a longer second body"}]}),
+            refused: false,
         },
         Row {
-            case: "update with an increment, counting from zero for an attribute the item \
-                   does not carry yet",
+            case: "update with an increment on an attribute the item does not carry, which the \
+                   table refuses because the arithmetic has nothing to stand on",
             document: "mutation Bump($id: ID!) { bumpNote(id: $id) { id votes } }",
             variables: json!({"id": "N-1"}),
-            data: json!({"bumpNote": {"id": "N-1", "votes": 1}}),
-        },
-        Row {
-            case: "update with an increment again, counting from the value the item now holds",
-            document: "mutation Bump($id: ID!) { bumpNote(id: $id) { id votes } }",
-            variables: json!({"id": "N-1"}),
-            data: json!({"bumpNote": {"id": "N-1", "votes": 2}}),
+            data: json!({"bumpNote": Value::Null}),
+            refused: true,
         },
         Row {
             case: "remove, answering the item as it stood",
             document: "mutation Drop($id: ID!) { deleteNote(id: $id) { id body votes } }",
             variables: json!({"id": "N-1"}),
-            data: json!({"deleteNote": {"id": "N-1", "body": "first", "votes": 2}}),
+            data: json!({"deleteNote": {"id": "N-1", "body": "first", "votes": Value::Null}}),
+            refused: false,
         },
         Row {
             case: "get after the remove, which finds no item",
             document: "query Read($id: ID!) { getNote(id: $id) { id } }",
             variables: json!({"id": "N-1"}),
             data: json!({"getNote": null}),
+            refused: false,
         },
     ];
     for row in &rows {
         let case = row.case;
-        let answered = signed_graphql(
-            case,
-            &graphql,
-            &json!({"query": row.document, "variables": row.variables}),
-        )
-        .await;
+        let document = json!({"query": row.document, "variables": row.variables});
+        let answered = if row.refused {
+            let (status, _, served) = try_post_answer(
+                case,
+                &graphql,
+                GRAPHQL_PATH,
+                "POST",
+                &document,
+                &[("authorization", &sigv4_material())],
+            )
+            .await
+            .unwrap_or_else(|| panic!("case {case:?}: the published endpoint must answer"));
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a field whose call the table refused is still answered 200, got \
+                 {status} and {served}"
+            );
+            assert_eq!(
+                served.pointer("/errors/0/errorType"),
+                Some(&json!("DynamoDB:DynamoDbException")),
+                "case {case:?}: the error must name the class the table's answer belongs to, got \
+                 {served}"
+            );
+            served
+        } else {
+            signed_graphql(case, &graphql, &document).await
+        };
         assert_eq!(
             answered.get("data"),
             Some(&row.data),

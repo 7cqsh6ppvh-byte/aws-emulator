@@ -603,7 +603,10 @@ impl Call {
                 );
             }
             Self::Query => {
-                let query = expression(requested, QUERY_MEMBER)?;
+                // A key condition is the one expression block a query cannot be made without: a
+                // block STATED without its expression is refused as the incomplete block it is,
+                // and a request stating no block at all is refused by the field it left out.
+                let query = held_expression(requested, QUERY_MEMBER)?;
                 if query.expression.is_none() {
                     return Err(value_not_found(&[QUERY_MEMBER, EXPRESSION_MEMBER]).into());
                 }
@@ -1129,9 +1132,8 @@ fn batch_tables(requested: &Json, call: Call) -> Result<Vec<(String, Json)>, Ref
             .iter()
             .map(|(name, stated)| (name.clone(), stated.clone()))
             .collect()),
-        Some(Json::Object(_)) | None | Some(Json::Null) => {
-            Err(requires_tables(call.named_as()).into())
-        }
+        Some(Json::Object(_)) => Err(requires_at_least_one_table(call.named_as()).into()),
+        None | Some(Json::Null) => Err(requires_tables(call.named_as()).into()),
         Some(_) => Err(format!("{A_MEMBER_IS_A_MAP} {TABLES_MEMBER}.").into()),
     }
 }
@@ -1313,7 +1315,8 @@ fn expression(requested: &Json, member: &str) -> Result<Expression, String> {
 /// The same expression object, where a member the request STATED has to state the expression it
 /// holds over: a `projection`, a `filter` or a `condition` carrying none holds over nothing, so
 /// the request is refused rather than read as one stating no predicate at all — which would
-/// read, write or report more than the resolver asked for.
+/// read, write or report more than the resolver asked for. The refusal names the BLOCK that is
+/// incomplete ([`requires_an_expression`]).
 ///
 /// A `condition` of a write through a VERSIONED data source states the attributes a comparison
 /// leaves out and the consistency it is read at instead of an expression
@@ -1322,9 +1325,7 @@ fn expression(requested: &Json, member: &str) -> Result<Expression, String> {
 /// stands.
 fn held_expression(requested: &Json, member: &str) -> Result<Expression, String> {
     let read = expression(requested, member)?;
-    let stated_at_all = requested
-        .get(member)
-        .is_some_and(|held| held.as_object().is_some_and(|members| !members.is_empty()));
+    let stated_at_all = stated(requested, member).is_some();
     let holds_otherwise = CONDITION_WITHOUT_AN_EXPRESSION.iter().any(|beside| {
         requested
             .get(member)
@@ -1332,7 +1333,7 @@ fn held_expression(requested: &Json, member: &str) -> Result<Expression, String>
             .is_some_and(|held| !held.is_null())
     });
     if read.expression.is_none() && stated_at_all && !holds_otherwise {
-        return Err(value_not_found(&[member, EXPRESSION_MEMBER]));
+        return Err(requires_an_expression(member));
     }
     Ok(read)
 }
@@ -1549,6 +1550,11 @@ async fn called(
         ))
     })?;
     let status = answer.status().as_u16();
+    // The identifier of the ANSWER, read off that answer rather than minted beside it: the id a
+    // relayed message names the call by is the one the called service reported for it, so a
+    // client correlating the two reads one identifier, in the form that service spells its ids in
+    // ([`::service_common::relayed_refusal::answered_request_id`]).
+    let request_id = ::service_common::relayed_refusal::answered_request_id(answer.headers());
     let payload = answer.body().bytes().unwrap_or_default().to_vec();
     if ::service_common::in_process_refusal::is_transport_refusal(&payload) {
         return Err(Refused::unmade(NO_SUCH_SERVICE));
@@ -1564,9 +1570,13 @@ async fn called(
     // ([`::service_common::relayed_refusal`]). A client recovers the status and the service
     // from that envelope, so a relayed sentence carries it exactly as AWS's own does.
     Err(Refused {
-        message: ::service_common::relayed_refusal::relayed_refusal_message(
-            &answered_message(&document),
-            ::service_common::relayed_refusal::RelayedCall::once(RELAYED_SERVICE, status),
+        message: format!(
+            "{}{}",
+            answered_message(&document),
+            ::service_common::relayed_refusal::relay_envelope_of(
+                ::service_common::relayed_refusal::RelayedCall::once(RELAYED_SERVICE, status),
+                &request_id,
+            )
         ),
         error_type: answered_error_type(&answered_code(&document)),
         data: None,
@@ -1826,6 +1836,16 @@ fn value_not_found(segments: &[&str]) -> String {
     format!("Value for field '{}' not found.", field_path(segments))
 }
 
+/// How an EXPRESSION BLOCK of the request object stated without the expression it holds over is
+/// refused: the block is named by the path it was stated at, because what is incomplete is that
+/// block rather than any one member of it.
+fn requires_an_expression(member: &str) -> String {
+    format!(
+        "Expression block '{}' requires an expression",
+        field_path(&[member])
+    )
+}
+
 /// How an `operation` naming a call this data source does not serve is refused, and how an
 /// entry of a transaction naming an action no transaction performs is.
 fn unsupported_operation(named: &str) -> String {
@@ -1844,9 +1864,19 @@ fn requires_a_key(operation: &str) -> String {
     format!("{operation} requires a key to be provided.")
 }
 
-/// How a BATCH operation whose request names no table is refused, named the same way.
+/// How a BATCH operation whose request states NO `tables` member at all is refused: such a call
+/// reads or writes the items of the tables its request names, and this one named nothing to name
+/// them in.
 fn requires_tables(operation: &str) -> String {
     format!("{operation} requires DynamoDB tables to be provided.")
+}
+
+/// How a BATCH operation that STATED its `tables` member but named no table in it is refused: the
+/// member is there and holds nothing, so what the call is missing is a table of its own rather
+/// than the member — the same distinction the expression blocks are held to
+/// ([`requires_an_expression`]).
+fn requires_at_least_one_table(operation: &str) -> String {
+    format!("{operation} requires at least one DynamoDB table to be provided.")
 }
 
 /// How one ENTRY of a transaction naming no table is refused: such an entry addresses one
@@ -1955,14 +1985,29 @@ fn too_many_elements(member: &str, max: usize) -> Refused {
         ::service_common::validation_message::envelope_over(::std::slice::from_ref(&clause))
             .unwrap_or(clause);
     Refused {
-        message: ::service_common::relayed_refusal::relayed_refusal_message(
-            &stated,
-            ::service_common::relayed_refusal::RelayedCall::once(RELAYED_SERVICE, REFUSED_STATUS),
+        message: format!(
+            "{stated}{}",
+            ::service_common::relayed_refusal::relay_envelope_of(
+                ::service_common::relayed_refusal::RelayedCall::once(
+                    RELAYED_SERVICE,
+                    REFUSED_STATUS,
+                ),
+                &minted_request_id(),
+            )
         ),
         error_type: answered_error_type(BASE_EXCEPTION),
         data: None,
         document: None,
     }
+}
+
+/// The identifier a relayed message names a call NO answer came back for: the bound the request
+/// broke is the called service's own, so the refusal is worded as that service's, and the id
+/// stated for it is minted in the form that service spells its request ids in
+/// ([`::service_common::unbroken_request_id`]) rather than the hyphenated form most services
+/// report. Never derived from the request.
+fn minted_request_id() -> String {
+    ::service_common::unbroken_request_id::new_unbroken_request_id()
 }
 
 /// The status the called service answers a request it refused on its own input with, which is
@@ -2330,9 +2375,19 @@ mod tests {
                 "Value for field '$[query][expression]' not found.",
             ),
             (
+                "a Query stating a key condition block without its expression",
+                json!({"operation": "Query", "query": {"expressionValues": {}}}),
+                "Expression block '$[query]' requires an expression",
+            ),
+            (
                 "a Scan whose filter states no expression",
                 json!({"operation": "Scan", "filter": {"expressionValues": {}}}),
-                "Value for field '$[filter][expression]' not found.",
+                "Expression block '$[filter]' requires an expression",
+            ),
+            (
+                "a Scan whose filter block is empty",
+                json!({"operation": "Scan", "filter": {}}),
+                "Expression block '$[filter]' requires an expression",
             ),
             (
                 "a GetItem whose projection states no expression",
@@ -2341,7 +2396,7 @@ mod tests {
                     "key": {"id": {"S": "A-1"}},
                     "projection": {"expressionNames": {"#n": "n"}},
                 }),
-                "Value for field '$[projection][expression]' not found.",
+                "Expression block '$[projection]' requires an expression",
             ),
             (
                 "a PutItem whose condition states no expression",
@@ -2350,7 +2405,7 @@ mod tests {
                     "key": {"id": {"S": "A-1"}},
                     "condition": {"expressionValues": {":n": {"N": 1}}},
                 }),
-                "Value for field '$[condition][expression]' not found.",
+                "Expression block '$[condition]' requires an expression",
             ),
             (
                 "a condition parameterised by a value that is no attribute value",
@@ -2376,14 +2431,24 @@ mod tests {
                 "If TotalSegments is provided, Segment must be provided",
             ),
             (
-                "a BatchGetItem naming no table",
+                "a BatchGetItem stating no tables member at all",
                 json!({"operation": "BatchGetItem"}),
                 "BatchGetItem requires DynamoDB tables to be provided.",
             ),
             (
-                "a BatchPutItem naming no table",
+                "a BatchGetItem whose tables member names no table",
+                json!({"operation": "BatchGetItem", "tables": {}}),
+                "BatchGetItem requires at least one DynamoDB table to be provided.",
+            ),
+            (
+                "a BatchPutItem stating no tables member at all",
                 json!({"operation": "BatchPutItem"}),
                 "BatchPutItem requires DynamoDB tables to be provided.",
+            ),
+            (
+                "a BatchPutItem whose tables member names no table",
+                json!({"operation": "BatchPutItem", "tables": {}}),
+                "BatchPutItem requires at least one DynamoDB table to be provided.",
             ),
             (
                 "a BatchGetItem entry holding over a condition",

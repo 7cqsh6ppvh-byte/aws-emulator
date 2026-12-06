@@ -23,7 +23,7 @@ use ::std::collections::BTreeMap;
 
 use ::serde_json::{Map as JsonMap, Value as Json};
 
-use crate::service::graphql_api::mapping_template::utilities::dynamodb::{LIST, NUMBER};
+use crate::service::graphql_api::mapping_template::utilities::dynamodb::LIST;
 use crate::service::graphql_api::mapping_template::weigh;
 
 use super::super::{EXPRESSION_MEMBER, EXPRESSION_NAMES_MEMBER, EXPRESSION_VALUES_MEMBER};
@@ -138,7 +138,9 @@ pub(super) fn minted_projection(
 ///
 /// An attribute the update assigns a plain value to is SET to that value; one it assigns an
 /// operation of the module's own ([`super::OPERATION_MARKER`]) is written as the clause that
-/// operation performs, in the section that clause belongs to.
+/// operation performs, in the section that clause belongs to. One attribute may come to MORE
+/// than one clause, because a LIST of positioned changes states one per position it writes
+/// ([`clauses_of`]).
 ///
 /// Minted into the placeholders one request object has left free ([`Minting`]) — an
 /// `UpdateItem` carries the condition it is held to beside it, and the two expressions share
@@ -161,8 +163,9 @@ pub(super) fn minted_update(
     let mut sections: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for (attribute, assigned) in assignments {
         let path = parameters.path(attribute, member)?;
-        let (section, clause) = clause_of(&mut parameters, &path, assigned, member)?;
-        sections.entry(section).or_default().push(clause);
+        for (section, clause) in clauses_of(&mut parameters, &path, assigned, member)? {
+            sections.entry(section).or_default().push(clause);
+        }
     }
     // The sections in the order DynamoDB's own update language writes them, each carrying
     // every clause of its kind.
@@ -181,7 +184,43 @@ pub(super) fn minted_update(
 /// The sections an update expression is written in, in the order they are written.
 const UPDATE_SECTIONS: &[&str] = &["SET", "ADD", "REMOVE"];
 
-/// The section and the clause one assignment of an update comes to.
+/// The clauses one assignment of an update comes to, each in the section it belongs to.
+///
+/// One assignment states one change — and therefore one clause — EXCEPT where the value it
+/// assigns is a list holding changes of their own: an element that is the `updateListItem`
+/// operation writes ONE POSITION of the stored list, so a list holding such elements states one
+/// clause per position rather than a new value for the whole attribute. That is the only way
+/// that operation is stated, which is why a list holding one is not the value of the attribute;
+/// a list holding none is a plain value, assigned as it stands.
+fn clauses_of(
+    parameters: &mut Parameters,
+    path: &str,
+    assigned: &Json,
+    member: &str,
+) -> Result<Vec<(&'static str, String)>, String> {
+    let positioned: Vec<&Json> = assigned
+        .as_array()
+        .map(|elements| {
+            elements
+                .iter()
+                .filter(|element| {
+                    super::operation_stated(element)
+                        .is_some_and(|(named, _)| named == UPDATE_LIST_ITEM_OPERATION)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if positioned.is_empty() {
+        return Ok(vec![clause_of(parameters, path, assigned, member)?]);
+    }
+    let mut clauses = Vec::with_capacity(positioned.len());
+    for element in positioned {
+        clauses.push(clause_of(parameters, path, element, member)?);
+    }
+    Ok(clauses)
+}
+
+/// The section and the clause ONE change of an update comes to.
 fn clause_of(
     parameters: &mut Parameters,
     path: &str,
@@ -203,24 +242,18 @@ fn clause_of(
         // "replace" assigns the value as it stands, which is what an update states for an
         // attribute whose new value does not depend on the stored one.
         "replace" => ("SET", format!("{path} = {}", parameters.value(&operand(0))?)),
-        // An increment and a decrement are arithmetic ON the stored value, counted from zero
-        // where the item carries no such attribute yet — so the first increment of an absent
-        // attribute writes the amount rather than failing on a value that is not there.
+        // An increment and a decrement are arithmetic ON THE STORED VALUE: the clause reads the
+        // attribute itself, so an item carrying no such attribute has nothing for the arithmetic
+        // to stand on and DynamoDB refuses the update rather than counting from a value that is
+        // not there — which is what lets a caller tell an uninitialised counter apart from one
+        // standing at zero.
         "increment" => (
             "SET",
-            format!(
-                "{path} = if_not_exists({path}, {}) + {}",
-                parameters.marshalled(zero()),
-                parameters.value(&operand(0))?
-            ),
+            format!("{path} = {path} + {}", parameters.value(&operand(0))?),
         ),
         "decrement" => (
             "SET",
-            format!(
-                "{path} = if_not_exists({path}, {}) - {}",
-                parameters.marshalled(zero()),
-                parameters.value(&operand(0))?
-            ),
+            format!("{path} = {path} - {}", parameters.value(&operand(0))?),
         ),
         // Appending and prepending concatenate a list with the stored one, which is the empty
         // list where the item carries no such attribute yet.
@@ -240,8 +273,12 @@ fn clause_of(
                 parameters.marshalled(empty_list())
             ),
         ),
-        // One element of a stored list, addressed by its position.
-        "updateListItem" => {
+        // One element of a stored list, addressed by its position: the element standing there is
+        // replaced, and a position past the end of the list appends ("if the index is greater
+        // than the list's size, the new element is appended" — Amazon DynamoDB's
+        // update-expression reference), which is the called service's own reading of such a
+        // document path.
+        UPDATE_LIST_ITEM_OPERATION => {
             let index = operand(1)
                 .as_u64()
                 .ok_or_else(|| format!("{A_LIST_POSITION_IS_A_NUMBER} {member}."))?;
@@ -250,31 +287,20 @@ fn clause_of(
                 format!("{path}[{index}] = {}", parameters.value(&operand(0))?),
             )
         }
-        // `ADD` adds a number to a number and an element to a set, which are the two types
-        // that action is defined over ("The ADD action supports only number and set data
-        // types", Amazon DynamoDB's update-expression reference). A value of any other type
-        // is no operand of it, so what the operation does with such a value is to store it —
-        // beside whatever else the item carries, which is what SET does to one attribute.
-        "add" => {
-            let added = operand(0);
-            let value = parameters.value(&added)?;
-            if super::adds_to_an_attribute(&added) {
-                ("ADD", format!("{path} {value}"))
-            } else {
-                ("SET", format!("{path} = {value}"))
-            }
-        }
+        // `add` ASSIGNS the operand to the attribute: what the operation states is the value the
+        // attribute is to carry, so a stored value of any type is replaced by it whole and an
+        // item carrying no such attribute gains it — the operand is not summed into, or added
+        // to, whatever stood there.
+        "add" => ("SET", format!("{path} = {}", parameters.value(&operand(0))?)),
         "remove" => ("REMOVE", path.to_string()),
         other => return Err(format!("{NO_SUCH_OPERATION}{other}")),
     };
     Ok(clause)
 }
 
-/// The number an increment and a decrement count from where the item carries no such attribute,
-/// as the attribute value DynamoDB holds it as.
-fn zero() -> Json {
-    ::serde_json::json!({NUMBER: 0})
-}
+/// The operation that writes ONE POSITION of a stored list, which is stated as an element of the
+/// list assigned to the attribute rather than as the value of that attribute ([`clauses_of`]).
+const UPDATE_LIST_ITEM_OPERATION: &str = "updateListItem";
 
 /// The list an append and a prepend concatenate with where the item carries no such attribute.
 fn empty_list() -> Json {
@@ -984,14 +1010,14 @@ mod tests {
                 "SET #n0 = :v0",
             ),
             (
-                "an increment",
+                "an increment, which reads the attribute it counts up",
                 json!({"votes": operation("increment", json!([2]))}),
-                "SET #n0 = if_not_exists(#n0, :v0) + :v1",
+                "SET #n0 = #n0 + :v0",
             ),
             (
-                "a decrement",
+                "a decrement, which reads the attribute it counts down",
                 json!({"votes": operation("decrement", json!([1]))}),
-                "SET #n0 = if_not_exists(#n0, :v0) - :v1",
+                "SET #n0 = #n0 - :v0",
             ),
             (
                 "an append",
@@ -1004,23 +1030,35 @@ mod tests {
                 "SET #n0 = list_append(:v0, if_not_exists(#n0, :v1))",
             ),
             (
-                "an element of a list",
-                json!({"tags": operation("updateListItem", json!(["red", 1]))}),
+                "one element of a list, stated as an element of the list assigned",
+                json!({"tags": [operation("updateListItem", json!(["red", 1]))]}),
                 "SET #n0[1] = :v0",
             ),
             (
-                "an add of a number, which DynamoDB's own ADD sums",
+                "two elements of one list, each at the position it writes",
+                json!({"tags": [
+                    operation("updateListItem", json!(["red", 0])),
+                    operation("updateListItem", json!(["blue", 4])),
+                ]}),
+                "SET #n0[0] = :v0, #n0[4] = :v1",
+            ),
+            (
+                "a list holding no positioned change, which is the value of the attribute",
+                json!({"tags": ["red", "blue"]}),
+                "SET #n0 = :v0",
+            ),
+            (
+                "an add of a number, which assigns that number",
                 json!({"votes": operation("add", json!([1]))}),
-                "ADD #n0 :v0",
+                "SET #n0 = :v0",
             ),
             (
-                "an add of a number set, whose elements that same action adds",
+                "an add of a number set, which assigns that set",
                 json!({"seen": operation("add", json!([{"NS": [1, 2]}]))}),
-                "ADD #n0 :v0",
+                "SET #n0 = :v0",
             ),
             (
-                "an add of a map, which that action is not defined over, so the value is \
-                 stored beside the item's other attributes",
+                "an add of a map, which assigns that map whole",
                 json!({"badge": operation("add", json!([{"tier": "silver"}]))}),
                 "SET #n0 = :v0",
             ),
