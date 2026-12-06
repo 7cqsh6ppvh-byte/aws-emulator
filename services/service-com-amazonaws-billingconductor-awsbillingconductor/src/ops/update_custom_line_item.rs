@@ -18,7 +18,11 @@
 //! previous billing period (see
 //! [`crate::state::check_billing_period_range_is_modifiable`], the same check
 //! `CreateCustomLineItem` and `DeleteCustomLineItem` decide their own window with) — so
-//! a range starting anywhere else is refused and nothing is written.
+//! a range starting anywhere else is refused and nothing is written. They are bounded
+//! below once more, at the earliest billing period the item itself applies in: an update
+//! never puts the item into a period that closed before the item existed, so a range
+//! reaching back past that period takes effect from it on — and a range that ends at or
+//! before it, naming no period the item has applied in at all, is refused.
 //!
 //! ## Shape of an operation
 //!
@@ -209,17 +213,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let mut updated = merge(&stored, &input)?;
+        // The item as this request leaves it, and the FIRST billing period the request is
+        // applied from — the start of the range it named, bounded below at the earliest
+        // period the item applies in — `None` for a request that named no range at all.
+        let (mut updated, bounded_start) = merge(&stored, &input)?;
         // "The billing period range in which the custom line item request will be
         // applied": the first period the generation this update leaves is in effect in,
         // and so the period the answer describes the item as of. A request naming no
         // range is applied from the period the call itself lands in ("If you don't
         // provide a billing period, the current billing period is used", the fallback
         // every period-scoped read of this service takes).
-        let applied_from = input
-            .billing_period_range
-            .as_ref()
-            .map(|range| range.inclusive_start_billing_period.clone())
+        let applied_from = bounded_start
+            .clone()
             .unwrap_or_else(crate::state::current_billing_period);
         // One state method writes the item and keeps the generations a read of an
         // earlier billing period reports: the update takes over the billing period it is
@@ -227,10 +232,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // holding exactly the periods before that — and an update that names no billing
         // period range takes over wherever the item applies, so it replaces the current
         // generation outright.
-        let takes_effect_from = input
-            .billing_period_range
-            .as_ref()
-            .map(|range| range.inclusive_start_billing_period.clone());
+        let takes_effect_from = bounded_start;
 
         // `LastModifiedTime` is "the most recent time when the custom line item was
         // modified", so it moves only when this call actually modified the item: a
@@ -270,8 +272,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The stored item as this request leaves it: a member the request carries replaces
-/// the stored one and a member it omits keeps what state holds.
+/// The stored item as this request leaves it, and the FIRST billing period the request is
+/// applied from: the inclusive start of the range it named BOUNDED to the periods the item
+/// applies in, or `None` when it named no range at all. A member the request carries
+/// replaces the stored one and a member it omits keeps what state holds.
 ///
 /// `LastModifiedTime` is NOT this merge's to set: whether the call modified the item at
 /// all is decided by comparing what this returns against the stored record, which the
@@ -279,7 +283,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn merge(
     stored: &crate::state::CustomLineItemRecord,
     input: &UpdateCustomLineItemInput,
-) -> Result<crate::state::CustomLineItemRecord, UpdateCustomLineItemError> {
+) -> Result<(crate::state::CustomLineItemRecord, Option<String>), UpdateCustomLineItemError> {
     // The stored record stays with the caller, which compares the merged item against it
     // to decide whether this request modified anything.
     let mut updated = stored.clone();
@@ -356,6 +360,7 @@ fn merge(
     // from keeps the periods before them (see
     // [`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::put_custom_line_item`]),
     // so a read of an earlier period still reports the item as it stood there.
+    let mut bounded_start = None;
     if let Some(range) = input.billing_period_range.as_ref() {
         if let Err((reason, field, message)) =
             crate::state::check_billing_period_range_is_ordered(range)
@@ -374,13 +379,53 @@ fn merge(
         {
             return Err(validation(reason, field, message));
         }
-        updated.spans = vec![crate::state::BillingPeriodSpan::new(
+        let requested = crate::state::BillingPeriodSpan::new(
             Some(range.inclusive_start_billing_period.clone()),
             range.exclusive_end_billing_period.clone(),
-        )];
+        );
+        // The periods the item HAS APPLIED IN run from the earliest billing period any
+        // generation of it applies in on — the first period a read reports a version of it
+        // for ([`crate::state::CustomLineItemRecord::applied_periods`]), and the first the
+        // item existed in at all, since the create that minted it applies it no earlier
+        // than the period that call was made in
+        // ([`crate::state::BillingPeriodSpan::started_now`]).
+        let from_the_item_on = crate::state::BillingPeriodSpan::new(
+            stored
+                .applied_periods()
+                .first()
+                .and_then(|span| span.inclusive_start.clone()),
+            None,
+        );
+        // The range this update is applied over is BOUNDED BELOW at that period: a write
+        // never puts the item into a billing period that closed before the item existed,
+        // because it was in no bill of such a period and a closed bill does not acquire a
+        // resource that was not in it — the bound the create path applies to its own range,
+        // and the one the association writers apply to this very shape
+        // ([`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::associable_billing_periods`]).
+        // How far FORWARD the range reaches is the request's to choose, exactly as an
+        // absent end (the open future) is.
+        let Some(applied_over) = from_the_item_on.intersection(&requested) else {
+            // A range that ends at or before the item's earliest period names no billing
+            // period this update may act in — every period it names closed before the item
+            // existed — so the request is refused and nothing is written, the answer the
+            // association writer gives a range covering no period it may act over.
+            return Err(validation(
+                "ILLEGAL_BILLING_PERIOD_RANGE",
+                "BillingPeriodRange",
+                format!(
+                    "the billing period range names no billing period from the first one the \
+                     custom line item {} applies in on",
+                    updated.arn
+                ),
+            ));
+        };
+        // The first period the update is really applied from: the start the bound left,
+        // which is the request's own start unless the item applies in no period that early.
+        bounded_start = applied_over.inclusive_start.clone();
+        updated.spans = vec![applied_over];
     }
 
-    Ok(updated)
+    Ok((updated, bounded_start))
 }
 
 /// The stored item as this operation reports it. `ChargeDetails`, its `Type` and

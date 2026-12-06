@@ -1286,12 +1286,16 @@ async fn last_modified_time_moves_only_when_the_update_changed_the_item() {
             moves: true,
         },
         ClockCase {
+            // The item was created with no range at all, so it applies from the billing
+            // period the create was made in on and in no period before that one. A range
+            // starting earlier is bounded at that period, so the item applies in exactly
+            // the periods it already did and nothing about it differs afterwards.
             label: "the previous billing period as the range start",
             create: flat.clone(),
             patch: json!({
                 "BillingPeriodRange": { "InclusiveStartBillingPeriod": period(-1) },
             }),
-            moves: true,
+            moves: false,
         },
     ];
 
