@@ -2084,6 +2084,261 @@ async fn every_listing_pages_through_the_one_shared_walk() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// WHICH `NextToken` values that one walk accepts as a cursor of this service.
+//
+// A `NextToken` is opaque and only ever travels back unchanged, so the tokens a listing
+// can resume at are exactly the values this service MINTS: the cursor codec writes one
+// text per record, and any other text — the same bytes re-spelled included — is not a
+// cursor this service issued and is refused with the listing's own sentence. The rows
+// below are spellings of a token the listing has just minted, driven through each of the
+// five listings, because the codec is one codec.
+// ---------------------------------------------------------------------------
+
+/// `token` with the hexadecimal letters `pick` selects — by their index among its
+/// letters — upper-cased: the same bytes, written a way the codec never writes them.
+fn hex_letters_upper_cased(token: &str, mut pick: impl FnMut(usize) -> bool) -> String {
+    let mut letters = 0usize;
+    token
+        .chars()
+        .map(|digit| {
+            if digit.is_ascii_alphabetic() {
+                let index = letters;
+                letters += 1;
+                if pick(index) {
+                    return digit.to_ascii_uppercase();
+                }
+            }
+            digit
+        })
+        .collect()
+}
+
+/// The spellings of a minted `token` one listing is driven with: the issued one, and four
+/// re-spellings of the very same bytes, differing from it only in letter case.
+///
+/// Every one of them is still a well-formed `NextToken` on the wire (the modelled pattern
+/// `^[-a-zA-Z0-9+=/:_]*$` admits either letter case), so what a request carrying one gets
+/// is the handler's own answer.
+fn token_spellings(token: &str) -> Vec<(&'static str, String)> {
+    let last = token
+        .chars()
+        .filter(char::is_ascii_alphabetic)
+        .count()
+        .saturating_sub(1);
+    vec![
+        ("as issued", token.to_string()),
+        ("every hex letter upper-cased", token.to_ascii_uppercase()),
+        (
+            "the first hex letter upper-cased",
+            hex_letters_upper_cased(token, |index| index == 0),
+        ),
+        (
+            "the last hex letter upper-cased",
+            hex_letters_upper_cased(token, move |index| index == last),
+        ),
+        (
+            "alternating hex letters upper-cased",
+            hex_letters_upper_cased(token, |index| index % 2 == 0),
+        ),
+    ]
+}
+
+/// The ids `listing` reports on one page, asked for with `max_results` and `next_token`.
+async fn page_ids(
+    router: &MultiServiceRouter,
+    listing: &Listing,
+    max_results: i64,
+    next_token: Option<&str>,
+    case: &str,
+) -> Vec<String> {
+    let mut request = listing.request.clone();
+    request["MaxResults"] = json!(max_results);
+    if let Some(token) = next_token {
+        request["NextToken"] = json!(token);
+    }
+    let body = ok(router, listing.operation, request, case).await;
+    body[listing.items_member]
+        .as_array()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected the required {} list, got {body}",
+                listing.items_member
+            )
+        })
+        .iter()
+        .map(|item| string(item, listing.id_member, case))
+        .collect()
+}
+
+/// A `NextToken` only resumes a listing when it is spelled the way this service mints
+/// it: the same cursor re-spelled is a token this service did not issue, and is refused.
+///
+/// The rows are the five listings, each driven with the token it has just minted and with
+/// four re-spellings of that token's own bytes.
+#[tokio::test]
+async fn only_the_cursor_spelling_this_service_mints_resumes_a_listing() {
+    let router = emulator();
+    let case = "cursor spelling";
+
+    // Two records in every listing, which is what it takes for one to mint a cursor at
+    // the smallest page the modelled range admits.
+    let mut users: Vec<String> = Vec::new();
+    for index in 0..2 {
+        users.push(create_user(&router, STORE, &user_name(case, index), case).await);
+    }
+    let mut groups: Vec<String> = Vec::new();
+    for index in 0..2 {
+        groups.push(create_group(&router, STORE, &format!("{case}-group-{index}"), case).await);
+    }
+    let mut group_memberships: Vec<String> = Vec::new();
+    for user in &users {
+        let created = create_membership(&router, STORE, &groups[0], user, case).await;
+        group_memberships.push(string(&created, "MembershipId", case));
+    }
+    let mut member_memberships: Vec<String> = vec![group_memberships[0].clone()];
+    let joined = create_membership(&router, STORE, &groups[1], &users[0], case).await;
+    member_memberships.push(string(&joined, "MembershipId", case));
+    // A store this emulator holds a record of is one a resource has been created in, so a
+    // second one leaves `ListIdentityStores` two records to page through.
+    let second_store = "d-00000000a1";
+    create_group(&router, second_store, &format!("{case}-marker"), case).await;
+    let stores: BTreeSet<String> = [STORE.to_string(), second_store.to_string()]
+        .into_iter()
+        .collect();
+
+    let listings = [
+        Listing {
+            case: "ListUsers",
+            operation: "ListUsers",
+            items_member: "Users",
+            id_member: "UserId",
+            request: json!({ "IdentityStoreId": STORE }),
+            expected: users.iter().cloned().collect(),
+            unresumable_token_message:
+                "NextToken is not a cursor this service issued for this listing",
+        },
+        Listing {
+            case: "ListGroups",
+            operation: "ListGroups",
+            items_member: "Groups",
+            id_member: "GroupId",
+            request: json!({ "IdentityStoreId": STORE }),
+            expected: groups.iter().cloned().collect(),
+            unresumable_token_message:
+                "NextToken is not a cursor this service issued for this listing",
+        },
+        Listing {
+            case: "ListGroupMemberships",
+            operation: "ListGroupMemberships",
+            items_member: "GroupMemberships",
+            id_member: "MembershipId",
+            request: json!({ "IdentityStoreId": STORE, "GroupId": groups[0] }),
+            expected: group_memberships.iter().cloned().collect(),
+            unresumable_token_message:
+                "NextToken is not a cursor this service issued for this group",
+        },
+        Listing {
+            case: "ListGroupMembershipsForMember",
+            operation: "ListGroupMembershipsForMember",
+            items_member: "GroupMemberships",
+            id_member: "MembershipId",
+            request: json!({ "IdentityStoreId": STORE, "MemberId": { "UserId": users[0] } }),
+            expected: member_memberships.iter().cloned().collect(),
+            unresumable_token_message:
+                "NextToken is not a cursor this service issued for this member",
+        },
+        Listing {
+            case: "ListIdentityStores",
+            operation: "ListIdentityStores",
+            items_member: "IdentityStores",
+            id_member: "IdentityStoreId",
+            request: json!({}),
+            expected: stores.clone(),
+            unresumable_token_message:
+                "NextToken is not a cursor this service issued for this listing",
+        },
+    ];
+
+    for listing in &listings {
+        let mut request = listing.request.clone();
+        request["MaxResults"] = json!(MAX_RESULTS_MIN);
+        let first = ok(&router, listing.operation, request, listing.case).await;
+        let first_ids: Vec<String> = first[listing.items_member]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|item| string(item, listing.id_member, listing.case))
+            .collect();
+        let token = string(&first, "NextToken", listing.case);
+
+        // The whole set of texts this service can mint: the codec writes hexadecimal, and
+        // hexadecimal is written with the lower-case digits only.
+        assert!(
+            token
+                .chars()
+                .all(|digit| digit.is_ascii_digit() || ('a'..='f').contains(&digit)),
+            "case {:?}: expected a minted NextToken spelled in lower-case hex, got {token:?}",
+            listing.case
+        );
+
+        let mut respellings = 0usize;
+        for (spelling, candidate) in token_spellings(&token) {
+            let row = format!("{}, {spelling}", listing.case);
+            if candidate == token {
+                // This spelling IS the issued token, so it resumes the walk: the page
+                // after the first one, holding a record the first page did not report.
+                let resumed = page_ids(
+                    &router,
+                    listing,
+                    MAX_RESULTS_MIN,
+                    Some(&candidate),
+                    &row,
+                )
+                .await;
+                assert_eq!(
+                    resumed.len(),
+                    1,
+                    "case {row:?}: expected the issued cursor to resume the walk with one \
+                     record, got {resumed:?}"
+                );
+                assert!(
+                    resumed != first_ids,
+                    "case {row:?}: expected the resumed page to report a record after \
+                     {first_ids:?}, got {resumed:?}"
+                );
+                continue;
+            }
+            respellings += 1;
+            let mut request = listing.request.clone();
+            request["MaxResults"] = json!(MAX_RESULTS_MIN);
+            request["NextToken"] = json!(candidate);
+            let body = refused(
+                &router,
+                listing.operation,
+                request,
+                INVALID_REQUEST,
+                "ValidationException",
+                &row,
+            )
+            .await;
+            let message = error_message(&body);
+            assert_eq!(
+                message, listing.unresumable_token_message,
+                "case {row:?}: expected the listing's own cursor refusal for the \
+                 unmintable token {candidate:?}, got {message:?}"
+            );
+        }
+        assert!(
+            respellings > 0,
+            "case {:?}: expected the minted token {token:?} to have a spelling this \
+             service cannot mint, got none",
+            listing.case
+        );
+    }
+}
+
 /// The status the modelled `ConflictException` carries
 /// (`smithy_query(query="shape",shape="ConflictException")`: `@httpError(409)`).
 const CONFLICT: u16 = 409;

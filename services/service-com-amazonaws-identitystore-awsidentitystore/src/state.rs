@@ -1859,8 +1859,16 @@ pub fn encode_cursor(resource_id: &str) -> String {
 
 /// The resource id a cursor minted by [`encode_cursor`] carries, or `None` when the
 /// token was not minted by this service.
+///
+/// A token is one of this service's cursors only when it is the EXACT text
+/// [`encode_cursor`] mints for the id it carries: recovering bytes from it is not enough,
+/// because a hex reader also admits spellings the encoder never writes (upper- and
+/// mixed-case digits), and a token outside the set this service can mint is not one it
+/// issued. Re-encoding the id and requiring the same text is what makes the accepted set
+/// exactly the minted set, whatever a reader would otherwise tolerate.
 pub fn decode_cursor(token: &str) -> Option<String> {
-    String::from_utf8(::hex::decode(token).ok()?).ok()
+    let resource_id = String::from_utf8(::hex::decode(token).ok()?).ok()?;
+    (encode_cursor(&resource_id) == token).then_some(resource_id)
 }
 
 /// The paged WALK that codec serves, shared by every list operation of this service: a
