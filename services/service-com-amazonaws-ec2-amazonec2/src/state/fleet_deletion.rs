@@ -150,10 +150,31 @@ pub fn fleet_has_running_instances(
     !fleet_active_instances(store, record).is_empty()
 }
 
+/// What the deletion of ONE EC2 Fleet did.
+///
+/// The `FleetStateCode` the fleet was in and the one it is in now, which is what the call
+/// reports, beside the instances the deletion MOVED: a deletion that terminates what the fleet
+/// launched moves those instances, and every state an instance moves into is published for
+/// whatever watches its lifecycle ([`InstanceStateNotification`]), so the writer answers WHICH
+/// instances it moved rather than leaving its caller to work that out a second way. An
+/// instance already on its way out moved nowhere here and is none of them, the termination
+/// being idempotent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FleetDeletion {
+    /// The state the fleet was in when the deletion was asked for.
+    pub previous_state: String,
+    /// The state it is in now.
+    pub current_state: String,
+    /// The instances this deletion moved towards `terminated`, in the order the fleet holds
+    /// them.
+    pub terminated_instances: Vec<String>,
+}
+
 impl ComAmazonawsEc2Amazonec2State {
-    /// Delete the EC2 Fleet `fleet_id` names, and answer the `FleetStateCode` it was in and
-    /// the one it is in now — `None` when this store holds no such fleet or it is in a state
-    /// it cannot be deleted from ([`fleet_state_is_deletable`]).
+    /// Delete the EC2 Fleet `fleet_id` names, and answer the `FleetStateCode` it was in, the
+    /// one it is in now and the instances the deletion moved ([`FleetDeletion`]) — `None` when
+    /// this store holds no such fleet or it is in a state it cannot be deleted from
+    /// ([`fleet_state_is_deletable`]).
     ///
     /// The one way an EC2 Fleet is deleted, so what a deletion does cannot be built two ways:
     ///
@@ -181,7 +202,7 @@ impl ComAmazonawsEc2Amazonec2State {
         &mut self,
         fleet_id: &str,
         terminate_instances: bool,
-    ) -> Option<(String, String)> {
+    ) -> Option<FleetDeletion> {
         let record = self.fleets.get(fleet_id)?;
         let previous_state = record.fleet_state().to_string();
         if !fleet_state_is_deletable(&previous_state) {
@@ -202,11 +223,19 @@ impl ComAmazonawsEc2Amazonec2State {
                 self.cancel_spot_instance_request(request_id, terminate, at);
             }
         }
+        let mut terminated_instances: Vec<String> = Vec::new();
         if terminate {
             // "Terminating an instance is permanent and irreversible": the instances the fleet
-            // launched, through the ONE writer of a termination.
+            // launched, through the ONE writer of a termination — which is idempotent, so an
+            // instance that was already on its way out is not one this deletion MOVED and is
+            // left out of what the deletion answers.
             for placed in &launched {
-                self.begin_instance_termination(&placed.instance_id, at);
+                let moved = self
+                    .begin_instance_termination(&placed.instance_id, at)
+                    .is_some_and(|previous| !previous.is_terminating());
+                if moved {
+                    terminated_instances.push(placed.instance_id.clone());
+                }
             }
         }
 
@@ -240,6 +269,10 @@ impl ComAmazonawsEc2Amazonec2State {
             || current_state.to_string(),
             |record| record.fleet_state().to_string(),
         );
-        Some((previous_state, current_state))
+        Some(FleetDeletion {
+            previous_state,
+            current_state,
+            terminated_instances,
+        })
     }
 }

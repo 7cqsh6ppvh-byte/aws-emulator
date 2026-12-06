@@ -160,10 +160,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             spot_fleet_request_state_is_cancellable, spot_fleet_request_unexpected_error_message,
         };
 
-        // `ctx` carries request metadata only; this operation reads none of it — a fleet is
-        // cancelled by its id, and the store holds Spot Fleet requests per account. The store
-        // is reached through the engine held on `self`.
-        let _ = ctx;
+        // `ctx` carries request metadata only; WHICH fleet this cancels is decided by its id
+        // alone, and the store holds Spot Fleet requests per account. The store is reached
+        // through the engine held on `self`, and the callback `ctx` carries is what the instance
+        // moves this cancellation makes are published over
+        // ([`crate::state::InstanceStateNotification`]).
 
         // "You can delete up to 100 fleets in a single request. If you exceed the specified
         // number, no fleets are deleted": a batch above the bound is refused for the WHOLE
@@ -204,6 +205,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut successful: Vec<CancelSpotFleetRequestsSuccessItem> = Vec::new();
         let mut unsuccessful: Vec<CancelSpotFleetRequestsErrorItem> = Vec::new();
+        // The instances this call MOVED, whichever fleet of the batch placed them: every state
+        // an instance moves into is published for whatever watches its lifecycle, and a
+        // cancellation that terminates what its fleet launched makes that move.
+        let mut moved: Vec<String> = Vec::new();
         for fleet_id in fleet_ids {
             // Each of the three per-fleet `CancelBatchErrorCode` members this operation can
             // report is one fleet that was not cancelled, never a refusal of the call: the
@@ -237,7 +242,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // its instances" (`$TerminateInstances`, which the model makes `@required`): it
             // decides both the state the fleet enters and whether what it launched is
             // terminated.
-            let Some((previous_state, current_state)) =
+            let Some(cancellation) =
                 store.cancel_spot_fleet_request(&fleet_id, input.terminate_instances)
             else {
                 // The two reasons a cancellation does not go through have been answered above,
@@ -250,13 +255,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ));
                 continue;
             };
+            moved.extend(cancellation.terminated_instances);
             // The states are read back OUT of the store, so the caller is told what a later
             // describe reports rather than the word this handler meant to write.
             successful.push(CancelSpotFleetRequestsSuccessItem {
                 spot_fleet_request_id: Some(fleet_id),
-                previous_spot_fleet_request_state: Some(previous_state),
-                current_spot_fleet_request_state: Some(current_state),
+                previous_spot_fleet_request_state: Some(cancellation.previous_state),
+                current_spot_fleet_request_state: Some(cancellation.current_state),
             });
+        }
+
+        // The moves this call made, published for whatever watches instances: the
+        // `shutting-down` each terminated instance is in now and the `terminated` the clock
+        // owes it, each when that move falls due
+        // ([`crate::state::InstanceStateNotification`]) — the same publication
+        // `TerminateInstances` makes, because the event is about the instance's move rather
+        // than about the call that made it. Rendered from the STORED instances and handed on
+        // with the guard already given back: a lock of this store is never held while another
+        // service is called. A cancellation that left the instances running moved none and so
+        // publishes nothing.
+        let announced =
+            store.instance_state_change_notifications(&moved, ::std::time::Instant::now());
+        drop(store);
+        for notification in announced {
+            notification.publish_when_due(state.clone(), ctx.callback().clone());
         }
 
         // Both sets are reported even when empty: EC2's ec2Query XML carries the set element

@@ -48,3 +48,37 @@ From the behavioral replay:
 
 ## Steps to Reproduce
 Replay the behavioral suite and re-run the checks in trace_ids: create an EventBridge rule with an SQS target filtered to EC2/EBS notifications, then start/stop an instance, create/attach/detach/delete volumes, call CreateImage, and terminate a protection-enabled instance.
+
+## Resolution
+
+All three causes are served:
+
+1. The lifecycle events ARE published onto the account's default event bus and delivered to a
+   rule's SQS target — an instance's every move
+   (`src/state/instance_state_notifications.rs`), a volume's create and delete
+   (`src/state/volume_notifications.rs`), a snapshot's outcome
+   (`src/state/snapshot_notifications.rs`) and an AMI's moves
+   (`src/state/image_state_notifications.rs`) — and a call the service REFUSED moves nothing
+   and publishes nothing. What was still silent, and what this change adds, are the FLEET
+   doors that move instances: `DeleteFleets`, `CancelSpotFleetRequests` and
+   `ModifySpotFleetRequest`'s scale-down each terminated a fleet's instances without
+   publishing those moves. Each writer now answers WHICH instances it moved
+   (`FleetDeletion`, `SpotFleetCancellation`, the scale-down's own answer) and its handler
+   publishes the `shutting-down` the call made and the `terminated` the clock then owes, the
+   same publication `TerminateInstances` makes. Pinned by
+   `tests/all/fleet_termination_state_change_notifications.rs`.
+2. `CreateImage` is implemented (`src/ops/create_image.rs`) and the AMI's `available` and
+   `deregistered` moves are published, pinned by
+   `tests/all/image_state_change_notifications.rs`.
+3. The termination-protection refusal ends in its full stop
+   (`src/ops/terminate_instances.rs`), with the instance id of the REQUEST as the sentence's
+   only variable part, pinned by `tests/all/modify_instance_attribute.rs` and
+   `core/router/tests/all/ec2_refused_termination_moves_and_announces_nothing.rs`.
+
+The one check of this issue's set that still ends in its own 60 s harness bound
+(`xsvc-ec2-1-attach-and-detach-emit-no-volume-notification-unlike-create`) no longer fails on
+any cause named here — a successful attach and detach publish nothing, as AWS records, which
+`core/router/tests/all/ec2_volume_attachment_calls_publish_no_notification.rs` pins — and the
+frame it now ends in is the one
+`issues/things-that-do-not-work/20261128T230008Z-ec2-events-sqs-the-ebs-volume-notification-attach.md`
+owns.

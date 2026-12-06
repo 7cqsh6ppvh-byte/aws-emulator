@@ -361,12 +361,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .then_some(launch_template_configs),
             pools,
         };
-        // The modification itself, applied to the fleet just resolved under this same lock.
-        if !store.modify_spot_fleet_request(&fleet_id, &change) {
+        // The modification itself, applied to the fleet just resolved under this same lock,
+        // answering the instances it MOVED: a scale-down that terminates the excess capacity
+        // moves them towards `terminated`.
+        let Some(moved) = store.modify_spot_fleet_request(&fleet_id, &change) else {
             return Err(Scaffolded::internal_error(format!(
                 "the Spot Fleet request '{fleet_id}' could not be modified after it was \
                  resolved"
             )));
+        };
+
+        // The moves this call made, published for whatever watches instances: the
+        // `shutting-down` each terminated instance is in now and the `terminated` the clock
+        // owes it, each when that move falls due
+        // ([`crate::state::InstanceStateNotification`]) — the same publication
+        // `TerminateInstances` makes, because the event is about the instance's move rather
+        // than about the call that made it. Rendered from the STORED instances and handed on
+        // with the guard already given back: a lock of this store is never held while another
+        // service is called. A modification that terminated nothing publishes nothing.
+        let announced =
+            store.instance_state_change_notifications(&moved, ::std::time::Instant::now());
+        drop(store);
+        for notification in announced {
+            notification.publish_when_due(state.clone(), ctx.callback().clone());
         }
 
         // "If the request succeeds, the response returns `true`. If the request fails, no

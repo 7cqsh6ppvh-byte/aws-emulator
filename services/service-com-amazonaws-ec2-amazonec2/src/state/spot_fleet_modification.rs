@@ -254,8 +254,11 @@ impl ComAmazonawsEc2Amazonec2State {
     /// its own STATE word: it is answered in the non-terminal `modifying` and reaches `active`
     /// one [`TRANSITION_DELAY`] later.
     ///
-    /// Answers whether the fleet was modified: `false` when the id names no fleet of the
-    /// account or names one in a state a modification does not run from
+    /// Answers the instances the modification MOVED towards `terminated` — a scale-down whose
+    /// excess capacity policy terminates them makes that move, and every state an instance
+    /// moves into is published for whatever watches its lifecycle
+    /// ([`InstanceStateNotification`]) — and `None` when the fleet was NOT modified: the id
+    /// names no fleet of the account or names one in a state a modification does not run from
     /// ([`SPOT_FLEET_MODIFIABLE_STATES`]). A caller resolves the fleet, its type and its state
     /// first and words those refusals itself; this guard is what keeps the store from being
     /// written behind them.
@@ -263,12 +266,10 @@ impl ComAmazonawsEc2Amazonec2State {
         &mut self,
         fleet_id: &str,
         change: &SpotFleetRequestModification,
-    ) -> bool {
-        let Some(record) = self.spot_fleet_requests.get(fleet_id) else {
-            return false;
-        };
+    ) -> Option<Vec<String>> {
+        let record = self.spot_fleet_requests.get(fleet_id)?;
         if !record.is_modifiable() {
-            return false;
+            return None;
         }
         let tags = record.view.tags.clone().unwrap_or_default();
         let mut config = record.config().cloned().unwrap_or_default();
@@ -318,9 +319,7 @@ impl ComAmazonawsEc2Amazonec2State {
         );
         let at = SystemTime::now();
 
-        let Some(record) = self.spot_fleet_requests.get_mut(fleet_id) else {
-            return false;
-        };
+        let record = self.spot_fleet_requests.get_mut(fleet_id)?;
         record.view.spot_fleet_request_config = Some(config.clone());
         if change.pools.is_some() {
             record.pools = pools.clone();
@@ -332,6 +331,7 @@ impl ComAmazonawsEc2Amazonec2State {
         // store takes.
         self.add_stored_bytes(charged_after.saturating_sub(charged_before));
 
+        let mut moved: Vec<String> = Vec::new();
         if spot_target > held {
             self.place_spot_fleet_scale_up(
                 fleet_id,
@@ -343,14 +343,14 @@ impl ComAmazonawsEc2Amazonec2State {
                 interruption_behavior,
             );
         } else if spot_target < held {
-            self.release_spot_fleet_capacity(fleet_id, spot_target, terminate_excess, at);
+            moved = self.release_spot_fleet_capacity(fleet_id, spot_target, terminate_excess, at);
         }
 
         // Read the fulfilled capacity and the activity status back through the one derivation of
         // them, so the modification leaves the fleet reporting what a describe in the same
         // instant reports.
         self.materialize_due_spot_fleet_requests(Instant::now());
-        true
+        Some(moved)
     }
 
     /// Place the additional Spot Instance requests a Spot Fleet needs to cover `extra` more
@@ -463,15 +463,17 @@ impl ComAmazonawsEc2Amazonec2State {
     /// with the highest price per unit", which this emulator holds no Spot price history to tell
     /// apart, so the order is the reverse of the one the capacity was placed in — the same order
     /// every other member of the configuration is read in.
+    /// Answers the instances it MOVED towards `terminated`, which is empty for a release that
+    /// only gave up requests that had launched nothing.
     fn release_spot_fleet_capacity(
         &mut self,
         fleet_id: &str,
         spot_target: f64,
         terminate_excess: bool,
         at: SystemTime,
-    ) {
+    ) -> Vec<String> {
         let Some(record) = self.spot_fleet_requests.get(fleet_id) else {
-            return;
+            return Vec::new();
         };
         let placements = record.placements.clone();
         let mut held = spot_fleet_held_capacity(
@@ -504,8 +506,9 @@ impl ComAmazonawsEc2Amazonec2State {
             held -= placement.weighted_capacity;
         }
         if !terminate_excess {
-            return;
+            return Vec::new();
         }
+        let mut moved: Vec<String> = Vec::new();
         for placement in placements.iter().rev() {
             if held <= spot_target {
                 break;
@@ -537,8 +540,16 @@ impl ComAmazonawsEc2Amazonec2State {
                 ),
             );
             self.cancel_spot_instance_request(&placement.spot_instance_request_id, true, at);
-            self.begin_instance_termination(&instance_id, at);
+            // The termination writer is idempotent, so an instance that was already on its way
+            // out is not one this scale-down MOVED and is left out of what it answers.
+            let terminated = self
+                .begin_instance_termination(&instance_id, at)
+                .is_some_and(|previous| !previous.is_terminating());
+            if terminated {
+                moved.push(instance_id);
+            }
             held -= placement.weighted_capacity;
         }
+        moved
     }
 }

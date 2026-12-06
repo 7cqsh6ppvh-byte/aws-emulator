@@ -729,6 +729,26 @@ pub fn spot_fleet_request_payload_bytes(
         .saturating_add(tag_list_bytes(tags))
 }
 
+/// What the cancellation of ONE Spot Fleet request did.
+///
+/// The `BatchState` the fleet was in and the one it is in now, which is what the call reports,
+/// beside the instances the cancellation MOVED: a cancellation that terminates what the fleet
+/// launched moves those instances, and every state an instance moves into is published for
+/// whatever watches its lifecycle ([`InstanceStateNotification`]), so the writer answers WHICH
+/// instances it moved rather than leaving its caller to work that out a second way. An
+/// instance already on its way out moved nowhere here and is none of them, the termination
+/// being idempotent. The mirror of an EC2 Fleet's own deletion ([`FleetDeletion`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpotFleetCancellation {
+    /// The state the fleet was in when the cancellation was asked for.
+    pub previous_state: String,
+    /// The state it is in now.
+    pub current_state: String,
+    /// The instances this cancellation moved towards `terminated`, in the order the fleet
+    /// placed them.
+    pub terminated_instances: Vec<String>,
+}
+
 impl ComAmazonawsEc2Amazonec2State {
     /// A fresh, unused `SpotFleetRequestId`.
     ///
@@ -923,8 +943,9 @@ impl ComAmazonawsEc2Amazonec2State {
         placements
     }
 
-    /// Cancel the Spot Fleet request `fleet_id` names, and answer the `BatchState` it was in
-    /// and the one it is in now — `None` when this store holds no such fleet or it is in a
+    /// Cancel the Spot Fleet request `fleet_id` names, and answer the `BatchState` it was in,
+    /// the one it is in now and the instances the cancellation moved
+    /// ([`SpotFleetCancellation`]) — `None` when this store holds no such fleet or it is in a
     /// state it cannot be cancelled from ([`spot_fleet_request_state_is_cancellable`]).
     ///
     /// The one way a Spot Fleet request is cancelled, so what a cancellation does cannot be
@@ -954,7 +975,7 @@ impl ComAmazonawsEc2Amazonec2State {
         &mut self,
         fleet_id: &str,
         terminate_instances: bool,
-    ) -> Option<(String, String)> {
+    ) -> Option<SpotFleetCancellation> {
         let record = self.spot_fleet_requests.get(fleet_id)?;
         let previous_state = record.state().to_string();
         if !spot_fleet_request_state_is_cancellable(&previous_state) {
@@ -964,7 +985,11 @@ impl ComAmazonawsEc2Amazonec2State {
         // in, so nothing is written — no event, no move the clock owes, and no second
         // cancellation of the Spot Instance requests it placed.
         if previous_state == SPOT_FLEET_STATE_CANCELLED_RUNNING && !terminate_instances {
-            return Some((previous_state.clone(), previous_state));
+            return Some(SpotFleetCancellation {
+                previous_state: previous_state.clone(),
+                current_state: previous_state,
+                terminated_instances: Vec::new(),
+            });
         }
         let placements = record.placements.clone();
 
@@ -993,11 +1018,19 @@ impl ComAmazonawsEc2Amazonec2State {
                 at,
             );
         }
+        let mut terminated_instances: Vec<String> = Vec::new();
         if terminate_instances {
             // "Terminating an instance is permanent and irreversible": the instances the fleet
-            // launched, read through the ONE way a fleet's instances are reached.
+            // launched, read through the ONE way a fleet's instances are reached. The writer is
+            // idempotent, so an instance that was already on its way out is not one this
+            // cancellation MOVED and is left out of what it answers.
             for instance_id in spot_fleet_instance_ids(&placements, &self.spot_instance_requests) {
-                self.begin_instance_termination(&instance_id, at);
+                let moved = self
+                    .begin_instance_termination(&instance_id, at)
+                    .is_some_and(|previous| !previous.is_terminating());
+                if moved {
+                    terminated_instances.push(instance_id);
+                }
             }
         }
 
@@ -1018,7 +1051,11 @@ impl ComAmazonawsEc2Amazonec2State {
             .spot_fleet_requests
             .get(fleet_id)
             .map_or_else(|| current_state.to_string(), |record| record.state().to_string());
-        Some((previous_state, current_state))
+        Some(SpotFleetCancellation {
+            previous_state,
+            current_state,
+            terminated_instances,
+        })
     }
 
     /// Apply what the clock owes every stored Spot Fleet request, as of `now`.
