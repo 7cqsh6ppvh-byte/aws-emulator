@@ -311,6 +311,41 @@ pub fn asset_bundle_export_job_limit_message(aws_account_id: &str, max: usize) -
     )
 }
 
+/// The conflict `StartAssetBundleImportJob` reports for an `AssetBundleImportJobId` the
+/// account already has a job running under.
+///
+/// What forbids the start is the status that job is in — the model documents the id as
+/// unique only while the job runs — so the sentence names that job by its own ARN and states
+/// the status it is in now, each in a labelled parenthesis. QuickSight words this refusal
+/// about an asset bundle JOB rather than about the kind of job it is, and the words it uses
+/// are "Existing export job" whichever of the two a client started, so that is the text the
+/// client reads. No trailing period.
+pub fn asset_bundle_import_job_running_message(job_arn: &str, status: &str) -> String {
+    format!("Existing export job (ARN: {job_arn}) running (JobStatus: {status})")
+}
+
+/// The allowance `StartAssetBundleImportJob` reports once an account is already running
+/// every import job it may run at once, worded as the export's own allowance is.
+pub fn asset_bundle_import_job_limit_message(aws_account_id: &str, max: usize) -> String {
+    format!(
+        "Reached max limit of {max} concurrent asset bundle import jobs for account \
+         {aws_account_id}"
+    )
+}
+
+/// The refusal `StartAssetBundleImportJob` reports for an `AssetBundleImportSource` that
+/// names no file to import.
+///
+/// The member documents two ways to provide the file — the zip's bytes in `Body`, or the
+/// `S3Uri` of an object holding it — and a source that states neither names nothing to
+/// import, so the sentence names the member and the rule it broke, the way every refusal of
+/// a member's own rule in this service is worded ([`asset_bundle_resource_arn_message`]).
+pub fn asset_bundle_import_source_message() -> String {
+    "Invalid AssetBundleImportSource. Exactly one of Body and S3Uri must name the asset \
+     bundle file to import"
+        .to_string()
+}
+
 /// The refusal QuickSight reports for an identifier whose value lies outside the grammar
 /// the model declares for it: the member the request carried the value in, as the model
 /// spells that member, and the value exactly as the request sent it.

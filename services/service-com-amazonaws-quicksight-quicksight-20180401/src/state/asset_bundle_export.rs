@@ -241,7 +241,11 @@ const ASSET_BUNDLE_TEMPLATE_SUFFIX: &str = ".json";
 
 /// The suffix the address of a QuickSight-format bundle ends in — the extension AWS gives
 /// an asset bundle file.
-const ASSET_BUNDLE_ARCHIVE_SUFFIX: &str = ".qs";
+///
+/// Public because the address an IMPORT job's submitted file is served at ends in it too
+/// (see [`super::asset_bundle_import`]): the model documents that file as "a `.qs` zip
+/// file", which is the same kind of file an export hands out.
+pub const ASSET_BUNDLE_ARCHIVE_SUFFIX: &str = ".qs";
 
 /// The first path segment a bundle's own address lives under: a path space no modelled
 /// operation of this service binds (every one of them is addressed under `/accounts/...`),
@@ -291,7 +295,10 @@ pub fn asset_bundle_address(path: &str) -> Option<(String, String)> {
 
 /// How many characters an `AwsAccountId` has: the model's own length for the shape
 /// (12..12, pattern `^[0-9]{12}$`).
-const AWS_ACCOUNT_ID_LENGTH: usize = 12;
+///
+/// Public for the same reason as [`ASSET_BUNDLE_ARCHIVE_SUFFIX`]: the address of an import
+/// job's submitted file is read back by the same rule.
+pub const AWS_ACCOUNT_ID_LENGTH: usize = 12;
 
 /// Whether `value` is an id of the form this service's asset ids take: the modelled
 /// `ShortRestrictiveResourceId` grammar (`^[\w\-]+$`), which is also the grammar

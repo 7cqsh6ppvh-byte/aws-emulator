@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartAssetBundleImportJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartAssetBundleImportJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartAssetBundleImportJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starts an Asset Bundle import job: records the job under
+//! `(AwsAccountId, AssetBundleImportJobId)` and imports the assets the file it was given
+//! carries into that account, so a read of an imported asset answers from the record this
+//! call wrote for it.
 //!
 //! ## Shape of an operation
 //!
@@ -93,6 +88,11 @@
 //!   operation.
 //! * `Status` (StatusCode, default 0) **required** — The HTTP status of the response.
 //!
+//! The status an accepted job is answered with is 202: the import runs asynchronously and is
+//! polled through `DescribeAssetBundleImportJob`, and that is the status AWS answers such a
+//! start with — the `code` the operation's own `@http` trait carries is the protocol's
+//! default rather than the one the service uses.
+//!
 //! ## Errors
 //!
 //! * `AccessDeniedException` (HTTP 401) — You don't have access to this item. The provided
@@ -111,6 +111,8 @@
 //!   an operation on an Amazon Quick Suite subscription where the edition doesn't include
 //!   support for that operation. Amazon Quick Suite currently has Standard Edition and
 //!   Enterprise Edition. Not every operation and capability is available in every edition.
+//! * `InternalFailureException` (HTTP 500) — widened in through `extra_errors` (see below):
+//!   the shape this service reports a store it cannot reach with.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -126,11 +128,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-quicksight-quicksight-2
 // here — hence the `StartAssetBundleImportJobError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.quicksight#StartAssetBundleImportJob")]
+// `InternalFailureException` is widened in through `extra_errors`: this SERVICE models it
+// as the failure it reports when it cannot serve a request at all, and this operation's own
+// `errors` list omits it, but a handler that cannot reach the store has nothing else to
+// answer with.
+#[smithy_macros::operation_error(
+    "com.amazonaws.quicksight#StartAssetBundleImportJob",
+    extra_errors = ["InternalFailureException"]
+)]
 #[derive(Debug)]
 pub enum StartAssetBundleImportJobErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ConflictException(ConflictException),
+    InternalFailureException(InternalFailureException),
     InvalidParameterValueException(InvalidParameterValueException),
     LimitExceededException(LimitExceededException),
     ResourceNotFoundException(ResourceNotFoundException),
@@ -182,25 +192,384 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "StartAssetBundleImportJob";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::START_ASSET_BUNDLE_IMPORT_JOB_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::START_ASSET_BUNDLE_IMPORT_JOB_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    // The status QuickSight answers an accepted import job with: the work is asynchronous —
+    // the job is recorded in `QUEUED_FOR_IMMEDIATE_EXECUTION` and polled through
+    // `DescribeAssetBundleImportJob` — so the answer is that the request was ACCEPTED rather
+    // than that it is done. `Status` is `@httpResponseCode`-bound, so the member the
+    // response reports states the same number.
+    const SUCCESS_STATUS: u16 = 202u16;
 
     async fn handle(
         &self,
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartAssetBundleImportJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartAssetBundleImportJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartAssetBundleImportJob"))
+        let request_id = crate::state::next_request_id();
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(StartAssetBundleImportJobErrorModeled::InternalFailureException(
+                InternalFailureException {
+                    message: Some("the QuickSight store is unavailable".to_string()),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        };
+
+        let region = crate::state::request_region(ctx.parts());
+        let arn = crate::state::asset_bundle_import_job_arn(
+            &region,
+            &input.aws_account_id,
+            &input.asset_bundle_import_job_id,
+        );
+
+        // Where the file comes from is the one thing about the request that can be judged
+        // before any job exists: the member documents the two ways to provide it, and a
+        // source that names neither names nothing to import.
+        let Some(source) = ImportSource::named_by(&input.asset_bundle_import_source) else {
+            return Err(
+                StartAssetBundleImportJobErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(crate::state::asset_bundle_import_source_message()),
+                        request_id: Some(request_id),
+                    },
+                )
+                .into(),
+            );
+        };
+        // An `S3Uri` names an object of the account's own object storage, which is read over
+        // this emulator's in-process hop — before any store guard is taken, because it
+        // awaits. A file the object store did not serve is an error of the JOB, exactly as a
+        // file that is not a bundle is: the request named a place, and what was found there
+        // is the job's outcome.
+        let (source_record, read) = source.read(ctx, &region).await;
+
+        let failure_action = input
+            .failure_action
+            .clone()
+            .unwrap_or_else(|| {
+                crate::state::DEFAULT_ASSET_BUNDLE_IMPORT_FAILURE_ACTION.to_string()
+            });
+        let id_prefix = input
+            .override_parameters
+            .as_ref()
+            .and_then(|parameters| parameters.resource_id_override_configuration.as_ref())
+            .and_then(|configuration| configuration.prefix_for_all_resources.as_deref())
+            .unwrap_or_default()
+            .to_string();
+        // Reading the archive is CPU and memory work a CALLER sizes, so it runs on the
+        // blocking pool rather than on the worker serving this request: a timeout, a
+        // cancellation and a shutdown signal can land while a bundle is being read.
+        let mut parsed = match read {
+            Ok(bundle) => {
+                let into_region = region.clone();
+                let into_account = input.aws_account_id.clone();
+                let prefix = id_prefix.clone();
+                let read = ::tokio::task::spawn_blocking(move || {
+                    crate::state::read_asset_bundle(
+                        &bundle,
+                        &into_region,
+                        &into_account,
+                        &prefix,
+                    )
+                })
+                .await;
+                match read {
+                    Ok(parsed) => parsed,
+                    Err(error) => {
+                        // The read did not finish: the task was cancelled or the runtime is
+                        // going down, so nothing is known about the file and no job is
+                        // recorded for it.
+                        ::tracing::warn!(%error, "an asset bundle could not be read");
+                        return Err(
+                            StartAssetBundleImportJobErrorModeled::InternalFailureException(
+                                InternalFailureException {
+                                    message: Some(
+                                        "the asset bundle could not be read".to_string(),
+                                    ),
+                                    request_id: Some(request_id),
+                                },
+                            )
+                            .into(),
+                        );
+                    }
+                }
+            }
+            Err(error) => crate::state::ParsedAssetBundle {
+                entries: Vec::new(),
+                errors: vec![error],
+            },
+        };
+
+        let now = std::time::SystemTime::now();
+        let plan = crate::state::AssetBundleImportPlan {
+            region: &region,
+            aws_account_id: &input.aws_account_id,
+            failure_action: &failure_action,
+            override_parameters: input.override_parameters.as_ref(),
+            override_permissions: input.override_permissions.as_ref(),
+            override_tags: input.override_tags.as_ref(),
+            now,
+            // An imported asset's own creation is part of the job's work, so the clock owes
+            // it its terminal status when that job finishes.
+            settles_at: now + crate::state::ASSET_BUNDLE_IMPORT_JOB_SPAN,
+        };
+
+        // The connection test an imported data source settles on resolves the Athena
+        // workgroup its parameters name against ATHENA's own store, so it is run here —
+        // before this service's guard is taken — and never with two stores held at once.
+        for entry in &mut parsed.entries {
+            if let crate::state::ImportedAssetDefinition::DataSource(definition) = &entry.asset {
+                let parameters = plan.data_source_parameters(
+                    entry.asset.stated_id().unwrap_or_default(),
+                    definition,
+                );
+                entry.connection_error = crate::state::connection_test_error(
+                    &*self.engine,
+                    &region,
+                    parameters.as_ref(),
+                );
+            }
+        }
+
+        let mut store = state.lock();
+        let key = (
+            input.aws_account_id.clone(),
+            input.asset_bundle_import_job_id.clone(),
+        );
+
+        // The model documents the job id as "unique while the job is running. After the job
+        // is completed, you can reuse this ID for another job" — so a job still in flight
+        // under that id is what this conflicts with, and a completed one is replaced by the
+        // job this call starts.
+        if let Some(running) = store
+            .asset_bundle_import_job(&input.aws_account_id, &input.asset_bundle_import_job_id)
+            .filter(|record| !record.is_terminal_at(now))
+        {
+            return Err(StartAssetBundleImportJobErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::asset_bundle_import_job_running_message(
+                        &running.arn,
+                        running.job_status_at(now),
+                    )),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        }
+
+        // The model documents the allowance: each account can run up to five import jobs
+        // concurrently, which is what the jobs still in flight are counted against.
+        if store.running_asset_bundle_import_jobs(&input.aws_account_id, now)
+            >= crate::state::MAX_CONCURRENT_ASSET_BUNDLE_IMPORT_JOBS
+        {
+            return Err(StartAssetBundleImportJobErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(crate::state::asset_bundle_import_job_limit_message(
+                        &input.aws_account_id,
+                        crate::state::MAX_CONCURRENT_ASSET_BUNDLE_IMPORT_JOBS,
+                    )),
+                    // `ExceptionResourceType` declares no member for an import job, so this
+                    // refusal reports none rather than an unmodelled value.
+                    resource_type: None,
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        }
+
+        // Both halves of the store key come from the request — the account id is an
+        // `@httpLabel` the caller chooses — so the total-records ceiling is what bounds this
+        // process, and it is charged only by a job that takes a key no job holds yet.
+        if !store.asset_bundle_import_jobs.contains_key(&key)
+            && store.asset_bundle_import_jobs.len() >= crate::state::MAX_ASSET_BUNDLE_IMPORT_JOBS
+        {
+            return Err(StartAssetBundleImportJobErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(format!(
+                        "This QuickSight emulator holds the maximum of {} asset bundle import \
+                         jobs.",
+                        crate::state::MAX_ASSET_BUNDLE_IMPORT_JOBS
+                    )),
+                    resource_type: None,
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        }
+
+        // A job started from a body keeps that body, because the read of the job reports an
+        // address this emulator serves it at — so what those bodies retain together is
+        // bounded, with the file of the job this call replaces released by it.
+        let released = store
+            .asset_bundle_import_job(&input.aws_account_id, &input.asset_bundle_import_job_id)
+            .map(|record| record.source.retained_bytes())
+            .unwrap_or_default();
+        let retained = store
+            .retained_asset_bundle_import_bytes()
+            .saturating_sub(released)
+            + source_record.retained_bytes();
+        if retained > crate::state::MAX_ASSET_BUNDLE_IMPORT_SOURCE_BYTES {
+            return Err(StartAssetBundleImportJobErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(format!(
+                        "This QuickSight emulator holds the maximum of {} bytes of asset bundle \
+                         import files.",
+                        crate::state::MAX_ASSET_BUNDLE_IMPORT_SOURCE_BYTES
+                    )),
+                    resource_type: None,
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        }
+
+        // The import is done here, out of the file the request named: the assets it carries
+        // are written into this very account, so a read of one of them answers from the
+        // record this call wrote. What it could not import is an error of the job, and
+        // `FailureAction` is what decides whether the assets it did import stay.
+        let applied = store.apply_asset_bundle_import(&plan, parsed);
+
+        store.asset_bundle_import_jobs.insert(
+            key,
+            crate::state::AssetBundleImportJobRecord {
+                arn: arn.clone(),
+                job_id: input.asset_bundle_import_job_id.clone(),
+                aws_account_id: input.aws_account_id.clone(),
+                created_time: crate::state::now_timestamp(now),
+                source: source_record,
+                override_parameters: input.override_parameters,
+                override_permissions: input.override_permissions,
+                override_tags: input.override_tags,
+                override_validation_strategy: input.override_validation_strategy,
+                failure_action,
+                errors: applied.errors,
+                rollback_errors: applied.rollback_errors,
+                // The model documents `Warnings` as the UI errors a lenient validation
+                // strategy skipped, and nothing in this emulator renders an imported
+                // analysis or dashboard, so a job collects none.
+                warnings: Vec::new(),
+                settled_status: applied.settled_status,
+                starts_at: now + crate::state::ASSET_BUNDLE_IMPORT_JOB_QUEUE_SPAN,
+                completes_at: now + crate::state::ASSET_BUNDLE_IMPORT_JOB_SPAN,
+            },
+        );
+
+        Ok(StartAssetBundleImportJobOutput {
+            arn: Some(arn),
+            asset_bundle_import_job_id: Some(input.asset_bundle_import_job_id),
+            request_id: Some(request_id),
+            status: 202,
+        })
     }
+}
+
+/// The file one start was given, as the request named it.
+enum ImportSource {
+    /// The zip's bytes, carried in the request.
+    Body(Vec<u8>),
+    /// The `S3Uri` of an object holding the zip.
+    S3Uri(String),
+}
+
+impl ImportSource {
+    /// The file `source` names, or `None` when it names none: the member is "set to either
+    /// `Body` or `S3Uri`", so a source stating both names no one file either.
+    fn named_by(source: &AssetBundleImportSource) -> Option<Self> {
+        match (&source.body, &source.s3_uri) {
+            (Some(body), None) => Some(Self::Body(body.clone())),
+            (None, Some(s3_uri)) => Some(Self::S3Uri(s3_uri.clone())),
+            _ => None,
+        }
+    }
+
+    /// What this source is recorded as, and the bytes it holds — or the job's own error when
+    /// the object store did not serve them.
+    ///
+    /// Call it with NO store guard held: reading an object awaits.
+    async fn read(
+        self,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+        region: &str,
+    ) -> (
+        crate::state::AssetBundleImportSourceRecord,
+        Result<::bytes::Bytes, AssetBundleImportJobError>,
+    ) {
+        match self {
+            Self::Body(body) => {
+                let bytes = ::bytes::Bytes::from(body);
+                (
+                    crate::state::AssetBundleImportSourceRecord::Body(bytes.clone()),
+                    Ok(bytes),
+                )
+            }
+            Self::S3Uri(s3_uri) => {
+                let read = read_s3_object(ctx, region, &s3_uri).await;
+                (
+                    crate::state::AssetBundleImportSourceRecord::S3Uri(s3_uri),
+                    read,
+                )
+            }
+        }
+    }
+}
+
+/// The bytes the object `s3_uri` names, read through this emulator's own Amazon S3, or the
+/// job error that read established.
+///
+/// The address is read by the ONE reading of such a member in this tree
+/// (`service_common::s3_uri`), which takes both spellings the member's pattern admits, and
+/// the object by the ONE read of an object (`service_common::s3_object_read`) — so what the
+/// store ANSWERED is what decides the outcome, and a URI naming no object anywhere is
+/// answered without asking anything.
+async fn read_s3_object(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    s3_uri: &str,
+) -> Result<::bytes::Bytes, AssetBundleImportJobError> {
+    use ::service_common::s3_object_read::ObjectRead;
+
+    let Some((bucket, key)) = ::service_common::s3_uri::url_object_address(s3_uri) else {
+        return Err(source_error(
+            s3_uri,
+            crate::state::ASSET_BUNDLE_IMPORT_ERROR_RESOURCE_NOT_FOUND,
+            "names no object",
+        ));
+    };
+    let read = ::service_common::s3_object_read::read_object(
+        ctx.callback(),
+        region,
+        &bucket,
+        &key,
+        None,
+        crate::state::MAX_ASSET_BUNDLE_IMPORT_S3_BYTES,
+    )
+    .await;
+    match read {
+        ObjectRead::Served(bytes) => Ok(::bytes::Bytes::from(bytes)),
+        ObjectRead::Absent => Err(source_error(
+            s3_uri,
+            crate::state::ASSET_BUNDLE_IMPORT_ERROR_RESOURCE_NOT_FOUND,
+            "is not found",
+        )),
+        ObjectRead::Denied => Err(source_error(
+            s3_uri,
+            crate::state::ASSET_BUNDLE_IMPORT_ERROR_ACCESS_DENIED,
+            "cannot be read with the permissions in force",
+        )),
+        ObjectRead::Unreadable | ObjectRead::Unanswered => Err(source_error(
+            s3_uri,
+            crate::state::ASSET_BUNDLE_IMPORT_ERROR_INVALID_PARAMETER_VALUE,
+            "could not be read",
+        )),
+    }
+}
+
+/// The error a job whose file could not be read reports: the file by the URI the request
+/// named, and what the object store established about it.
+fn source_error(s3_uri: &str, r#type: &str, outcome: &str) -> AssetBundleImportJobError {
+    crate::state::import_error(
+        None,
+        r#type,
+        format!("The asset bundle file {s3_uri} {outcome}"),
+    )
 }

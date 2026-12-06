@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! Serves an export job's asset bundle at the pre-signed URL `DescribeAssetBundleExportJob`
-//! hands out for it.
+//! hands out for it, and the file an import job was started from at the one
+//! `DescribeAssetBundleImportJob` hands out.
 //!
-//! The model documents that read as reporting a `DownloadUrl` "that contains the exported
-//! assets", and the location this emulator keeps those bundles at is this emulator itself:
-//! the read signs a URL addressing the path [`crate::state::asset_bundle_path`] gives the
-//! job's bundle, so the URL leads back here and verifies, and this route answers a `GET` on
-//! that address with the bytes the job assembled when it was started.
+//! The model documents the export's read as reporting a `DownloadUrl` "that contains the
+//! exported assets", and the import's as reporting, for a job given the bytes of a file, "an
+//! HTTPS download URL for the provided asset bundle". The location this emulator keeps both
+//! of those files at is this emulator itself: the read signs a URL addressing the path the
+//! state module gives that file ([`crate::state::asset_bundle_path`],
+//! [`crate::state::asset_bundle_import_source_path`]), so the URL leads back here and
+//! verifies, and this route answers a `GET` on that address with the bytes the job holds.
 //!
 //! The model binds no operation to those paths — a bundle is not an API call, it is the
 //! artifact the API points at — so the route is claimed through
@@ -46,13 +49,23 @@ const PLAIN_MEDIA_TYPE: &str = "text/plain; charset=utf-8";
 /// the answer is the status itself with a one-line reason, and no API error envelope.
 const NO_BUNDLE: &str = "no asset bundle at this location\n";
 
-/// Serves the download of one export job's asset bundle.
+/// Serves the download of one job's asset bundle: the bundle an export job assembled, or the
+/// file an import job was started from.
 ///
 /// Owns the shared engine, as an operation does, because the bundle it serves is the one the
-/// stored job carries: nothing is held beside the export jobs, so a download and a read of
-/// the same job cannot disagree about what was exported.
+/// stored job carries: nothing is held beside the jobs, so a download and a read of the same
+/// job cannot disagree about what that job's file is.
 pub struct AssetBundleDownloadRoute<Eng> {
     engine: Arc<Eng>,
+}
+
+/// Which job's file one address reaches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssetBundleFile {
+    /// The bundle the export job `(account, job id)` assembled.
+    Export(String, String),
+    /// The file the import job `(account, job id)` was started from.
+    ImportSource(String, String),
 }
 
 impl<Eng: Send + Sync + 'static> AssetBundleDownloadRoute<Eng> {
@@ -61,42 +74,53 @@ impl<Eng: Send + Sync + 'static> AssetBundleDownloadRoute<Eng> {
         Self { engine }
     }
 
-    /// The job whose bundle `req` asks for — its account and its id — or `None` when the
-    /// request is not a download this route serves.
+    /// The job whose file `req` asks for — which kind of job, its account and its id — or
+    /// `None` when the request is not a download this route serves.
     ///
-    /// Two things make it one: the path, read back by the same rule the address is built
-    /// from ([`crate::state::asset_bundle_address`]), and the SigV4 query authentication of
-    /// a pre-signed request ([`is_presigned`]) — which the framework has already verified by
-    /// the time this runs. Whether a job is HELD at that address is not decided here but
-    /// where the jobs are (see [`Self::stored_bundle`]), so an address for a job this store
-    /// has dropped is answered exactly as one naming a job that never existed.
-    pub fn claims(&self, req: &RtRequest) -> Option<(String, String)> {
+    /// Two things make it one: the path, read back by the same rule each address is built
+    /// from ([`crate::state::asset_bundle_address`],
+    /// [`crate::state::asset_bundle_import_source_address`]), and the SigV4 query
+    /// authentication of a pre-signed request ([`is_presigned`]) — which the framework has
+    /// already verified by the time this runs. Whether a job is HELD at that address is not
+    /// decided here but where the jobs are (see [`Self::stored_bundle`]), so an address for a
+    /// job this store has dropped is answered exactly as one naming a job that never existed.
+    pub fn claims(&self, req: &RtRequest) -> Option<AssetBundleFile> {
         if req.method() != DOWNLOAD_METHOD || !is_presigned(req.uri()) {
             return None;
         }
-        crate::state::asset_bundle_address(service_common::request_path(req.uri()))
+        let path = service_common::request_path(req.uri());
+        if let Some((aws_account_id, job_id)) = crate::state::asset_bundle_address(path) {
+            return Some(AssetBundleFile::Export(aws_account_id, job_id));
+        }
+        crate::state::asset_bundle_import_source_address(path)
+            .map(|(aws_account_id, job_id)| AssetBundleFile::ImportSource(aws_account_id, job_id))
     }
 
-    /// The bundle the job `(aws_account_id, job_id)` carries and its media type, or `None`
-    /// when this store serves no bundle at that address: it holds no job under that id — one
-    /// it never recorded, or one it no longer keeps — or the job has not reached the status
-    /// in which its bundle is ready to download.
+    /// The bytes the address `file` reaches and their media type, or `None` when this store
+    /// serves nothing there: it holds no job under that id — one it never recorded, or one it
+    /// no longer keeps — or the job holds no file to serve.
     ///
-    /// The status is read as of now, so a bundle is downloadable here exactly when
-    /// `DescribeAssetBundleExportJob` reports an address for it.
-    fn stored_bundle(
-        &self,
-        aws_account_id: &str,
-        job_id: &str,
-    ) -> Option<(&'static str, ::bytes::Bytes)> {
+    /// An export job's bundle is served only once that job has reached the status in which it
+    /// is ready, read as of now, so a bundle is downloadable here exactly when
+    /// `DescribeAssetBundleExportJob` reports an address for it. An import job's own file was
+    /// given to it by the call that started it, so it is served from that instant on — which
+    /// is likewise exactly when `DescribeAssetBundleImportJob` reports an address for it.
+    fn stored_bundle(&self, file: &AssetBundleFile) -> Option<(&'static str, ::bytes::Bytes)> {
         let state = crate::state::service_state(&*self.engine)?;
         let store = state.lock();
-        let record = store.asset_bundle_export_job(aws_account_id, job_id)?;
-        // The bytes are refcounted, so what is taken out of the critical section is a handle
-        // on the job's own bundle rather than a copy of it.
-        record
-            .downloadable_at(std::time::SystemTime::now())
-            .then(|| (record.bundle_media_type(), record.bundle.clone()))
+        match file {
+            AssetBundleFile::Export(aws_account_id, job_id) => {
+                let record = store.asset_bundle_export_job(aws_account_id, job_id)?;
+                // The bytes are refcounted, so what is taken out of the critical section is a
+                // handle on the job's own bundle rather than a copy of it.
+                record
+                    .downloadable_at(std::time::SystemTime::now())
+                    .then(|| (record.bundle_media_type(), record.bundle.clone()))
+            }
+            AssetBundleFile::ImportSource(aws_account_id, job_id) => store
+                .asset_bundle_import_source_bytes(aws_account_id, job_id)
+                .map(|bundle| (crate::state::ASSET_BUNDLE_ARCHIVE_MEDIA_TYPE, bundle)),
+        }
     }
 }
 
@@ -112,7 +136,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for AssetBundleDownloadRoute<En
         // signature over this method, this path and this query. WHICH bundle the address
         // reaches is decided by the stored jobs alone.
         let answer = match self.claims(req) {
-            Some((aws_account_id, job_id)) => match self.stored_bundle(&aws_account_id, &job_id) {
+            Some(file) => match self.stored_bundle(&file) {
                 Some((media_type, bundle)) => download_response(200, media_type, bundle),
                 None => download_response(
                     404,

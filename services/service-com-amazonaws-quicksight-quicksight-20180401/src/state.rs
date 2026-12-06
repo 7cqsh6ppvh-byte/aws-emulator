@@ -12,6 +12,8 @@
 
 mod asset_bundle_document;
 mod asset_bundle_export;
+mod asset_bundle_import;
+mod asset_bundle_import_apply;
 mod authorization;
 mod connection_target;
 mod connection_test;
@@ -30,6 +32,8 @@ mod users;
 
 pub use asset_bundle_document::*;
 pub use asset_bundle_export::*;
+pub use asset_bundle_import::*;
+pub use asset_bundle_import_apply::*;
 pub use authorization::*;
 pub use connection_target::*;
 pub use connection_test::*;
@@ -161,6 +165,14 @@ pub struct ComAmazonawsQuicksightQuicksight20180401State {
     /// download of its bundle answer from the one record this key reaches; see
     /// [`AssetBundleExportJobRecord`].
     pub asset_bundle_export_jobs: HashMap<(String, String), AssetBundleExportJobRecord>,
+    /// Asset bundle import jobs by `(AwsAccountId, AssetBundleImportJobId)`.
+    ///
+    /// The file a job was started from travels on its own record, so a read of the job and a
+    /// download of the source it reports answer from the one record this key reaches; see
+    /// [`AssetBundleImportJobRecord`]. What the job IMPORTED is not held here at all: it is
+    /// held as the assets themselves, in the maps above, which is what makes an imported
+    /// asset the asset every later read of this account reports.
+    pub asset_bundle_import_jobs: HashMap<(String, String), AssetBundleImportJobRecord>,
 }
 
 impl ComAmazonawsQuicksightQuicksight20180401State {

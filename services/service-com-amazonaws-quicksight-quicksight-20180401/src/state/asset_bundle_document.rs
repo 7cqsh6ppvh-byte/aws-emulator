@@ -407,9 +407,6 @@ fn asset_bundle_entry_path(entry: &AssetBundleEntry) -> String {
 }
 
 /// The asset bundle archive: the manifest, then one definition file per exported asset.
-///
-/// Every entry's timestamp is fixed rather than read off the clock, so one job's bundle is
-/// the same bytes however often it is downloaded.
 fn asset_bundle_archive(
     plan: &AssetBundleExportPlan<'_>,
     entries: &[AssetBundleEntry],
@@ -424,11 +421,23 @@ fn asset_bundle_archive(
             render(&asset_bundle_document(entry))?,
         ));
     }
+    write_asset_bundle_archive(&files)
+}
 
+/// The archive form an asset bundle has: one file per entry, at the path that entry is held
+/// at.
+///
+/// Every entry's timestamp is fixed rather than read off the clock, so one job's bundle is
+/// the same bytes however often it is downloaded.
+///
+/// Public because the archive form is ONE concern of this service: an export writes a bundle
+/// through this, and an import reads one back
+/// ([`super::asset_bundle_import_apply::read_asset_bundle`]).
+pub fn write_asset_bundle_archive(files: &[(String, Vec<u8>)]) -> Option<::bytes::Bytes> {
     let mut archive = ::zip::ZipWriter::new(::std::io::Cursor::new(Vec::new()));
     let options =
         ::zip::write::SimpleFileOptions::default().last_modified_time(::zip::DateTime::default());
-    for (path, document) in &files {
+    for (path, document) in files {
         archive.start_file(path, options).ok()?;
         archive.write_all(document).ok()?;
     }

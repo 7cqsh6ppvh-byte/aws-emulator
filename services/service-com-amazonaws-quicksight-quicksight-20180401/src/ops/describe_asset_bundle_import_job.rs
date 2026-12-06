@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeAssetBundleImportJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeAssetBundleImportJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeAssetBundleImportJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports one Asset Bundle import job: the status the clock has made due, the choices the
+//! job was started with, what it could not import, and the source it was started from.
 //!
 //! ## Shape of an operation
 //!
@@ -111,6 +104,8 @@
 //!   an operation on an Amazon Quick Suite subscription where the edition doesn't include
 //!   support for that operation. Amazon Quick Suite currently has Standard Edition and
 //!   Enterprise Edition. Not every operation and capability is available in every edition.
+//! * `InternalFailureException` (HTTP 500) — widened in through `extra_errors` (see below):
+//!   the shape this service reports a store it cannot reach with.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -126,9 +121,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-quicksight-quicksight-2
 // here — hence the `DescribeAssetBundleImportJobError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.quicksight#DescribeAssetBundleImportJob")]
+// `InternalFailureException` is widened in through `extra_errors`: this SERVICE models it
+// as the failure it reports when it cannot serve a request at all, and this operation's own
+// `errors` list omits it, but a handler that cannot reach the store has nothing else to
+// answer with.
+#[smithy_macros::operation_error(
+    "com.amazonaws.quicksight#DescribeAssetBundleImportJob",
+    extra_errors = ["InternalFailureException"]
+)]
 #[derive(Debug)]
 pub enum DescribeAssetBundleImportJobErrorModeled {
+    InternalFailureException(InternalFailureException),
     ResourceNotFoundException(ResourceNotFoundException),
     ThrottlingException(ThrottlingException),
     UnsupportedUserEditionException(UnsupportedUserEditionException),
@@ -185,18 +188,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeAssetBundleImportJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeAssetBundleImportJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeAssetBundleImportJob"))
+        // A report on a stored job: nothing here writes to the store. The status it reports
+        // is the one the clock has already made due, computed from the stored due instants,
+        // and the address of a submitted body is minted per read — the model documents that
+        // URL as valid for five minutes after issuance.
+        let request_id = crate::state::next_request_id();
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DescribeAssetBundleImportJobErrorModeled::InternalFailureException(
+                    InternalFailureException {
+                        message: Some("the QuickSight store is unavailable".to_string()),
+                        request_id: Some(request_id),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let region = crate::state::request_region(ctx.parts());
+        let now = std::time::SystemTime::now();
+        let store = state.lock();
+
+        let Some(record) = store
+            .asset_bundle_import_job(&input.aws_account_id, &input.asset_bundle_import_job_id)
+        else {
+            return Err(
+                DescribeAssetBundleImportJobErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::arn_not_found_message(
+                            ASSET_BUNDLE_IMPORT_JOB,
+                            &crate::state::asset_bundle_import_job_arn(
+                                &region,
+                                &input.aws_account_id,
+                                &input.asset_bundle_import_job_id,
+                            ),
+                        )),
+                        // `ExceptionResourceType` declares no member for an import job, so
+                        // this refusal reports none rather than an unmodelled value.
+                        resource_type: None,
+                        request_id: Some(request_id),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        Ok(DescribeAssetBundleImportJobOutput {
+            job_status: Some(record.job_status_at(now).to_string()),
+            errors: record.errors_at(now),
+            rollback_errors: record.rollback_errors_at(now),
+            arn: Some(record.arn.clone()),
+            created_time: Some(record.created_time),
+            asset_bundle_import_job_id: Some(record.job_id.clone()),
+            aws_account_id: Some(record.aws_account_id.clone()),
+            asset_bundle_import_source: Some(
+                crate::state::asset_bundle_import_source_description(ctx, record),
+            ),
+            override_parameters: record.override_parameters.clone(),
+            failure_action: Some(record.failure_action.clone()),
+            request_id: Some(request_id),
+            status: 200,
+            override_permissions: record.override_permissions.clone(),
+            override_tags: record.override_tags.clone(),
+            override_validation_strategy: record.override_validation_strategy.clone(),
+            // The model documents `Warnings` as the permitted errors an import encountered,
+            // and nothing in this emulator renders an imported asset, so a job that
+            // collected none reports none rather than an empty list.
+            warnings: (!record.warnings.is_empty()).then(|| record.warnings.clone()),
+        })
     }
 }
+
+/// The resource kind a miss on an import job names, as this service names the job in every
+/// other refusal about one — the kind [`crate::state::arn_not_found_message`] renders.
+const ASSET_BUNDLE_IMPORT_JOB: &str = "AssetBundleImportJob";
