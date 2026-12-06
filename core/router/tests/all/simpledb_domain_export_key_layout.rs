@@ -161,7 +161,10 @@ async fn two_exports_into_one_prefix_each_hold_only_their_own_objects() {
             .expect("the table holds two domains");
         let mut data_objects = 0;
         for key in &held {
-            if key.ends_with(MANIFEST_SUMMARY) || key.ends_with(MANIFEST_FILE) {
+            // The DATA objects of this space are the ones inside its data segment;
+            // everything beside that segment DESCRIBES the export (its marker, its two
+            // manifests and their checksums) and carries no items.
+            if !key.starts_with(&format!("{space}data/")) {
                 continue;
             }
             data_objects += 1;

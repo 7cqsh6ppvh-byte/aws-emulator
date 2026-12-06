@@ -32,6 +32,17 @@
 //! ([`super::simpledb_domains`]). Beside it the export writes the two manifests of the
 //! layout: the summary describing the export as a whole, and the manifest naming the data
 //! objects it wrote.
+//!
+//! # The artifact set
+//!
+//! What ONE export leaves in the bucket is the whole set [`export_objects`] composes — the
+//! marker that says its run began, its data files under their own names inside the data
+//! segment, the two manifests, and one checksum object per manifest — and nothing else. The
+//! set matters beyond the reading of it: a client that removes an export's artifacts removes
+//! exactly the keys of this layout, and an object an export writes at a name outside it
+//! survives that cleanup, so the bucket it was exported into can never be deleted ("All
+//! objects … in the bucket must be deleted before the bucket itself can be deleted",
+//! Amazon S3's `DeleteBucket`).
 
 use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use smithy_server_runtime::OperationContext;
@@ -39,15 +50,36 @@ use smithy_server_runtime::OperationContext;
 use super::simpledb_domains::{Domain, ItemAttributes};
 use super::StoredExport;
 
-/// The media type the export's objects are stored under: each is a JSON document.
+/// The media type the export's JSON documents are stored under — its data files and its
+/// two manifests.
 const JSON_MEDIA_TYPE: &str = "application/json";
 
-/// The name of the one data file an export of this emulator writes: every item of the
-/// domain, in one object, inside the DATA key space of the export
-/// ([`StoredExport::export_data_key_prefix`]) — which is the data object the manifest file
-/// enumerates, keyed inside the segment that separates what the export carries from the
-/// manifests that describe it.
-const DATA_FILE: &str = "items.json";
+/// The media type the export's NON-document artifacts are stored under: the marker object
+/// that carries no body at all, and the checksum objects, which carry one line of text.
+const TEXT_MEDIA_TYPE: &str = "text/plain";
+
+/// The name of the marker object an export writes at the head of its own key space, BESIDE
+/// the data segment, when its run begins.
+///
+/// It carries no body: what it says is that this export's run started writing into this key
+/// space, which is what lets a client (and the cleanup that removes an export's artifacts)
+/// find an export's space even before a manifest is in it.
+const STARTED_MARKER_FILE: &str = "_started";
+
+/// The fixed stem of every data file an export writes, inside the DATA key space of the
+/// export ([`StoredExport::export_data_key_prefix`]) — the segment that separates what the
+/// export carries from the manifests that describe it.
+///
+/// The name is completed by [`data_file_name`]: the stem, this file's own number among the
+/// export's data files and the total number of them.
+const DATA_FILE_STEM: &str = "dataFile";
+
+/// The extension every JSON document of the layout carries, data files included.
+const JSON_EXTENSION: &str = "json";
+
+/// The extension of the CHECKSUM object that accompanies each of the export's manifests
+/// ([`checksum_key`]), naming the digest its single line carries.
+const CHECKSUM_EXTENSION: &str = "md5";
 
 /// The version the manifest states for the form its data file is written in: the version
 /// of the Amazon SimpleDB API whose items that file carries.
@@ -61,11 +93,15 @@ const S3_SSE_KMS: &str = "aws:kms";
 /// The modelled `s3SseAlgorithm` value that names AWS KMS.
 const SSE_ALGORITHM_KMS: &str = "KMS";
 
-/// One object an export writes: the key it is written to, and the document it carries.
+/// One object an export writes: the key it is written to, the document it carries and the
+/// media type it is stored under.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportObject {
     pub key: String,
     pub body: String,
+    /// What the object IS, as Amazon S3 stores and serves it: a JSON document, or the one
+    /// line of text a checksum carries (and the empty marker).
+    pub media_type: &'static str,
 }
 
 /// Why an export could not write its data: the Amazon S3 answer the write was refused
@@ -150,36 +186,57 @@ impl ExportDestination {
     }
 }
 
-/// The objects the export `export` writes for `domain`: its data file, the manifest file
-/// that enumerates that data file, and the manifest summary describing the export.
+/// The objects the export `export` writes for `domain` — the WHOLE artifact set of the
+/// layout, which is what a client that removes an export's artifacts has to remove:
+///
+/// * the marker object [`STARTED_MARKER_FILE`], at the head of the export's own key space;
+/// * one data file per data object, inside the DATA segment of that space, each named by
+///   [`data_file_name`];
+/// * the manifest file enumerating those data objects, and the manifest summary describing
+///   the export, beside that segment;
+/// * for each of those two manifests, the checksum object [`checksum_key`] names, carrying
+///   the digest of the manifest's own bytes.
 ///
 /// Every key sits inside the export's own written key space
 /// ([`StoredExport::export_key_prefix`]), which carries the export's own id, so two
 /// exports of one domain into one prefix never overwrite each other. The DATA objects are
-/// keyed one segment deeper ([`StoredExport::export_data_key_prefix`]) while the two
-/// manifests sit beside that segment, so a client that lists the prefix it asked for selects
-/// the export's items by that segment and reads everything outside it as metadata. The
-/// summary carries the exported domain and the total of items this export really carried,
-/// and the manifest file names each data object under `dataFileS3Key` — as written, so a
-/// client that parses the manifest and a client that lists the prefix agree.
+/// keyed one segment deeper ([`StoredExport::export_data_key_prefix`]) while everything that
+/// DESCRIBES the export sits beside that segment, so a client that lists the prefix it asked
+/// for selects the export's items by that segment and reads everything outside it as
+/// metadata. The summary carries the exported domain and the total of items this export
+/// really carried, and the manifest file names each data object under `dataFileS3Key` — as
+/// written, so a client that parses the manifest and a client that lists the prefix agree.
 pub fn export_objects(export: &StoredExport, domain: &Domain) -> Vec<ExportObject> {
     let items: Vec<::serde_json::Value> = domain
         .items()
         .map(|(name, attributes)| item_document(name, attributes))
         .collect();
     let item_count = items.len();
-    let data_key = format!(
-        "{prefix}{DATA_FILE}",
-        prefix = export.export_data_key_prefix()
-    );
     // ONE document carrying the exported items in order, so a reader parses the data file
     // whole and walks the items it holds; a domain holding none is an empty list rather
     // than no file, because the export of an empty domain is still an export that ran.
-    let data_files: Vec<(String, usize)> = vec![(data_key.clone(), item_count)];
-    let data = ::serde_json::Value::Array(items).to_string();
+    let bodies: Vec<String> = vec![::serde_json::Value::Array(items).to_string()];
+    let written = bodies.len();
+    let data: Vec<ExportObject> = bodies
+        .into_iter()
+        .enumerate()
+        .map(|(index, body)| ExportObject {
+            key: format!(
+                "{prefix}{file}",
+                prefix = export.export_data_key_prefix(),
+                file = data_file_name(index + 1, written),
+            ),
+            body,
+            media_type: JSON_MEDIA_TYPE,
+        })
+        .collect();
     // One entry per data object this export wrote, each naming the object's own key and
     // how many items travel in it — the list a reader parses whole and walks, however many
     // data objects an export writes.
+    let data_files: Vec<(String, usize)> = data
+        .iter()
+        .map(|object| (object.key.clone(), item_count))
+        .collect();
     let manifest_file = data_file_entries(&data_files);
     let summary = ::serde_json::json!({
         "version": EXPORT_FORMAT_VERSION,
@@ -190,20 +247,64 @@ pub fn export_objects(export: &StoredExport, domain: &Domain) -> Vec<ExportObjec
         "s3KeyPrefix": export.s3_key_prefix,
         "itemsCount": item_count,
     });
-    vec![
-        ExportObject {
-            key: data_key,
-            body: data,
-        },
-        ExportObject {
-            key: export.manifest_file_key(),
-            body: manifest_file,
-        },
-        ExportObject {
-            key: export.manifest_key(),
-            body: summary.to_string(),
-        },
-    ]
+    // The marker first: it says this export's run started writing into this key space, so
+    // it is there from the first object onwards rather than after the data.
+    let mut objects = vec![ExportObject {
+        key: format!(
+            "{prefix}{STARTED_MARKER_FILE}",
+            prefix = export.export_key_prefix()
+        ),
+        body: String::new(),
+        media_type: TEXT_MEDIA_TYPE,
+    }];
+    objects.extend(data);
+    // Each manifest is followed by the checksum object of its own bytes, so a client that
+    // fetched a manifest can tell it read the document this export wrote.
+    for (key, body) in [
+        (export.manifest_file_key(), manifest_file),
+        (export.manifest_key(), summary.to_string()),
+    ] {
+        let digest = checksum_of(&body);
+        let checksum = checksum_key(&key);
+        objects.push(ExportObject {
+            key,
+            body,
+            media_type: JSON_MEDIA_TYPE,
+        });
+        objects.push(ExportObject {
+            key: checksum,
+            body: digest,
+            media_type: TEXT_MEDIA_TYPE,
+        });
+    }
+    objects
+}
+
+/// The name of the data file that is number `number` of the `written` data files this one
+/// export wrote: the layout's fixed stem, this file's own 1-based number among them and how
+/// many there are, then the document's extension — so a reader of a key alone knows which
+/// of how many data files it holds.
+fn data_file_name(number: usize, written: usize) -> String {
+    format!("{DATA_FILE_STEM}_{number}_{written}.{JSON_EXTENSION}")
+}
+
+/// The key of the checksum object that accompanies the document at `key`: the same name
+/// with the digest's own extension ([`CHECKSUM_EXTENSION`]) in place of the document's, so
+/// the two sit beside each other under one name.
+fn checksum_key(key: &str) -> String {
+    let stem = key
+        .strip_suffix(&format!(".{JSON_EXTENSION}"))
+        .unwrap_or(key);
+    format!("{stem}.{CHECKSUM_EXTENSION}")
+}
+
+/// The digest a checksum object of this layout carries for `body`: its MD5, lowercase
+/// hexadecimal, computed by the maintained implementation of that digest rather than by
+/// anything written here.
+fn checksum_of(body: &str) -> String {
+    use ::md5::Digest;
+
+    ::hex::encode(::md5::Md5::digest(body.as_bytes()))
 }
 
 /// The body of an export's manifest file: one document per data object, each naming that
@@ -263,7 +364,7 @@ pub async fn run_export(
             .put_object()
             .bucket(&destination.bucket)
             .key(&object.key)
-            .content_type(JSON_MEDIA_TYPE)
+            .content_type(object.media_type)
             .body(::aws_sdk_s3::primitives::ByteStream::from(
                 object.body.clone().into_bytes(),
             ));
@@ -367,7 +468,10 @@ mod tests {
     /// service-fixed segment, the export's own id and the exported domain; the DATA file is
     /// keyed one segment deeper, inside the export's data key space, while the two manifests
     /// sit beside that segment; the data file carries one record per item of the domain with
-    /// that item's own attributes, and the summary counts those items.
+    /// that item's own attributes, and the summary counts those items. The whole artifact
+    /// SET of the layout — the marker and the manifests' checksums beside these three — is
+    /// asserted over the assembled emulator by
+    /// `tests/all/export_artifact_set.rs`.
     #[test]
     fn the_written_objects_are_the_domains_items_and_the_manifests() {
         let rows: &[ObjectsRow<'_>] = &[
@@ -392,7 +496,11 @@ mod tests {
             let domain = store.domain("orders").expect("the seeded domain");
             let objects = export_objects(&export, domain);
             let keyed = |key: &str| objects.iter().find(|object| object.key == key).cloned();
-            let data_key = format!("{}{DATA_FILE}", export.export_data_key_prefix());
+            let data_key = format!(
+                "{}{}",
+                export.export_data_key_prefix(),
+                data_file_name(1, 1)
+            );
             let data = keyed(&data_key).unwrap_or_else(|| {
                 panic!("case {case:?}: the data object {data_key:?} must be written, got {objects:?}")
             });

@@ -40,6 +40,9 @@ aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", 
 # (`HmacSHA1` and `HmacSHA256`, whose digest is `sha2` above).
 hmac = "0.12"
 sha1 = "0.10"
+# `md-5`: the digest a checksum object of the export layout carries for the manifest it
+# accompanies (`src/state/domain_export_run.rs`).
+md-5 = "0.10"
 # `base64`: that signature travels base64-encoded.
 base64 = "0.22"
 # `percent-encoding`: the canonical encoding of the parameters that signature is computed

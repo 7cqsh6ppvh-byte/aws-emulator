@@ -49,6 +49,11 @@ const DATA_SEGMENT: &str = "data";
 const MANIFEST_SUMMARY: &str = "manifest-summary.json";
 const MANIFEST_FILE: &str = "manifest-file.json";
 
+/// How many artifacts of the layout sit OUTSIDE the data segment: the `_started` marker, the
+/// two manifests and one checksum object per manifest, each named in
+/// `all/export_artifact_set.rs`.
+const METADATA_ARTIFACTS: usize = 5;
+
 /// The bucket every export below is pointed at — a name the modelled `S3BucketName` pattern
 /// admits, so no row is refused on it.
 const BUCKET: &str = "data-key-space-bucket";
@@ -235,9 +240,12 @@ async fn an_exports_data_objects_are_keyed_inside_its_data_segment() {
                 "case {case:?}: the manifest {beside:?} sits beside {inside:?}"
             );
         }
+        // Everything outside the data segment is the export's metadata: the marker at the
+        // head of its key space, the two manifests and one checksum object per manifest —
+        // the set `all/export_artifact_set.rs` pins name by name.
         assert_eq!(
             objects.len(),
-            data.len() + 2,
+            data.len() + METADATA_ARTIFACTS,
             "case {case:?}: everything outside the data segment is the export's metadata, \
              got {keys:?}"
         );

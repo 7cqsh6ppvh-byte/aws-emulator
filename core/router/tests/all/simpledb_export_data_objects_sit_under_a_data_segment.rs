@@ -31,6 +31,7 @@ use crate::simpledb_domain_export_writes_its_items_to_s3::{
 use crate::simpledb_export_artifacts_are_located_by_listing::{
     exported_key_space, Row, MANIFEST_FILE, MANIFEST_SUMMARY,
 };
+use crate::simpledb_export_artifacts_delete_then_the_bucket::METADATA_ARTIFACTS;
 
 /// The fixed segment the export's data objects are keyed inside, spelled out here rather than
 /// taken from the service's own constant, so a changed layout fails this suite.
@@ -120,11 +121,22 @@ async fn an_exports_data_objects_sit_inside_its_data_segment_and_its_manifests_b
                 "case {case:?}: the manifest {beside:?} sits beside the data segment"
             );
         }
-        assert_eq!(
-            held.len(),
-            data_keys.len() + 2,
-            "case {case:?}: everything outside the data segment is the export's metadata, got \
-             {held:?}"
+        // Everything outside the data segment is what DESCRIBES the export — the marker at
+        // the head of its key space, the two manifests and one checksum object per manifest
+        // — the set `all/simpledb_export_artifacts_delete_then_the_bucket.rs` names.
+        let metadata: Vec<String> = METADATA_ARTIFACTS
+            .iter()
+            .map(|artifact| format!("{space}{artifact}"))
+            .collect();
+        let outside: Vec<&&String> = held
+            .iter()
+            .filter(|key| !key.starts_with(&data_space))
+            .collect();
+        assert!(
+            outside.len() == metadata.len()
+                && metadata.iter().all(|key| held.contains(&key)),
+            "case {case:?}: everything outside the data segment is the export's metadata \
+             {metadata:?}, got {outside:?}"
         );
 
         // The manifest file names the data objects AS WRITTEN, so a client that parses the
