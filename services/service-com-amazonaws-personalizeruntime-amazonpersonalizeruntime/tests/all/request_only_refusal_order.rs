@@ -153,10 +153,13 @@ const NO_INFERENCE_TARGET: &str = "campaignArn or recommenderArn required.";
 /// gave (`refusal_wording.rs` owns the sentence itself).
 const NO_CAMPAIGN_NAMED: &str = "The given campaign ARN is invalid: null";
 
-/// The refusal for `numResults` past the maximum that applies to the request.
-fn num_results_past(requested: usize, max: usize) -> String {
+/// The refusal for `numResults` past the maximum that applies to the request: the member
+/// path and the bound it broke, and no byte of the value the caller sent — the one
+/// constraint-clause dialect this service states, in a handler exactly as at its boundary
+/// (`constraint_clause_value_withholding.rs` owns that rule).
+fn num_results_past(max: usize) -> String {
     format!(
-        "Value '{requested}' at 'numResults' failed to satisfy constraint: Member must have value \
+        "Value at 'numResults' failed to satisfy constraint: Member must have value \
          less than or equal to {max}"
     )
 }
@@ -171,19 +174,21 @@ fn merged(base: &Value, patch: &Value) -> Value {
 }
 
 /// The refusal for a `metadataColumns` map key other than the documented one: "The map
-/// key is `ITEMS`" (`GetRecommendationsRequest$metadataColumns` doc).
-fn metadata_key_past(key: &str) -> String {
+/// key is `ITEMS`" (`GetRecommendationsRequest$metadataColumns` doc). It names the member
+/// and the requirement and no key, so it is the same clause whichever key the request sent.
+fn metadata_key_refusal() -> String {
     format!(
-        "Value '{key}' at 'metadataColumns' failed to satisfy constraint: the map key must be \
+        "Value at 'metadataColumns' failed to satisfy constraint: the map key must be \
          {METADATA_DATASET_ITEMS}"
     )
 }
 
 /// The refusal for more `metadataColumns` than "The maximum number of columns you can
-/// provide is 10." (`GetRecommendationsRequest$metadataColumns` doc).
-fn metadata_columns_past(count: usize) -> String {
+/// provide is 10." (`GetRecommendationsRequest$metadataColumns` doc). It names the member
+/// and the cap, never the count the request sent.
+fn metadata_columns_refusal() -> String {
     format!(
-        "Value '{count}' at 'metadataColumns' failed to satisfy constraint: at most \
+        "Value at 'metadataColumns' failed to satisfy constraint: at most \
          {MAX_METADATA_COLUMNS} columns can be provided"
     )
 }
@@ -277,12 +282,12 @@ fn table(route: &str) -> (Value, Vec<Resource>, Vec<RequestOnly>) {
                 RequestOnly {
                     case: "numResults one past its maximum",
                     members: json!({ "numResults": MAX_NUM_RESULTS + 1 }),
-                    refusal: num_results_past(MAX_NUM_RESULTS + 1, MAX_NUM_RESULTS),
+                    refusal: num_results_past(MAX_NUM_RESULTS),
                 },
                 RequestOnly {
                     case: "numResults far past its maximum",
                     members: json!({ "numResults": MAX_NUM_RESULTS * 3 }),
-                    refusal: num_results_past(MAX_NUM_RESULTS * 3, MAX_NUM_RESULTS),
+                    refusal: num_results_past(MAX_NUM_RESULTS),
                 },
                 RequestOnly {
                     case: "numResults one past the lower maximum a metadata request gets",
@@ -290,34 +295,31 @@ fn table(route: &str) -> (Value, Vec<Resource>, Vec<RequestOnly>) {
                         "numResults": MAX_NUM_RESULTS_WITH_METADATA + 1,
                         "metadataColumns": { "ITEMS": [COLUMN_GENRE] },
                     }),
-                    refusal: num_results_past(
-                        MAX_NUM_RESULTS_WITH_METADATA + 1,
-                        MAX_NUM_RESULTS_WITH_METADATA,
-                    ),
+                    refusal: num_results_past(MAX_NUM_RESULTS_WITH_METADATA),
                 },
                 RequestOnly {
                     case: "a metadataColumns map key naming another dataset type",
                     members: json!({ "metadataColumns": { "INTERACTIONS": [COLUMN_GENRE] } }),
-                    refusal: metadata_key_past("INTERACTIONS"),
+                    refusal: metadata_key_refusal(),
                 },
                 RequestOnly {
                     case: "a metadataColumns map key that is the right word in the wrong case",
                     members: json!({ "metadataColumns": { "items": [COLUMN_GENRE] } }),
-                    refusal: metadata_key_past("items"),
+                    refusal: metadata_key_refusal(),
                 },
                 RequestOnly {
                     case: "one metadataColumns column past the documented maximum",
                     members: json!({
                         "metadataColumns": { "ITEMS": column_names(MAX_METADATA_COLUMNS + 1) },
                     }),
-                    refusal: metadata_columns_past(MAX_METADATA_COLUMNS + 1),
+                    refusal: metadata_columns_refusal(),
                 },
                 RequestOnly {
                     case: "far more metadataColumns columns than the documented maximum",
                     members: json!({
                         "metadataColumns": { "ITEMS": column_names(MAX_METADATA_COLUMNS * 3) },
                     }),
-                    refusal: metadata_columns_past(MAX_METADATA_COLUMNS * 3),
+                    refusal: metadata_columns_refusal(),
                 },
                 RequestOnly {
                     case: "a promotion with no name",
@@ -363,23 +365,17 @@ fn table(route: &str) -> (Value, Vec<Resource>, Vec<RequestOnly>) {
                 RequestOnly {
                     case: "numResults one past its maximum",
                     members: json!({ "numResults": MAX_NUM_ACTION_RESULTS + 1 }),
-                    refusal: num_results_past(
-                        MAX_NUM_ACTION_RESULTS + 1,
-                        MAX_NUM_ACTION_RESULTS,
-                    ),
+                    refusal: num_results_past(MAX_NUM_ACTION_RESULTS),
                 },
                 RequestOnly {
                     case: "numResults far past its maximum",
                     members: json!({ "numResults": MAX_NUM_ACTION_RESULTS * 5 }),
-                    refusal: num_results_past(
-                        MAX_NUM_ACTION_RESULTS * 5,
-                        MAX_NUM_ACTION_RESULTS,
-                    ),
+                    refusal: num_results_past(MAX_NUM_ACTION_RESULTS),
                 },
                 RequestOnly {
                     case: "numResults at the maximum of the sibling operation, past this one's",
                     members: json!({ "numResults": MAX_NUM_RESULTS }),
-                    refusal: num_results_past(MAX_NUM_RESULTS, MAX_NUM_ACTION_RESULTS),
+                    refusal: num_results_past(MAX_NUM_ACTION_RESULTS),
                 },
             ],
         ),
@@ -431,14 +427,14 @@ fn table(route: &str) -> (Value, Vec<Resource>, Vec<RequestOnly>) {
                 RequestOnly {
                     case: "a metadataColumns map key naming another dataset type",
                     members: json!({ "metadataColumns": { "USERS": [COLUMN_GENRE] } }),
-                    refusal: metadata_key_past("USERS"),
+                    refusal: metadata_key_refusal(),
                 },
                 RequestOnly {
                     case: "one metadataColumns column past the documented maximum",
                     members: json!({
                         "metadataColumns": { "ITEMS": column_names(MAX_METADATA_COLUMNS + 1) },
                     }),
-                    refusal: metadata_columns_past(MAX_METADATA_COLUMNS + 1),
+                    refusal: metadata_columns_refusal(),
                 },
             ],
         ),
@@ -495,10 +491,11 @@ fn metadata_bounded_member(route: &str, size: usize) -> Value {
     }
 }
 
-/// The refusal that member earns at `size`, past the maximum `max`.
-fn past_the_bound(route: &str, size: usize, max: usize) -> String {
+/// The refusal the bounded member of `route` earns past the maximum `max`: the member
+/// path and the bound, in neither case the size the request sent.
+fn past_the_bound(route: &str, max: usize) -> String {
     match route {
-        RECOMMENDATIONS => num_results_past(size, max),
+        RECOMMENDATIONS => num_results_past(max),
         PERSONALIZE_RANKING => format!("Length of 'inputList' cannot be greater than {max}"),
         other => panic!("case {other}: no metadata-bounded member for this route"),
     }
@@ -559,9 +556,9 @@ async fn a_metadata_columns_key_naming_no_items_column_is_refused_for_that_key()
                 );
                 assert_eq!(
                     refusal.message,
-                    metadata_key_past(key),
+                    metadata_key_refusal(),
                     "case {case}: expected the map-key refusal {:?}, got {:?}",
-                    metadata_key_past(key),
+                    metadata_key_refusal(),
                     refusal.message
                 );
             }
@@ -592,10 +589,10 @@ async fn a_metadata_columns_key_naming_no_items_column_bounds_by_the_otherwise_m
             );
             assert_eq!(
                 refusal.message,
-                past_the_bound(route, size, MAX_NUM_RESULTS),
+                past_the_bound(route, MAX_NUM_RESULTS),
                 "case {case}: expected the bound a request including no metadata gets, {:?}, \
                  got {:?}",
-                past_the_bound(route, size, MAX_NUM_RESULTS),
+                past_the_bound(route, MAX_NUM_RESULTS),
                 refusal.message
             );
         }
@@ -827,14 +824,14 @@ async fn a_column_list_past_the_cap_is_refused_before_the_member_whose_bound_it_
                 );
                 assert_eq!(
                     refusal.message,
-                    metadata_columns_past(columns),
+                    metadata_columns_refusal(),
                     "case {case}: expected the column-count refusal {:?}, got {:?}",
-                    metadata_columns_past(columns),
+                    metadata_columns_refusal(),
                     refusal.message
                 );
                 assert_ne!(
                     refusal.message,
-                    past_the_bound(route, size, MAX_NUM_RESULTS_WITH_METADATA),
+                    past_the_bound(route, MAX_NUM_RESULTS_WITH_METADATA),
                     "case {case}: a bound must not be taken from a column list the service \
                      refuses, got {:?}",
                     refusal.message
@@ -872,10 +869,10 @@ async fn a_column_list_at_the_cap_lowers_the_bound_the_member_is_measured_agains
             );
             assert_eq!(
                 refusal.message,
-                past_the_bound(route, size, MAX_NUM_RESULTS_WITH_METADATA),
+                past_the_bound(route, MAX_NUM_RESULTS_WITH_METADATA),
                 "case {case}: expected the lower maximum an admitted column list fixes, {:?}, \
                  got {:?}",
-                past_the_bound(route, size, MAX_NUM_RESULTS_WITH_METADATA),
+                past_the_bound(route, MAX_NUM_RESULTS_WITH_METADATA),
                 refusal.message
             );
         }
@@ -904,14 +901,14 @@ async fn a_request_at_the_cap_and_at_its_lowered_bound_passes_every_request_only
         let refusal = emulator.refusal(route, body).await;
         assert_ne!(
             refusal.message,
-            metadata_columns_past(MAX_METADATA_COLUMNS),
+            metadata_columns_refusal(),
             "case {case}: a column list AT the documented cap must not be refused for the cap, \
              got {:?}",
             refusal.message
         );
         assert_ne!(
             refusal.message,
-            past_the_bound(route, size, MAX_NUM_RESULTS_WITH_METADATA),
+            past_the_bound(route, MAX_NUM_RESULTS_WITH_METADATA),
             "case {case}: a bounded member AT its maximum must not be refused for the bound, \
              got {:?}",
             refusal.message
@@ -1042,9 +1039,9 @@ async fn numresults_past_its_documented_maximum_is_answered_whatever_campaign_th
                 );
                 assert_eq!(
                     refusal.message,
-                    num_results_past(requested, max),
+                    num_results_past(max),
                     "case {case}: expected the bound clause {:?}, got {:?}",
-                    num_results_past(requested, max),
+                    num_results_past(max),
                     refusal.message
                 );
                 assert!(

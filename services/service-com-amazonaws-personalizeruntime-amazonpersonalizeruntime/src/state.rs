@@ -101,9 +101,19 @@ pub mod scoring;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use ::aws_smithy_schema_server::ViolationKind;
+
 pub use authorization::authorization_refusal;
 pub use filter::{BoundFilter, Entity, EntryFacts, FilterExpression, FilterKind};
 pub use ingested::{Ingested, RecordedInteractions};
+
+/// The member path a clause about the number of results to compute names.
+const NUM_RESULTS_PATH: &str = "numResults";
+
+/// The member path a clause about the requested metadata columns names — the map
+/// member itself, which is where every `metadataColumns` rule is stated: its key, its
+/// column count and the columns it names are all facts about that one member.
+const METADATA_COLUMNS_PATH: &str = "metadataColumns";
 
 /// The only `metadataColumns` map key the service accepts: "The map key is
 /// `ITEMS`" (`GetRecommendationsRequest$metadataColumns` /
@@ -803,6 +813,31 @@ impl Denied {
         Self(message.into())
     }
 
+    /// The refusal for a value a HANDLER measured against a requirement — a documented
+    /// bound the model does not carry, or a documented map key — stated as a
+    /// constraint-violation clause: the member path and the requirement the value broke,
+    /// and no byte of the value the request sent.
+    ///
+    /// Withholding the value is not this function's own choice: it is the clause the
+    /// BOUNDARY already answers for every constraint the model DOES carry, because
+    /// `crate::service`'s refusal seam hands the shared renderer a predicate that holds
+    /// for every member path, whatever constraint the value broke. A requirement checked
+    /// in a handler is the same statement about the same request member, so it is stated
+    /// the same way and from ONE place: a client that lifts the clause out of the message
+    /// reads one dialect whichever side of the boundary refused its value, and the same
+    /// member cannot come back quoting the value under one requirement and withholding it
+    /// under another.
+    ///
+    /// `requirement` is the `Member must …` sentence the framework words for a modelled
+    /// constraint class ([`::service_common::validation_message::requirement`]) or, for a
+    /// documented rule no constraint class expresses, this service's own sentence for that
+    /// rule.
+    pub fn constraint(member_path: &str, requirement: &str) -> Self {
+        Self::invalid(format!(
+            "Value at '{member_path}' failed to satisfy constraint: {requirement}"
+        ))
+    }
+
     /// The refusal for a well-formed resource ARN the registry cannot resolve to an
     /// ACTIVE campaign, recommender or filter.
     ///
@@ -997,29 +1032,36 @@ pub fn require_reference(
 /// `numResults` carries `@default: 0` in the model and the real service treats
 /// absent-or-zero as the documented default, so `0` selects `default`. Above `max`
 /// the request is refused naming the member and the bound, the way a service states a
-/// constraint the model does not carry.
+/// constraint the model does not carry ([`Denied::constraint`]).
 pub fn effective_num_results(
     requested: i32,
     default: usize,
     max: usize,
 ) -> Result<usize, Denied> {
     if requested < 0 {
-        return Err(Denied::invalid(format!(
-            "Value '{requested}' at 'numResults' failed to satisfy constraint: Member must have \
-             value greater than or equal to 0"
-        )));
+        return Err(num_results_outside(ViolationKind::MinValue("0".to_string())));
     }
     let requested = requested as usize;
     if requested == 0 {
         return Ok(default);
     }
     if requested > max {
-        return Err(Denied::invalid(format!(
-            "Value '{requested}' at 'numResults' failed to satisfy constraint: Member must have \
-             value less than or equal to {max}"
-        )));
+        return Err(num_results_outside(ViolationKind::MaxValue(max.to_string())));
     }
     Ok(requested)
+}
+
+/// The refusal `numResults` earns for a numeric bound it is outside of.
+///
+/// The REQUIREMENT half is the framework's own sentence for that bound class
+/// ([`::service_common::validation_message::requirement`]) rather than one spelled here,
+/// so the documented maximum this crate checks reads exactly like the `@range` minimum
+/// the model carries and the boundary answers.
+fn num_results_outside(kind: ViolationKind) -> Denied {
+    Denied::constraint(
+        NUM_RESULTS_PATH,
+        &::service_common::validation_message::requirement(kind),
+    )
 }
 
 /// The Items-dataset columns the stored catalog carries, across every entry.
@@ -1064,11 +1106,10 @@ fn capped_items_columns(
         return Ok(None);
     };
     if requested.len() > MAX_METADATA_COLUMNS {
-        return Err(Denied::invalid(format!(
-            "Value '{}' at 'metadataColumns' failed to satisfy constraint: at most \
-             {MAX_METADATA_COLUMNS} columns can be provided",
-            requested.len()
-        )));
+        return Err(Denied::constraint(
+            METADATA_COLUMNS_PATH,
+            &format!("at most {MAX_METADATA_COLUMNS} columns can be provided"),
+        ));
     }
     Ok(Some(requested))
 }
@@ -1129,18 +1170,17 @@ pub fn requested_metadata_columns(
     metadata_columns: Option<&HashMap<String, Vec<String>>>,
 ) -> Result<Option<&[String]>, Denied> {
     if let Some(metadata_columns) = metadata_columns {
-        // The map is modelled `len 0..1`, so one key is the ordinary case; a request that
-        // sent several is walked in key order, so the key the refusal names is the same on
-        // every run rather than whichever one the hash order visited first.
-        let mut datasets: Vec<&String> = metadata_columns.keys().collect();
-        datasets.sort();
-        for dataset in datasets {
-            if dataset != METADATA_DATASET_ITEMS {
-                return Err(Denied::invalid(format!(
-                    "Value '{dataset}' at 'metadataColumns' failed to satisfy constraint: the map \
-                     key must be {METADATA_DATASET_ITEMS}"
-                )));
-            }
+        // The clause names the member and the requirement and no key
+        // ([`Denied::constraint`]), so it is the same clause whichever key broke the rule
+        // and whichever order a map carrying several of them is walked in.
+        if metadata_columns
+            .keys()
+            .any(|dataset| dataset != METADATA_DATASET_ITEMS)
+        {
+            return Err(Denied::constraint(
+                METADATA_COLUMNS_PATH,
+                &format!("the map key must be {METADATA_DATASET_ITEMS}"),
+            ));
         }
     }
     capped_items_columns(metadata_columns)
@@ -1171,10 +1211,10 @@ pub fn metadata_columns_in_catalog(
     let mut columns: Vec<String> = Vec::new();
     for column in requested {
         if !columns_in_catalog.contains(column) {
-            return Err(Denied::invalid(format!(
-                "Value '{column}' at 'metadataColumns' failed to satisfy constraint: the column is \
-                 not in the Items dataset"
-            )));
+            return Err(Denied::constraint(
+                METADATA_COLUMNS_PATH,
+                "the column is not in the Items dataset",
+            ));
         }
         if !columns.contains(column) {
             columns.push(column.clone());
