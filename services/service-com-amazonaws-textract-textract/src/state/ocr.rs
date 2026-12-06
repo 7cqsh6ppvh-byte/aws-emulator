@@ -348,9 +348,36 @@ const MAX_INDENT: usize = 100;
 const WEAK_MARK_MATCH: f32 = 0.1;
 
 /// How wide one mark of a line may be, in that line's capital heights, before the
-/// segmentation looks for a cut inside it: no Latin character is wider than its own
-/// capitals by this much, so a run of ink that is holds more than one character.
+/// segmentation looks INSIDE it for the characters it holds: a run wider than this is wider
+/// than the Latin characters a page's words are set with, so it may hold more than one of
+/// them — which is a reason to look, not a verdict. What a run that IS one wide character
+/// ([`one_character`]) is then read as is settled by the naming, as it is for a narrower run.
 const MAX_MARK_WIDTH: f32 = 1.2;
+
+/// How much wider than the widest glyph the recogniser holds a template for the ink of ONE
+/// character may still measure: a fifth.
+///
+/// A mark's box is the ink past the floor that tells ink from ground, and a page's own
+/// rendering leaves a halo around every stroke it draws — a page drawn small and ENLARGED most
+/// of all, where every stroke is a ramp pixels wide. So the ink of one character measures
+/// wider on the page than the template it was drawn from does, and ink is more than one
+/// character only when it is wider than the widest glyph by more than that halo
+/// ([`one_character`]).
+const WIDEST_WITH_HALO: f32 = 1.2;
+
+/// How wide the ink of ONE character of a line whose capitals stand `cap` pixels tall may
+/// measure: the widest glyph the recogniser holds a template for ([`glyphs::widest_glyph`]),
+/// and the halo the page's own rendering leaves around it ([`WIDEST_WITH_HALO`]).
+///
+/// What it is FOR: ink wider than this holds more than one character whatever single character
+/// its joined ink is shaped like, so a division of it stands in place of the whole whatever
+/// the two are named ([`cut_apart`]). A ceiling set BELOW the widest glyph would force that on
+/// a `W`, an `M` or a percent sign standing on its own, and read the one character it is as
+/// the two its halves are shaped like. Which runs are looked INTO at all is a lower bar
+/// ([`MAX_MARK_WIDTH`]): looking costs a comparison, while this decides a reading.
+fn one_character(cap: f32) -> f32 {
+    glyphs::widest_glyph() * WIDEST_WITH_HALO * cap
+}
 
 /// How wide one mark of a line may be, as a multiple of the width of that line's OWN marks,
 /// before the segmentation looks for a cut inside it.
@@ -436,7 +463,12 @@ const CUT_VALLEY: f32 = 2.0;
 /// that column what a character is worth leaves the pieces of such a run unable to pay for
 /// the cut however well each of them is named, which reads two round letters as whatever one
 /// mark their joined ink is shaped like.
-const CUT_COST: f32 = 0.05;
+///
+/// Enough of it, though, that a cut THROUGH a stroke does not pay: the halves of a `W`, an
+/// `M` or an `X` are each shaped like a letter of their own, so what separates a letter whose
+/// middle the cut would cross from two letters whose halo it would cross is the ink in that
+/// column and nothing else.
+const CUT_COST: f32 = 0.15;
 
 /// The marks a NUMBER is written with besides its figures: the point of a decimal fraction, the
 /// comma of a thousands group, the solidus of a date, the hyphen of a range or a negative, the
@@ -2775,6 +2807,7 @@ fn cut_apart(
     starts.push(run.x1 + 1);
     let last = starts.len() - 1;
     let widest = glyphs::widest_glyph() * line.cap;
+    let one_character = one_character(line.cap);
     // The best-named sequence of pieces from each start onwards, found from the right so
     // each piece is named once.
     let mut best = vec![f32::MIN; starts.len()];
@@ -2854,9 +2887,10 @@ fn cut_apart(
     // is not one character:
     //
     // * it is wider than one character of this line can be. No face sets a character wider
-    //   than the widest the bank holds a template for, over the line's own capitals
-    //   ([`glyphs::widest_glyph`]), so ink wider than that is more than one character and any
-    //   division of it that names characters at all stands in its place;
+    //   than the widest the bank holds a template for, over the line's own capitals and the
+    //   halo the page's rendering leaves around a stroke ([`one_character`]), so ink wider
+    //   than that is more than one character and any division of it that names characters at
+    //   all stands in its place;
     // * its own name is no character of a WORD ([`LookInside::character`]) while a division of
     //   it leaves nothing but characters of one, each named as well as the line's own marks
     //   are ([`LookInside::floor`]). The words of a page are set with letters and figures, so a
@@ -2878,7 +2912,8 @@ fn cut_apart(
         true
     };
     let held_apart = cuts_value > f32::MIN
-        && ((run.width() as f32) > widest || (!look.character && divides_into_characters()));
+        && ((run.width() as f32) > one_character
+            || (!look.character && divides_into_characters()));
     let standing = if held_apart {
         f32::MIN
     } else {

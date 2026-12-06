@@ -1870,6 +1870,10 @@ pub async fn read_submitted_document(
 /// The ONLY source of a document's text. It extracts what is really there or refuses;
 /// it never derives, guesses or fabricates content. See the module docs for the cases.
 ///
+/// `reads` is how many pages of the document the operation reading it processes ([`Reads`]):
+/// the page count a document states is a fact about the document, so a document of more pages
+/// than that operation processes is refused from that count before any page of it is decoded.
+///
 /// CPU-bound for a raster: a request path reaches it through [`read_document`], which
 /// runs it on the blocking pool.
 pub fn read_content(
@@ -2065,15 +2069,20 @@ impl Reads {
 
 /// `Err` when a SYNCHRONOUS read path cannot take `content` on, for the pages it holds.
 ///
-/// Amazon Textract splits its page ceiling by path: an asynchronous job reads a document of
-/// many pages ([`MAX_DOCUMENT_PAGES`]), while a synchronous operation processes ONE page of
-/// a document — a multi-page document submitted to one is refused with
+/// Amazon Textract splits its page ceiling by path ([`Reads`]): an asynchronous job reads a
+/// document of many pages ([`MAX_DOCUMENT_PAGES`]), while a synchronous operation processes ONE
+/// page of a document — a multi-page document submitted to one is refused with
 /// `UnsupportedDocumentException`, the same refusal the service states for any document it
 /// does not process, so nothing of the request reaches the error surface. Only a document
 /// whose pages come as pages — a parsed PDF ([`pdf`]) — can be over that ceiling at all: a
 /// raster is one page of pixels.
+///
+/// The parse itself refuses such a document from its page tree, before a page of it is read
+/// (`pdf::read_pages`); this is the same verdict over text ALREADY read — the stored text of a
+/// document an asynchronous job read every page of, which a synchronous operation may then be
+/// handed.
 pub fn synchronously_readable(content: &DocumentContent) -> Result<(), Unreadable> {
-    if content.pages.len() > MAX_SYNCHRONOUS_PAGES {
+    if content.pages.len() > Reads::OnePage.pages_at_most() {
         ::tracing::debug!(
             pages = content.pages.len(),
             "the document holds more pages than a synchronous operation reads"

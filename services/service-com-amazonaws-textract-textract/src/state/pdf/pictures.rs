@@ -96,7 +96,7 @@ pub fn read_drawn(
     let mut read: Vec<ocr::Recognised> = Vec::new();
     for picture in pictures.iter().take(MAX_PICTURES_PER_PAGE) {
         if Instant::now() >= deadline {
-            return Err(super::over_budget());
+            return Err(super::past_deadline());
         }
         match recognised(picture) {
             Ok(Some(page)) => read.push(page),

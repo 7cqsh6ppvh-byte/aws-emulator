@@ -62,8 +62,9 @@ pub const MAX_INFLATED_STREAM_BYTES: u64 = 128 * 1024 * 1024;
 /// [`MAX_INFLATED_STREAM_BYTES`], and the reason they do not otherwise.
 ///
 /// `deadline` is the parse's own deadline (`super::PARSE_TIME_BUDGET`): the walk observes
-/// it, so a document whose measurement outlasts the parse budget is answered rather than
-/// measured to the end.
+/// it, so a document whose measurement outlasts the parse budget is answered — as the
+/// document nothing was read out of, which is what a deadline of this process establishes
+/// ([`super::past_deadline`]) — rather than measured to the end.
 ///
 /// Holds no expansion of the document: see the module docs.
 pub fn within_expansion_budget(
@@ -94,7 +95,7 @@ fn charge_stream(
     let mut carried = Carried::Bytes(Cow::Borrowed(content));
     for (index, entry) in chain.iter().enumerate() {
         if Instant::now() >= deadline {
-            return Err(over_budget());
+            return Err(super::past_deadline());
         }
         match entry {
             // A filter nothing on this path decodes: the parser stops at the first one it
@@ -159,16 +160,19 @@ fn charge(remaining: &mut u64, bytes: u64) -> Result<(), Unreadable> {
             *remaining = left;
             Ok(())
         }
-        None => Err(over_budget()),
+        None => Err(over_expansion_bytes()),
     }
 }
 
-/// The reason a document whose streams pass the budget is refused with.
+/// The reason a document whose streams decode past the budget is refused with.
 ///
-/// The modelled `DocumentTooLargeException`, as every other ceiling of this module answers
-/// with: what the budget measures is the work the document costs. It names the budget and
-/// nothing of the document, so no part of the request reaches the error surface.
-fn over_budget() -> Unreadable {
+/// The modelled `DocumentTooLargeException`, as the SIZE ceilings of this module answer with:
+/// what the budget measures is how far the document's own streams expand, which is a fact
+/// about the document and not about this process — unlike the parse deadline, which is
+/// answered as a document nothing could be read out of ([`super::past_deadline`]). It names
+/// the budget and nothing of the document, so no part of the request reaches the error
+/// surface.
+fn over_expansion_bytes() -> Unreadable {
     Unreadable::TooLarge(format!(
         "the document's streams decode past the {MAX_INFLATED_STREAM_BYTES} bytes this \
          emulator decodes for one document"
@@ -235,17 +239,24 @@ fn chain(dict: &::lopdf::Dictionary) -> Vec<Entry> {
 /// The entry one filter name declares.
 ///
 /// The names and their abbreviations are the filters a PDF stream is stated with: the two
-/// compressed forms, which are measured; the two ASCII encodings, which SHRINK their input
-/// (four bytes out of every five, or one out of every two) and are charged its own length;
-/// the run-length form, whose one length byte can repeat the byte after it up to 128 times;
-/// and the image codecs, which nothing on this path decodes.
+/// compressed forms, which are measured; the two ASCII encodings, whose worst cases differ —
+/// the hexadecimal form shrinks its input (one byte out of every two), while ASCII85 EXPANDS
+/// its own abbreviation, since the `z` the format states a zero group with is one input byte
+/// that decodes to four ([`ASCII85_EXPANSION`]), so an all-`z` stream comes out four times its
+/// own length; the run-length form, whose one length byte can repeat the byte after it up to
+/// 128 times; and the image codecs, which nothing on this path decodes.
 fn entry(name: &[u8]) -> Entry {
     /// The most a run-length run expands by.
     const RUN_LENGTH_EXPANSION: u64 = 128;
+    /// The most an ASCII85 decode expands by: the `z` abbreviation is one byte of input and
+    /// four bytes (`00 00 00 00`) of output, which is the format's own widest ratio — the
+    /// ordinary five-character group decodes to four bytes and shrinks.
+    const ASCII85_EXPANSION: u64 = 4;
     match name {
         b"FlateDecode" | b"Fl" => Entry::Measured(Decode::Deflate),
         b"LZWDecode" | b"LZW" => Entry::Measured(Decode::Lzw),
-        b"ASCII85Decode" | b"A85" | b"ASCIIHexDecode" | b"AHx" => Entry::Transport(1),
+        b"ASCII85Decode" | b"A85" => Entry::Transport(ASCII85_EXPANSION),
+        b"ASCIIHexDecode" | b"AHx" => Entry::Transport(1),
         b"RunLengthDecode" | b"RL" => Entry::Transport(RUN_LENGTH_EXPANSION),
         _other => Entry::Opaque,
     }

@@ -45,11 +45,16 @@
 //! * the parse runs on a THREAD OF ITS OWN, with a stack of its own ([`PARSE_STACK_BYTES`])
 //!   and a hard wall-clock stop: the request waits [`PARSE_TIME_BUDGET`] for it and no
 //!   longer, whether the time went on opening the document, walking its page tree, inflating
-//!   a stream or showing glyphs. At most [`MAX_PARSES_IN_FLIGHT`] of those run at once, and
+//!   a stream or showing glyphs. A document abandoned at it is
+//!   answered as the document nothing could be read out of that it is ([`past_deadline`]),
+//!   since a bound on this process's own time says nothing about the document a caller could
+//!   act on. At most [`MAX_PARSES_IN_FLIGHT`] of those run at once, and
 //!   a parse keeps its slot until it really ends, so a document abandoned by its request
 //!   costs one slot and never a thread every other caller needs;
 //! * the page tree is read before any content stream is decoded, and a document of more
-//!   pages than `super::MAX_DOCUMENT_PAGES` is refused there, as is one holding a page
+//!   pages than the path that submitted it processes (`super::Reads`) is refused there —
+//!   one page for a synchronous operation, `super::MAX_DOCUMENT_PAGES` for an asynchronous
+//!   job — as is one holding a page
 //!   larger than Amazon Textract's published page extent ([`MAX_PAGE_SIDE_POINTS`]);
 //! * how far the document's own streams EXPAND is then measured, against
 //!   [`expansion::MAX_INFLATED_STREAM_BYTES`] and without performing the expansion, so a
@@ -165,7 +170,7 @@ pub const MAX_PDF_TEXT_BYTES: usize = 8 * 1024 * 1024;
 /// that is also the most blocking-pool threads this long they can hold.
 pub const PARSE_TIME_BUDGET: Duration = Duration::from_secs(120);
 
-/// How long past [`PARSE_TIME_BUDGET`] the request waits for the parse thread's own answer.
+/// How long past the parse's own deadline the request waits for the parse thread's answer.
 ///
 /// The parse observes the same deadline from inside, so it normally answers first and with
 /// the finer reason (the text ceiling, the page ceiling). This is only the margin that lets
@@ -235,12 +240,15 @@ pub struct Page {
 /// (`super::UNSUPPORTED_DOCUMENT_FORMAT_MESSAGE`), and it is the document's own page count
 /// that decides it.
 ///
-/// `Err(Unreadable::UnsupportedFormat)` says no page could be read out of the document,
-/// which is the one refusal Amazon Textract states for a document it cannot read; WHY the
-/// parse established nothing is logged for the emulator's operator rather than answered,
-/// since the refusal names neither the format the document was sent in nor the part of it
-/// that could not be read. `Err(Unreadable::TooLarge)` says the document is over one of the
-/// ceilings this module parses inside (see the module docs), and names the one it exceeded.
+/// `Err(Unreadable::UnsupportedFormat)` says no page could be read out of the document, which
+/// is the one refusal Amazon Textract states for a document it cannot read — a document
+/// nothing can be parsed out of, one holding a page over the published extent, one of more
+/// pages than a synchronous path reads, or one whose parse was abandoned at this emulator's
+/// own deadline; WHY the parse established nothing is logged for the emulator's operator
+/// rather than answered, since the refusal names neither the format the document was sent in
+/// nor the part of it that could not be read. `Err(Unreadable::TooLarge)` says the document is
+/// over one of the SIZE ceilings this module parses inside (see the module docs), and names
+/// the one it exceeded.
 ///
 /// CPU-bound: the caller reaches this from `super::read_content`, which runs on the blocking
 /// pool, and the parse itself runs on a thread of its own under a hard deadline.
@@ -280,7 +288,7 @@ pub fn read_pages(bytes: &[u8], pages_at_most: usize) -> Result<Vec<Page>, Unrea
         Ok(read) => read,
         Err(::std::sync::mpsc::RecvTimeoutError::Timeout) => {
             ::tracing::warn!("the submitted PDF document was not parsed inside the budget");
-            Err(over_budget())
+            Err(past_deadline())
         }
         // The parse thread ended without answering, which only a failure of the thread
         // itself does: nothing was established about the document.
@@ -291,15 +299,19 @@ pub fn read_pages(bytes: &[u8], pages_at_most: usize) -> Result<Vec<Page>, Unrea
     }
 }
 
-/// The reason a document that outran [`PARSE_TIME_BUDGET`] is refused with.
+/// The reason a document whose parse outran its deadline is refused with.
 ///
-/// The modelled `DocumentTooLargeException` — the error that says the document is more than
-/// this service takes on — since what the budget measures is the work the document costs.
-fn over_budget() -> Unreadable {
-    Unreadable::TooLarge(format!(
-        "the document was not parsed inside the {PARSE_TIME_BUDGET:?} this emulator parses one \
-         document for"
-    ))
+/// The ONE refusal Amazon Textract states for a document it cannot read a page out of
+/// (`UnsupportedDocumentException` carrying `super::UNSUPPORTED_DOCUMENT_FORMAT_MESSAGE`),
+/// which is what the parse established: nothing. The budget is a bound on THIS PROCESS rather
+/// than a fact about the document — the same document outruns it on a loaded host and is read
+/// on an idle one — so it names no condition of the document a caller could act on, and it
+/// reaches neither the error class the service states a document's SIZE with
+/// (`DocumentTooLargeException`, whose triggers are the published byte and page ceilings) nor
+/// the message, which is fixed text. WHY the parse was abandoned is logged for the emulator's
+/// operator instead.
+fn past_deadline() -> Unreadable {
+    Unreadable::UnsupportedFormat
 }
 
 /// The reason a document holding a page over [`MAX_PAGE_SIDE_POINTS`] is refused with.
@@ -438,7 +450,7 @@ fn wait_for_slot(deadline: Instant) -> Result<ParseSlot, Unreadable> {
                 "{MAX_PARSES_IN_FLIGHT} PDF parses were already in flight for the whole parse \
                  budget, so the submitted document was not parsed"
             );
-            return Err(over_budget());
+            return Err(past_deadline());
         }
         ::std::thread::sleep(SLOT_WAIT_INTERVAL);
     }
@@ -458,19 +470,12 @@ fn extract(
         Unreadable::UnsupportedFormat
     })?;
     // The page tree first: what the document says it holds, read before any of its content
-    // streams are decoded, so a document over the page ceiling costs the ceiling check and
-    // nothing more.
+    // streams are decoded, so a document of more pages than the path that submitted it reads
+    // costs the page-count check and nothing more.
     let numbered: Vec<(u32, (u32, u16))> = document.get_pages().into_iter().collect();
     if numbered.is_empty() {
         ::tracing::debug!("the submitted PDF document holds no page");
         return Err(Unreadable::UnsupportedFormat);
-    }
-    if numbered.len() > super::MAX_DOCUMENT_PAGES {
-        return Err(Unreadable::TooLarge(format!(
-            "the document has {} pages; the maximum is {}",
-            numbered.len(),
-            super::MAX_DOCUMENT_PAGES
-        )));
     }
     // More pages than the path reading it processes: a fact about the document's page
     // structure, stated by the page tree, so it is answered here rather than after every one
@@ -518,7 +523,7 @@ fn extract(
                 page = number,
                 "the submitted PDF document was not parsed inside the budget"
             );
-            return Err(over_budget());
+            return Err(past_deadline());
         }
         // The extractor writes this page's characters into the sink as it reads them, so the
         // sink's refusal — the text ceiling or the deadline — stops the extraction from
@@ -692,7 +697,7 @@ impl ::std::io::Write for Extracted {
         if self.since_clock_reading >= PIECES_PER_CLOCK_READING {
             self.since_clock_reading = 0;
             if Instant::now() >= self.deadline {
-                self.exceeded = Some(over_budget());
+                self.exceeded = Some(past_deadline());
                 return Err(::std::io::Error::other(
                     "the document was not parsed inside this emulator's budget",
                 ));
@@ -925,8 +930,9 @@ mod tests {
         );
     }
 
-    /// And it refuses text that arrives past the deadline, for the same reason: the parse is
-    /// abandoned rather than run to its end.
+    /// And it refuses text that arrives past the deadline, for the reason a parse abandoned at
+    /// the deadline is answered with: a bound on this process's own time is no statement about
+    /// the document, so the document is answered as one nothing could be read out of.
     #[test]
     fn the_sink_refuses_the_text_that_arrives_past_its_deadline() {
         let mut sink = Extracted::new(Instant::now());
@@ -942,8 +948,9 @@ mod tests {
             "a sink past its deadline must refuse the text that arrives, took {} bytes",
             sink.page.len()
         );
-        assert!(
-            matches!(sink.exceeded, Some(Unreadable::TooLarge(_))),
+        assert_eq!(
+            sink.exceeded,
+            Some(Unreadable::UnsupportedFormat),
             "the sink must say why it stopped, got {:?}",
             sink.exceeded
         );

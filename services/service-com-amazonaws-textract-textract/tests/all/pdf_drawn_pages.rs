@@ -44,8 +44,11 @@ const PICTURE: Name<'static> = Name(b"Im1");
 const UNSUPPORTED_DOCUMENT_FORMAT_MESSAGE: &str = "Request has unsupported document format";
 
 /// How a page's picture states its pixels.
+///
+/// `pub(crate)`: `crate::scanned_page_counts` writes its own documents of drawn pages with
+/// the same writer, so one renderer of a scanned PDF serves both suites.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Pixels {
+pub(crate) enum Pixels {
     /// The samples themselves, with no filter at all.
     BareSamples,
     /// The samples behind the deflate filter, which is how a PDF states a compressed stream.
@@ -133,7 +136,13 @@ fn deflated(bytes: &[u8]) -> Vec<u8> {
 ///
 /// `stated` is the lines the page SETS beside that picture, for the row that asserts a page
 /// carrying both.
-fn drawn_document(pages: &[&GrayImage], pixels: Pixels, stated: &[&str]) -> Vec<u8> {
+///
+/// `pub(crate)`: see [`Pixels`].
+pub(crate) fn drawn_document(
+    pages: &[&GrayImage],
+    pixels: Pixels,
+    stated: &[&str],
+) -> Vec<u8> {
     /// Point size of any text set beside the picture, and its line spacing.
     const FONT_SIZE: f32 = 12.0;
 

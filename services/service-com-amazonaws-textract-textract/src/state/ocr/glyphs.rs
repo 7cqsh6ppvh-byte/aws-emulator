@@ -1895,34 +1895,54 @@ fn set_apart(mark: &Mark, one: char, other: char, face: Option<usize>) -> Option
 /// ([`nearer_in_face`]) or by the word the mark stands in, instead of by whichever of the two
 /// the narrowing happened to drop.
 ///
+/// The PROPORTIONS, which narrow to the shortlist, cannot separate two characters that stand
+/// EQUALLY near: a face sets its `H` and its `N` on one advance, with the same two stems and
+/// about the same ink, so the distance from a mark to each of them is the same number. Where
+/// that number is the poorest the shortlist holds, every character standing exactly as near as
+/// it is kept beside it — a shortlist of a fixed length would otherwise drop one of them for
+/// the order the bank happens to hold them in, and the character the page was drawn with is
+/// dropped as readily as any other, before the comparison that would have found it. What that
+/// costs is the characters tied with the poorest, which the bank bounds.
+///
 /// Each step measures a character only while it can still change the step's answer: the
 /// poorest character the shortlist holds is what the next one has to beat to enter it, and a
 /// character that cannot reach [`NAMING_FLOOR`] enters no reading at all, so the agreement
 /// kept for it is that floor rather than the exact figure.
 fn candidates(mark: &Mark) -> Vec<Candidate> {
     let bank = bank();
-    let mut shortlist = Ranking::<usize, SHORTLIST>::new();
     // The closest FIGURE and the closest LETTER by those same proportions, which is the one
     // measure taken over every character the bank holds: how wide and how tall a mark stands
     // is also exactly what separates a figure from the letter it was cut from, so the pair the
     // class comparison needs is the pair this step already ranks.
     let mut figure = Ranking::<usize, 1>::new();
     let mut letter = Ranking::<usize, 1>::new();
+    let mut apart_of: Vec<(f32, usize)> = Vec::with_capacity(bank.len());
     for (index, candidate) in bank.iter().enumerate() {
         let apart = candidate
             .faces
             .iter()
             .map(|cut| mark.proportion_distance(&cut.ink))
             .fold(f32::MAX, f32::min);
-        shortlist.offer(-apart, index);
+        apart_of.push((apart, index));
         if candidate.ch.is_ascii_digit() {
             figure.offer(-apart, index);
         } else if candidate.ch.is_ascii_alphabetic() {
             letter.offer(-apart, index);
         }
     }
+    // The [`SHORTLIST`] characters whose proportions stand nearest the mark's, with every
+    // character standing exactly as near as the poorest of them kept beside it.
+    apart_of.sort_by(|held, found| held.0.total_cmp(&found.0));
+    let poorest = apart_of
+        .get(SHORTLIST - 1)
+        .map_or(f32::INFINITY, |(apart, _)| *apart);
+    let shortlisted: Vec<usize> = apart_of
+        .iter()
+        .take_while(|(apart, _)| *apart <= poorest)
+        .map(|(_, index)| *index)
+        .collect();
     let mut close = Ranking::<(usize, usize), CLOSE_LOOK>::new();
-    for index in shortlist.taken() {
+    for index in shortlisted {
         let mut scored = close.poorest().unwrap_or(0.0);
         // Which of the character's faces the mark's ink is closest to, as the grids stand:
         // the face the close look below measures FIRST, so that what every other face of

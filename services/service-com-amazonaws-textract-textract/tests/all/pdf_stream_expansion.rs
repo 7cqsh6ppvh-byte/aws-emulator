@@ -436,3 +436,57 @@ async fn a_document_carrying_image_streams_is_still_read() {
         assert_submitted(&router, case, key, &document, false).await;
     }
 }
+
+/// The chain of ASCII85 entries the row below declares, and the two entries its control
+/// declares: the longer one is applied to the previous entry's output each time, so the
+/// stream decodes to four times its own length per entry.
+static ASCII85_CHAIN: [&[u8]; 12] = [b"ASCII85Decode"; 12];
+static ASCII85_PAIR: [&[u8]; 2] = [b"ASCII85Decode"; 2];
+
+/// RULE, per TRANSPORT: an entry the parser decodes and this module does not reproduce is
+/// charged the most such a decode can PRODUCE, so a filter that expands cannot escape the
+/// budget by being charged as one that shrinks.
+///
+/// ASCII85 is the filter that does both. Its ordinary group is five characters in and four
+/// bytes out, which shrinks — but the `z` the format states a group of zero bytes with is ONE
+/// byte in and four out, so a stream of nothing but `z` comes out four times its own length,
+/// and a chain of such entries multiplies that again each time. A kilobyte of `z` under
+/// twelve entries decodes to gigabytes, which is what the budget has to refuse; the same
+/// kilobyte under two entries decodes to kilobytes and is read.
+#[tokio::test]
+async fn an_ascii85_stream_is_charged_what_its_abbreviation_expands_to() {
+    let router = emulator();
+    given_bucket(&router).await;
+
+    /// How many `z` bytes the stream holds: a kilobyte, so the document is tiny whatever its
+    /// chain decodes to.
+    const ZEROS: usize = 1024;
+
+    // (case, the object key, the chain declared, whether the document must be refused)
+    let rows: &[(&str, &str, &[&[u8]], bool)] = &[
+        (
+            "a kilobyte of ASCII85 zero groups under a chain of twelve entries",
+            "ascii85-chain.pdf",
+            &ASCII85_CHAIN,
+            true,
+        ),
+        (
+            "the same kilobyte under two entries",
+            "ascii85-pair.pdf",
+            &ASCII85_PAIR,
+            false,
+        ),
+    ];
+
+    for (case, key, filters, refused) in rows {
+        let document = pdf_with_streams(
+            CHUNK_BYTES as u64,
+            1,
+            &[ExtraStream {
+                content: vec![b'z'; ZEROS],
+                filters,
+            }],
+        );
+        assert_submitted(&router, case, key, &document, *refused).await;
+    }
+}
