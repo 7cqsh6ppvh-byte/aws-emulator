@@ -33,7 +33,9 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_iotsitewise_awsiotsitewise::state::ACTIVATION_DELAY;
 
 use crate::application_lifecycle::create_workspace;
-use crate::asset_lifecycle::{call, error_code, hex_token, router, REGION};
+use crate::asset_lifecycle::{
+    call, error_code, hex_token, router, wait_for_a_new_reported_second, REGION,
+};
 
 /// Where every dataset request goes, as `OPERATIONS.md` reports the routes:
 /// `POST /datasets`, `GET /datasets`, `GET|PUT /datasets/{datasetId}`.
@@ -63,6 +65,40 @@ const DATASET_TYPES: [&str; 3] = ["SESSION", "CURATED", "EXTERNAL"];
 /// every dataset the suite wrote reports its settled state.
 fn settled() -> Duration {
     ACTIVATION_DELAY + Duration::from_millis(200)
+}
+
+/// How long [`wait_until_every_dataset_is_active`] keeps looking before giving
+/// up: generous, because it waits for a condition and times nothing.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long that poll waits between looks.
+const SETTLE_POLL: Duration = Duration::from_millis(25);
+
+/// Poll `DescribeDataset` for each of `ids` until it reports the `ACTIVE` the
+/// transition its create owes settles into.
+///
+/// Waits for the CONDITION rather than for a span: it looks again until no
+/// dataset is still settling, or a generous deadline passes, so it holds on a
+/// host of any speed.
+async fn wait_until_every_dataset_is_active(router: &MultiServiceRouter, ids: &[String]) {
+    let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
+    for id in ids {
+        loop {
+            let (status, read) = call(router, "GET", &format!("{DATASETS}/{id}"), None).await;
+            assert_eq!(
+                status, 200,
+                "settling {id}: DescribeDataset expected 200, got {status} {read}"
+            );
+            if read["datasetStatus"]["state"].as_str() == Some("ACTIVE") {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the dataset {id} never settled, got {read}"
+            );
+            tokio::time::sleep(SETTLE_POLL).await;
+        }
+    }
 }
 
 /// A `datasetSource` of `source_type`, with the `sourceFormat` that type carries
@@ -520,7 +556,8 @@ async fn a_summary_agrees_with_a_read_of_that_one_dataset() {
 async fn a_listing_follows_the_writes_of_the_datasets_it_reports() {
     let router = router();
     let written = write_fixture(&router).await;
-    tokio::time::sleep(settled()).await;
+    let written_ids: Vec<String> = written.iter().map(|(_, id)| id.clone()).collect();
+    wait_until_every_dataset_is_active(&router, &written_ids).await;
 
     // The row the update rewrites: a SITEWISE dataset whose source the write moves
     // to KENDRA, so the listing follows the write along the very dimension it
@@ -530,6 +567,10 @@ async fn a_listing_follows_the_writes_of_the_datasets_it_reports() {
         .find(|(case, _)| case.name == "curated-sitewise")
         .expect("the fixture holds that row")
         .clone();
+    // A resource date is reported as the whole second it fell in, so the create
+    // and the update must land in different seconds for the two instants to be
+    // different timestamps.
+    wait_for_a_new_reported_second().await;
     let (status, updated) = call(
         &router,
         "PUT",

@@ -242,8 +242,8 @@ fn summary(
         pipeline_arn: record.arn.clone(),
         version: record.version_label(),
         status: record.status(now),
-        created_at: crate::state::to_date_time(record.created_at),
-        updated_at: crate::state::to_date_time(record.updated_at()),
+        created_at: crate::state::to_resource_date(record.created_at),
+        updated_at: crate::state::to_resource_date(record.updated_at()),
     }
 }
 

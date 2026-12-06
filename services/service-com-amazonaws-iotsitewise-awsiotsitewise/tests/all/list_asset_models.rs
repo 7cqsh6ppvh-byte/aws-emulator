@@ -24,7 +24,10 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::asset_lifecycle::{call, error_code, hex_token, is_modelled_id, router};
+use crate::asset_lifecycle::{
+    call, error_code, hex_token, is_modelled_id, router, wait_for_a_new_reported_second,
+};
+use crate::support::settled_asset_model_status;
 
 /// The collection this operation lists.
 const ASSET_MODELS: &str = "/asset-models";
@@ -819,7 +822,11 @@ async fn each_version_alias_lists_the_details_of_the_version_it_names() {
     for row in &rows {
         ids.push(seed_settling_model(&router, row.case).await);
     }
-    tokio::time::sleep(PAST_THE_OWED_TRANSITION).await;
+    // Waited for by POLLING each model until it settles — the CONDITION this step
+    // is about — rather than for a span, so it holds on a host of any speed.
+    for id in &ids {
+        settled_asset_model_status(&router, id).await;
+    }
 
     for (row, id) in rows.iter().zip(&ids) {
         let case = row.case;
@@ -841,6 +848,11 @@ async fn each_version_alias_lists_the_details_of_the_version_it_names() {
 
         // The write is accepted, so from here until the transition it owes falls
         // due the model's latest and active versions are two definitions.
+        //
+        // A resource date is reported as the whole second it fell in, so the seed
+        // and this write must land in different seconds for the two definitions to
+        // carry two last-update dates.
+        wait_for_a_new_reported_second().await;
         let request = (row.body != Value::Null).then(|| row.body.clone());
         let (status, answered) = call(
             &router,
@@ -914,8 +926,11 @@ async fn each_version_alias_lists_the_details_of_the_version_it_names() {
     }
 
     // Once the transition each write owes falls due, the version it wrote IS the
-    // active one, so both aliases name one definition again.
-    tokio::time::sleep(PAST_THE_OWED_TRANSITION).await;
+    // active one, so both aliases name one definition again. Waited for by polling
+    // each model until it settles rather than for a span.
+    for id in &ids {
+        settled_asset_model_status(&router, id).await;
+    }
     for (row, id) in rows.iter().zip(&ids) {
         let case = row.case;
         let active = listed(&router, id, Some(ACTIVE))

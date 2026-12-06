@@ -187,8 +187,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // one's sync status is derived from the stored capability, so this reader
             // and `DescribeGatewayCapabilityConfiguration` cannot disagree about it.
             gateway_capability_summaries: record.capability_summaries(now),
-            creation_date: crate::state::to_date_time(record.creation_date),
-            last_update_date: crate::state::to_date_time(record.last_update_date),
+            creation_date: crate::state::to_resource_date(record.creation_date),
+            last_update_date: crate::state::to_resource_date(record.last_update_date),
         })
     }
 }

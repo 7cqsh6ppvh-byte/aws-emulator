@@ -28,7 +28,9 @@ use service_com_amazonaws_iotsitewise_awsiotsitewise::state::{
     service_state, CAPABILITY_SYNC_OUT_OF_SYNC,
 };
 
-use crate::asset_lifecycle::{call, error_code, router, router_with_engine};
+use crate::asset_lifecycle::{
+    call, error_code, router, router_with_engine, wait_for_a_new_reported_second,
+};
 use crate::gateway_capability_configuration::{
     capability_read_uri, create_gateway, write_capability,
 };
@@ -169,10 +171,11 @@ async fn a_write_moves_the_gateways_last_update_date_and_leaves_its_creation_dat
     ];
 
     for (case, namespace, document) in writes {
-        // The clock must have moved between the writes for the comparison below
-        // to say anything, and the emulator reports a real instant rather than a
-        // counter.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // A resource date is reported as the whole second it fell in, so the
+        // clock must have entered a NEW second between the writes for the
+        // comparison below to say anything, and the emulator reports a real
+        // instant rather than a counter.
+        wait_for_a_new_reported_second().await;
         let (status, written) = write_capability(&router, &gateway, namespace, document).await;
         assert_eq!(
             status, 201,

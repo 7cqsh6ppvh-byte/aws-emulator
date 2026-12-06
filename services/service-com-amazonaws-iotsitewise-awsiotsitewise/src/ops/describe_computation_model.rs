@@ -205,8 +205,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             computation_model_description: record.description.clone(),
             computation_model_configuration: record.configuration.clone(),
             computation_model_data_binding: record.data_binding.clone(),
-            computation_model_creation_date: crate::state::to_date_time(record.creation_date),
-            computation_model_last_update_date: crate::state::to_date_time(
+            computation_model_creation_date: crate::state::to_resource_date(record.creation_date),
+            computation_model_last_update_date: crate::state::to_resource_date(
                 record.last_update_date,
             ),
             computation_model_status: record.status(now),

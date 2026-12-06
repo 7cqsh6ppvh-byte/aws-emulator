@@ -233,10 +233,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             files: record.files.clone(),
             error_report_location: record.error_report_location.clone(),
             job_configuration: record.job_configuration.clone(),
-            job_creation_date: crate::state::to_date_time(record.created_at),
+            job_creation_date: crate::state::to_resource_date(record.created_at),
             // "The date the job was last updated": the instant the status the read
             // reports fell due, so the two answers are consistent with each other.
-            job_last_update_date: crate::state::to_date_time(record.last_update_date(now)),
+            job_last_update_date: crate::state::to_resource_date(record.last_update_date(now)),
             adaptive_ingestion: record.adaptive_ingestion,
             delete_files_after_import: record.delete_files_after_import,
             dataset_id: record.dataset_id.clone(),

@@ -213,8 +213,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Derived from the stored due instant, so this read reports the state the
             // clock owes the portal without writing anything.
             portal_status: record.status(now),
-            portal_creation_date: crate::state::to_date_time(record.creation_date),
-            portal_last_update_date: crate::state::to_date_time(record.last_update_date),
+            portal_creation_date: crate::state::to_resource_date(record.creation_date),
+            portal_last_update_date: crate::state::to_resource_date(record.last_update_date),
             portal_logo_image_location: record.logo_image_location(),
             role_arn: record.role_arn.clone(),
             portal_auth_mode: Some(record.auth_mode.clone()),

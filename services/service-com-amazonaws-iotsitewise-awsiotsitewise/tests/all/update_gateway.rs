@@ -27,7 +27,9 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::asset_lifecycle::{call, error_code, is_modelled_id, router};
+use crate::asset_lifecycle::{
+    call, error_code, is_modelled_id, router, wait_for_a_new_reported_second,
+};
 use crate::gateway_capability_configuration::create_gateway;
 use crate::gateway_lifecycle::{greengrass, greengrass_v2, siemens_ie, GATEWAYS};
 
@@ -111,9 +113,10 @@ async fn a_rename_persists_and_every_reader_answers_with_the_new_name() {
     ];
 
     for (case, name) in cases {
-        // The clock must have moved between the writes for the timestamp
-        // comparison below to say anything.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // A resource date is reported as the whole second it fell in, so the
+        // clock must have entered a NEW second between the writes for the
+        // timestamp comparison below to say anything.
+        wait_for_a_new_reported_second().await;
 
         let (status, answer) = rename(&router, &gateway, &name).await;
         assert_eq!(

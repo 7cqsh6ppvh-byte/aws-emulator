@@ -236,8 +236,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             metadata: (!dataset.metadata.is_empty()).then(|| dataset.metadata.clone()),
             dataset_source: dataset.source.clone(),
             dataset_status: dataset.status(now),
-            dataset_creation_date: crate::state::to_date_time(dataset.creation_date),
-            dataset_last_update_date: crate::state::to_date_time(dataset.last_update_date),
+            dataset_creation_date: crate::state::to_resource_date(dataset.creation_date),
+            dataset_last_update_date: crate::state::to_resource_date(dataset.last_update_date),
             dataset_version: Some(dataset.version_label()),
             // The enrichment the store knows about for this dataset, derived
             // from the enrichment jobs that name it the same way an enrichment

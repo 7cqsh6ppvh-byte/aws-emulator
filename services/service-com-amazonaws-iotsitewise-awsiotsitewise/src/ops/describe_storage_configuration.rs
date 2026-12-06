@@ -211,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             warm_tier_retention_period: reported.warm_tier_retention_period,
             disallow_ingest_null_na_n: reported.disallow_ingest_null_na_n,
             configuration_status: configuration.status,
-            last_update_date: configuration.last_update_date.map(crate::state::to_date_time),
+            last_update_date: configuration.last_update_date.map(crate::state::to_resource_date),
         })
     }
 }

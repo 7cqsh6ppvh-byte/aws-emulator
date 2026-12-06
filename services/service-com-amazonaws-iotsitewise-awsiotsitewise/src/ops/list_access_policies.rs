@@ -403,8 +403,8 @@ fn summary(record: &crate::state::AccessPolicyRecord) -> AccessPolicySummary {
         identity: record.identity.clone(),
         resource: record.resource.clone(),
         permission: record.permission.clone(),
-        creation_date: Some(crate::state::to_date_time(record.creation_date)),
-        last_update_date: Some(crate::state::to_date_time(record.last_update_date)),
+        creation_date: Some(crate::state::to_resource_date(record.creation_date)),
+        last_update_date: Some(crate::state::to_resource_date(record.last_update_date)),
     }
 }
 

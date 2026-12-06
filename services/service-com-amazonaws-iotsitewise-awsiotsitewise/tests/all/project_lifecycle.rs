@@ -30,15 +30,15 @@
 //! created through the helper the access-policy suite already has; this suite
 //! reuses both rather than growing a second copy.
 
-use std::time::Duration;
-
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_iotsitewise_awsiotsitewise::state::{service_state, TAG_KEY_MAX_LENGTH};
 
 use crate::access_policy_lifecycle::create_portal;
-use crate::asset_lifecycle::{call, error_code, is_modelled_id, router_with_engine, REGION};
+use crate::asset_lifecycle::{
+    call, error_code, is_modelled_id, router_with_engine, wait_for_a_new_reported_second, REGION,
+};
 
 /// Where every project request goes, as `OPERATIONS.md` reports the routes:
 /// `POST /projects`, `GET /projects/{projectId}`, `PUT /projects/{projectId}`.
@@ -52,11 +52,6 @@ pub(crate) const NAME_MAX_LENGTH: usize = 256;
 /// The modelled `Description` maximum length, which `projectDescription` targets
 /// (same source: `projectDescription` (Description, len 1..2048)).
 pub(crate) const DESCRIPTION_MAX_LENGTH: usize = 2048;
-
-/// Long enough that the clock the handlers read moves between two calls, so a
-/// last-update instant that the update is supposed to advance can be asserted to
-/// have advanced.
-const CLOCK_GAP: Duration = Duration::from_millis(5);
 
 /// One row of the update table: the description the create stored, beside the name
 /// and description the update then states.
@@ -292,7 +287,11 @@ async fn an_update_replaces_the_projects_caller_owned_members_for_every_input_sh
         let tags_before = stored_tags(&engine, &id)
             .unwrap_or_else(|| panic!("case {:?}: project {id} was not persisted", case.label));
 
-        tokio::time::sleep(CLOCK_GAP).await;
+        // A resource date is reported as the whole second it fell in, so the
+        // create and the update must land in different seconds for the
+        // last-update instant the update advances to be asserted to have
+        // advanced.
+        wait_for_a_new_reported_second().await;
 
         let (status, answer) = call(
             &router,

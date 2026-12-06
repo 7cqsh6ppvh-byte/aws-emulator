@@ -2043,8 +2043,8 @@ impl QueryRecord {
         QuerySummary {
             query_id: self.query_id.clone(),
             status: self.status(now).to_string(),
-            submitted_at: to_date_time(self.submitted_at),
-            completed_at: self.completed_at(now).map(to_date_time),
+            submitted_at: to_resource_date(self.submitted_at),
+            completed_at: self.completed_at(now).map(to_resource_date),
         }
     }
 }
@@ -3644,6 +3644,30 @@ fn record_sample(series: &mut Vec<AssetPropertyValue>, value: AssetPropertyValue
 /// A wall-clock instant as the modelled `Timestamp` type.
 pub fn to_date_time(at: SystemTime) -> ::aws_smithy_types::DateTime {
     ::aws_smithy_types::DateTime::from(at)
+}
+
+/// The date a resource of this service was CREATED or LAST UPDATED, as the
+/// modelled `Timestamp` type: the WHOLE Unix epoch second the instant fell in.
+///
+/// Every member carrying one of these dates is a plain `Timestamp` with no
+/// `@timestampFormat` on a `restJson1` service, so it travels as an epoch value
+/// whose fraction, were there one, would be part of the number — and the model
+/// documents each of them as a date "in Unix epoch time"
+/// (`AssetSummary$creationDate`: "The date the asset was created, in Unix epoch
+/// time."; the same wording on the asset model, gateway, portal, project,
+/// dashboard, access policy, dataset, computation model, workspace, task,
+/// pipeline, time series, bulk-import-job, query and storage-configuration
+/// dates). The service stamps those dates at whole-second granularity, so no
+/// sub-second fraction ever reaches a reader: a client that holds such a date as
+/// an integer count of seconds, or round-trips it through a second-precision
+/// timestamp type, reads back exactly the instant the response reported, and two
+/// dates of one resource compare equal exactly when they name the same second.
+///
+/// The STORED instant keeps its full precision — this rounds what a reader is
+/// TOLD, not what the store holds — so the order two writes landed in is never
+/// lost.
+pub fn to_resource_date(at: SystemTime) -> ::aws_smithy_types::DateTime {
+    ::aws_smithy_types::DateTime::from_secs(to_date_time(at).secs())
 }
 
 /// The region to build this request's ARNs in: the one in the caller's SigV4

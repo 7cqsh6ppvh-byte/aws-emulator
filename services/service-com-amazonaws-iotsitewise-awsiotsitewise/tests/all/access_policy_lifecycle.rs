@@ -32,12 +32,13 @@
 //! the asset suite already has; this suite reuses it rather than growing a second.
 
 use std::collections::BTreeSet;
-use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::asset_lifecycle::{call, error_code, is_modelled_id, router, REGION};
+use super::asset_lifecycle::{
+    call, error_code, is_modelled_id, router, wait_for_a_new_reported_second, REGION,
+};
 use crate::project_lifecycle::{create_body as project_create_body, PROJECTS};
 
 /// Where every access-policy request goes, as `OPERATIONS.md` reports the routes:
@@ -399,8 +400,10 @@ async fn update_replaces_every_caller_owned_member_and_keeps_the_policy_s_identi
             "accessPolicyResource": next.resource.clone(),
             "accessPolicyPermission": next.permission,
         });
-        // Far enough apart that the two instants cannot render as one timestamp.
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        // A resource date is reported as the whole second it fell in, so the two
+        // writes must land in different seconds for the two instants to render as
+        // different timestamps.
+        wait_for_a_new_reported_second().await;
         let (status, updated) = update_policy(&router, &id, update.clone()).await;
         assert_eq!(
             status, 200,

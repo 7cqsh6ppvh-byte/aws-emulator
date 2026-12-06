@@ -207,10 +207,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             computations: version.computations.clone(),
             version: version.version.to_string(),
             status: record.status(now),
-            created_at: crate::state::to_date_time(record.created_at),
+            created_at: crate::state::to_resource_date(record.created_at),
             // When an earlier version is asked for, this is when THAT version was
             // written: the pipeline's last update as of the version being read.
-            updated_at: crate::state::to_date_time(version.recorded_at),
+            updated_at: crate::state::to_resource_date(version.recorded_at),
         })
     }
 }

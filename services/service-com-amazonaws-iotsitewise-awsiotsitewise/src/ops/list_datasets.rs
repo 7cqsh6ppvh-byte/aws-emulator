@@ -275,8 +275,8 @@ fn summary(
         // filter.
         source_type: Some(record.source.source_type.clone()),
         dataset_type: record.dataset_type.clone(),
-        creation_date: crate::state::to_date_time(record.creation_date),
-        last_update_date: crate::state::to_date_time(record.last_update_date),
+        creation_date: crate::state::to_resource_date(record.creation_date),
+        last_update_date: crate::state::to_resource_date(record.last_update_date),
         status: record.status(now),
         // The enrichment the store knows about for this dataset, derived from
         // the enrichment jobs that name it; `DescribeDataset` reports it from

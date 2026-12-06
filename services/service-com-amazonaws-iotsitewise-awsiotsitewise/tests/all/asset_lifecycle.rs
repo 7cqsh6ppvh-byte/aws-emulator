@@ -1835,3 +1835,407 @@ async fn a_property_series_is_bounded_and_keeps_the_newest_samples() {
         overflow - 1
     );
 }
+
+// =============================================================================
+// The wire form of a resource's creation and last-update date
+// =============================================================================
+//
+// The rule these suites pin, over a SET of resource kinds and a SET of
+// sub-second offsets rather than one of each: a date this service reports for
+// when a resource was created or last updated is the WHOLE Unix epoch second the
+// instant fell in, never a number carrying a sub-second fraction. Each of those
+// members is a plain `Timestamp` with no `@timestampFormat` on a `restJson1`
+// service — so a fraction, were there one, would travel as part of the number —
+// and the model documents every one of them as a date "in Unix epoch time"
+// (`smithy_query(query="shape", shape="AssetSummary")`: "The date the asset was
+// created, in Unix epoch time."; the same wording on the asset-model, gateway
+// and project dates these suites read).
+//
+// They live in this module, the crate's test harness, because the poll helper
+// below is what every suite that asserts "this write moved the last-update date"
+// now waits on, and the harness is where such a helper is shared from.
+
+/// How long [`wait_for_a_new_reported_second`] keeps looking before it gives up:
+/// generous, because it waits for a CONDITION (the clock entering a new whole
+/// second) and times nothing.
+const NEW_SECOND_DEADLINE: ::std::time::Duration = ::std::time::Duration::from_secs(60);
+
+/// Poll until the whole epoch second the clock reports has changed.
+///
+/// A resource date is reported as the whole second the instant fell in, so two
+/// writes landing inside one second are reported with the SAME date. A suite
+/// that asserts a write moved a date PAST an earlier one waits here first, so
+/// its two writes fall in different seconds: it looks again until that condition
+/// holds rather than sleeping a fixed span, and gives up only past a deadline no
+/// healthy host reaches.
+pub(crate) async fn wait_for_a_new_reported_second() {
+    let start = clock_second();
+    let deadline = ::std::time::Instant::now() + NEW_SECOND_DEADLINE;
+    while clock_second() == start {
+        assert!(
+            ::std::time::Instant::now() < deadline,
+            "the clock stayed inside second {start} far longer than a write needs"
+        );
+        ::tokio::time::sleep(::std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// The whole epoch second the clock is in, which is the date a write landing now
+/// is reported with.
+fn clock_second() -> u64 {
+    ::std::time::SystemTime::now()
+        .duration_since(::std::time::UNIX_EPOCH)
+        .expect("the clock is after the Unix epoch")
+        .as_secs()
+}
+
+/// The whole second every instant the date suites seed falls in: a fixed instant
+/// well in the past, so no assertion depends on when the suite ran and every
+/// resource it is stamped on has long since settled.
+const SEEDED_SECOND: u64 = 1_700_000_000;
+
+/// The sub-second offsets a stored instant can carry, which is what the rule
+/// generalises over: none at all, the smallest a `SystemTime` holds, a
+/// millisecond, half a second, and the largest offset still inside
+/// [`SEEDED_SECOND`].
+const OFFSETS_IN_NANOS: [u32; 5] = [0, 1, 1_000_000, 500_000_000, 999_999_999];
+
+/// One resource kind the rule covers: two the issue's own fixtures read (asset
+/// model, asset) and two it never mentions (gateway, project), so the rule is
+/// pinned on the family of resource dates and not on the operations it was
+/// reported through.
+#[derive(Debug, Clone, Copy)]
+enum DatedKind {
+    AssetModel,
+    Asset,
+    Gateway,
+    Project,
+}
+
+/// The rows of the resource table.
+const DATED_KINDS: [DatedKind; 4] = [
+    DatedKind::AssetModel,
+    DatedKind::Asset,
+    DatedKind::Gateway,
+    DatedKind::Project,
+];
+
+/// The two members a LISTING reports a resource's dates through: every summary
+/// shape of this service names them the same way.
+const SUMMARY_DATES: (&str, &str) = ("creationDate", "lastUpdateDate");
+
+impl DatedKind {
+    /// The two members this kind's own read reports its dates through.
+    fn read_dates(self) -> (&'static str, &'static str) {
+        match self {
+            DatedKind::AssetModel => ("assetModelCreationDate", "assetModelLastUpdateDate"),
+            DatedKind::Asset => ("assetCreationDate", "assetLastUpdateDate"),
+            DatedKind::Gateway => ("creationDate", "lastUpdateDate"),
+            DatedKind::Project => ("projectCreationDate", "projectLastUpdateDate"),
+        }
+    }
+}
+
+/// One resource of every dated kind, on one shared engine.
+struct DatedResources {
+    router: MultiServiceRouter,
+    engine: Arc<engine::InMemoryEngine>,
+    model_id: String,
+    asset_id: String,
+    gateway_id: String,
+    portal_id: String,
+    project_id: String,
+}
+
+/// Create one resource of each kind through the operations that mint them.
+async fn dated_resources() -> DatedResources {
+    let (router, engine) = router_with_engine();
+    // Nothing below reads a property, so the model needs none.
+    let model_id = create_model(&router, "DateRuleBoiler", json!([])).await;
+    let asset_id = create_asset(&router, "DateRuleBoiler1", &model_id).await;
+    let gateway_id = crate::gateway_capability_configuration::create_gateway(&router, "dates").await;
+    let portal_id = crate::access_policy_lifecycle::create_portal(&router, "dates-portal").await;
+    let project_id =
+        crate::access_policy_lifecycle::create_project(&router, &portal_id, "dates-project").await;
+    DatedResources {
+        router,
+        engine,
+        model_id,
+        asset_id,
+        gateway_id,
+        portal_id,
+        project_id,
+    }
+}
+
+impl DatedResources {
+    /// Stamp `instant` on both dates of the stored resource of `kind`.
+    ///
+    /// Written straight to the store because no operation lets a caller choose
+    /// the sub-second offset an instant carries, and that offset is exactly what
+    /// the rule is about.
+    fn stamp(&self, kind: DatedKind, instant: ::std::time::SystemTime) {
+        let state = service_state(&*self.engine).expect("the iotsitewise store");
+        let mut store = state.lock();
+        match kind {
+            DatedKind::AssetModel => {
+                let record = store
+                    .asset_models
+                    .get_mut(&self.model_id)
+                    .expect("the created asset model");
+                record.creation_date = instant;
+                record.last_update_date = instant;
+            }
+            DatedKind::Asset => {
+                let record = store
+                    .assets
+                    .get_mut(&self.asset_id)
+                    .expect("the created asset");
+                record.creation_date = instant;
+                record.last_update_date = instant;
+            }
+            DatedKind::Gateway => {
+                let record = store
+                    .gateways
+                    .get_mut(&self.gateway_id)
+                    .expect("the created gateway");
+                record.creation_date = instant;
+                record.last_update_date = instant;
+            }
+            DatedKind::Project => {
+                let record = store
+                    .projects
+                    .get_mut(&self.project_id)
+                    .expect("the created project");
+                record.creation_date = instant;
+                record.last_update_date = instant;
+            }
+        }
+    }
+
+    /// The read of the resource of `kind`.
+    async fn read(&self, kind: DatedKind) -> Value {
+        let uri = match kind {
+            DatedKind::AssetModel => format!("/asset-models/{}", self.model_id),
+            DatedKind::Asset => format!("/assets/{}", self.asset_id),
+            DatedKind::Gateway => format!("/20200301/gateways/{}", self.gateway_id),
+            DatedKind::Project => format!("/projects/{}", self.project_id),
+        };
+        let (status, body) = call(&self.router, "GET", &uri, None).await;
+        assert_eq!(
+            status, 200,
+            "{kind:?}: the read of {uri} expected 200, got {status} {body}"
+        );
+        body
+    }
+
+    /// The summary the listing of `kind` reports for this fixture's resource.
+    async fn summary(&self, kind: DatedKind) -> Value {
+        let (uri, member, id_member, id) = match kind {
+            DatedKind::AssetModel => (
+                "/asset-models".to_string(),
+                "assetModelSummaries",
+                "id",
+                self.model_id.as_str(),
+            ),
+            DatedKind::Asset => (
+                format!("/assets?assetModelId={}&filter=ALL", self.model_id),
+                "assetSummaries",
+                "id",
+                self.asset_id.as_str(),
+            ),
+            DatedKind::Gateway => (
+                "/20200301/gateways?maxResults=250".to_string(),
+                "gatewaySummaries",
+                "gatewayId",
+                self.gateway_id.as_str(),
+            ),
+            DatedKind::Project => (
+                format!("/projects?portalId={}", self.portal_id),
+                "projectSummaries",
+                "id",
+                self.project_id.as_str(),
+            ),
+        };
+        let (status, body) = call(&self.router, "GET", &uri, None).await;
+        assert_eq!(
+            status, 200,
+            "{kind:?}: the listing {uri} expected 200, got {status} {body}"
+        );
+        body[member]
+            .as_array()
+            .unwrap_or_else(|| panic!("{kind:?}: {member} must be a list, got {body}"))
+            .iter()
+            .find(|summary| summary[id_member].as_str() == Some(id))
+            .cloned()
+            .unwrap_or_else(|| panic!("{kind:?}: the listing reported no {id}, got {body}"))
+    }
+
+    /// Rename the resource of `kind` — the smallest write each of these kinds
+    /// takes, and the one every update-shaped suite of this crate drives.
+    async fn rename(&self, kind: DatedKind, name: &str) {
+        let (uri, body, expected) = match kind {
+            DatedKind::AssetModel => (
+                format!("/asset-models/{}", self.model_id),
+                json!({ "assetModelName": name, "assetModelProperties": [] }),
+                202,
+            ),
+            DatedKind::Asset => (
+                format!("/assets/{}", self.asset_id),
+                json!({ "assetName": name }),
+                202,
+            ),
+            DatedKind::Gateway => (
+                format!("/20200301/gateways/{}", self.gateway_id),
+                json!({ "gatewayName": name }),
+                200,
+            ),
+            DatedKind::Project => (
+                format!("/projects/{}", self.project_id),
+                json!({ "projectName": name }),
+                200,
+            ),
+        };
+        let (status, answer) = call(&self.router, "PUT", &uri, Some(body)).await;
+        assert_eq!(
+            status, expected,
+            "{kind:?}: the rename expected {expected}, got {status} {answer}"
+        );
+    }
+}
+
+/// Assert `body[member]` is the whole epoch second `expected`.
+///
+/// `as_u64` answers `None` for a JSON number carrying a fraction, so this pins
+/// the FORM of the number as well as its value, and the message reports what was
+/// on the wire.
+fn assert_whole_second(case: &str, body: &Value, member: &str, expected: u64) {
+    assert_eq!(
+        body[member].as_u64(),
+        Some(expected),
+        "case {case}: {member} must be the whole epoch second {expected}, carrying no \
+         sub-second fraction, got {}",
+        body[member]
+    );
+}
+
+#[tokio::test]
+async fn every_resource_date_is_reported_as_the_whole_second_the_instant_fell_in() {
+    let fixture = dated_resources().await;
+
+    for offset in OFFSETS_IN_NANOS {
+        let seeded = ::std::time::UNIX_EPOCH + ::std::time::Duration::new(SEEDED_SECOND, offset);
+        for kind in DATED_KINDS {
+            let case = format!("{kind:?} stamped {offset}ns past second {SEEDED_SECOND}");
+            fixture.stamp(kind, seeded);
+
+            let read = fixture.read(kind).await;
+            let (creation, last_update) = kind.read_dates();
+            assert_whole_second(&case, &read, creation, SEEDED_SECOND);
+            assert_whole_second(&case, &read, last_update, SEEDED_SECOND);
+
+            // The listing summarises the same stored resource, so it reports the
+            // same two dates in the same form.
+            let summary = fixture.summary(kind).await;
+            let (listed_creation, listed_update) = SUMMARY_DATES;
+            assert_whole_second(&case, &summary, listed_creation, SEEDED_SECOND);
+            assert_whole_second(&case, &summary, listed_update, SEEDED_SECOND);
+
+            // A read reports: asking twice answers the same date rather than one
+            // that moved because somebody looked.
+            let again = fixture.read(kind).await;
+            assert_eq!(
+                again[creation], read[creation],
+                "case {case}: a second read must report the same {creation}, got {again}"
+            );
+            assert_eq!(
+                again[last_update], read[last_update],
+                "case {case}: a second read must report the same {last_update}, got {again}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_fresh_resource_reports_one_whole_second_through_both_of_its_dates() {
+    let fixture = dated_resources().await;
+
+    for kind in DATED_KINDS {
+        let read = fixture.read(kind).await;
+        let (creation, last_update) = kind.read_dates();
+        let stamped = read[creation].as_u64().unwrap_or_else(|| {
+            panic!("case {kind:?}: {creation} must be a whole epoch second, got {read}")
+        });
+        assert!(
+            stamped > 0,
+            "case {kind:?}: {creation} must be the second the create landed in, got {read}"
+        );
+        assert_eq!(
+            read[last_update].as_u64(),
+            Some(stamped),
+            "case {kind:?}: nothing has written to this resource since it was created, so \
+             {last_update} is its {creation}, got {read}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_write_in_a_later_second_moves_the_last_update_date_to_that_second() {
+    let fixture = dated_resources().await;
+
+    let mut before: Vec<(DatedKind, u64, u64)> = Vec::new();
+    for kind in DATED_KINDS {
+        let read = fixture.read(kind).await;
+        let (creation, last_update) = kind.read_dates();
+        before.push((
+            kind,
+            read[creation]
+                .as_u64()
+                .unwrap_or_else(|| panic!("case {kind:?}: no whole-second {creation} in {read}")),
+            read[last_update]
+                .as_u64()
+                .unwrap_or_else(|| panic!("case {kind:?}: no whole-second {last_update} in {read}")),
+        ));
+    }
+
+    // Two writes inside one second carry one date, so the suite waits for the
+    // clock to enter a new second before writing.
+    wait_for_a_new_reported_second().await;
+
+    for (kind, created_at, updated_at) in before {
+        fixture.rename(kind, "renamed-for-the-date-rule").await;
+
+        let after = fixture.read(kind).await;
+        let (creation, last_update) = kind.read_dates();
+        assert_eq!(
+            after[creation].as_u64(),
+            Some(created_at),
+            "case {kind:?}: a write must leave {creation} where the create put it \
+             ({created_at}), got {after}"
+        );
+        let moved = after[last_update].as_u64().unwrap_or_else(|| {
+            panic!("case {kind:?}: {last_update} must be a whole epoch second, got {after}")
+        });
+        assert!(
+            moved > updated_at,
+            "case {kind:?}: the write landed in a later second, so {last_update} must be past \
+             {updated_at}, got {moved}"
+        );
+
+        // The listing follows the same write, in the same form.
+        let (listed_creation, listed_update) = SUMMARY_DATES;
+        let summary = fixture.summary(kind).await;
+        assert_eq!(
+            summary[listed_creation].as_u64(),
+            Some(created_at),
+            "case {kind:?}: the listing must report the creation second {created_at}, \
+             got {summary}"
+        );
+        assert_eq!(
+            summary[listed_update].as_u64(),
+            Some(moved),
+            "case {kind:?}: the listing must report the same last-update second {moved}, \
+             got {summary}"
+        );
+    }
+}

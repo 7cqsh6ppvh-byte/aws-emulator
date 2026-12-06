@@ -189,8 +189,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(DescribeQueryOutput {
             query_id: record.query_id.clone(),
             status: record.status(now).to_string(),
-            submitted_at: crate::state::to_date_time(record.submitted_at),
-            completed_at: record.completed_at(now).map(crate::state::to_date_time),
+            submitted_at: crate::state::to_resource_date(record.submitted_at),
+            completed_at: record.completed_at(now).map(crate::state::to_resource_date),
             statistics: record.statistics(now),
             error_message: record.error_message(now),
         })

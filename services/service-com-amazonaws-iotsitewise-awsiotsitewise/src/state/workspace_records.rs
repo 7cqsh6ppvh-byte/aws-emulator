@@ -258,8 +258,8 @@ impl ComputeNodeExecutionRecord {
                 state: self.state.clone(),
                 state_details: None,
             },
-            start_time: self.start_time.map(to_date_time),
-            end_time: self.end_time.map(to_date_time),
+            start_time: self.start_time.map(to_resource_date),
+            end_time: self.end_time.map(to_resource_date),
             execution_environment_variables: Some(self.environment_variables.clone()),
             execution_mounts: Some(self.mounts.clone()),
         }

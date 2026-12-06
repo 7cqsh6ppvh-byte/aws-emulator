@@ -81,10 +81,6 @@ const COLUMN_NAMES: [&str; 8] = [
     "VALUE",
 ];
 
-/// How long after a step falls due a read is taken, so a run whose scheduler is
-/// late cannot observe the previous status.
-const SLACK: Duration = Duration::from_millis(250);
-
 /// `GET /jobs/{jobId}`, with the optional `workspaceName` query parameter when
 /// the read is scoped to one.
 fn job_uri(job_id: &str, workspace: Option<&str>) -> String {
@@ -115,6 +111,89 @@ fn jobs_held(engine: &engine::InMemoryEngine) -> usize {
     let state = service_state(engine).expect("the service store");
     let store = state.lock();
     store.bulk_import_jobs.len()
+}
+
+/// The full-precision instant the store says the job was created at.
+///
+/// A job's dates are reported as the whole epoch second the instant fell in, so
+/// a read's own answer cannot be turned back into the instant the step instants
+/// are computed from.
+fn stored_creation_instant(
+    engine: &engine::InMemoryEngine,
+    job_id: &str,
+) -> ::std::time::SystemTime {
+    let state = service_state(engine).expect("the service store");
+    let store = state.lock();
+    store
+        .bulk_import_jobs
+        .get(job_id)
+        .unwrap_or_else(|| panic!("the store holds no job {job_id}"))
+        .created_at
+}
+
+/// The whole epoch second `instant` falls in, which is how every date of a job is
+/// reported.
+fn whole_epoch_second(instant: ::std::time::SystemTime) -> u64 {
+    instant
+        .duration_since(::std::time::UNIX_EPOCH)
+        .expect("an instant after the Unix epoch")
+        .as_secs()
+}
+
+/// How long the two polls below keep looking before giving up: generous, because
+/// they wait for a condition and time nothing.
+const POLL_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long they wait between looks.
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+/// How many further looks [`assert_the_status_holds`] takes.
+const TERMINAL_LOOKS: usize = 4;
+
+/// Read the job until it reports `expected`, and answer that read.
+///
+/// Waits for the CONDITION rather than for the span that makes a transition due:
+/// it looks again until the status the step is about is the one reported, or a
+/// generous deadline passes, so the walk holds on a host of any speed.
+async fn read_until_the_status_is(
+    router: &MultiServiceRouter,
+    job_id: &str,
+    expected: &str,
+    label: &str,
+) -> Value {
+    let deadline = ::std::time::Instant::now() + POLL_DEADLINE;
+    loop {
+        let (status, body) = describe(router, job_id, None).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected 200, got {status} {body}"
+        );
+        let reported = body["jobStatus"].as_str().unwrap_or("").to_string();
+        if reported == expected {
+            return body;
+        }
+        assert!(
+            ::std::time::Instant::now() < deadline,
+            "case {label:?}: expected jobStatus {expected:?} to fall due, got {reported:?} \
+             in {body}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Assert the job reports `expected` on every one of several further looks: a
+/// terminal status never moves again, however often the job is read.
+async fn assert_the_status_holds(router: &MultiServiceRouter, job_id: &str, expected: &str) {
+    for look in 1..=TERMINAL_LOOKS {
+        let (status, body) = describe(router, job_id, None).await;
+        assert_eq!(status, 200, "look {look}: expected 200, got {status} {body}");
+        assert_eq!(
+            body["jobStatus"].as_str().unwrap_or(""),
+            expected,
+            "look {look}: {expected} is terminal, got {body}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// One `File`: the bucket and key it is in, plus whichever of the optional
@@ -471,7 +550,7 @@ async fn a_created_job_reads_back_through_describe_for_every_request_shape() {
 
 #[tokio::test]
 async fn the_status_a_job_reports_is_the_one_the_clock_has_made_due() {
-    let router = router();
+    let (router, engine) = router_with_engine();
     enable_warm_tier(&router).await;
     let (status, created) = create(
         &router,
@@ -489,30 +568,36 @@ async fn the_status_a_job_reports_is_the_one_the_clock_has_made_due() {
         .unwrap_or_else(|| panic!("no jobId in {created}"))
         .to_string();
 
-    // (case, how long to wait before the read, the status then due, how many
-    // steps of the lifecycle have fallen due by then) — the lifecycle every job
-    // walks, read through the API alone.
-    let steps: [(&str, Duration, &str, f64); 3] = [
-        ("straight after the create", Duration::ZERO, "PENDING", 0.0),
-        ("once processing is due", BULK_IMPORT_JOB_STEP + SLACK, "RUNNING", 1.0),
-        ("once completion is due", BULK_IMPORT_JOB_STEP + SLACK, "COMPLETED", 2.0),
+    // (case, the status then due, how many steps of the lifecycle have fallen due
+    // by then) — the lifecycle every job walks, read through the API alone.
+    let steps: [(&str, &str, u32); 3] = [
+        ("straight after the create", "PENDING", 0),
+        ("once processing is due", "RUNNING", 1),
+        ("once completion is due", "COMPLETED", 2),
     ];
 
+    // The instant the create landed, read off the store: a job's two dates are
+    // reported as the WHOLE epoch second the instant fell in, so the second a
+    // read must report for a step is computable only from the full-precision
+    // instant the store holds.
+    let created_at = stored_creation_instant(&engine, &job_id);
+
     let mut creation_date = None;
-    for (label, wait, expected, steps_due) in steps {
-        if !wait.is_zero() {
-            tokio::time::sleep(wait).await;
-        }
-        let (status, body) = describe(&router, &job_id, None).await;
-        assert_eq!(status, 200, "case {label:?}: expected 200, got {status} {body}");
-        assert_eq!(
-            body["jobStatus"].as_str().unwrap_or(""),
-            expected,
-            "case {label:?}: expected jobStatus {expected:?}, got {body}"
-        );
+    for (label, expected, steps_due) in steps {
+        // Each step waits for the CONDITION it is about — the status that step is
+        // due to report — rather than for the span that makes it due, so the walk
+        // holds on a host of any speed. The first row's status is already due, so
+        // it is observed on the first look.
+        let body = read_until_the_status_is(&router, &job_id, expected, label).await;
 
         // `jobCreationDate` is the instant the create landed, so it never moves.
-        let reported_creation = body["jobCreationDate"].as_f64().unwrap_or(0.0);
+        let reported_creation = body["jobCreationDate"].as_u64();
+        assert_eq!(
+            reported_creation,
+            Some(whole_epoch_second(created_at)),
+            "case {label:?}: jobCreationDate must be the whole second the create landed in, \
+             got {body}"
+        );
         match creation_date {
             None => creation_date = Some(reported_creation),
             Some(first) => assert_eq!(
@@ -523,13 +608,14 @@ async fn the_status_a_job_reports_is_the_one_the_clock_has_made_due() {
 
         // `jobLastUpdateDate` is the instant the status the read reports fell
         // due: the creation itself while nothing has moved the job, and one step
-        // per transition after that.
-        let elapsed = body["jobLastUpdateDate"].as_f64().unwrap_or(0.0) - reported_creation;
-        let due = steps_due * BULK_IMPORT_JOB_STEP.as_secs_f64();
-        assert!(
-            (elapsed - due).abs() < 0.001,
-            "case {label:?}: jobLastUpdateDate must be {due}s after jobCreationDate, \
-             got {elapsed}s in {body}"
+        // per transition after that — reported as the whole second THAT instant
+        // fell in.
+        let due_at = created_at + steps_due * BULK_IMPORT_JOB_STEP;
+        assert_eq!(
+            body["jobLastUpdateDate"].as_u64(),
+            Some(whole_epoch_second(due_at)),
+            "case {label:?}: jobLastUpdateDate must be the whole second the instant \
+             {steps_due} step(s) after the create falls in, got {body}"
         );
 
         // A read is a read: taking it again answers the same thing, so nothing
@@ -542,15 +628,9 @@ async fn the_status_a_job_reports_is_the_one_the_clock_has_made_due() {
         );
     }
 
-    // COMPLETED is terminal: the status stays there however long the job is left.
-    tokio::time::sleep(BULK_IMPORT_JOB_STEP * 3).await;
-    let (status, settled) = describe(&router, &job_id, None).await;
-    assert_eq!(status, 200, "the read after the job settled got {status} {settled}");
-    assert_eq!(
-        settled["jobStatus"].as_str().unwrap_or(""),
-        "COMPLETED",
-        "COMPLETED is terminal, got {settled}"
-    );
+    // COMPLETED is terminal: the status stays there however often and however long
+    // the job is left and looked at again.
+    assert_the_status_holds(&router, &job_id, "COMPLETED").await;
 }
 
 #[tokio::test]

@@ -182,8 +182,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             access_policy_identity: record.identity.clone(),
             access_policy_resource: record.resource.clone(),
             access_policy_permission: record.permission.clone(),
-            access_policy_creation_date: crate::state::to_date_time(record.creation_date),
-            access_policy_last_update_date: crate::state::to_date_time(record.last_update_date),
+            access_policy_creation_date: crate::state::to_resource_date(record.creation_date),
+            access_policy_last_update_date: crate::state::to_resource_date(record.last_update_date),
         })
     }
 }

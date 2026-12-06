@@ -177,8 +177,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             project_name: record.name.clone(),
             portal_id: record.portal_id.clone(),
             project_description: record.description.clone(),
-            project_creation_date: crate::state::to_date_time(record.creation_date),
-            project_last_update_date: crate::state::to_date_time(record.last_update_date),
+            project_creation_date: crate::state::to_resource_date(record.creation_date),
+            project_last_update_date: crate::state::to_resource_date(record.last_update_date),
         })
     }
 }

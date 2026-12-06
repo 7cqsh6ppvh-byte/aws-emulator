@@ -263,8 +263,8 @@ fn summary(
         name: record.name.clone(),
         asset_model_type: Some(record.model_type.clone()),
         description: record.description.clone().unwrap_or_default(),
-        creation_date: crate::state::to_date_time(record.creation_date),
-        last_update_date: crate::state::to_date_time(record.last_update_date),
+        creation_date: crate::state::to_resource_date(record.creation_date),
+        last_update_date: crate::state::to_resource_date(record.last_update_date),
         status: record.status(now),
         version: Some(record.version.to_string()),
     }

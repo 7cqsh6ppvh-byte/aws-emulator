@@ -183,8 +183,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             project_id: record.project_id.clone(),
             dashboard_description: record.description.clone(),
             dashboard_definition: record.definition.clone(),
-            dashboard_creation_date: crate::state::to_date_time(record.creation_date),
-            dashboard_last_update_date: crate::state::to_date_time(record.last_update_date),
+            dashboard_creation_date: crate::state::to_resource_date(record.creation_date),
+            dashboard_last_update_date: crate::state::to_resource_date(record.last_update_date),
         })
     }
 }

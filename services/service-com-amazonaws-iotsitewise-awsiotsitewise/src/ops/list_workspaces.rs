@@ -217,8 +217,8 @@ fn summary(
         // Derived from the stored due instant, so this read reports the state the
         // clock owes the workspace without writing anything.
         status: record.status(now),
-        created_at: crate::state::to_date_time(record.creation_date),
-        updated_at: crate::state::to_date_time(record.last_update_date),
+        created_at: crate::state::to_resource_date(record.creation_date),
+        updated_at: crate::state::to_resource_date(record.last_update_date),
     }
 }
 

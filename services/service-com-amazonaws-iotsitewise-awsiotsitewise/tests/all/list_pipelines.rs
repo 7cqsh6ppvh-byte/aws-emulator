@@ -35,7 +35,7 @@ use service_com_amazonaws_iotsitewise_awsiotsitewise::state::{
 };
 
 use crate::application_lifecycle::create_workspace;
-use crate::asset_lifecycle::{call, error_code, hex_token, router};
+use crate::asset_lifecycle::{call, error_code, hex_token, router, wait_for_a_new_reported_second};
 use crate::pipeline_lifecycle::{
     create, describe, expected_arn, node, pipeline_uri, pipelines_uri,
 };
@@ -52,6 +52,13 @@ const OTHER_WORKSPACE: &str = "plant-roof";
 fn settled() -> Duration {
     ACTIVATION_DELAY + Duration::from_millis(200)
 }
+
+/// How long [`wait_until_every_pipeline_is_active`] keeps looking before giving
+/// up: generous, because it waits for a condition and times nothing.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long that poll waits between looks.
+const SETTLE_POLL: Duration = Duration::from_millis(25);
 
 /// One row of the fixture: the pipeline a create writes.
 ///
@@ -165,6 +172,32 @@ fn summaries(body: &Value) -> &Vec<Value> {
     body["pipelineSummaries"]
         .as_array()
         .unwrap_or_else(|| panic!("a listing holds a pipelineSummaries list, got {body}"))
+}
+
+/// Poll `ListPipelines` until every pipeline of `workspace` reports the `ACTIVE`
+/// the transition its create owes settles into.
+///
+/// Waits for the CONDITION rather than for a span: it looks again until the
+/// listing reports no pipeline still settling, or a generous deadline passes, so
+/// it holds on a host of any speed.
+async fn wait_until_every_pipeline_is_active(router: &MultiServiceRouter, workspace: &str) {
+    let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let body = listed(router, workspace, "maxResults=250").await;
+        let settling: Vec<String> = summaries(&body)
+            .iter()
+            .filter(|summary| summary["status"]["state"].as_str() != Some("ACTIVE"))
+            .map(|summary| summary["pipelineName"].as_str().unwrap_or("").to_string())
+            .collect();
+        if settling.is_empty() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the pipelines {settling:?} of {workspace} never settled, got {body}"
+        );
+        tokio::time::sleep(SETTLE_POLL).await;
+    }
 }
 
 /// The pipeline names a listing body reports, in the order it reported them.
@@ -396,10 +429,15 @@ async fn a_summary_agrees_with_a_read_of_that_one_pipeline() {
 async fn a_listing_follows_the_writes_of_the_pipelines_it_reports() {
     let router = router();
     write_fixture(&router, WORKSPACE).await;
-    tokio::time::sleep(settled()).await;
+    wait_until_every_pipeline_is_active(&router, WORKSPACE).await;
 
     // An accepted update APPENDS a version, so the next listing reports the new version
     // and that version's description — never the configuration it replaced.
+    //
+    // A resource date is reported as the whole second it fell in, so the create
+    // and the update must land in different seconds for the two instants below to
+    // be different timestamps.
+    wait_for_a_new_reported_second().await;
     let updated_name = "ingest";
     let (status, updated) = call(
         &router,

@@ -207,22 +207,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // endTime filters returns an InvalidRequestException." So a request naming a
         // bound from each group is refused rather than answered with the
         // intersection it does not model.
-        let start_after = input
-            .start_time_after
-            .as_ref()
-            .map(crate::state::date_time_nanos);
-        let start_before = input
-            .start_time_before
-            .as_ref()
-            .map(crate::state::date_time_nanos);
-        let end_after = input
-            .end_time_after
-            .as_ref()
-            .map(crate::state::date_time_nanos);
-        let end_before = input
-            .end_time_before
-            .as_ref()
-            .map(crate::state::date_time_nanos);
+        let start_after = input.start_time_after.as_ref().map(bound_seconds);
+        let start_before = input.start_time_before.as_ref().map(bound_seconds);
+        let end_after = input.end_time_after.as_ref().map(bound_seconds);
+        let end_before = input.end_time_before.as_ref().map(bound_seconds);
         if (start_after.is_some() || start_before.is_some())
             && (end_after.is_some() || end_before.is_some())
         {
@@ -274,12 +262,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .is_none_or(|wanted| wanted == record.state(now))
             })
             .filter(|record| {
-                let started = record.start_time.as_ref().map(instant_nanos);
+                let started = record.start_time.as_ref().map(instant_seconds);
                 start_after.is_none_or(|bound| started.is_some_and(|at| at >= bound))
                     && start_before.is_none_or(|bound| started.is_some_and(|at| at < bound))
             })
             .filter(|record| {
-                let ended = record.ended_at(now).map(|at| instant_nanos(&at));
+                let ended = record.ended_at(now).map(|at| instant_seconds(&at));
                 end_after.is_none_or(|bound| ended.is_some_and(|at| at >= bound))
                     && end_before.is_none_or(|bound| ended.is_some_and(|at| at < bound))
             })
@@ -355,15 +343,26 @@ fn summary(
         // "The time the pipeline execution started" / "completed": the instant the
         // execution's own run began, and the instant it ended — which for a
         // cancelled execution is when the recorded cancellation fell due.
-        start_time: record.start_time.map(crate::state::to_date_time),
-        end_time: record.ended_at(now).map(crate::state::to_date_time),
+        start_time: record.start_time.map(crate::state::to_resource_date),
+        end_time: record.ended_at(now).map(crate::state::to_resource_date),
     }
 }
 
-/// A stored instant in whole nanoseconds since the Unix epoch, so it and a
-/// modelled `Timestamp` bound compare at one precision.
-fn instant_nanos(at: &::std::time::SystemTime) -> i128 {
-    crate::state::date_time_nanos(&crate::state::to_date_time(*at))
+/// A stored instant as the whole epoch second this listing REPORTS it in, which
+/// is the precision its two time-range filters compare at.
+///
+/// A bound and the instant it is compared with meet at the granularity the
+/// summary carries ([`crate::state::to_resource_date`]), so a bound a caller
+/// read out of an earlier page names exactly the execution that page reported
+/// rather than an instant a fraction of a second either side of it.
+fn instant_seconds(at: &::std::time::SystemTime) -> i64 {
+    crate::state::to_resource_date(*at).secs()
+}
+
+/// A modelled `Timestamp` bound as the whole epoch second it names; see
+/// [`instant_seconds`].
+fn bound_seconds(at: &::aws_smithy_types::DateTime) -> i64 {
+    at.secs()
 }
 
 /// HTTP 400 `InvalidRequestException` for a `nextToken` this operation never

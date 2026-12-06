@@ -179,8 +179,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             workspace_description: record.description.clone(),
             workspace_status: record.status(now),
             encryption_configuration: Some(crate::state::workspace_encryption_info(record)),
-            created_at: crate::state::to_date_time(record.creation_date),
-            updated_at: crate::state::to_date_time(record.last_update_date),
+            created_at: crate::state::to_resource_date(record.creation_date),
+            updated_at: crate::state::to_resource_date(record.last_update_date),
         })
     }
 }

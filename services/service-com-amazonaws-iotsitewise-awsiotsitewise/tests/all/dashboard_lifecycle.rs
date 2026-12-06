@@ -34,7 +34,7 @@
 //! the asset suite already has; this suite reuses it rather than growing a second.
 
 use std::collections::{BTreeSet, HashMap};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -44,7 +44,8 @@ use service_com_amazonaws_iotsitewise_awsiotsitewise::state::{
 };
 
 use super::asset_lifecycle::{
-    call, error_code, is_modelled_id, router, router_with_engine, REGION,
+    call, error_code, is_modelled_id, router, router_with_engine, wait_for_a_new_reported_second,
+    REGION,
 };
 
 /// Where every dashboard request goes, as `OPERATIONS.md` reports the routes:
@@ -472,8 +473,10 @@ async fn update_replaces_every_caller_owned_member_and_keeps_the_dashboard_s_ide
         // what proves an omitted description clears the stored one.
         let next = &cases[(at + 1) % cases.len()];
         let update = update_body(next);
-        // Far enough apart that the two instants cannot render as one timestamp.
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        // A resource date is reported as the whole second it fell in, so the two
+        // writes must land in different seconds for the two instants to render as
+        // different timestamps.
+        wait_for_a_new_reported_second().await;
         let (status, updated) = update_dashboard(&router, &id, update.clone()).await;
         assert_eq!(
             status, 200,

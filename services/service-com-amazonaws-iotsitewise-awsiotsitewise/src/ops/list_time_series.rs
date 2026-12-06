@@ -313,8 +313,8 @@ fn disassociated_summary(
         alias: Some(series.alias.clone()),
         data_type: series.data_type.clone(),
         data_type_spec: series.data_type_spec.clone(),
-        time_series_creation_date: crate::state::to_date_time(series.creation_date),
-        time_series_last_update_date: crate::state::to_date_time(series.last_update_date),
+        time_series_creation_date: crate::state::to_resource_date(series.creation_date),
+        time_series_last_update_date: crate::state::to_resource_date(series.last_update_date),
         time_series_arn: crate::state::time_series_arn(region, &series.time_series_id),
         time_series_id: series.time_series_id.clone(),
     }
@@ -335,8 +335,8 @@ fn property_summary(
         alias: property.alias.clone(),
         data_type: property.data_type.clone(),
         data_type_spec: property.data_type_spec.clone(),
-        time_series_creation_date: crate::state::to_date_time(asset.creation_date),
-        time_series_last_update_date: crate::state::to_date_time(asset.last_update_date),
+        time_series_creation_date: crate::state::to_resource_date(asset.creation_date),
+        time_series_last_update_date: crate::state::to_resource_date(asset.last_update_date),
         time_series_arn: crate::state::time_series_arn(region, &time_series_id),
         time_series_id,
     }

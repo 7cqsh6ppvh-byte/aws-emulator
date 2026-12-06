@@ -21,7 +21,10 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::asset_lifecycle::{call, create_asset, create_model, error_code, property_id, router};
+use crate::asset_lifecycle::{
+    call, create_asset, create_model, error_code, property_id, router,
+    wait_for_a_new_reported_second,
+};
 use crate::support::now_seconds;
 use crate::time_series::describe_time_series;
 use crate::time_series_ingestion::ingest_by_alias;
@@ -342,6 +345,10 @@ async fn every_accepted_change_to_a_property_alias_moves_the_asset_last_update_d
         );
 
         // --- the call under test -------------------------------------------
+        // A resource date is reported as the whole second it fell in, so the
+        // write must land in a later second than the state above for the
+        // comparison below to say anything.
+        wait_for_a_new_reported_second().await;
         let (status, answer) = rebind(&router, form, &asset_id, &pid, alias).await;
         assert_eq!(
             status, 200,

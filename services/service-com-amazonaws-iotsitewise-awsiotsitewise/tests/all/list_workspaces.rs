@@ -21,7 +21,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::asset_lifecycle::{call, error_code, hex_token, router};
+use crate::asset_lifecycle::{call, error_code, hex_token, router, wait_for_a_new_reported_second};
 use crate::workspace_lifecycle::{
     create, default_encryption, describe, expected_arn, kms_encryption, settle,
 };
@@ -351,13 +351,18 @@ async fn a_listing_reports_the_state_the_last_write_left() {
         .await;
         assert_eq!(status, 200, "create {name}: got {status} {created}");
     }
-    tokio::time::sleep(settle()).await;
+    wait_until_workspaces_are_active(&router, &["updated-workspace", "untouched-workspace"]).await;
 
     let before = listed(&router).await;
 
     // An accepted update "moves the workspace to UPDATING until the transition
     // the clock owes falls due", and the listing must report that state and the
     // instant of the write rather than a snapshot taken at create time.
+    //
+    // A resource date is reported as the whole second it fell in, so the create
+    // and the update must land in different seconds for the two instants to be
+    // different timestamps.
+    wait_for_a_new_reported_second().await;
     let (status, updated) = call(
         &router,
         "PUT",
@@ -397,13 +402,45 @@ async fn a_listing_reports_the_state_the_last_write_left() {
     );
 
     // Once the transition the update owes falls due, the listing reports it.
-    tokio::time::sleep(settle()).await;
+    wait_until_workspaces_are_active(&router, &["updated-workspace"]).await;
     let after = listed(&router).await;
     assert_eq!(
         summary_of(&after, "updated-workspace")["status"]["state"],
         json!("ACTIVE"),
         "case \"a settled update\": the listing must report ACTIVE, got {after:?}"
     );
+}
+
+/// How long [`wait_until_workspaces_are_active`] keeps looking before giving up:
+/// generous, because it waits for a condition and times nothing.
+const SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long that poll waits between looks.
+const SETTLE_POLL: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// Poll `ListWorkspaces` until every workspace of `names` reports the `ACTIVE`
+/// the transition its write owes settles into.
+///
+/// Waits for the CONDITION rather than for a span: it looks again until none of
+/// them is still settling, or a generous deadline passes, so it holds on a host
+/// of any speed.
+async fn wait_until_workspaces_are_active(router: &MultiServiceRouter, names: &[&str]) {
+    let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let summaries = listed(router).await;
+        let settling: Vec<&&str> = names
+            .iter()
+            .filter(|name| summary_of(&summaries, name)["status"]["state"] != json!("ACTIVE"))
+            .collect();
+        if settling.is_empty() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the workspaces {settling:?} never settled, got {summaries:?}"
+        );
+        tokio::time::sleep(SETTLE_POLL).await;
+    }
 }
 
 /// Every workspace one unpaged listing reports.

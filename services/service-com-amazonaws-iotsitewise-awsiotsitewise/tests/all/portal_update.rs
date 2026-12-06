@@ -33,7 +33,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_iotsitewise_awsiotsitewise::state::{service_state, ACTIVATION_DELAY};
 
-use crate::asset_lifecycle::{call, error_code, is_modelled_id, router, router_with_engine};
+use crate::asset_lifecycle::{
+    call, error_code, is_modelled_id, router, router_with_engine, wait_for_a_new_reported_second,
+};
 use crate::hierarchies_etags_and_refusals::error_message;
 
 /// Where every portal request goes, as `OPERATIONS.md` reports the route:
@@ -280,6 +282,10 @@ async fn an_update_writes_every_caller_owned_member_and_clears_the_ones_it_omits
         );
 
         let body = update_body(&case);
+        // A resource date is reported as the whole second it fell in, so the
+        // create and the update must land in different seconds for the
+        // last-update comparison below to say anything.
+        wait_for_a_new_reported_second().await;
         let (status, answered) = call(
             &router,
             "PUT",

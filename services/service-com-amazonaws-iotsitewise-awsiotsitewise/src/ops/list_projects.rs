@@ -223,8 +223,8 @@ fn summary(record: &crate::state::ProjectRecord) -> ProjectSummary {
         id: record.id.clone(),
         name: record.name.clone(),
         description: record.description.clone(),
-        creation_date: Some(crate::state::to_date_time(record.creation_date)),
-        last_update_date: Some(crate::state::to_date_time(record.last_update_date)),
+        creation_date: Some(crate::state::to_resource_date(record.creation_date)),
+        last_update_date: Some(crate::state::to_resource_date(record.last_update_date)),
     }
 }
 

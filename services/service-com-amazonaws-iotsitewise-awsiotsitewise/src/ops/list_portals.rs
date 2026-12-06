@@ -209,8 +209,8 @@ fn summary(record: &crate::state::PortalRecord, now: ::std::time::SystemTime) ->
         name: record.name.clone(),
         description: record.description.clone(),
         start_url: record.start_url.clone(),
-        creation_date: Some(crate::state::to_date_time(record.creation_date)),
-        last_update_date: Some(crate::state::to_date_time(record.last_update_date)),
+        creation_date: Some(crate::state::to_resource_date(record.creation_date)),
+        last_update_date: Some(crate::state::to_resource_date(record.last_update_date)),
         role_arn: record.role_arn.clone(),
         // Derived from the stored due instant, so this read reports the state the clock
         // owes the portal without writing anything.

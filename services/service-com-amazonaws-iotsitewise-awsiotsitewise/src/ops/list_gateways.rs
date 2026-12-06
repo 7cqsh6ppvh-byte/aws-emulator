@@ -212,8 +212,8 @@ fn summary(record: &crate::state::GatewayRecord, now: ::std::time::SystemTime) -
         // Whatever capabilities are configured on the stored gateway — an empty list
         // until one is, never a capability it was not given.
         gateway_capability_summaries: Some(record.capability_summaries(now)),
-        creation_date: crate::state::to_date_time(record.creation_date),
-        last_update_date: crate::state::to_date_time(record.last_update_date),
+        creation_date: crate::state::to_resource_date(record.creation_date),
+        last_update_date: crate::state::to_resource_date(record.last_update_date),
     }
 }
 
