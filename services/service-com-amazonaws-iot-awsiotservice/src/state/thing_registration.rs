@@ -27,6 +27,12 @@
 //! ([`REGISTRATION_SPAN`]) — the due instant is recorded, never slept for, so a reader
 //! derives the status from the clock and writes nothing.
 //!
+//! A caller may STOP a task whose run is still owed: the instant the stop was accepted is
+//! recorded on the task, so from then on it reports the cancelling status until the clock
+//! makes the cancellation due ([`CANCELLATION_SPAN`]) and the cancelled status from that
+//! instant on. A task that has already reached a terminal status cannot be stopped
+//! ([`ThingRegistrationTask::cancellation_refusal`]).
+//!
 //! The object is read through the emulator's own in-process transport (the operation
 //! callback), so the read never leaves this process, and HOW MUCH is read is bounded twice:
 //! against the length Amazon S3's own answer declares, before a byte reaches this process,
@@ -55,6 +61,22 @@ pub const TASK_STATUS_IN_PROGRESS: &str = "InProgress";
 
 /// The status a task that performed its run holds.
 pub const TASK_STATUS_COMPLETED: &str = "Completed";
+
+/// The status a task a caller STOPPED holds while the cancellation that stop started is
+/// still owed: `Status`'s second non-terminal value ([`crate::ops::types::STATUS_VALUES`]).
+pub const TASK_STATUS_CANCELLING: &str = "Cancelling";
+
+/// The status a stopped task holds once its cancellation is complete.
+pub const TASK_STATUS_CANCELLED: &str = "Cancelled";
+
+/// How long after `StopThingRegistrationTask` the task it stopped reports the cancellation
+/// as complete.
+///
+/// A stop answers while the cancellation is still owed ([`TASK_STATUS_CANCELLING`]), so the
+/// clock owes the move to the terminal [`TASK_STATUS_CANCELLED`]; the span is the emulator's
+/// own, chosen so a caller reading the task straight after the stop still observes the
+/// cancellation in progress, and the due instant is recorded rather than slept for.
+pub const CANCELLATION_SPAN: Duration = Duration::from_secs(3);
 
 /// The status a task whose run could not be performed at all holds — the input file was not
 /// readable, so no line of it was ever provisioned.
@@ -180,6 +202,14 @@ pub const UNPROVISIONABLE_LINE_MESSAGE: &str =
 /// Fixed text, as AWS IoT words this failure: it is about the role the request named, which
 /// the caller already sent, so nothing of the request is echoed into it.
 pub const UNASSUMABLE_ROLE_MESSAGE: &str = "Cannot assume provided role";
+
+/// What `StopThingRegistrationTask` refuses a task that is not in progress with: only a task
+/// whose run is still owed can be cancelled, so a task the clock has already brought to a
+/// terminal status — and one a caller already stopped — keeps the status it reached.
+///
+/// Fixed text, as AWS IoT words this failure: it is about the task the request named, which
+/// the caller already sent, so nothing of the request is echoed into it.
+pub const UNCANCELLABLE_TASK_MESSAGE: &str = "Not Able to cancel";
 
 /// What `StartThingRegistrationTask` refuses with once the account holds
 /// [`MAX_THING_REGISTRATION_TASKS`] tasks.
@@ -884,6 +914,13 @@ pub struct ThingRegistrationTask {
     /// ([`super::thing_registration_reports::ReportObjects`]), which is what
     /// `ListThingRegistrationTaskReports` hands back a link per.
     pub reports: super::thing_registration_reports::ReportObjects,
+    /// When the task was STOPPED, for one a caller cancelled before the clock made its
+    /// completion due, and `None` for one nobody stopped.
+    ///
+    /// A stop is the only thing that takes a task out of the run the clock owes it, so the
+    /// instant is recorded rather than the status: what a reader reports is still derived
+    /// from this record and the clock ([`Self::status_at`]).
+    pub cancelled_at: Option<SystemTime>,
 }
 
 impl ThingRegistrationTask {
@@ -910,18 +947,66 @@ impl ThingRegistrationTask {
             // Written by the call that performs the run, and recorded on the task once the
             // store has taken them ([`super::thing_registration_reports::write_report_objects`]).
             reports: super::thing_registration_reports::ReportObjects::default(),
+            cancelled_at: None,
         }
+    }
+
+    /// Whether a caller stopped the task.
+    pub fn cancelled(&self) -> bool {
+        self.cancelled_at.is_some()
+    }
+
+    /// Record that the task was STOPPED at `now`.
+    ///
+    /// Only a task whose run is still owed can be cancelled, so a caller checks
+    /// [`Self::cancellation_refusal`] first and this records the stop it admitted.
+    pub fn cancel(&mut self, now: SystemTime) {
+        self.cancelled_at = Some(now);
+    }
+
+    /// Why the task cannot be cancelled at `now`, or `None` when it can be.
+    ///
+    /// `StopThingRegistrationTask` "cancels a bulk thing provisioning task", which is only
+    /// the task whose run is still owed: a task the clock has already brought to a terminal
+    /// status, and one a caller already stopped, keep the status they reached and the stop is
+    /// refused ([`UNCANCELLABLE_TASK_MESSAGE`]).
+    pub fn cancellation_refusal(&self, now: SystemTime) -> Option<&'static str> {
+        if self.status_at(now) == TASK_STATUS_IN_PROGRESS {
+            return None;
+        }
+        Some(UNCANCELLABLE_TASK_MESSAGE)
     }
 
     /// Whether the run this task was answered in the middle of is still owed at `now`.
     fn running_at(&self, now: SystemTime) -> bool {
-        now < self.completed_at
+        !self.cancelled() && now < self.completed_at
+    }
+
+    /// When the task last CHANGED, as of `now`: its own start while the run is still owed,
+    /// the instant the stop was accepted while the cancellation that stop started is still
+    /// owed, and the instant each of those two became due from then on — never the moment of
+    /// the read.
+    fn last_modified_at(&self, now: SystemTime) -> SystemTime {
+        match self.cancelled_at {
+            Some(stopped_at) if now < stopped_at + CANCELLATION_SPAN => stopped_at,
+            Some(stopped_at) => stopped_at + CANCELLATION_SPAN,
+            None if self.running_at(now) => self.creation_date,
+            None => self.completed_at,
+        }
     }
 
     /// "The status of the bulk thing provisioning task" at `now`: the non-terminal status it
     /// was answered in until the clock makes its completion due, and from that instant the
-    /// terminal one its run amounted to.
+    /// terminal one its run amounted to — or, for a task a caller stopped before either, the
+    /// cancelling status until the clock makes the cancellation due and the cancelled one
+    /// from then on.
     pub fn status_at(&self, now: SystemTime) -> &'static str {
+        if let Some(stopped_at) = self.cancelled_at {
+            if now < stopped_at + CANCELLATION_SPAN {
+                return TASK_STATUS_CANCELLING;
+            }
+            return TASK_STATUS_CANCELLED;
+        }
         if self.running_at(now) {
             TASK_STATUS_IN_PROGRESS
         } else if self.outcome.failure_message.is_some() {
@@ -937,19 +1022,17 @@ impl ThingRegistrationTask {
     /// complete: until then the task is still running, so it reports no outcome. A run that
     /// could not be performed at all has got nowhere, so its progress stays
     /// [`PERCENTAGE_NONE`] and it reports the reason as its `message`.
+    ///
+    /// A task a caller STOPPED is no longer running either, so it reports the lines its run
+    /// provisioned — those things are in the registry, and a reader of one of them cannot be
+    /// told otherwise — under the cancelling, then the cancelled, status.
     pub fn description_at(&self, now: SystemTime) -> DescribeThingRegistrationTaskOutput {
         let running = self.running_at(now);
         let failed = self.outcome.failure_message.is_some();
         DescribeThingRegistrationTaskOutput {
             task_id: Some(self.task_id.clone()),
             creation_date: Some(super::to_date_time(self.creation_date)),
-            // The last change the task made: its own start while the run is still owed, and
-            // the completion's own instant from then on — never the moment of the read.
-            last_modified_date: Some(super::to_date_time(if running {
-                self.creation_date
-            } else {
-                self.completed_at
-            })),
+            last_modified_date: Some(super::to_date_time(self.last_modified_at(now))),
             template_body: Some(self.template_body.clone()),
             input_file_bucket: Some(self.input_file_bucket.clone()),
             input_file_key: Some(self.input_file_key.clone()),

@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StopThingRegistrationTask
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StopThingRegistrationTask`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StopThingRegistrationTask::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Cancels the bulk thing provisioning task the id names, which is only a task whose run is
+//! still owed: the stop is recorded as the instant it was accepted
+//! (`crate::state::ThingRegistrationTask::cancel`), so from then on
+//! `DescribeThingRegistrationTask` reports the cancelling status until the clock makes the
+//! cancellation due and the cancelled one from that instant on. A task that has already
+//! reached a terminal status keeps it and the stop is refused, and an id the account holds
+//! no task under is a 404.
+//!
 //!
 //! ## Shape of an operation
 //!
@@ -139,18 +139,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StopThingRegistrationTask` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StopThingRegistrationTaskErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StopThingRegistrationTask"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StopThingRegistrationTaskErrorModeled::InternalFailureException(
+                InternalFailureException {
+                    message: Some("the IoT emulator has no state store attached".to_string()),
+                },
+            )
+        })?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // A stop of a task this account never started names no task at all: the modelled
+        // `ResourceNotFoundException` (HTTP 404), in the sentence every reader of a
+        // thing-registration task states a miss with.
+        let Some(task) = store.thing_registration_tasks.get_mut(&input.task_id) else {
+            return Err(
+                StopThingRegistrationTaskErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        // This family's refusal carries NO variable part: the requested id
+                        // is not echoed back (`crate::state::not_found`).
+                        message: Some(
+                            crate::state::MISSING_THING_REGISTRATION_TASK_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // Only a task whose run is still owed can be cancelled: the status it has reached is
+        // derived from its record and the clock, so a task the clock already completed — and
+        // one a caller already stopped — is refused with the modelled
+        // `InvalidRequestException` (HTTP 400) and KEEPS the status it reached.
+        if let Some(message) = task.cancellation_refusal(now) {
+            return Err(
+                StopThingRegistrationTaskErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The stop is the write: from here the task reports the cancellation the clock owes
+        // and then the cancelled status, which is what the next
+        // `DescribeThingRegistrationTask` reads.
+        task.cancel(now);
+        Ok(StopThingRegistrationTaskOutput {})
     }
 }
