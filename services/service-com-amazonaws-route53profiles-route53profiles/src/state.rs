@@ -671,6 +671,58 @@ impl ComAmazonawsRoute53profilesRoute53profilesState {
             .collect()
     }
 
+    /// The resource associations of `resource_type` the Profiles associated with
+    /// `resource_id` have PUSHED onto it as of `now`, in the order Route 53 VPC
+    /// Resolver evaluates that VPC's Profile associations — lowest priority first.
+    ///
+    /// This is the one reading of "which resources of a Profile are in force for a
+    /// VPC", so every data plane a Profile pushes configuration into — the DNS
+    /// Firewall rule groups that filter the VPC's queries, the private hosted zones
+    /// its Resolver answers out of — asks the same question of the same records
+    /// instead of walking them itself.
+    ///
+    /// A resource is in force when both halves of the path to the VPC are: the
+    /// Profile association carrying the Profile to the VPC, which is in force until
+    /// it is being removed (a priority change propagates with the association still in
+    /// force, `UpdateProfileAssociation`), and the resource association carrying the
+    /// resource to the Profile, which is in force once the work that applied it to the
+    /// Profile has settled ([`ProfileResourceAssociation::status_at`]) — adding a
+    /// resource CHANGES the Profile, so nothing is pushed while that change is still
+    /// being applied.
+    ///
+    /// Reads only, which is why it takes `now` rather than materialising the move the
+    /// clock owes: a data plane asking what a Profile pushes holds a shared borrow of
+    /// the store and has no call of its own to write with.
+    pub fn resources_in_force_for_resource(
+        &self,
+        resource_id: &str,
+        resource_type: &str,
+        now: Instant,
+    ) -> Vec<&ProfileResourceAssociation> {
+        let mut carried: Vec<(i32, &str)> = self
+            .associations_for_resource(resource_id)
+            .into_iter()
+            .filter(|association| association.status != STATUS_DELETING)
+            .map(|association| (association.priority, association.profile_id.as_str()))
+            .collect();
+        // The order the Resolver evaluates the VPC's Profile associations in, lowest
+        // priority first, so two Profiles pushing onto one VPC are read in that order.
+        carried.sort_unstable();
+        let mut in_force: Vec<&ProfileResourceAssociation> = Vec::new();
+        for (_priority, profile_id) in carried {
+            for resource in self.profile_resource_associations.values() {
+                if resource.profile_id != profile_id || resource.resource_type != resource_type {
+                    continue;
+                }
+                if resource.status_at(now) != STATUS_COMPLETE {
+                    continue;
+                }
+                in_force.push(resource);
+            }
+        }
+        in_force
+    }
+
     /// The stored association of `resource_id` that already evaluates at `priority`,
     /// disregarding the one whose id is `besides`, or `None` when that priority is
     /// free for the VPC.
@@ -1359,6 +1411,11 @@ pub fn reserved_firewall_priority() -> crate::ops::types::ValidationException {
 /// [`resource_type_of_arn`] spells it: the one resource kind whose
 /// `ResourceProperties` carries a `priority`.
 pub const FIREWALL_RULE_GROUP_RESOURCE_TYPE: &str = "FIREWALL_RULE_GROUP";
+
+/// The `ResourceType` of a private hosted zone, as [`resource_type_of_arn`] spells
+/// it ([`ASSOCIABLE_ARN_SEGMENTS`]' `hostedzone` segment): the resource kind a
+/// Profile shares a zone's DNS with the VPCs it is associated with through.
+pub const HOSTED_ZONE_RESOURCE_TYPE: &str = "HOSTEDZONE";
 
 /// The `ResourceProperties` member a DNS Firewall rule group association carries,
 /// from `AssociateResourceToProfile$ResourceProperties`' documentation: "If you

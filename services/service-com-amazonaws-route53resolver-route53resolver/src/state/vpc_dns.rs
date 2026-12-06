@@ -38,9 +38,15 @@
 //! query at all: a query whose name the most specific rule reaching the VPC sends away goes to
 //! the resolvers that rule names instead of to any zone here ([`super::vpc_dns_forwarding`]).
 //!
-//! Everything else is answered out of the record sets of the PRIVATE hosted zones associated with
-//! that VPC, read through Route
-//! 53's own store: a query is answered out of the zone whose name is the longest suffix of
+//! Everything else is answered out of the record sets of the PRIVATE hosted zones the VPC's
+//! Resolver holds, read through Route
+//! 53's own store: the zones ASSOCIATED with that VPC, and the zones a Route 53 PROFILE
+//! associated with the VPC shares with it — "with Amazon Route 53 Profiles you can share Route 53
+//! configurations with VPCs" (`Route53Profiles`), and a private hosted zone is one of the
+//! configurations a Profile carries (`ProfileResourceAssociation$ResourceType`), so a zone a
+//! Profile holds is answered in every VPC that Profile reaches and in no other
+//! ([`StoredVpcDns::profile_shared_zone_ids`]). A query
+//! is answered out of the zone whose name is the longest suffix of
 //! the name asked for ("Route 53 … uses the most specific zone"), authoritatively, since the
 //! Resolver is the authority for a private zone. A name that zone holds nothing at is
 //! [`ResponseCode::NxDomain`], a name it holds other types at is answered with no records, and
@@ -78,6 +84,7 @@ use std::time::Instant;
 use ::service_com_amazonaws_cloudwatchlogs_logs_20140328::state as logs;
 use ::service_com_amazonaws_route53_awsdnsv20130401::ops::types::shared_types::ResourceRecordSet;
 use ::service_com_amazonaws_route53_awsdnsv20130401::state as route53;
+use ::service_com_amazonaws_route53profiles_route53profiles::state as profiles;
 
 use ::service_common::vpc_dns_firewall::FirewallDecision;
 use ::service_common::vpc_private_dns::{
@@ -759,6 +766,13 @@ pub struct StoredVpcDns {
     pub(crate) ec2: Option<::engine::ServiceState<ec2::ComAmazonawsEc2Amazonec2State>>,
     /// Route 53's store, or `None` for an engine that vends none — then no hosted zone answers.
     route53: Option<::engine::ServiceState<route53::ComAmazonawsRoute53Awsdnsv20130401State>>,
+    /// Route 53 Profiles' store, or `None` for an engine that vends none — then no Profile
+    /// shares a zone with any VPC. A Profile's own records say which of its resources are in
+    /// force for a VPC, so that service is asked rather than copied
+    /// ([`StoredVpcDns::profile_shared_zone_ids`]).
+    profiles: Option<
+        ::engine::ServiceState<profiles::ComAmazonawsRoute53profilesRoute53profilesState>,
+    >,
     /// The DNS Firewall filtering a VPC's queries, read off this service's own stores.
     pub(crate) firewall: Option<super::dns_firewall::StoredFirewall>,
     /// CloudWatch Logs' store, or `None` for an engine that vends none — then a query logging
@@ -776,6 +790,7 @@ impl ::std::fmt::Debug for StoredVpcDns {
             .debug_struct("StoredVpcDns")
             .field("ec2", &self.ec2.is_some())
             .field("route53", &self.route53.is_some())
+            .field("profiles", &self.profiles.is_some())
             .finish()
     }
 }
@@ -789,6 +804,7 @@ impl StoredVpcDns {
             resolver: super::service_state(engine)?,
             ec2: ec2::service_state(engine),
             route53: route53::service_state(engine),
+            profiles: profiles::service_state(engine),
             firewall: super::dns_firewall::StoredFirewall::of(engine),
             logs: logs::service_state(engine),
         })
@@ -1072,8 +1088,15 @@ impl StoredVpcDns {
             .collect()
     }
 
-    /// The private hosted zones associated with `vpc_id`, with the record sets each answers out
-    /// of, read through Route 53's own store.
+    /// The private hosted zones the Resolver of `vpc_id` answers out of, with the record sets
+    /// each answers out of, read through Route 53's own store: the zones ASSOCIATED with that
+    /// VPC, and the zones a Route 53 Profile associated with it SHARES with it
+    /// ([`Self::profile_shared_zone_ids`]).
+    ///
+    /// Both are the same reading: a zone reaching the VPC either way is answered out of
+    /// identically, and a private zone reaching it NEITHER way is not in the view at all — so a
+    /// name of such a zone is one no zone of this VPC holds, whatever another VPC's Resolver
+    /// answers for it.
     ///
     /// One entry per owner name and type, carrying the records of every record set that ANSWERS
     /// for it: a name and type a zone holds a ROUTING GROUP at (a weighted, failover, multivalue
@@ -1084,6 +1107,10 @@ impl StoredVpcDns {
     /// the name servers of a public zone answer from), so this resolver and the zone's own
     /// service cannot disagree about what a group answers.
     fn zones_of_vpc(&self, vpc_id: &str) -> Vec<ViewZone> {
+        // Read BEFORE Route 53's store is taken, and with no guard of its own left held: the
+        // Profiles that reach this VPC are another service's records
+        // ([`Self::profile_shared_zone_ids`]).
+        let shared = self.profile_shared_zone_ids(vpc_id);
         let Some(state) = self.route53.as_ref() else {
             return Vec::new();
         };
@@ -1096,6 +1123,7 @@ impl StoredVpcDns {
                 zone.vpcs
                     .iter()
                     .any(|vpc| vpc.vpc_id.as_deref() == Some(vpc_id))
+                    || shared.iter().any(|shared_id| shared_id == &zone.id)
             })
             .take(MAX_VIEW_ZONES)
             .map(|zone| {
@@ -1134,7 +1162,53 @@ impl StoredVpcDns {
             })
             .collect()
     }
+
+    /// The ids of the private hosted zones a Route 53 Profile SHARES with `vpc_id`: the
+    /// `hostedzone` ARNs of the resource associations in force for that VPC as of now.
+    ///
+    /// A Profile shares a zone with a VPC only once both halves of the path are in force — the
+    /// resource association that carried the zone to the Profile has settled, and the Profile is
+    /// associated with the VPC — which is the owning service's own reading of what a Profile
+    /// pushes ([`profiles::ComAmazonawsRoute53profilesRoute53profilesState::resources_in_force_for_resource`]),
+    /// the same one the DNS Firewall slice of this service asks
+    /// ([`super::dns_firewall`]). So nothing here decides when a share takes effect, and a zone
+    /// a Profile was never given is in no VPC's view.
+    ///
+    /// Empty for an engine that vends no Route 53 Profiles store: then no Profile exists to
+    /// share anything. Call it with NO store guard held — it takes that service's store and
+    /// releases it before returning.
+    fn profile_shared_zone_ids(&self, vpc_id: &str) -> Vec<String> {
+        let Some(state) = self.profiles.as_ref() else {
+            return Vec::new();
+        };
+        let now = Instant::now();
+        let store = state.lock();
+        store
+            .resources_in_force_for_resource(vpc_id, profiles::HOSTED_ZONE_RESOURCE_TYPE, now)
+            .into_iter()
+            .take(MAX_VIEW_ZONES)
+            .filter_map(|resource| hosted_zone_id_of_arn(&resource.resource_arn))
+            .collect()
+    }
 }
+
+/// The zone id a `hostedzone` ARN names (`arn:<partition>:route53:::hostedzone/<id>`), or `None`
+/// for an ARN naming anything else and for one carrying no id.
+///
+/// The ARN is read by the one ARN parse of this tree ([`::service_common::arn`]), which decides
+/// the type and the id of a resource field in either form AWS writes one, and the id is then
+/// normalised the way Route 53's own operations normalise one
+/// ([`route53::normalize_zone_id`]) — so an ARN and a `HostedZoneId` name the same zone of that
+/// store.
+fn hosted_zone_id_of_arn(resource_arn: &str) -> Option<String> {
+    let id = ::service_common::arn::resource_id_of_type(resource_arn, HOSTED_ZONE_ARN_SEGMENT)?;
+    let id = route53::normalize_zone_id(id);
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+/// The resource-type segment of a hosted zone's ARN, which is the segment a Profile's
+/// `ResourceArn` carries for a private hosted zone.
+const HOSTED_ZONE_ARN_SEGMENT: &str = "hostedzone";
 
 /// The record sets ANSWERING one name and type as the view holds them: one entry carrying every
 /// answering member's records, since a client asking one question is answered with one record set
