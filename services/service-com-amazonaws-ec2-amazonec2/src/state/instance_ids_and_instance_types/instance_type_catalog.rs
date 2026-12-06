@@ -2245,9 +2245,9 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .flexible_ena_queues(true)
         .ena_queues(NETWORK_OPTIMIZED_ICE_LAKE_ENA_QUEUES)
         .ena_queue_limits(128, NETWORK_OPTIMIZED_ICE_LAKE_ENA_QUEUES_PER_INTERFACE)
-        // The eight-interface card of this adapter takes four interfaces beyond the ones the
+        // The eight-interface card of this adapter takes two interfaces beyond the ones the
         // size publishes once its queues are redistributed.
-        .additional_flexible_interfaces(4)
+        .additional_flexible_interfaces(2)
         .efa(0)
         .processor("Intel", 3.5)
         .ipv4_per_secondary_interface(0),
@@ -2285,9 +2285,9 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .flexible_ena_queues(true)
         .ena_queues(NETWORK_OPTIMIZED_ICE_LAKE_WHOLE_HOST_ENA_QUEUES)
         .ena_queue_limits(480, NETWORK_OPTIMIZED_ICE_LAKE_ENA_QUEUES_PER_INTERFACE)
-        // Fifteen interfaces, and one beyond them, as on the size that publishes the same
-        // fifteen.
-        .additional_flexible_interfaces(1)
+        // Fifteen interfaces, and nine beyond them: the queues this size's card holds leave
+        // room for the whole host's interface count once they are redistributed.
+        .additional_flexible_interfaces(9)
         .efa(0)
         .processor("Intel", 3.5)
         .ipv4_per_secondary_interface(0),

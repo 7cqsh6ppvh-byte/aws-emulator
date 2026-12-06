@@ -21,11 +21,17 @@
 //!
 //! Its volumes come out of the pool shared with its interfaces and those local devices, so the
 //! EBS volume limit follows from the device count the derivation above already counts and no row
-//! carries a figure for it. On-Demand hibernation IS offered on the family, which the published
-//! prerequisites name; reboot migration is not, the local data of an instance store being what a
+//! carries a figure for it. On-Demand hibernation is offered on the sizes whose memory is under
+//! the published ceiling for it and on no size above that ceiling;
+//! reboot migration is not offered at all, the local data of an instance store being what a
 //! move to another host cannot carry over, and the hardware carries no local PTP hardware clock.
 //! The "Network performance" column is the family's published one, up to 25 Gigabit on the sizes
-//! below a dedicated share and the size's share of the host's 100 from there up.
+//! below a dedicated share and the size's share of the host's 100 from there up — that share to
+//! one decimal place, as the published column writes a figure carrying further digits.
+//!
+//! The ENA queues one interface is given by default are the published ladder of this host's
+//! adapter: the count a size of up to four vCPUs is handed, the step above it for a size of
+//! eight, and the queues of the whole adapter from the `3xlarge` up.
 
 use super::*;
 
@@ -36,6 +42,8 @@ pub(super) static DENSE_NVME_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .ebs_in_tenth_mbps(5_768, 3_000, I3EN_BURST_TENTH_MBPS, I3EN_BURST_IOPS)
         .instance_store(1, 1_250)
         .network(I3EN_BURST_NETWORK_PERFORMANCE)
+        .network_bandwidth(2.1, I3EN_BURST_GBPS)
+        .ena_queues(I3EN_NARROW_ENA_QUEUES)
         .processor("Intel", I3EN_SUSTAINED_GHZ)
         .hibernation(true)
         .host_features(false, false),
@@ -43,67 +51,87 @@ pub(super) static DENSE_NVME_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .ebs_in_tenth_mbps(11_536, 6_000, I3EN_BURST_TENTH_MBPS, I3EN_BURST_IOPS)
         .instance_store(1, I3EN_SMALL_DEVICE_GB)
         .network(I3EN_BURST_NETWORK_PERFORMANCE)
+        .network_bandwidth(4.2, I3EN_BURST_GBPS)
+        .ena_queues(I3EN_NARROW_ENA_QUEUES)
         .processor("Intel", I3EN_SUSTAINED_GHZ)
         .hibernation(true)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("i3en.2xlarge")
+        .cores_in_steps_of(I3EN_PROCESSOR_SOCKETS)
         .ebs_in_tenth_mbps(23_072, 12_000, I3EN_BURST_TENTH_MBPS, I3EN_BURST_IOPS)
         .instance_store(2, I3EN_SMALL_DEVICE_GB)
         .network(I3EN_BURST_NETWORK_PERFORMANCE)
+        .network_bandwidth(8.3, I3EN_BURST_GBPS)
+        .ena_queues(I3EN_MIDDLE_ENA_QUEUES)
         .processor("Intel", I3EN_SUSTAINED_GHZ)
         .hibernation(true)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("i3en.3xlarge")
-        .ebs_in_tenth_mbps(34_608, 18_000, I3EN_BURST_TENTH_MBPS, I3EN_BURST_IOPS)
+        .cores_in_steps_of(I3EN_PROCESSOR_SOCKETS)
+        .ebs(3_800, 15_000, I3EN_BURST_MBPS, I3EN_BURST_IOPS)
         .instance_store(1, I3EN_LARGE_DEVICE_GB)
         .network(I3EN_BURST_NETWORK_PERFORMANCE)
+        .network_bandwidth(12.5, I3EN_BURST_GBPS)
+        .ena_queues(I3EN_WIDE_ENA_QUEUES)
         .processor("Intel", I3EN_SUSTAINED_GHZ)
         .hibernation(true)
         .host_features(false, false),
     // The first size whose share of the host's EBS allocation passes the ceiling above, so its
-    // sustained figures ARE the ones it can reach.
+    // sustained figures ARE the ones it can reach — and the first whose memory passes the
+    // published ceiling for On-Demand hibernation, which no size from here up is offered.
     PublishedInstanceTypeFacts::of("i3en.6xlarge")
-        .ebs_in_tenth_mbps(69_216, 36_000, 69_216, 36_000)
+        .cores_in_steps_of(I3EN_PROCESSOR_SOCKETS)
+        .ebs(7_600, 30_000, 7_600, 30_000)
         .instance_store(2, I3EN_LARGE_DEVICE_GB)
         .network("25 Gigabit")
+        .network_bandwidth(25.0, 25.0)
+        .ena_queues(I3EN_WIDE_ENA_QUEUES)
         .processor("Intel", I3EN_SUSTAINED_GHZ)
-        .hibernation(true)
+        .hibernation(false)
         .host_features(false, false),
-    // From this size up the share of the host's allocation reaches the whole host's own
-    // figures, which the two widest sizes and the bare metal size publish alike. The cores of
-    // these sizes sit on the host's two processor sockets and are taken one per socket, so each
-    // publishes the EVEN core counts alone, and the Elastic Fabric Adapter is offered only on
-    // the sizes that hold a whole host.
+    // From this size up the cores of a size sit on the host's two processor sockets and are
+    // taken one per socket, so each publishes the EVEN core counts alone, and the Elastic
+    // Fabric Adapter is offered.
     PublishedInstanceTypeFacts::of("i3en.12xlarge")
-        .ebs(I3EN_HOST_MBPS, I3EN_HOST_IOPS, I3EN_HOST_MBPS, I3EN_HOST_IOPS)
+        .ebs(15_200, 60_000, 15_200, 60_000)
         .cores_in_steps_of(I3EN_PROCESSOR_SOCKETS)
-        .efa(0)
+        .efa(1)
         .instance_store(4, I3EN_LARGE_DEVICE_GB)
         .network("50 Gigabit")
+        .network_bandwidth(50.0, 50.0)
+        .ena_queues(I3EN_WIDE_ENA_QUEUES)
         .processor("Intel", I3EN_SUSTAINED_GHZ)
-        .hibernation(true)
+        .hibernation(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("i3en.24xlarge")
         .ebs(I3EN_HOST_MBPS, I3EN_HOST_IOPS, I3EN_HOST_MBPS, I3EN_HOST_IOPS)
         .cores_in_steps_of(I3EN_PROCESSOR_SOCKETS)
         .instance_store(8, I3EN_LARGE_DEVICE_GB)
         .network(I3EN_HOST_NETWORK_PERFORMANCE)
+        .network_bandwidth(100.0, 100.0)
+        .ena_queues(I3EN_WIDE_ENA_QUEUES)
         .processor("Intel", I3EN_SUSTAINED_GHZ)
-        .hibernation(true)
+        .hibernation(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("i3en.metal")
         .ebs(I3EN_HOST_MBPS, I3EN_HOST_IOPS, I3EN_HOST_MBPS, I3EN_HOST_IOPS)
         .cores_in_steps_of(I3EN_PROCESSOR_SOCKETS)
         .instance_store(8, I3EN_LARGE_DEVICE_GB)
         .network(I3EN_HOST_NETWORK_PERFORMANCE)
+        .network_bandwidth(100.0, 100.0)
+        .ena_queues(I3EN_WIDE_ENA_QUEUES)
+        .boot_modes(I3EN_METAL_BOOT_MODES)
         .processor("Intel", I3EN_SUSTAINED_GHZ)
-        .hibernation(true)
+        .hibernation(false)
         .host_features(false, false),
 ];
 
 /// The bandwidth, in tenths of an Mbps, a size below the family's dedicated share can REACH: the
 /// one ceiling the published rows of those sizes name, whatever the share each sustains under it.
 const I3EN_BURST_TENTH_MBPS: i32 = 47_500;
+
+/// The same ceiling in whole Mbps, for the rows whose sustained figure carries no fraction.
+const I3EN_BURST_MBPS: i32 = 4_750;
 
 /// And the I/O operations per second they can reach, on the same terms.
 const I3EN_BURST_IOPS: i32 = 20_000;
@@ -136,3 +164,21 @@ const I3EN_SUSTAINED_GHZ: f64 = 3.1;
 /// The processor sockets of that host, which the cores of a size wide enough to sit on both are
 /// taken one per: such a size publishes the multiples of them as its core counts.
 const I3EN_PROCESSOR_SOCKETS: i32 = 2;
+
+/// The network bandwidth, in Gbps, a size below a dedicated share of the host's network can
+/// REACH: the ceiling its published column reads as `Up to`.
+const I3EN_BURST_GBPS: f64 = 25.0;
+
+/// The ENA queues one interface of a size of up to four vCPUs is given by default: the first
+/// step of this adapter's published ladder.
+const I3EN_NARROW_ENA_QUEUES: i32 = 8;
+
+/// The step above it, which a size of eight vCPUs is given.
+const I3EN_MIDDLE_ENA_QUEUES: i32 = 16;
+
+/// And the queues of the whole adapter, which every size from the `3xlarge` up is given.
+const I3EN_WIDE_ENA_QUEUES: i32 = 32;
+
+/// The boot modes the bare metal size publishes: the legacy BIOS mode alone, this hardware
+/// generation's bare metal row naming no UEFI one.
+const I3EN_METAL_BOOT_MODES: &[&str] = &["legacy-bios"];

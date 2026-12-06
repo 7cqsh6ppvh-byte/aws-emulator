@@ -97,7 +97,7 @@ async fn swept_family_hardware_members_are_the_published_facts_of_the_type() {
     let rows = [
         Published {
             instance_type: "c8gn.medium",
-            baseline: (12_500, 2_500),
+            baseline: (6_250, 2_500),
             maximum: (100_000, 40_000),
             ebs_attachments: (32, "dedicated"),
             instance_store: None,
@@ -153,7 +153,7 @@ async fn swept_family_hardware_members_are_the_published_facts_of_the_type() {
             instance_type: "c8i.metal-48xl",
             baseline: (600_000, 240_000),
             maximum: (600_000, 240_000),
-            ebs_attachments: (128, "dedicated"),
+            ebs_attachments: (79, "dedicated"),
             instance_store: None,
             network_performance: "75 Gigabit",
             sustained_ghz: 3.9,
@@ -180,7 +180,7 @@ async fn swept_family_hardware_members_are_the_published_facts_of_the_type() {
         },
         Published {
             instance_type: "i3en.3xlarge",
-            baseline: (34_608, 18_000),
+            baseline: (38_000, 15_000),
             maximum: (47_500, 20_000),
             ebs_attachments: (26, "shared"),
             instance_store: Some((1, 7_500)),

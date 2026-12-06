@@ -131,7 +131,7 @@ const PUBLISHED: [Published; 10] = [
     Published {
         instance_type: "c9g.large",
         memory_mib: None,
-        ebs: (760.0, 3_040.0, 12_000.0, 48_000.0),
+        ebs: (760.0, 3_600.0, 12_000.0, 48_000.0),
         ebs_attachments: None,
         attachment_limit_type: "dedicated",
         tcp_established_timeout: 350,
@@ -389,16 +389,17 @@ async fn published_capability_answers_are_the_types_own() {
             "unsupported",
         ),
         // The bare metal size of the newest Graviton family publishes the HOST's features: the
-        // clock on its Nitro card, its trusted platform module, the transport its adapter
-        // carries, the recovery and the move to another host, none of which a hypervisor it
-        // has none of provides.
+        // clock on its Nitro card, the transport its adapter carries and the recovery, none of
+        // which a hypervisor it has none of provides — and neither the move to another host on
+        // a user-initiated reboot nor the trusted platform module, which that hypervisor is
+        // what provides.
         ("c9g.metal-48xl", vec!["phcSupport"], "supported"),
         (
             "c9g.metal-48xl",
             vec!["rebootMigrationSupport"],
-            "supported",
+            "unsupported",
         ),
-        ("c9g.metal-48xl", vec!["nitroTpmSupport"], "supported"),
+        ("c9g.metal-48xl", vec!["nitroTpmSupport"], "unsupported"),
         ("c9g.metal-48xl", vec!["autoRecoverySupported"], "true"),
         (
             "c9g.metal-48xl",

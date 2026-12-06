@@ -20,12 +20,14 @@
 //! enhanced networking with ENA, which names neither family.
 //!
 //! The NETWORK figures are published per type too: the bandwidth each size sustains and the
-//! ceiling it reaches, the column its network CARD publishes — the card being the host's own
-//! hardware, whose ceiling it names whatever share of it the size is given, which is why it is
-//! not the words the instance's own column reads — and the ENA queues one interface is given by
+//! ceiling it reaches, and the ENA queues one interface is
+//! given by
 //! default, which is a count of that card's adapter: the pre-Nitro family's one figure, and on
 //! the Nitro hosts of this generation a published ladder that climbs with the size up to the
-//! queues of the whole adapter. The Nitro families' interfaces and the addresses they carry are
+//! queues of the whole adapter. The ONE network card of such a type carries the whole instance's
+//! network, so its published column is the instance's own — the words (`Moderate`, `High`) the
+//! table writes for a narrow size as much as a figure. The Nitro families' interfaces and the
+//! addresses they carry are
 //! their own as well: a dense storage host spends its attachment slots on local devices, so the
 //! size that holds a whole host publishes FEWER interfaces than its narrow ones. Their cores sit
 //! on the two processor sockets of that host and are taken one per socket, so the core counts
@@ -37,16 +39,6 @@ use super::*;
 /// what the "EBS optimized" column of a dense storage family's row publishes: the mode is on
 /// by default rather than being an option of the launch.
 const EBS_OPTIMIZED_BY_DEFAULT: &str = "default";
-
-/// The published "Network performance" column of ONE network card of a D2 instance: the
-/// family's host carries a 10 Gigabit card, which is the ceiling every size's card reaches
-/// whatever share of it that size is given — and what a card publishes, the instance's own
-/// column naming the words (`Moderate`, `High`) the published table writes for the narrower
-/// sizes rather than a figure.
-const DENSE_HDD_PREVIOUS_GENERATION_CARD_PERFORMANCE: &str = "Up to 10 Gigabit";
-
-/// The same for a D3 instance, whose host carries a 25 Gigabit card.
-const DENSE_HDD_CARD_PERFORMANCE: &str = "Up to 25 Gigabit";
 
 /// The ENA queues each interface of a dense HDD storage instance is given by default
 /// (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the published count of the adapter
@@ -134,7 +126,6 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .instance_store(3, 2_048)
         .network("Moderate")
         .network_bandwidth(1.25, 2.8)
-        .network_card(DENSE_HDD_PREVIOUS_GENERATION_CARD_PERFORMANCE)
         .ena_queues(DENSE_HDD_ENA_QUEUES_PER_INTERFACE)
         .ena(ENA_UNSUPPORTED)
         .ebs_encryption(true)
@@ -151,7 +142,6 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .instance_store(6, 2_048)
         .network("High")
         .network_bandwidth(2.5, 10.0)
-        .network_card(DENSE_HDD_PREVIOUS_GENERATION_CARD_PERFORMANCE)
         .ena_queues(DENSE_HDD_ENA_QUEUES_PER_INTERFACE)
         .ena(ENA_UNSUPPORTED)
         .ebs_encryption(true)
@@ -168,7 +158,6 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .instance_store(12, 2_048)
         .network("High")
         .network_bandwidth(5.0, 10.0)
-        .network_card(DENSE_HDD_PREVIOUS_GENERATION_CARD_PERFORMANCE)
         .ena_queues(DENSE_HDD_ENA_QUEUES_PER_INTERFACE)
         .ena(ENA_UNSUPPORTED)
         .ebs_encryption(true)
@@ -187,7 +176,6 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .instance_store(24, 2_048)
         .network("10 Gigabit")
         .network_bandwidth(10.0, 10.0)
-        .network_card(DENSE_HDD_PREVIOUS_GENERATION_CARD_PERFORMANCE)
         .ena_queues(DENSE_HDD_ENA_QUEUES_PER_INTERFACE)
         .ena(ENA_UNSUPPORTED)
         .ebs_encryption(true)
@@ -208,7 +196,6 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .instance_store(3, 1_980)
         .network("Up to 15 Gigabit")
         .network_bandwidth(3.125, 15.0)
-        .network_card(DENSE_HDD_CARD_PERFORMANCE)
         .ena_queues(CASCADE_LAKE_NARROW_ENA_QUEUES)
         .ipv4_per_interface(DENSE_HDD_NARROWEST_IPV4_PER_INTERFACE)
         .processor("Intel", 3.1)
@@ -220,7 +207,6 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .instance_store(6, 1_980)
         .network("Up to 15 Gigabit")
         .network_bandwidth(6.25, 15.0)
-        .network_card(DENSE_HDD_CARD_PERFORMANCE)
         .ena_queues(CASCADE_LAKE_MIDDLE_ENA_QUEUES)
         .ipv4_per_interface(DENSE_HDD_NARROW_IPV4_PER_INTERFACE)
         .processor("Intel", 3.1)
@@ -236,8 +222,7 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         )
         .instance_store(12, 1_980)
         .network("Up to 15 Gigabit")
-        .network_bandwidth(12.5, 25.0)
-        .network_card(DENSE_HDD_CARD_PERFORMANCE)
+        .network_bandwidth(12.5, 15.0)
         .ena_queues(CASCADE_LAKE_WIDE_ENA_QUEUES)
         .interfaces(DENSE_HDD_MIDDLE_NETWORK_INTERFACES)
         .ipv4_per_interface(DENSE_HDD_MIDDLE_IPV4_PER_INTERFACE)
@@ -250,7 +235,6 @@ pub(super) static DENSE_HDD_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .instance_store(24, 1_980)
         .network("25 Gigabit")
         .network_bandwidth(25.0, 25.0)
-        .network_card(DENSE_HDD_CARD_PERFORMANCE)
         .ena_queues(CASCADE_LAKE_WIDE_ENA_QUEUES)
         .interfaces(DENSE_HDD_WIDE_NETWORK_INTERFACES)
         .ipv4_per_interface(DENSE_HDD_WHOLE_HOST_IPV4_PER_INTERFACE)

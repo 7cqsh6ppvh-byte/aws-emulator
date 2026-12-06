@@ -762,6 +762,42 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .encryption_in_transit(true)
         .host_features(false, false)
         .ipv4_per_secondary_interface(0),
+    // P5e — the same host with the accelerator of the generation above it: EIGHT NVIDIA H200
+    // Tensor Core GPUs of 141 GiB each on the size that holds the whole host, which is what
+    // makes the type an accelerated one at all. Everything else is that host's own published
+    // figures, none of which follows from the 48-times size multiplier: 192 vCPUs with 2 TiB of
+    // memory, eight local 3,800 GB NVMe devices, 3,200 Gigabit of network spread over 32 cards
+    // of two interfaces each with an Elastic Fabric Adapter on every one of them, EBS hardware
+    // of its own carrying 80,000 Mbps and 260,000 IOPS with a volume limit of the type's own,
+    // and the 3rd generation AMD EPYC processor of the host. It is not offered on a Dedicated
+    // Host, the traffic between two of its instances is encrypted by the card that carries it,
+    // and the data of its local devices is what a reboot migration cannot carry over, so it is
+    // not offered that.
+    PublishedInstanceTypeFacts::of("p5e.48xlarge")
+        .memory_gib(2_048)
+        .cores_all_at_once()
+        .ebs(80_000, 260_000, 80_000, 260_000)
+        .dedicated_ebs_attachments(64)
+        .instance_store(8, H100_LOCAL_DEVICE_GB)
+        // The whole instance's 3,200 Gigabit is the "Network performance" column of its row,
+        // while the Gbps figure beside it is what ONE of its 32 network cards carries.
+        .network("3200 Gigabit")
+        .network_bandwidth(100.0, 100.0)
+        .efa(32)
+        .interfaces(64)
+        .gpus(
+            8,
+            H200_ACCELERATOR.0,
+            NVIDIA,
+            H200_ACCELERATOR.1,
+            ML_AI_WORKLOAD,
+        )
+        .processor("AMD", EPYC_MILAN_SUSTAINED_GHZ)
+        .dedicated_hosts(false)
+        .ena_srd(true)
+        .encryption_in_transit(true)
+        .host_features(false, false)
+        .ipv4_per_secondary_interface(0),
     // P3dn — the network optimized size of the Volta accelerated family, 2nd generation Intel
     // Xeon Platinum (8175M) at a sustained 2.5 GHz: EIGHT V100 accelerators of 32 GiB each,
     // 768 GiB of system memory and two local 900 GB NVMe devices, none of which follows from the
@@ -816,6 +852,10 @@ const H100_ACCELERATOR: (&str, i32) = ("H100", 81_920);
 /// The size, in GB, of ONE of that family's local NVMe devices: the host carries eight of
 /// them, each the same 3.84 TB device the Blackwell families above hold.
 const H100_LOCAL_DEVICE_GB: i64 = 3_800;
+
+/// The accelerator the Hopper generation's `e` family carries, and its published memory in MiB:
+/// a 141 GiB device.
+const H200_ACCELERATOR: (&str, i32) = ("H200", 144_384);
 
 /// The sustained all-core frequency, in GHz, of the 3rd generation AMD EPYC processor the
 /// Hopper accelerated family runs on — the same figure the general purpose families built on
