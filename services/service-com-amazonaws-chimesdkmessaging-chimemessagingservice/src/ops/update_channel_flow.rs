@@ -240,9 +240,8 @@ fn bad_request(message: String) -> UpdateChannelFlowError {
 /// `ChannelFlowArn` this service cannot resolve names a resource the caller cannot reach,
 /// which is the only terminal client error this operation declares for a channel flow it
 /// will not write — it models no `NotFoundException`, exactly as `DescribeChannelFlow` and
-/// `DeleteChannelFlow` do not. The sentence is the error class's own
-/// ([`crate::state`]'s channel-flow resolution words it), never the input-validation
-/// sentence of an `AppInstanceArn` member this operation has none of.
+/// `DeleteChannelFlow` do not. The sentence is the one [`crate::state`]'s channel-flow
+/// resolution words for how far the ARN resolves.
 fn forbidden(message: &str) -> UpdateChannelFlowError {
     UpdateChannelFlowErrorModeled::ForbiddenException(ForbiddenException {
         code: Some("Forbidden".to_string()),

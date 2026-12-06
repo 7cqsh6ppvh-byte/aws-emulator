@@ -22,12 +22,18 @@ use serde_json::{json, Value};
 
 use crate::channel_membership::{Emulator, Reply, APP_INSTANCE, CREATOR, MEMBER, OUTSIDER};
 use crate::channel_messaging::encode;
+// ONE statement of the sentence a non-elastic channel's listing is refused with: the
+// refusal suite beside this one states it, and this suite reads it from there.
+use crate::sub_channel_refusals::NOT_AN_ELASTIC_CHANNEL;
 
 /// One `ElasticChannelConfiguration`, as the model's own bounds admit it
 /// (`smithy_query(query="shape", shape="ElasticChannelConfiguration")`: `MaximumSubChannels`
 /// min 2, `TargetMembershipsPerSubChannel` min 2, `MinimumMembershipPercentage` range
 /// 1..40).
-fn configuration(maximum_sub_channels: usize, target: usize) -> Value {
+///
+/// `pub(crate)` so the refusal suite beside this one builds its elastic channels from the
+/// same statement of the model's bounds.
+pub(crate) fn configuration(maximum_sub_channels: usize, target: usize) -> Value {
     json!({
         "MaximumSubChannels": maximum_sub_channels,
         "TargetMembershipsPerSubChannel": target,
@@ -37,13 +43,16 @@ fn configuration(maximum_sub_channels: usize, target: usize) -> Value {
 
 /// The ARN of the `AppInstanceUser` numbered `index`, so a case can name as many distinct
 /// members as its table needs.
-fn member(index: usize) -> String {
+pub(crate) fn member(index: usize) -> String {
     format!("{APP_INSTANCE}/user/member{index}")
 }
 
 /// Create a channel as [`CREATOR`], with `elastic` as its `ElasticChannelConfiguration`
 /// when the case wants an elastic one, and answer its ARN.
-async fn channel(
+///
+/// `pub(crate)` so the refusal suite beside this one drives channels of both kinds through
+/// one creator rather than copying it.
+pub(crate) async fn channel(
     emulator: &Emulator,
     label: &str,
     token: &str,
@@ -74,7 +83,12 @@ async fn channel(
 }
 
 /// Add `who` to `channel` as a DEFAULT member, called by `bearer`.
-async fn add_member(emulator: &Emulator, bearer: &str, channel: &str, who: &str) -> Reply {
+pub(crate) async fn add_member(
+    emulator: &Emulator,
+    bearer: &str,
+    channel: &str,
+    who: &str,
+) -> Reply {
     emulator
         .call(
             bearer,
@@ -86,7 +100,7 @@ async fn add_member(emulator: &Emulator, bearer: &str, channel: &str, who: &str)
 }
 
 /// `ListSubChannels` on `channel` as `bearer`, with the query the case appends.
-async fn list_sub_channels(
+pub(crate) async fn list_sub_channels(
     emulator: &Emulator,
     bearer: &str,
     channel: &str,
@@ -410,13 +424,14 @@ async fn a_member_past_the_configured_capacity_is_refused() {
 }
 
 /// RULE: only an ELASTIC channel has sub-channels, so a channel created without an
-/// `ElasticChannelConfiguration` lists none however many members it holds, and no
-/// membership of it carries a `SubChannelId`.
+/// `ElasticChannelConfiguration` places no membership in one — and the sub-channel listing,
+/// which the model documents over an elastic channel, refuses such a channel with the
+/// modelled `ForbiddenException` instead of reporting a page.
 ///
 /// The rows span both `ChannelMode` and both `ChannelPrivacy` values: elasticity is the
 /// only property that decides this.
 #[tokio::test]
-async fn a_channel_without_an_elastic_configuration_lists_no_sub_channels() {
+async fn a_channel_without_an_elastic_configuration_has_no_sub_channel_listing() {
     let emulator = Emulator::new();
     for (index, (mode, privacy)) in [
         ("UNRESTRICTED", "PUBLIC"),
@@ -460,17 +475,17 @@ async fn a_channel_without_an_elastic_configuration_lists_no_sub_channels() {
         }
 
         let reply = list_sub_channels(&emulator, CREATOR, &channel_arn, "").await;
-        let listed = rows(&reply, &label);
         assert_eq!(
-            listed,
-            Vec::new(),
-            "case {label}: a channel with no ElasticChannelConfiguration has no sub-channels, got \
-             {listed:?}"
-        );
-        assert_eq!(
-            reply.body["NextToken"].as_str(),
-            None,
-            "case {label}: an exhausted listing hands out no NextToken, got {:?}",
+            (
+                reply.status,
+                reply.error_code(),
+                reply.error_message(),
+                reply.body["SubChannels"].as_array(),
+            ),
+            (403, "ForbiddenException", NOT_AN_ELASTIC_CHANNEL, None),
+            "case {label}: a channel with no ElasticChannelConfiguration must refuse the \
+             sub-channel listing, got {} {:?}",
+            reply.status,
             reply.body
         );
     }

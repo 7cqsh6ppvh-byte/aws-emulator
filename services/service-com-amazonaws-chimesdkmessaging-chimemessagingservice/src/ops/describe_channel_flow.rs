@@ -10,7 +10,10 @@
 //! `ForbiddenException` (HTTP 403, `Code` `Forbidden`): this operation's error set carries
 //! no `NotFoundException` (see the modelled contract below), so the terminal client error
 //! the service states for an ARN it cannot resolve for the caller is that one. A 5xx would
-//! say the service failed, and an SDK would retry it.
+//! say the service failed, and an SDK would retry it. Which SENTENCE that refusal carries
+//! is [`crate::state::ComAmazonawsChimesdkmessagingChimemessagingserviceState::resolve_channel_flow`]'s
+//! rule: an ARN this service minted and a delete removed is a resource the caller may not
+//! reach, while one it never minted resolves to no resource of any app instance it holds.
 //!
 //! ## Shape of an operation
 //!
@@ -177,9 +180,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // No `NotFoundException` is modelled for this operation, so an ARN that
                 // resolves to no channel flow — one never created, one held elsewhere, or
                 // one a `DeleteChannelFlow` removed — is the modelled client refusal below:
-                // a TERMINAL 403 carrying that error class's own sentence, not a retryable
-                // server fault and not the input-validation sentence of an `AppInstanceArn`
-                // member this operation does not have.
+                // a TERMINAL 403 carrying the sentence that condition owes, which the
+                // resolver words from how far the ARN resolves.
                 DescribeChannelFlowErrorModeled::ForbiddenException(ForbiddenException {
                     code: Some("Forbidden".to_string()),
                     message: Some(message.to_string()),

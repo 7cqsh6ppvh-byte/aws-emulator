@@ -230,9 +230,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Err(message) = store.remove_channel_flow(&input.channel_flow_arn) {
             // An ARN this service holds no channel flow for names a resource it cannot
-            // resolve for the caller: the modelled 403 carrying that error class's own
-            // sentence, not the input-validation sentence of an `AppInstanceArn` member
-            // this operation has none of.
+            // resolve for the caller: the modelled 403 carrying the sentence that
+            // condition owes, which the store words from how far the ARN resolves \u2014 a flow
+            // this service minted and already removed is the caller's to be denied, and an
+            // ARN it never minted resolves to no resource of any app instance it holds.
             return Err(DeleteChannelFlowErrorModeled::ForbiddenException(ForbiddenException {
                 code: Some("Forbidden".to_string()),
                 message: Some(message.to_string()),

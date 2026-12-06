@@ -196,9 +196,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A `ChannelFlowArn` this service holds no channel flow for names a resource it
         // cannot resolve for the caller, which is this service's one answer for such an
         // ARN — and the only terminal client error this operation declares for a channel
-        // flow it cannot read. The sentence is the error class's own, not the
-        // input-validation sentence of an `AppInstanceArn` member this operation has none
-        // of.
+        // flow it cannot read. The sentence is the one the resolver words for how far the
+        // ARN resolves.
         if let Err(message) = store.resolve_channel_flow(&input.channel_flow_arn) {
             return Err(forbidden(message));
         }

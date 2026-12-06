@@ -4,16 +4,18 @@
 //! this service holds NO channel flow for it.
 //!
 //! RULE under test: resolving a channel-flow ARN is an ACCESS decision about a resource, so
-//! a well-formed channel-flow ARN this service holds no flow for — never created, held
-//! under another app instance, account or region, or removed by `DeleteChannelFlow` — is
-//! answered with the modelled `ForbiddenException` (HTTP 403, `Code` `Forbidden`,
-//! `x-amzn-errortype` `ForbiddenException`) carrying that error class's OWN fixed sentence,
-//! "You do not have sufficient access to perform this action." — the sentence every other
-//! unresolvable-resource refusal of this service already carries. The
-//! "invalid App Instance ARN" sentence is an INPUT-validation sentence about an
-//! `AppInstanceArn` MEMBER, so it is carried only by an operation that HAS one (and with
-//! that operation's `BadRequestException`, HTTP 400); an operation addressed by
-//! `ChannelFlowArn` has no such member, so it can never answer that sentence.
+//! a well-formed channel-flow ARN this service holds no flow for is answered with the
+//! modelled `ForbiddenException` (HTTP 403, `Code` `Forbidden`, `x-amzn-errortype`
+//! `ForbiddenException`) — and WHICH fixed sentence that refusal carries follows how far the
+//! ARN resolves: an ARN this service MINTED and a `DeleteChannelFlow` removed still names a
+//! channel flow of its app instance, so the caller is told it may not reach that resource
+//! ("You do not have sufficient access to perform this action."), while an ARN this service
+//! never minted — a channel-flow id nothing created, or one under another app instance,
+//! account or region — resolves to no resource in any app-instance scope it holds, so the
+//! refusal states that the ARN supplied does not resolve ("An invalid App Instance ARN was
+//! supplied for the input parameter."). That same sentence is the INPUT-validation sentence
+//! an `AppInstanceArn` MEMBER that names no app instance is refused with, and on such a
+//! member it keeps its own error class, the operation's `BadRequestException` (HTTP 400).
 //!
 //! Every case drives real HTTP through the production router — restJson1 on the wire both
 //! ways — and the table spans what the rule generalises over: the OPERATION (every one of
@@ -22,10 +24,10 @@
 //! `ListChannelsAssociatedWithChannelFlow`, i.e. a read, a write, a delete and a listing,
 //! over three HTTP methods and both ARN bindings — `@httpLabel` and `@httpQuery`), and the
 //! REASON the flow cannot be resolved (never created, deleted, another app instance,
-//! another account, another region). The second test pins the contrast: the app-instance
-//! input sentence stays on the operations whose member is an `AppInstanceArn`. The third
-//! shows the refusals are decided from persisted state and write nothing: the flow this
-//! store DOES hold still reads back unchanged after all of them.
+//! another account, another region). The second test pins the contrast: on an
+//! `AppInstanceArn` member the unresolved-ARN sentence keeps its input-validation status and
+//! error class. The third shows the refusals are decided from persisted state and write
+//! nothing: the flow this store DOES hold still reads back unchanged after all of them.
 
 use serde_json::{json, Value};
 
@@ -40,9 +42,11 @@ const OTHER_APP_INSTANCE: &str = "arn:aws:chime:us-east-1:111122223333:app-insta
 /// A processor Lambda ARN inside the modelled `LambdaFunctionArn` pattern
 /// `^arn:aws:lambda:[a-z]{2}-[a-z]+-\d{1}:\d{12}:function:[a-zA-Z0-9\-_\.]+(:(\$LATEST|[a-zA-Z0-9\-_]+))?$`.
 const PROCESSOR_LAMBDA: &str = "arn:aws:lambda:us-east-1:111122223333:function:redact-profanity";
-/// The `Message` an `AppInstanceArn` MEMBER that names no app instance is refused with: the
-/// INPUT-validation sentence, which only an operation carrying such a member can answer.
-const UNRESOLVABLE_APP_INSTANCE: &str =
+/// The `Message` an ARN that resolves to no app-instance-scoped resource is refused with:
+/// the sentence an `AppInstanceArn` MEMBER that names no app instance carries (with that
+/// operation's `BadRequestException`), and the one a `ChannelFlowArn` this service never
+/// minted carries (with the `ForbiddenException` those operations model).
+pub(crate) const UNRESOLVABLE_APP_INSTANCE: &str =
     "An invalid App Instance ARN was supplied for the input parameter.";
 
 /// One modelled `Processor` as the wire carries it, inside every modelled catalog
@@ -167,7 +171,7 @@ async fn channel_flow_operations(
 }
 
 #[tokio::test]
-async fn a_channel_flow_arn_this_store_cannot_resolve_is_refused_with_the_access_sentence() {
+async fn a_channel_flow_arn_this_store_cannot_resolve_is_refused_by_how_far_it_resolves() {
     let emulator = Emulator::new();
     let live = channel_flow(&emulator, APP_INSTANCE, "live-flow").await;
     let deleted = channel_flow(&emulator, APP_INSTANCE, "doomed-flow").await;
@@ -185,37 +189,52 @@ async fn a_channel_flow_arn_this_store_cannot_resolve_is_refused_with_the_access
         gone.status, gone.body
     );
 
-    // (case, the ChannelFlowArn the request names) — five well-formed channel-flow ARNs
-    // this store holds no flow for. Each one DOES name a channel flow, so the refusal is
-    // about the resource rather than about the input; the recorded instance this rule was
-    // filed from is the "deleted" row.
-    let rows: Vec<(&str, String)> = vec![
+    // (case, the ChannelFlowArn the request names, the sentence the refusal owes) — six
+    // well-formed channel-flow ARNs this store holds no flow for. Each one DOES name a
+    // channel flow, so the refusal is about the resource rather than about the input; which
+    // sentence it carries follows whether this service ever minted that ARN.
+    let rows: Vec<(&str, String, &str)> = vec![
         (
             "a channel flow id nothing created",
             format!("{APP_INSTANCE}/channel-flow/never-created"),
+            UNRESOLVABLE_APP_INSTANCE,
         ),
         (
             "a channel flow under another app instance",
             format!("{OTHER_APP_INSTANCE}/channel-flow/never-created"),
+            UNRESOLVABLE_APP_INSTANCE,
         ),
-        ("a channel flow that was deleted", deleted.clone()),
         (
             "the live flow's id under another account",
             live.replace("111122223333", "444455556666"),
+            UNRESOLVABLE_APP_INSTANCE,
         ),
         (
             "the live flow's id in another region",
             live.replace("us-east-1", "eu-west-1"),
+            UNRESOLVABLE_APP_INSTANCE,
+        ),
+        (
+            "the live flow's id under another app instance",
+            live.replace(APP_INSTANCE, OTHER_APP_INSTANCE),
+            UNRESOLVABLE_APP_INSTANCE,
+        ),
+        // The one row this store DID mint: the flow deleted above is still a channel flow
+        // of its app instance, so it keeps the access sentence.
+        (
+            "a channel flow that was deleted",
+            deleted.clone(),
+            INSUFFICIENT_ACCESS,
         ),
     ];
 
-    for (case, arn) in rows {
+    for (case, arn, expected) in rows {
         for (operation, reply) in channel_flow_operations(&emulator, &arn).await {
             assert_eq!(
                 (reply.status, code(&reply), reply.error_message()),
-                (403, "Forbidden", INSUFFICIENT_ACCESS),
+                (403, "Forbidden", expected),
                 "case {case:?} / {operation} ({arn}): expected HTTP 403 Forbidden \
-                 {INSUFFICIENT_ACCESS:?}, got {} {:?} {:?}",
+                 {expected:?}, got {} {:?} {:?}",
                 reply.status,
                 code(&reply),
                 reply.body
@@ -227,18 +246,12 @@ async fn a_channel_flow_arn_this_store_cannot_resolve_is_refused_with_the_access
                  ForbiddenException, got {:?}",
                 reply.error_type
             );
-            assert!(
-                !reply.error_message().contains("App Instance ARN"),
-                "case {case:?} / {operation}: the refusal must not carry the App Instance ARN \
-                 input sentence, got {:?}",
-                reply.error_message()
-            );
         }
     }
 }
 
 #[tokio::test]
-async fn the_app_instance_input_sentence_stays_on_an_app_instance_member() {
+async fn the_unresolved_arn_sentence_keeps_its_input_error_class_on_an_app_instance_member() {
     let emulator = Emulator::new();
 
     // (case, the AppInstanceArn the request names) — values that satisfy `ChimeArn`'s

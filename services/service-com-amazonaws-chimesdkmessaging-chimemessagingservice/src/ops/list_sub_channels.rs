@@ -11,9 +11,13 @@
 //! leaves its sub-channel by the same act.
 //!
 //! The model reserves the listing for "the app instance admins and channel moderators of
-//! elastic channels", so a caller that neither administers the channel's app instance nor
-//! moderates the channel is refused. A channel created without an
-//! `ElasticChannelConfiguration` has no sub-channels at all, so its listing is empty.
+//! elastic channels", and its `ChannelArn` is documented "The ARN of elastic channel": a
+//! channel created without an `ElasticChannelConfiguration` has no sub-channels at all, so
+//! it is not a channel this listing can be addressed to — it is refused with the modelled
+//! `ForbiddenException` ([`crate::state::NON_ELASTIC_CHANNEL_ARN_MESSAGE`]) rather than
+//! answered with an empty page, which a caller could not tell from an elastic channel that
+//! has no sub-channel yet. A caller that neither administers the channel's app instance nor
+//! moderates the channel is refused too.
 //!
 //! ## Shape of an operation
 //!
@@ -213,6 +217,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let channel = store
             .resolve_channel(&input.channel_arn)
             .map_err(forbidden)?;
+        // Only an ELASTIC channel has sub-channels, and this listing is documented over
+        // "the SubChannels in an elastic channel" with a `ChannelArn` that is "The ARN of
+        // elastic channel": a channel carrying no `ElasticChannelConfiguration` is the
+        // wrong KIND of channel for the request, which the service states rather than
+        // reporting a page of the sub-channels such a channel can never have.
+        if !channel.is_elastic() {
+            return Err(forbidden(crate::state::NON_ELASTIC_CHANNEL_ARN_MESSAGE));
+        }
         // Only a moderator of the channel or an administrator of its app instance lists
         // its sub-channels, which is what the model reserves the operation to.
         let administers = directory

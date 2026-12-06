@@ -48,6 +48,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use super::channel_messaging::{encode, query};
 // The `Message` every authorization refusal of this service carries, stated once for this
 // test binary.
+use super::channel_flow_resolution_refusals::UNRESOLVABLE_APP_INSTANCE;
 use super::channel_membership::INSUFFICIENT_ACCESS;
 
 /// The `AppInstanceArn` most cases create their channel flows under.
@@ -1093,32 +1094,42 @@ async fn an_update_naming_no_stored_channel_flow_is_forbidden() {
         gone.status, gone.body
     );
 
-    // (case, the ChannelFlowArn the update names) — the same shapes of ARN the readers are
-    // refused for, because an update is a write of a flow this store has to resolve first.
-    // Each one NAMES a channel flow, so the refusal is about the resource; an ARN that
-    // names no channel flow at all is refused on the input instead, which is the row after
-    // this table.
-    let rows: Vec<(&str, String)> = vec![
+    // (case, the ChannelFlowArn the update names, the Message the refusal owes) — the same
+    // shapes of ARN the readers are refused for, because an update is a write of a flow this
+    // store has to resolve first. Each one NAMES a channel flow, so the refusal is about the
+    // resource; an ARN that names no channel flow at all is refused on the input instead,
+    // which is the row after this table. An ARN this service MINTED and a delete removed is
+    // a resource the caller may not reach; one it never minted resolves to no resource of
+    // any app instance it holds.
+    let rows: Vec<(&str, String, &str)> = vec![
         (
             "a channel flow id nothing created",
             format!("{APP_INSTANCE}/channel-flow/never-created"),
+            UNRESOLVABLE_APP_INSTANCE,
         ),
         (
             "a channel flow under another app instance",
             format!("{OTHER_APP_INSTANCE}/channel-flow/never-created"),
+            UNRESOLVABLE_APP_INSTANCE,
         ),
-        ("a channel flow that was deleted", deleted.clone()),
+        (
+            "a channel flow that was deleted",
+            deleted.clone(),
+            INSUFFICIENT_ACCESS,
+        ),
         (
             "the live flow's id under another account",
             live.replace("111122223333", "444455556666"),
+            UNRESOLVABLE_APP_INSTANCE,
         ),
         (
             "the live flow's id in another region",
             live.replace("us-east-1", "eu-west-1"),
+            UNRESOLVABLE_APP_INSTANCE,
         ),
     ];
 
-    for (case, arn) in rows {
+    for (case, arn, expected) in rows {
         let reply = emulator
             .update_channel_flow(
                 &arn,
@@ -1139,7 +1150,7 @@ async fn an_update_naming_no_stored_channel_flow_is_forbidden() {
         );
         assert_eq!(
             reply.message(),
-            INSUFFICIENT_ACCESS,
+            expected,
             "case {case:?}: expected the Message AWS words this refusal with, got {:?}",
             reply.message()
         );
@@ -2006,9 +2017,9 @@ async fn an_association_is_refused_without_the_resources_and_the_role() {
     let refused = emulator.list_associated_channels(&unknown_flow, &[]).await;
     assert_eq!(
         (refused.status, refused.code(), refused.message()),
-        (403, "Forbidden", INSUFFICIENT_ACCESS),
+        (403, "Forbidden", UNRESOLVABLE_APP_INSTANCE),
         "case \"the listing for a flow nothing created\": expected HTTP 403 Forbidden \
-         {INSUFFICIENT_ACCESS:?}, got {} {:?}",
+         {UNRESOLVABLE_APP_INSTANCE:?}, got {} {:?}",
         refused.status,
         refused.body
     );
