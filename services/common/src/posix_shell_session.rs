@@ -459,6 +459,25 @@ pub trait EnvironmentPrograms: ::std::fmt::Debug + Send + Sync {
         let _ = (name, arguments);
         false
     }
+
+    /// Whether the program `name` with `arguments` ends what it writes with a LINE
+    /// TERMINATOR, which is what a program that writes lines does — and what the session
+    /// therefore does with the last of [`ProgramStreams::output`].
+    ///
+    /// `false` is a program whose output is the BYTES it was asked to produce rather than
+    /// lines of text: a transfer whose destination is the command's own standard output
+    /// writes the payload verbatim, so nothing is added after the last byte of it and the
+    /// command written after it continues on the same line. Such a program states what it
+    /// wrote in [`ProgramStreams::output`] as the pieces its payload splits into on a line
+    /// terminator, so a payload that DOES end with one still ends with it.
+    ///
+    /// `true` by default, which is what every program that writes lines does. It is asked
+    /// only of an environment that PERFORMED the invocation, so a catalog answers it for
+    /// its own programs alone.
+    fn writes_trailing_newline(&self, name: &str, arguments: &[String]) -> bool {
+        let _ = (name, arguments);
+        true
+    }
 }
 
 /// ONE invocation of a program the environment provides, as the session performs it.
@@ -565,6 +584,13 @@ impl EnvironmentPrograms for LayeredPrograms {
     /// that runs on is one of them answering for a program of its own.
     fn runs_on(&self, name: &str, arguments: &[String]) -> bool {
         self.own.runs_on(name, arguments) || self.supplied.runs_on(name, arguments)
+    }
+
+    /// The same: a program whose output is bytes rather than lines is one of the two
+    /// catalogs answering for a program of its own, so either saying so is the answer.
+    fn writes_trailing_newline(&self, name: &str, arguments: &[String]) -> bool {
+        self.own.writes_trailing_newline(name, arguments)
+            && self.supplied.writes_trailing_newline(name, arguments)
     }
 }
 
@@ -1460,6 +1486,20 @@ pub fn stream_text(lines: &[String], ends_with_newline: bool) -> String {
     written
 }
 
+/// Hold `line` to `limit` bytes, cut on a character boundary — the ONE ceiling one line of a
+/// kept stream is held to, applied wherever a line of it is written
+/// ([`ShellSession::output`], [`ShellSession::errors`]).
+fn within_line_bytes(line: &mut String, limit: usize) {
+    if line.len() <= limit {
+        return;
+    }
+    let mut cut = limit;
+    while cut > 0 && !line.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    line.truncate(cut);
+}
+
 /// What a shell adds to a signal number to report the status of a command a signal ended:
 /// "the exit status of a command that terminated because it received a signal shall be
 /// reported as greater than 128" — 128 plus the signal's number.
@@ -1815,6 +1855,11 @@ pub struct ShellSession {
     /// which keeps a diagnostic off the console this session keeps
     /// ([`Self::reporting_both_streams`]).
     separate_errors: bool,
+    /// Set for a caller whose API is ONE stream carrying both descriptors of the program, in
+    /// the order it wrote them — a container's own log file among them
+    /// ([`Self::reporting_one_stream`]). A session given a MACHINE's tree keeps its
+    /// diagnostics that way anyway, because a console is one stream.
+    console_stream: bool,
     /// How many COMPOUND commands are being performed inside one another right now, which is
     /// what bounds this module's own recursion over the grammar's control flow
     /// ([`Self::run_compound`]).
@@ -2072,6 +2117,7 @@ impl ShellSession {
             tested_status: 0,
             negated_pipeline: false,
             separate_errors: false,
+            console_stream: false,
             compound_depth: 0,
             loop_depth: 0,
             loop_control: None,
@@ -2225,6 +2271,21 @@ impl ShellSession {
     #[must_use]
     pub fn reporting_both_streams(mut self) -> Self {
         self.separate_errors = true;
+        self
+    }
+
+    /// This session keeping a diagnostic on the ONE stream the caller reads, beside what the
+    /// program wrote to standard output and in the ORDER it wrote them.
+    ///
+    /// What a caller declares with this is that its API is a stream carrying both
+    /// descriptors of the program rather than two of its own: a container's LOG FILE is one
+    /// such stream — "the log file of the container" holds what it wrote on either
+    /// descriptor, which is why a client reading it sees a diagnostic where the program
+    /// wrote it rather than after everything else. A session given a MACHINE's tree is such
+    /// a caller already, because a console is one stream.
+    #[must_use]
+    pub fn reporting_one_stream(mut self) -> Self {
+        self.console_stream = true;
         self
     }
 
@@ -3958,8 +4019,11 @@ impl ShellSession {
             programs.run_invocation(&invocation, &mut files)
         };
         // Whether the program this environment performed RUNS ON rather than returning
-        // ([`EnvironmentPrograms::runs_on`]), read while its catalog is still in hand.
+        // ([`EnvironmentPrograms::runs_on`]), and whether what it wrote ends with a line
+        // terminator at all ([`EnvironmentPrograms::writes_trailing_newline`]) — both read
+        // while its catalog is still in hand.
         let runs_on = programs.runs_on(name, arguments);
+        let trailing_newline = programs.writes_trailing_newline(name, arguments);
         self.variables = environment;
         self.programs = Some(programs);
         let outcome = answered?;
@@ -3969,8 +4033,17 @@ impl ShellSession {
         // The program performed the invocation, so the stream it was handed is consumed: a
         // stream is read by whoever reads it, and nothing after this command reads it twice.
         let _ = self.standard_input(redirections);
-        for line in outcome.output {
-            if !self.write_stdout(&format!("{line}\n"), redirections) {
+        // The LAST piece of what a program writing BYTES wrote ends where the payload ends:
+        // nothing is added after it, so the command written after it continues on the same
+        // line, which is what a transfer onto standard output leaves behind.
+        let last = outcome.output.len().saturating_sub(1);
+        for (index, line) in outcome.output.iter().enumerate() {
+            let written = if trailing_newline || index != last {
+                format!("{line}\n")
+            } else {
+                line.clone()
+            };
+            if !self.write_stdout(&written, redirections) {
                 return Some(self.config.statuses.failure);
             }
         }
@@ -4147,7 +4220,7 @@ impl ShellSession {
         // guest's diagnostics are read — unless the caller reports the two as members of its
         // own ([`Self::reporting_both_streams`]), for which they are separate streams.
         self.keep_error(text);
-        if self.volume.is_some() && !self.separate_errors {
+        if (self.volume.is_some() || self.console_stream) && !self.separate_errors {
             self.keep_output(text);
         }
         true
@@ -4194,18 +4267,28 @@ impl ShellSession {
         // which is KEPT, so a write the line ceiling drops entirely says nothing about what
         // the stream holds.
         let ends_line = text.ends_with('\n');
-        for line in text.strip_suffix('\n').unwrap_or(text).split('\n') {
+        let mut pieces = text.strip_suffix('\n').unwrap_or(text).split('\n');
+        // A write that did NOT end with a line terminator left the stream MID-LINE: a
+        // stream is bytes, and the line it holds is finished only by that terminator — so
+        // the first piece of this write CONTINUES the line the write before it left open
+        // rather than starting another one. That is what a program writing a value with no
+        // terminator (`printf '%s' value`) and the command after it leave on ONE line, and
+        // what a reader of the stream's bytes then sees.
+        if !self.output_ended_line && !self.output.is_empty() {
+            if let Some(piece) = pieces.next() {
+                if let Some(held) = self.output.last_mut() {
+                    held.push_str(piece);
+                    within_line_bytes(held, limits.line_bytes);
+                }
+                self.output_ended_line = ends_line;
+            }
+        }
+        for piece in pieces {
             if self.output.len() >= limits.lines {
                 return;
             }
-            let mut line = line.to_string();
-            if line.len() > limits.line_bytes {
-                let mut cut = limits.line_bytes;
-                while cut > 0 && !line.is_char_boundary(cut) {
-                    cut -= 1;
-                }
-                line.truncate(cut);
-            }
+            let mut line = piece.to_string();
+            within_line_bytes(&mut line, limits.line_bytes);
             self.output.push(line);
             self.output_ended_line = ends_line;
         }
@@ -4223,18 +4306,24 @@ impl ShellSession {
         // See [`Self::errors_ended_line`]: recorded only for a write at least one line of
         // which is KEPT.
         let ends_line = text.ends_with('\n');
-        for line in text.strip_suffix('\n').unwrap_or(text).split('\n') {
+        let mut pieces = text.strip_suffix('\n').unwrap_or(text).split('\n');
+        // The same reading of a write that left the stream mid-line as [`Self::keep_output`]
+        // takes of standard output: the piece after it continues that line.
+        if !self.errors_ended_line && !self.errors.is_empty() {
+            if let Some(piece) = pieces.next() {
+                if let Some(held) = self.errors.last_mut() {
+                    held.push_str(piece);
+                    within_line_bytes(held, limits.line_bytes);
+                }
+                self.errors_ended_line = ends_line;
+            }
+        }
+        for piece in pieces {
             if self.errors.len() >= limits.lines {
                 return;
             }
-            let mut line = line.to_string();
-            if line.len() > limits.line_bytes {
-                let mut cut = limits.line_bytes;
-                while cut > 0 && !line.is_char_boundary(cut) {
-                    cut -= 1;
-                }
-                line.truncate(cut);
-            }
+            let mut line = piece.to_string();
+            within_line_bytes(&mut line, limits.line_bytes);
             self.errors.push(line);
             self.errors_ended_line = ends_line;
         }

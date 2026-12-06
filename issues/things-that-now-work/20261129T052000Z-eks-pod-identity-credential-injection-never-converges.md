@@ -33,7 +33,7 @@ eks.eks-pod-identity-credentials-are-scoped-and-an-unallowed-bucket-is-denied, v
 Install the eks-pod-identity-agent add-on and wait ACTIVE; CreatePodIdentityAssociation(clusterName, namespace, serviceAccount, roleArn) for a role allowed on one bucket and not another; admit a pod using that serviceAccountName and read spec.containers[0].env and the pod's volumes -> the credential URI/token-file variables and the projected eks-pod-identity-token volume never appear and the in-pod credential fetch never resolves, so neither the allowed read nor the AccessDenied on the other bucket is observable. Replay eks.eks-pod-identity-credentials-are-scoped-and-an-unallowed-bucket-is-denied.
 
 ## What blocks it today
-ONE blocker. The first of the two originally recorded here is SETTLED; the second stands.
+NOTHING. Both of the blockers originally recorded here are SETTLED.
 
 1. SETTLED: the injection itself is now served. The three values it writes are fixed text
    of EKS Pod Identity (the agent's link-local credential address, the two
@@ -58,17 +58,21 @@ ONE blocker. The first of the two originally recorded here is SETTLED; the secon
    `services/service-com-amazonaws-eks-awswesleyfrontend/tests/all/kubernetes_pod_identity_admission.rs`,
    and the report it was built for is
    `issues/things-that-now-work/20261129T213620Z-eks-4-root-causes-still-open-in-the-served-cluster-data-plane.md`.
-2. STANDS: the check's follow-ons (the in-pod credential fetch, the allowed-bucket read
-   and the AccessDenied on the other bucket) need an AWS SDK call made from INSIDE the
-   pod's container. A pod's containers run through the shared POSIX session
-   (`services/common/src/posix_shell_session.rs`), whose catalog carries no `aws`
-   program, and the projected token the admission now mounts is not materialised as a
-   FILE in that session's tree — so nothing in the pod can read the token or exchange it.
-   Building that is what closing this cause needs: mint the projected token for a pod's
-   volume when its containers start, put it in the session tree at the mount path the
-   admission wrote, and hand the session the AWS CLI command groups the shared crate
-   already has (`services/common/src/aws_sts_cli.rs`, `aws_s3_cli.rs` — the token-service
-   group performs only `get-caller-identity` today) with the credential the pod's own
-   variables resolve. Amazon ECS does exactly this for a task's containers
+2. SETTLED: the check's follow-ons needed an AWS SDK call made from INSIDE the pod's
+   container, and a pod's containers now have what that takes. The node's kubelet
+   materialises every projected `serviceAccountToken` source of a volume a container
+   mounts as a FILE of that container's session tree, at the mount path the pod declares,
+   minted by the cluster for the identity the pod runs as and for the window this API
+   server issues a service account token for
+   (`services/service-com-amazonaws-eks-awswesleyfrontend/src/state/kubernetes_container_aws_cli.rs`);
+   and the container's program is given the AWS CLI, whose calls are signed with the
+   credential the container's OWN variables resolve — the EKS Pod Identity exchange for
+   the container-credential family and `sts:AssumeRoleWithWebIdentity` for a role a
+   service account's annotation names, each answered by the service that owns it over the
+   in-process callback. The command groups are the shared crate's
+   (`services/common/src/aws_sts_cli.rs`, `aws_s3_cli.rs`), the seam is the one Amazon ECS
+   uses for a task's containers
    (`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/src/state/container_aws_cli.rs`),
-   so the seam to copy exists.
+   and the whole path — the identity a pod reports for itself, the allowed-bucket read and
+   the `AccessDenied` on a bucket nothing in force allows — is pinned by
+   `core/router/tests/all/eks_pod_identity_credential_reaches_inside_the_pod.rs`.

@@ -117,6 +117,10 @@ use ::service_common::posix_shell_session::{
 };
 
 use super::kubernetes_cluster_dns::{PodDns, RESOLV_CONF_PATH};
+use super::kubernetes_container_aws_cli::{
+    self as container_aws_cli, ContainerAwsDelivery, PodContainerAwsCli, ProjectedIdentity,
+    ProjectedTokenFile,
+};
 use super::kubernetes_events::{
     EventObject, RecordedEvent, EVENT_SOURCE_KUBELET, EVENT_TYPE_NORMAL, EVENT_TYPE_WARNING,
     INVOLVED_KIND_POD,
@@ -138,6 +142,7 @@ use super::kubernetes_objects::{
 use super::kubernetes_pod_spec::{
     MAX_CONTAINERS_PER_POD, POD_RESTART_POLICY_ALWAYS, POD_RESTART_POLICY_NEVER,
 };
+use super::pod_identity_plane::{AuthPlane, WebIdentityRedeemers};
 use super::ComAmazonawsEksAwswesleyfrontendState as ServiceStore;
 use super::*;
 
@@ -456,6 +461,15 @@ struct ContainerProgram {
     /// The environment variables the container declares, which are the environment its
     /// program is given.
     variables: BTreeMap<String, String>,
+    /// The PROJECTED service account tokens this container mounts, as the pod's spec asks
+    /// for them ([`super::kubernetes_container_aws_cli::projected_token_files`]): where
+    /// each one is readable inside the container and what it is issued for.
+    projected: Vec<ProjectedTokenFile>,
+    /// Those tokens once the cluster has ISSUED them, as the `(path, token)` pairs the
+    /// node's kubelet writes into the container's file system
+    /// ([`DueRun::with_projected_tokens`]). Empty until they have been minted, and for a
+    /// container that mounts none.
+    tokens: Vec<(String, String)>,
     /// The persistent volumes this container MOUNTS: where each one is mounted and what
     /// it holds ([`super::kubernetes_persistent_volumes`]), read off the cluster's own
     /// objects while the store was held. What the program writes under a mount is kept
@@ -464,7 +478,11 @@ struct ContainerProgram {
 }
 
 /// The run one pod's containers are owed at `now`: what to run, and where to record it.
-#[derive(Debug)]
+///
+/// Written by hand rather than derived: it carries the EKS Auth plane this pod's projected
+/// tokens are minted on and the in-process seam its containers' calls travel over, neither
+/// of which renders — and the seam holds the emulator's own credentials, which go into no
+/// log. What is diagnosable is which pod the run is for.
 struct DueRun {
     /// The Region the cluster runs in, which is where a delivery of this pod's output is
     /// addressed when its configuration names no other.
@@ -499,6 +517,42 @@ struct DueRun {
     /// whose `aws-logging` ConfigMap configures no destination
     /// ([`super::kubernetes_fargate_logging`]).
     logs: Option<PodLogDestination>,
+    /// The cluster this pod runs in, which is the cluster a pod identity exchange made
+    /// from inside one of its containers is addressed to.
+    cluster_name: String,
+    /// WHO the projected tokens of this pod are issued for: the service account it runs
+    /// as and the pod itself, read off the cluster's objects while the store was held.
+    /// `None` for a pod whose service account this cluster holds no object for, which
+    /// therefore has no identity to issue a token for.
+    identity: Option<ProjectedIdentity>,
+    /// The PLANE those tokens are minted on and the registry a redeemer of one reads,
+    /// taken off the cluster's own plane while the store was held — the minting itself
+    /// happens with no store of this service held
+    /// ([`DueRun::with_projected_tokens`]).
+    auth: Option<AuthPlane>,
+    /// See [`DueRun::auth`].
+    redeemers: Option<WebIdentityRedeemers>,
+    /// The AWS CLI this pod's containers run, whose calls are signed as the credential
+    /// each container's own variables resolve
+    /// ([`super::kubernetes_container_aws_cli`]). `None` on a thread with no async
+    /// runtime to drive such a call on, whose containers then get no such program at all.
+    aws: Option<PodContainerAwsCli>,
+}
+
+/// See [`DueRun`]: the run prints which pod it is for and nothing it holds a handle to.
+impl ::std::fmt::Debug for DueRun {
+    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        formatter
+            .debug_struct("DueRun")
+            .field("region", &self.region)
+            .field("cluster_name", &self.cluster_name)
+            .field("namespace", &self.namespace)
+            .field("pod_name", &self.pod_name)
+            .field("pod_uid", &self.pod_uid)
+            .field("node", &self.node)
+            .field("containers", &self.containers.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Where one pod's output goes: the destinations the cluster's log router is configured
@@ -540,6 +594,37 @@ impl DueRun {
             {
                 container.program = within_program_ceilings(declared);
             }
+        }
+        self
+    }
+
+    /// This run with the projected service account TOKENS its containers mount issued for
+    /// the identity the pod runs as: what the node's kubelet writes into each container's
+    /// file system before the program it holds is started.
+    ///
+    /// A pod whose service account this cluster holds no object for has no identity to
+    /// issue a token for, and so does a container that mounts no such volume: each is left
+    /// with the empty set it had, and a program reading that path finds no file — which is
+    /// what a projected volume nothing projected into leaves behind.
+    ///
+    /// Takes the EKS Auth plane's own lock, so it is called with NO store of this service
+    /// held — which is why it happens between reading the due runs and performing them.
+    fn with_projected_tokens(mut self, now: SystemTime) -> Self {
+        let Some(identity) = self.identity.clone() else {
+            return self;
+        };
+        for container in &mut self.containers {
+            if container.projected.is_empty() {
+                continue;
+            }
+            container.tokens = container_aws_cli::minted_projected_tokens(
+                self.auth.as_ref(),
+                &self.cluster_name,
+                self.redeemers.as_ref(),
+                &identity,
+                &container.projected,
+                now,
+            );
         }
         self
     }
@@ -619,6 +704,14 @@ pub async fn settle_due_runs(
             None => run,
         };
         let performed = ::tokio::task::spawn_blocking(move || {
+            // The projected service account tokens this pod's containers mount, ISSUED:
+            // the kubelet writes them into each container before it starts the program it
+            // holds, so an AWS SDK in that container reads a real token at the path the
+            // pod's own variables name. Minting SIGNS each token and takes the EKS Auth
+            // plane's lock, which is CPU-bound work with no await point in it — so it
+            // happens on this blocking hop beside the programs rather than on the request
+            // worker, and never while this service's store is held.
+            let run = run.with_projected_tokens(now);
             let outcome = attempt(&run);
             (run, outcome)
         })
@@ -791,6 +884,32 @@ fn due_runs(
                     pod.address.as_ref().map(|held| held.address.clone()),
                 ),
                 logs,
+                cluster_name: key.1.clone(),
+                // WHO the projected tokens of this pod are issued for: the account the pod
+                // runs as, as the stored object of that name resolves it — the uid a token's
+                // own claim carries beside the name. A pod whose account this cluster holds
+                // no object for has no identity to issue one for.
+                identity: held
+                    .service_accounts
+                    .get(&pod.service_account_name)
+                    .map(|account| ProjectedIdentity {
+                        namespace: namespace.clone(),
+                        service_account: pod.service_account_name.clone(),
+                        service_account_uid: account.uid.clone(),
+                        pod_name: pod_name.clone(),
+                        pod_uid: pod.uid.clone(),
+                    }),
+                auth: plane.auth.clone(),
+                redeemers: plane.web_identity.clone(),
+                // The AWS CLI this pod's containers run, reaching the account's services
+                // over the same in-process callback every other cross-service call of this
+                // cluster's data plane goes over.
+                aws: PodContainerAwsCli::new(
+                    plane.callback.clone(),
+                    &key.0,
+                    &key.1,
+                    pod_name,
+                ),
             });
         }
     }
@@ -859,6 +978,16 @@ fn pod_container_programs(
                 program: declared_program(container),
                 runs_the_images_program: declares_no_vector(container),
                 variables: declared_variables(container),
+                // The projected service account tokens this container mounts, as the pod's
+                // own volumes ask for them: a source naming no lifetime of its own is
+                // projected for the window this service's API server issues such a token
+                // for.
+                projected: container_aws_cli::projected_token_files(
+                    spec,
+                    container,
+                    Duration::from_secs(super::kubernetes_pod_identity::PROJECTED_TOKEN_SECONDS),
+                ),
+                tokens: Vec::new(),
                 // The volumes THIS container mounts, out of the pod's: one container of
                 // a pod can mount a claim another does not.
                 mounts: mounts
@@ -979,8 +1108,9 @@ fn declared_variables(container: &::serde_json::Value) -> BTreeMap<String, Strin
 /// text filters it performs, and the file utilities a session working over a tree
 /// provides (which is how `sh -c` is performed) — beside the programs the pod's own
 /// ENVIRONMENT installs into the container: the resolver a pod with cluster DNS runs
-/// ([`super::kubernetes_cluster_dns`]) and the static web SERVERS a container's command
-/// starts ([`super::kubernetes_pod_servers`]).
+/// ([`super::kubernetes_cluster_dns`]), the static web SERVERS a container's command
+/// starts ([`super::kubernetes_pod_servers`]) and the AWS CLI a container reaches the
+/// account's services with ([`super::kubernetes_container_aws_cli`]).
 #[must_use]
 pub fn performable_program<'a>(
     program: &'a [String],
@@ -993,6 +1123,7 @@ pub fn performable_program<'a>(
         || VOLUME_COMMANDS.contains(&name)
         || ::service_common::posix_shell_text_filters::TEXT_FILTER_COMMANDS.contains(&name)
         || dns.performs(name)
+        || container_aws_cli::is_the_aws_cli(name)
         || hostname.performs(name)
         || kubernetes_pod_servers::starts_a_server(program);
     performed.then_some(name)
@@ -1025,12 +1156,17 @@ pub fn performable_program<'a>(
 /// `hostname` is the name the pod's containers report as their own
 /// ([`super::kubernetes_pod_hostname`]): the program that answers it is installed beside
 /// the shell's catalog, and the name is in the environment the program runs with.
+///
+/// `aws` is what the node's kubelet put in the container to reach AWS with
+/// ([`ContainerAwsDelivery`]): the projected service account tokens it wrote into the
+/// container's file system, and the AWS CLI the program's own calls are made with.
 #[must_use]
 pub fn run_declared_program(
     program: &[String],
     variables: &BTreeMap<String, String>,
     dns: &PodDns,
     serving: &PodServing,
+    aws: ContainerAwsDelivery<'_>,
     hostname: &PodHostname,
     mounts: &[ClaimMount],
 ) -> (ContainerRun, ContainerLogFile, Vec<WrittenVolume>) {
@@ -1053,7 +1189,9 @@ pub fn run_declared_program(
     };
     // A container has storage of its own — its writable layer and the volumes the pod
     // mounts into it — so the session performs the file utilities over its own tree,
-    // which is also what makes `sh -c` a program it can run.
+    // which is also what makes `sh -c` a program it can run. What the node keeps for the
+    // container is ONE log file carrying both of its descriptors in the order it wrote
+    // them, so the session is told that its caller's API is one stream.
     //
     // The environment it runs with is the container's own, with the HOSTNAME the kubelet
     // writes into every container of the pod beside it — a variable the container
@@ -1061,7 +1199,9 @@ pub fn run_declared_program(
     let mut environment = variables.clone();
     let (variable, value) = hostname.variable();
     environment.entry(variable).or_insert(value);
-    let mut session = ShellSession::new(environment, config).with_file_utilities();
+    let mut session = ShellSession::new(environment, config)
+        .with_file_utilities()
+        .reporting_one_stream();
     // What the volumes the pod mounts into this container HOLD, put in that tree at the
     // path each one is mounted at: the files are the volume's own
     // ([`super::kubernetes_persistent_volumes`]), so a program reads what the pod before
@@ -1086,28 +1226,36 @@ pub fn run_declared_program(
         Some(resolver) => ::service_common::posix_shell_session::layered(programs, resolver),
         None => programs,
     };
+    // ... and the AWS CLI, whose calls are signed as the credential this container's own
+    // variables resolve ([`super::kubernetes_container_aws_cli`]). It is asked LAST, so a
+    // name the pod's own environment already provides stays that program's.
+    let programs = match aws.cli {
+        Some(cli) => ::service_common::posix_shell_session::layered(programs, cli.programs()),
+        None => programs,
+    };
     session = session.with_environment_programs(programs);
     if let Some(written) = dns.resolv_conf() {
         let _ = session.put_file(RESOLV_CONF_PATH, &written);
+    }
+    // The projected service account tokens the node's kubelet wrote into this container,
+    // readable at the paths the pod's own volume mounts make them readable at — which is
+    // what the credential-delivery variables the admission wrote point at.
+    for (path, token) in aws.tokens {
+        let _ = session.put_file(path, token);
     }
     let status = session.run(&line);
     // An `exit` the program performed is the status it ended with, the way a shell takes
     // it.
     let status = session.exit_status().unwrap_or(status);
-    // Standard ERROR is kept beside standard output: the log file the node keeps for a
-    // container carries both of its streams, which is what a read of it answers and what a
-    // log router follows. The two together are held to the per-container line ceiling,
-    // since it bounds what is KEPT rather than either stream on its own.
+    // Standard ERROR is kept beside standard output, IN THE ORDER the program wrote them:
+    // the log file the node keeps for a container carries both of its descriptors, so a
+    // client reading it sees a diagnostic where the program wrote it rather than after
+    // everything else ([`ShellSession::reporting_one_stream`]). The one stream is held to
+    // the per-container line ceiling, which bounds what is KEPT.
     let mut written: Vec<String> = session.output().to_vec();
-    let errors = session.errors();
-    // Whether the file's last byte is a newline is the last write's answer, which is the
-    // last write of the stream that wrote last.
-    let newline_terminated = if errors.is_empty() {
-        session.output_ends_with_newline()
-    } else {
-        session.errors_end_with_newline()
-    };
-    written.extend(errors.iter().cloned());
+    // Whether the file's last byte is a newline is the last write's answer, which that one
+    // stream carries.
+    let newline_terminated = session.output_ends_with_newline();
     let truncated = written.len() > MAX_LOG_LINES_PER_CONTAINER;
     written.truncate(MAX_LOG_LINES_PER_CONTAINER);
     // The SERVER this container's program started, if it started one: such a program does not
@@ -1224,6 +1372,10 @@ fn attempt(
                 &container.variables,
                 &run.dns,
                 &run.serving,
+                ContainerAwsDelivery {
+                    tokens: &container.tokens,
+                    cli: run.aws.as_ref(),
+                },
                 &run.hostname,
                 &container.mounts,
             );

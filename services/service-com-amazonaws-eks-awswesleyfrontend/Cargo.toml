@@ -160,6 +160,14 @@ shell-words = "1.1"
 # now (`src/state/kubernetes_authentication.rs`). The version the sibling services
 # that read a SigV4 stamp declare it at.
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# The AWS SDKs for Amazon S3 and the token service, over the same in-process callback: a
+# pod's container runs the AWS CLI, whose transfers reach the account's object store and
+# whose identity report reaches the token service, each signed as the credential the
+# container's own variables resolve — which is also what the web identity exchange of IAM
+# roles for service accounts is made with (`src/state/kubernetes_container_aws_cli.rs`).
+# Only the generated clients are needed; the emulator supplies the transport.
+aws-sdk-s3 = { version = "1", default-features = false }
+aws-sdk-sts = { version = "1", default-features = false }
 
 [dev-dependencies]
 # The integration-test target is rooted at `tests/all/main.rs`, which declares one

@@ -168,7 +168,12 @@ async fn what_a_program_left_on_the_machine_is_what_the_next_invocation_finds() 
     .await;
     assert_eq!(
         second.lines().collect::<Vec<_>>(),
-        vec!["written-by-the-program", "gone"],
+        // The file the program left holds no line TERMINATOR — the program wrote the value
+        // and nothing after it — so the stream the next invocation reports has the output of
+        // the command after it on that same line: a stream is bytes, and a line of it is
+        // finished only by a terminator
+        // (`::service_common::posix_shell_session::ShellSession::output`).
+        vec!["written-by-the-programgone"],
         "case {case:?}: expected the next invocation to read what the program left and to find \
          the removed file gone, got {second:?}"
     );

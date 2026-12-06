@@ -227,7 +227,17 @@ pub struct KubernetesApiPlane {
     /// projected service account token this API server issues is recorded: such a
     /// token is the web identity `sts:AssumeRoleWithWebIdentity` exchanges for a
     /// role session ([`super::pod_identity_plane::issue_service_account_token`]).
-    web_identity: Option<super::pod_identity_plane::WebIdentityRedeemers>,
+    pub(super) web_identity: Option<super::pod_identity_plane::WebIdentityRedeemers>,
+    /// The EKS Auth plane this cluster's projected service account tokens are MINTED on,
+    /// which is the plane that answers for one afterwards: the kubelet of a node projects
+    /// a token into a pod's containers when it starts them
+    /// ([`kubernetes_container_run::settle_due_runs`]), so the plane is held here as well
+    /// as handed to the request the API address serves.
+    pub(super) auth: Option<AuthPlane>,
+    /// The in-process callback this cluster's DATA plane reaches the account's other
+    /// services over: the AWS CLI a pod's container runs makes its credential exchange and
+    /// its own call over it ([`super::kubernetes_container_aws_cli`]).
+    pub(super) callback: ::smithy_server_runtime::EmbeddedEmulator,
     /// The TLS server this address answers a `https://` client with: the
     /// certificate the cluster's own certificate authority issued, and its key.
     /// `None` when the material could not be loaded, in which case a client that
@@ -343,6 +353,8 @@ pub async fn publish<Eng: Send + Sync + 'static>(
         );
     }
     let auth = super::pod_identity_plane::auth_plane(engine);
+    let held_auth = auth.clone();
+    let held_callback = callback.clone();
     let listener = open(engine, state, key, auth, callback.clone()).await;
     let authority = listener
         .as_ref()
@@ -382,6 +394,13 @@ pub async fn publish<Eng: Send + Sync + 'static>(
         // server issues can be exchanged for the role session a service account's
         // annotated IAM role vends.
         web_identity: super::pod_identity_plane::web_identity_redeemers(engine),
+        // The plane a projected service account token of this cluster is minted on, and
+        // the seam a pod's own program reaches the account's services over — both held for
+        // the same reason the router above is: a pod's containers run at an instant no call
+        // of this service is holding the engine at
+        // ([`kubernetes_container_run::settle_due_runs`]).
+        auth: held_auth,
+        callback: held_callback,
         tls,
         _listener: listener,
     };

@@ -137,9 +137,9 @@ const AUTHORIZATION_TOKEN_FILE_MEMBER: &str = "AUTHORIZATION_TOKEN_FILE";
 
 /// The variables the SDKs resolve a WEB IDENTITY from: the role to assume and the
 /// file the identity token is read from.
-const ROLE_ARN_VARIABLE: &str = "AWS_ROLE_ARN";
+pub const ROLE_ARN_VARIABLE: &str = "AWS_ROLE_ARN";
 /// See [`ROLE_ARN_VARIABLE`].
-const WEB_IDENTITY_TOKEN_FILE_VARIABLE: &str = "AWS_WEB_IDENTITY_TOKEN_FILE";
+pub const WEB_IDENTITY_TOKEN_FILE_VARIABLE: &str = "AWS_WEB_IDENTITY_TOKEN_FILE";
 /// The Region the exchange is made in, under both names the SDKs read it from, and
 /// the endpoint mode the webhook sets — "regional", which is what makes the
 /// exchange a call to the Region's own token-service endpoint.
@@ -195,7 +195,7 @@ pub const WEB_IDENTITY_TOKEN_FILE: &str = "token";
 /// which is what both webhooks ask the kubelet to project and the longest lifetime
 /// this API server issues a service account token for
 /// ([`super::kubernetes_objects::MAX_TOKEN_LIFETIME`]).
-const PROJECTED_TOKEN_SECONDS: u64 = 24 * 60 * 60;
+pub const PROJECTED_TOKEN_SECONDS: u64 = 24 * 60 * 60;
 
 /// The file mode a projected volume is mounted with: the one both webhooks set,
 /// which is read-only for everyone (0644 as a decimal, the form the Kubernetes API

@@ -410,13 +410,11 @@ async fn the_objects_a_guest_job_writes_reach_the_bucket_and_the_notified_queue(
     );
     assert_eq!(
         answered["StandardOutputContent"].as_str(),
-        Some(
-            format!(
-                "part-00 part-01 part-02 \n{} True\n",
-                PARTS[2].bytes
-            )
-            .as_str()
-        ),
+        // The program writes the names with a trailing space and NO line terminator, so what
+        // the command after it wrote continues that same line: a stream is bytes, and a line
+        // of it is finished only by a terminator
+        // (`::service_common::posix_shell_session::ShellSession::output`).
+        Some(format!("part-00 part-01 part-02 {} True\n", PARTS[2].bytes).as_str()),
         "case {case:?}: expected the names the program wrote and the fetched object's own bytes, \
          got {answered}"
     );

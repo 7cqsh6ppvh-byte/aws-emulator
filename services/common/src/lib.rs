@@ -919,6 +919,9 @@ pub mod sns_client;
 /// The ONE construction of the in-process AWS Security Token Service client a service reporting
 /// which identity a call is made as drives, so no two services configure that hop differently.
 pub mod sts_client;
+/// The ONE construction of the in-process Amazon EKS Auth client a service exchanging a pod's
+/// projected service account token drives, so no two services configure that hop differently.
+pub mod eks_auth_client;
 /// The ONE provisioning and release of the Amazon SNS topic an assistant streams its chat
 /// messages through, so the services that report such a topic cannot name it, create it or
 /// reclaim it differently.

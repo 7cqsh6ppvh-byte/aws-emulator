@@ -4747,6 +4747,7 @@ pub mod kubernetes_autoscaling;
 pub mod kubernetes_aws_auth;
 pub mod kubernetes_cluster_dns;
 pub mod kubernetes_config_maps;
+pub mod kubernetes_container_aws_cli;
 pub mod kubernetes_container_run;
 pub mod kubernetes_deployment_rollout;
 pub mod kubernetes_endpoint_slices;

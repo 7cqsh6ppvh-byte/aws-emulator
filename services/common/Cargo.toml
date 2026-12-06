@@ -47,6 +47,12 @@ aws-sdk-ssm = { version = "1", default-features = false }
 # which role it is running as (`aws_sts_cli`) among them — built once here for every such
 # service, with the same features left out for the same reason.
 aws-sdk-sts = { version = "1", default-features = false }
+# `eks_auth_client`: the in-process Amazon EKS Auth client a service EXCHANGING a pod's
+# projected service account token for the credentials of the role its pod identity
+# association binds drives — the call the EKS Pod Identity agent on a node makes. Only the
+# generated client is needed, with the same features left out for the same reason: the
+# emulator supplies the transport.
+aws-sdk-eksauth = { version = "1", default-features = false }
 # `avro_container`: the Apache Avro object-container HEADER a caller-supplied container
 # declares its codec and its entry schema in is read with the format's OWN decoder, so
 # whether a read of that container can be bounded is decided by the implementation of the
