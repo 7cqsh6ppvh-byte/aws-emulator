@@ -7,8 +7,11 @@
 //!
 //! Its errors: a `workspaceId` naming no workspace is a `ResourceNotFoundException`, a
 //! workspace below the documented Grafana version floor and a `name` the workspace
-//! already holds are refused (`ValidationException` / `ConflictException`), and the
-//! bounded store answers `ServiceQuotaExceededException`.
+//! already holds are refused (`ValidationException` / `ConflictException`), a workspace
+//! whose own previous accepted change the clock still owes a further change out of is
+//! refused with `ConflictException` through the one shared gate
+//! ([`crate::state::workspace_in_flight`]), and the bounded store answers
+//! `ServiceQuotaExceededException`.
 //!
 //! ## Shape of an operation
 //!
