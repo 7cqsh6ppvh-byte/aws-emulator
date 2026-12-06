@@ -30,8 +30,12 @@ use crate::harness::{recent_window, targets, Answer, Emulator};
 
 /// Which of the three top-contributors lifecycles a row drives: each binds its own
 /// stop, under its own collection and owner kind.
+///
+/// Reachable from the sibling suites of this target, so a suite asserting another part
+/// of the same rule drives the same three operations through the same fixture rather
+/// than declaring a second one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Family {
+pub enum Family {
     /// `DELETE /monitors/{monitorName}/topContributorsQueries/{queryId}`.
     Monitor,
     /// `DELETE /workloadInsights/{scopeId}/topContributorsQueries/{queryId}`.
@@ -41,7 +45,7 @@ enum Family {
 }
 
 /// All three, so a table spans every stop of the interface.
-const FAMILIES: &[Family] = &[
+pub const FAMILIES: &[Family] = &[
     Family::Monitor,
     Family::WorkloadInsights,
     Family::WorkloadInsightsData,
@@ -51,7 +55,7 @@ impl Family {
     /// A metric this family's own metric enum declares: `MonitorMetric` for the monitor
     /// family, `WorkloadInsightsMetric` for the two scope-owned ones
     /// (`smithy_query(query="shape",shape="MonitorMetric,WorkloadInsightsMetric")`).
-    fn metric(self) -> &'static str {
+    pub fn metric(self) -> &'static str {
         match self {
             Family::Monitor => "ROUND_TRIP_TIME",
             _ => "TIMEOUTS",
@@ -66,14 +70,14 @@ const NON_TERMINAL: &[&str] = &["QUEUED", "RUNNING"];
 
 /// An emulator with the parents the three lifecycles hang off, and the identifiers
 /// their URIs are built from.
-struct Plane {
+pub struct Plane {
     emulator: Emulator,
     monitor_name: String,
     scope_id: String,
 }
 
 impl Plane {
-    async fn new() -> Self {
+    pub async fn new() -> Self {
         let emulator = Emulator::new();
         let scope = emulator
             .create_scope(json!({ "targets": targets(&[("123456789012", "us-east-1")]) }))
@@ -108,7 +112,7 @@ impl Plane {
     }
 
     /// The owner this family's queries hang off and the store holds.
-    fn live_owner(&self, family: Family) -> String {
+    pub fn live_owner(&self, family: Family) -> String {
         match family {
             Family::Monitor => self.monitor_name.clone(),
             _ => self.scope_id.clone(),
@@ -119,7 +123,7 @@ impl Plane {
     /// `ResourceName` for the monitor family, a `scopeId`-shaped value for the two
     /// scope-owned ones (whose `scopeId` FORM is checked before the query id's, so the
     /// value here is well formed and resolves to nothing).
-    fn absent_owner(&self, family: Family) -> String {
+    pub fn absent_owner(&self, family: Family) -> String {
         match family {
             Family::Monitor => "stop-form-absent-monitor".to_string(),
             _ => "ffffffff-ffff-4fff-8fff-ffffffffffff".to_string(),
@@ -127,7 +131,7 @@ impl Plane {
     }
 
     /// This family's query collection under `owner`, from the stop's `@http` URI.
-    fn collection(&self, family: Family, owner: &str) -> String {
+    pub fn collection(&self, family: Family, owner: &str) -> String {
         match family {
             Family::Monitor => format!("/monitors/{owner}/topContributorsQueries"),
             Family::WorkloadInsights => {
@@ -142,7 +146,7 @@ impl Plane {
     /// `StartQuery*` under the live owner, answering the minted `queryId`. The window
     /// is one inside the look-back a `startTime` is bounded by, so the start is
     /// accepted whenever this suite runs.
-    async fn start(&self, family: Family) -> String {
+    pub async fn start(&self, family: Family) -> String {
         let (start, end) = recent_window();
         let body: Value = json!({
             "startTime": start,
@@ -169,20 +173,27 @@ impl Plane {
         query_id
     }
 
-    async fn stop(&self, family: Family, owner: &str, query_id: &str) -> Answer {
+    pub async fn stop(&self, family: Family, owner: &str, query_id: &str) -> Answer {
         let path = format!("{}/{query_id}", self.collection(family, owner));
         self.emulator.call("DELETE", &path, None).await
     }
 
-    async fn status(&self, family: Family, owner: &str, query_id: &str) -> Answer {
+    pub async fn status(&self, family: Family, owner: &str, query_id: &str) -> Answer {
         let path = format!("{}/{query_id}/status", self.collection(family, owner));
+        self.emulator.call("GET", &path, None).await
+    }
+
+    /// `GetQueryResults*` of this family: the page a query that has SUCCEEDED serves,
+    /// which a suite about a refusal reads to show the refusal served nothing of it.
+    pub async fn results(&self, family: Family, owner: &str, query_id: &str) -> Answer {
+        let path = format!("{}/{query_id}/results", self.collection(family, owner));
         self.emulator.call("GET", &path, None).await
     }
 }
 
 /// The sentence a `queryId` that is no identifier this service could have generated is
 /// refused with: fixed words around the rejected value, carried from the request.
-fn not_a_uuid(query_id: &str) -> String {
+pub fn not_a_uuid(query_id: &str) -> String {
     format!("String [{{{query_id}}}] is not a valid UUID")
 }
 
