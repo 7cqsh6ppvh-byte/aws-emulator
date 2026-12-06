@@ -29,7 +29,9 @@
 /// Per-service state for com-amazonaws-signerdata-signerdataplane: empty, because this
 /// endpoint holds no resource and no record of its own (see the module docs). The
 /// records its one operation reports live in the Signer control plane's store, which
-/// that operation reads through the control plane's own `service_state`.
+/// that operation reads through the control plane's own `mounted_service_state` — the
+/// accessor that answers whether that service is mounted on this engine at all, since
+/// the records of a service nobody mounted are absent rather than empty.
 #[derive(Debug, Default)]
 pub struct ComAmazonawsSignerdataSignerdataplaneState;
 
