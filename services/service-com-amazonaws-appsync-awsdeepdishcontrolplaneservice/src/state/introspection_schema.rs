@@ -39,7 +39,8 @@ use serde_json::{json, Value};
 
 use super::canonical_sdl::{Printer, RootOperation};
 use super::introspection_meta_schema::{
-    built_in_scalar_description, meta_type, SCHEMA_DIRECTIVES_SDL, SCHEMA_META_TYPE,
+    built_in_scalar_description, legacy_location_flags, meta_type, SCHEMA_DIRECTIVES_SDL,
+    SCHEMA_META_TYPE,
 };
 use super::schema_types::{input_value_definition, input_value_json};
 use super::{
@@ -67,6 +68,13 @@ pub const DEFAULT_MUTATION_TYPE: &str = "Mutation";
 
 /// See [`DEFAULT_QUERY_TYPE`].
 pub const DEFAULT_SUBSCRIPTION_TYPE: &str = "Subscription";
+
+/// Whether the introspection JSON a read answers with carries the schema's directives.
+///
+/// It always does: that document is the RESULT of GraphQL's introspection query over the
+/// schema, and `__Schema` declares `directives` as a non-null field of itself, so a result
+/// without them answers the query with nothing where a client reads the list.
+const DIRECTIVES_IN_INTROSPECTION_RESULT: bool = true;
 
 /// What a schema document declares that its types do not: the root operation types its
 /// `schema` definition binds, that definition's own text, and the directives it defines.
@@ -304,8 +312,10 @@ impl GraphqlApiRecord {
     /// left the API without one, because the API holds the same nothing either way.
     ///
     /// `include_directives` is the call's own flag for "whether the schema introspection
-    /// should contain directives": the directives the schema defines are reported only
-    /// when it asks for them.
+    /// should contain directives", which chooses what the SDL representation PRINTS: the
+    /// directives the schema defines are written into that document only when the call asks
+    /// for them. The introspection JSON carries them whatever the flag says
+    /// ([`Self::introspection_json`]).
     pub fn introspection_schema(
         &self,
         format: &str,
@@ -319,7 +329,7 @@ impl GraphqlApiRecord {
         }
         let declarations = schema_declarations(self.schema_document.as_deref().unwrap_or(""));
         let schema = if format == JSON_FORMAT {
-            self.introspection_json(&declarations, include_directives)
+            self.introspection_json(&declarations)
         } else {
             self.introspection_sdl(&declarations, include_directives)
         };
@@ -409,19 +419,22 @@ impl GraphqlApiRecord {
     /// This API's schema as GraphQL introspection JSON: the result of the introspection
     /// query over it, so the `__Schema` the introspection system defines sits under the
     /// `data` every GraphQL result carries its data under — its root operation types,
-    /// every type it holds and, when the call asks for them, the directives it supports.
+    /// every type it holds and the directives it supports.
+    ///
+    /// The directives are part of that document whatever `includeDirectives` says, because
+    /// the document is the RESULT of the introspection query and `__Schema` declares
+    /// `directives` as a non-null field of it: a `__Schema` with no directives member is no
+    /// introspection result (RECORDED behaviour — a call that declines the directives is
+    /// answered with them too). The flag chooses what the SDL representation prints
+    /// ([`Self::introspection_sdl`]), which is a schema DOCUMENT rather than a query result.
     ///
     /// Each type is rendered as GraphQL's introspection system defines a `__Type` —
     /// which is not the document a read of ONE type answers with (`super::type_json`) —
     /// and the introspection system's OWN types and the built-in scalars the schema
     /// references are reported beside them, because an introspection document holds every
     /// type its schema has.
-    fn introspection_json(
-        &self,
-        declarations: &SchemaDeclarations,
-        include_directives: bool,
-    ) -> String {
-        let schema = self.schema_json(declarations, include_directives);
+    fn introspection_json(&self, declarations: &SchemaDeclarations) -> String {
+        let schema = self.schema_json(declarations, DIRECTIVES_IN_INTROSPECTION_RESULT);
         serde_json::to_string_pretty(&json!({"data": {"__schema": schema}})).unwrap_or_default()
     }
 
@@ -565,9 +578,11 @@ impl GraphqlApiRecord {
 
     /// One directive the schema holds as introspection's `__Directive`: the members that
     /// type declares — the directive's name, its description, the locations it may be
-    /// applied at and the arguments it takes
+    /// applied at, the arguments it takes and the legacy flags that report those locations
+    /// in the pre-`locations` form
     /// ([`super::introspection_meta_schema`]) — and nothing else.
     fn directive_json(&self, directive: &DirectiveDeclaration) -> Value {
+        let legacy = legacy_location_flags(&directive.locations);
         json!({
             "name": directive.name,
             "description": directive.description,
@@ -577,6 +592,9 @@ impl GraphqlApiRecord {
                 .iter()
                 .map(|argument| input_value_json(argument, &self.types))
                 .collect::<Vec<Value>>(),
+            "onOperation": legacy.on_operation,
+            "onFragment": legacy.on_fragment,
+            "onField": legacy.on_field,
         })
     }
 }

@@ -20,8 +20,9 @@
 //!    so the two representations and the stored types cannot drift apart;
 //! 3. the type system is the CURRENT one rather than the document that was created: a
 //!    type a later `CreateType` added is reported too;
-//! 4. `includeDirectives` chooses whether the directives the schema defines are reported,
-//!    in either representation;
+//! 4. `includeDirectives` chooses whether the directives the schema defines are printed in
+//!    the SDL representation; the introspection JSON is the result of the introspection
+//!    query over the schema and carries them whatever the flag says;
 //! 5. an API that holds no type system has no schema to introspect — none ever created,
 //!    a creation that FAILED and a creation still in progress alike — and the call is
 //!    refused 400 `GraphQLSchemaException` carrying the parser's diagnostic for the
@@ -529,7 +530,7 @@ async fn the_schema_reported_is_the_api_s_current_type_system() {
 }
 
 #[tokio::test]
-async fn directives_are_reported_only_when_the_call_asks_for_them() {
+async fn the_directive_flag_declines_them_from_the_sdl_alone() {
     let router = router();
     let api = create_api(&router, "directive-flag", state::GRAPHQL_API_TYPE).await;
     let document = concat!(
@@ -546,14 +547,15 @@ async fn directives_are_reported_only_when_the_call_asks_for_them() {
     // (`crate::schema_creation::await_creation`).
     await_creation(&router, &api.id, "directive flag").await;
 
-    // The flag is read the same way whichever representation is asked for, and a request
-    // that names none is answered with the schema's directives: the flag is what DECLINES
-    // them (recorded behaviour).
+    // The flag chooses what the SDL representation PRINTS, and a request that names none is
+    // answered with the schema's directives: the flag is what DECLINES them. The
+    // introspection JSON is the RESULT of the introspection query over the schema, so it
+    // carries the directives whatever the flag says (recorded behaviour).
     for format in OUTPUT_TYPES {
-        for (flag, wanted) in [
-            ("&includeDirectives=true", true),
-            ("&includeDirectives=false", false),
-            ("", true),
+        for (flag, declined) in [
+            ("&includeDirectives=true", false),
+            ("&includeDirectives=false", true),
+            ("", false),
         ] {
             let answer = get_schema(&router, &api.id, &format!("format={format}{flag}")).await;
             assert_eq!(
@@ -562,7 +564,9 @@ async fn directives_are_reported_only_when_the_call_asks_for_them() {
                 answer.status,
                 answer.text()
             );
-            let reports = if *format == "JSON" {
+            let json_format = *format == "JSON";
+            let wanted = json_format || !declined;
+            let reports = if json_format {
                 answer.json()["data"]["__schema"]["directives"]
                     .as_array()
                     .is_some_and(|directives| {

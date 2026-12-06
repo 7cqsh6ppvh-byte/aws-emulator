@@ -158,53 +158,120 @@ enum __DirectiveLocation {
 
 /// The directives EVERY schema of this service holds without defining them, in GraphQL SDL.
 ///
-/// Two sources, and nothing else. GraphQL's own specified directives, which a conforming
-/// server "must provide": `@skip` and `@include`, which a client writes on a selection, and
-/// `@deprecated`, which a schema writes on a field or an enum value — each with the
-/// description and the described argument it carries, because a client reading a schema's
-/// directives reads them as `__Directive`s like any other. And the directives this service's
-/// own schemas are written with: the authorization-mode directives it reads a field's
-/// permitted modes from (`crate::service::graphql_api::field_auth::MODE_DIRECTIVES`), the
-/// Cognito group guard it reads a field's permitted groups from
-/// (`crate::service::graphql_api::user_pool`) and the link from a subscription field to the
-/// mutations that publish to it (`crate::state::introspection_schema`). A schema applies
-/// those without declaring them, so the schema itself is what holds them.
+/// Three sources, and nothing else. The directives the EXECUTION itself provides, which a
+/// client writes on a selection: `@include` and `@skip`, which GraphQL specifies and a
+/// conforming server "must provide", and `@defer`, which defers the result of a field.
+/// `@deprecated`, which a schema writes on a field or an enum value, which this service
+/// declares itself — with the default reason GraphQL gives it and no description, unlike the
+/// two above. And the directives this service's own schemas are written with: the
+/// authorization-mode directives it reads a field's permitted modes from
+/// (`crate::service::graphql_api::field_auth::MODE_DIRECTIVES`), the Cognito group guard it
+/// reads a field's permitted groups from (`crate::service::graphql_api::user_pool`), the link
+/// from a subscription field to the mutations that publish to it
+/// (`crate::state::introspection_schema`) and the superseded link the other way round. A
+/// schema applies those without declaring them, so the schema itself is what holds them.
 ///
-/// The locations each one may be applied at are written in the order
-/// [`INTROSPECTION_SYSTEM_SDL`] names them, which is the order a schema reports them in.
+/// RECORDED behaviour, and fixed text of the service: each directive's name, the description
+/// it carries or carries none of, the locations it may be applied at and the arguments it
+/// takes with their own descriptions, types and defaults. The ORDER the directives are
+/// written in here is the order a schema reports them in — the ones the execution provides
+/// first, then the service's own — and the locations each one may be applied at are written
+/// in the order [`INTROSPECTION_SYSTEM_SDL`] names them, which is the order a schema reports
+/// those in.
 pub(crate) const SCHEMA_DIRECTIVES_SDL: &str = r#"
-"Directs the executor to skip this field or fragment when the `if`'argument is true."
-directive @skip(
-  "Skipped when true."
-  if: Boolean!
-) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT
-
 "Directs the executor to include this field or fragment only when the `if` argument is true"
 directive @include(
   "Included when true."
   if: Boolean!
 ) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT
 
-"Marks the field or enum value as deprecated"
-directive @deprecated(
-  "The reason for the deprecation"
-  reason: String = "No longer supported"
-) on FIELD_DEFINITION | ENUM_VALUE
+"Directs the executor to skip this field or fragment when the `if`'argument is true."
+directive @skip(
+  "Skipped when true."
+  if: Boolean!
+) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT
 
+"This directive allows results to be deferred during execution"
+directive @defer on FIELD
+
+"Tells the service this field/object has access authorized by a Cognito User Pools token."
+directive @aws_cognito_user_pools(
+  "List of cognito user pool groups which have access on this field"
+  cognito_groups: [String]
+) on OBJECT | FIELD_DEFINITION
+
+"Tells the service this field/object has access authorized by an API key."
 directive @aws_api_key on OBJECT | FIELD_DEFINITION
 
-directive @aws_auth(cognito_groups: [String!]!) on FIELD_DEFINITION
+directive @deprecated(reason: String = "No longer supported") on FIELD_DEFINITION | ENUM_VALUE
 
-directive @aws_cognito_user_pools(cognito_groups: [String!]) on OBJECT | FIELD_DEFINITION
-
+"Tells the service this field/object has access authorized by sigv4 signing."
 directive @aws_iam on OBJECT | FIELD_DEFINITION
 
-directive @aws_lambda on OBJECT | FIELD_DEFINITION
-
+"Tells the service this field/object has access authorized by an OIDC token."
 directive @aws_oidc on OBJECT | FIELD_DEFINITION
 
-directive @aws_subscribe(mutations: [String!]!) on FIELD_DEFINITION
+"Tells the service this field/object has access authorized by a Lambda Authorizer."
+directive @aws_lambda on OBJECT | FIELD_DEFINITION
+
+"Directs the schema to enforce authorization on a field"
+directive @aws_auth(
+  "List of cognito user pool groups which have access on this field"
+  cognito_groups: [String]
+) on FIELD_DEFINITION
+
+"Tells the service which mutation triggers this subscription."
+directive @aws_subscribe(
+  "List of mutations which will trigger this subscription when they are called."
+  mutations: [String]
+) on FIELD_DEFINITION
+
+"Tells the service which subscriptions will be published to when this mutation is called. This directive is deprecated use @aws_susbscribe directive instead."
+directive @aws_publish(
+  "List of subscriptions which will be published to when this mutation is called."
+  subscriptions: [String]
+) on FIELD_DEFINITION
 "#;
+
+/// The legacy flags `__Directive` carries for a directive that may be applied at `locations`.
+///
+/// `onOperation`, `onFragment` and `onField` are the pre-`locations` form of the same
+/// question, so each is true exactly when the directive names one of the locations that flag
+/// covers — an operation, a fragment or a field — and false for a directive that names none
+/// of them, which is every directive a schema writes on its own definitions.
+pub(crate) fn legacy_location_flags(locations: &[String]) -> LegacyLocationFlags {
+    LegacyLocationFlags {
+        on_operation: applies_at(locations, OPERATION_LOCATIONS),
+        on_fragment: applies_at(locations, FRAGMENT_LOCATIONS),
+        on_field: applies_at(locations, FIELD_LOCATIONS),
+    }
+}
+
+/// What [`legacy_location_flags`] reads off a directive's locations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LegacyLocationFlags {
+    pub(crate) on_operation: bool,
+    pub(crate) on_fragment: bool,
+    pub(crate) on_field: bool,
+}
+
+/// The locations each legacy flag covers: an OPERATION is a query, a mutation or a
+/// subscription; a FRAGMENT is its definition, a spread of it or an inline one; a FIELD is a
+/// field of a selection, which is not a field DEFINITION of a type.
+const OPERATION_LOCATIONS: &[&str] = &["QUERY", "MUTATION", "SUBSCRIPTION"];
+const FRAGMENT_LOCATIONS: &[&str] = &[
+    "FRAGMENT_DEFINITION",
+    "FRAGMENT_SPREAD",
+    "INLINE_FRAGMENT",
+];
+const FIELD_LOCATIONS: &[&str] = &["FIELD"];
+
+/// Whether `locations` names any of the locations `covered` holds.
+fn applies_at(locations: &[String], covered: &[&str]) -> bool {
+    locations
+        .iter()
+        .any(|location| covered.contains(&location.as_str()))
+}
 
 /// The introspection system's types, by name.
 ///

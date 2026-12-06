@@ -128,7 +128,9 @@ pub struct GetIntrospectionSchema<Eng> {
 ///
 /// RECORDED behaviour: the schema a read answers with carries the directives the schema
 /// states, so the flag is what a caller DECLINES them with rather than what it asks for
-/// them with.
+/// them with. It declines them from the SDL the call renders; the introspection JSON is the
+/// result of the introspection query over the schema and carries them either way
+/// (`crate::state::introspection_schema`).
 const DIRECTIVES_UNLESS_DECLINED: bool = true;
 impl<Eng> GetIntrospectionSchema<Eng> {
     /// Construct the operation from the shared engine. INFALLIBLE — the engine is a
@@ -207,8 +209,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // `includeDirectives` is "A flag that specifies whether the schema introspection
         // should contain directives". RECORDED behaviour: the directives the schema states
-        // are part of the answer unless the call asks for none, so a request that names no
-        // flag is answered with them.
+        // are part of the SDL the call renders unless the call asks for none, so a request
+        // that names no flag is answered with them — and the introspection JSON reports
+        // them whatever the flag says, because that document is the result of the
+        // introspection query over the schema.
         let schema = api
             .introspection_schema(
                 &input.format,

@@ -14,9 +14,10 @@
 //!    member per line, and an applied directive's argument written with a space before its
 //!    colon. So two documents that declare the SAME type system render to the same bytes
 //!    however their authors wrote them, and rendering the answer again changes nothing;
-//! 2. `includeDirectives` is what DECLINES the directives the schema states: a call that
-//!    asks for none is answered with the type system alone, in either representation, and a
-//!    call that names no flag is answered with them;
+//! 2. `includeDirectives` is what DECLINES the directives the schema states FROM THE SDL: a
+//!    call that asks for none is answered with the type system alone, and a call that names
+//!    no flag is answered with them. The `JSON` representation is the result of the
+//!    introspection query over the schema, so it reports them whatever the flag says;
 //! 3. the payload is labelled `application/json`, in both representations the `format`
 //!    member can ask for — never the opaque-download media type a blob payload defaults to;
 //! 4. the `JSON` representation is a whole GraphQL introspection document: beside the
@@ -564,13 +565,24 @@ async fn the_json_representation_is_a_whole_introspection_document() {
          every schema holds, got {reported:?}"
     );
 
-    // A call that DECLINES the schema's directives is answered with none.
+    // A call that DECLINES the schema's directives is answered with them in the
+    // introspection JSON all the same: that document is the result of the introspection
+    // query over the schema, which reports every directive the schema supports.
     let declined = read_schema(&router, &api_id, "format=JSON&includeDirectives=false").await;
-    assert_eq!(
-        declined.json()["data"]["__schema"]["directives"],
-        Value::Null,
-        "case {case:?} declining directives: expected no directives, got {}",
-        declined.json()["data"]["__schema"]["directives"]
+    let answered = declined.json();
+    let reported: Vec<&str> = answered["data"]["__schema"]["directives"]
+        .as_array()
+        .map(|directives| {
+            directives
+                .iter()
+                .filter_map(|directive| directive["name"].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        reported.contains(&"skip") && reported.contains(&"deprecated"),
+        "case {case:?} declining directives: expected the introspection result to report the \
+         directives the schema supports, got {reported:?}"
     );
 }
 
