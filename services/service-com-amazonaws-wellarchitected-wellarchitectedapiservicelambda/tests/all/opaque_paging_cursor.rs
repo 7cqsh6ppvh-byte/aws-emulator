@@ -15,9 +15,11 @@
 //!    `ProfileArn` — appears in it in no readable form, neither as itself nor hex-encoded
 //!    nor base64-encoded in either alphabet, so a client that inspects, logs or stores a
 //!    token learns nothing about the server's bookkeeping from it.
-//! 2. Two mints of the SAME resume point are two different tokens: the token is a value to
-//!    send back rather than a function of the key, which is what rule 1 needs to hold
-//!    against a reader who can mint tokens of its own.
+//! 2. Two mints of the SAME resume point are the SAME token: a continuation token names a
+//!    position in an enumeration, so the value is a function of that position — what the
+//!    sibling `super::next_token_position_identity` pins over the reads and the cursor
+//!    kinds of this service, and what rule 1 holds without here: a resume key sealed is
+//!    not a resume key a reader of the token can see.
 //! 3. The token still resumes: the page it fetches starts strictly after the item the page
 //!    that issued it ended on, and following the tokens enumerates every item exactly once.
 //!
@@ -264,7 +266,7 @@ async fn a_paging_token_is_opaque_and_still_resumes_the_page() {
             );
         }
 
-        // Rule 2: the same resume point minted again is a different token.
+        // Rule 2: the same resume point minted again is the same token.
         let again = format!("{operation}/minted-again");
         let (ids, token_again) = page_of(&client, &read, ONE_PER_PAGE, None, &again).await;
         assert_eq!(
@@ -274,9 +276,9 @@ async fn a_paging_token_is_opaque_and_still_resumes_the_page() {
         let issued_again = token_again.unwrap_or_else(|| {
             panic!("case {again:?}: a page with items left behind must carry a NextToken")
         });
-        assert_ne!(
+        assert_eq!(
             issued_again, issued,
-            "case {again:?}: two mints of one resume point must not be the same token"
+            "case {again:?}: two mints of one resume point must be the same token"
         );
 
         // Rule 3: either token resumes the enumeration, and following them reports every

@@ -222,8 +222,10 @@ pub fn context_content_fingerprint(content: &ContextContent) -> ::serde_json::Va
 /// The cursor SEALED ([`seal_cursor`]): the whole cursor travels in the token, so paging
 /// needs no server-side token table — a reporting operation must not write to state — and
 /// the sealing is what makes the value opaque, so the resume key inside it is not readable
-/// in a token a client stores or logs. The rendering satisfies the modelled `NextToken`
-/// pattern `^[A-Za-z0-9+/=_-]+$`.
+/// in a token a client stores or logs. The sealing is a FUNCTION of the cursor, so one
+/// position in an enumeration is one token however often, and by whichever instance of this
+/// service, it is handed out. The rendering satisfies the modelled `NextToken` pattern
+/// `^[A-Za-z0-9+/=_-]+$`.
 pub(super) fn encode_cursor(cursor: &::serde_json::Value) -> String {
     seal_cursor(cursor)
 }
