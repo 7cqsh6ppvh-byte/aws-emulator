@@ -495,6 +495,11 @@ async fn fire<Eng: Send + Sync + 'static>(
     if targets.is_empty() {
         return;
     }
+    // A scheduled firing publishes the event as it fires, so this firing is the
+    // event's own time — at the instant this service REPORTS an event's time at,
+    // the second the envelope's `time` names ([`super::event_instant`]), so the
+    // routing log holds the instant every consumer of the event read off it.
+    let event_time = super::event_instant(now);
     let envelope = event_envelope(
         &event_id,
         &rule.region,
@@ -502,7 +507,7 @@ async fn fire<Eng: Send + Sync + 'static>(
         Some(SCHEDULED_EVENT_DETAIL_TYPE),
         Some(SCHEDULED_EVENT_DETAIL),
         ::std::slice::from_ref(&rule.rule_arn),
-        now,
+        event_time,
     );
     let rendered = envelope.to_string();
     let iam = super::iam_state(engine);
@@ -540,7 +545,7 @@ async fn fire<Eng: Send + Sync + 'static>(
             trace_header: None,
             // A scheduled firing publishes the event as it fires, so the event
             // is as old as this firing.
-            published: now,
+            published: event_time,
         };
         let outcome = match crate::ops::put_events::deliver(
             callback,
@@ -592,7 +597,7 @@ async fn fire<Eng: Send + Sync + 'static>(
         detail_type: Some(SCHEDULED_EVENT_DETAIL_TYPE.to_string()),
         detail: Some(SCHEDULED_EVENT_DETAIL.to_string()),
         resources: vec![rule.rule_arn.clone()],
-        time: now,
+        time: event_time,
         matched_rules: vec![rule.rule.clone()],
         target_arns: targets.iter().map(|target| target.arn.clone()).collect(),
     });

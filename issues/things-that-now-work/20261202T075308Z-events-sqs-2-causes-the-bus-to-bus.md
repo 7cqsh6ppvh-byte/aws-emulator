@@ -37,3 +37,59 @@ Cause 2 — Expected: DescribeArchive State ENABLED, then EventCount >= the 3 pu
 ## Steps to Reproduce
 Cause 1: create buses A, B, C and an events-assumable role allowed events:PutEvents on B and C; PutRule on A with target Arn = B's ARN + that RoleArn; PutRule on B with target Arn = C's ARN + that RoleArn; PutRule on B and on C each with an SQS queue target (queue policies granting events.amazonaws.com sqs:SendMessage for the rule ARN). Prove B->C and A->B live, then PutEvents ONCE on A with Resources set and compare the envelope arriving on B's queue with a direct PutEvents on B; then watch C's queue for the forwarded marker. Replay check events__sqs.bus-to-bus-forwarding-happens-once-and-preserves-the-envelope.
 Cause 2: create a bus, a rule on it with an SQS target, and an archive over the bus (EventPattern on source, RetentionDays 1); wait for State ENABLED; PutEvents 2 entries (in-window), then after the window closes PutEvents 1 more (out-of-window); poll DescribeArchive for EventCount >= 3 and SizeBytes > 0; StartReplay over the closed window with Destination {Arn: bus ARN, FilterArns: [rule ARN]}; poll DescribeReplay for COMPLETED; drain the queue and count per nonce. Replay check events__sqs.replay-redelivers-each-archived-event-exactly-once-and-never-the-out-of-window-one.
+
+## Resolution
+
+Cause 2 is FIXED; cause 1 is DECLINED as a defect of this emulator, with the
+measurements that decide it recorded here so the next reader does not re-file it.
+
+### Cause 2 — an event's own time is the instant the event REPORTS
+
+(a) The difference: an event published part way through a second — the only way a
+clock reading ever lands — was DELIVERED stating the whole second it was published
+in, while the archive held it at the sub-second instant inside that second. A
+`StartReplay` whose window ENDED at the instant the delivery stated therefore
+re-published nothing, settled COMPLETED, and left the client that wrote its window
+from the times it read off its own events with silence.
+
+(b) The rule: an event's own time is the instant the event CARRIES — the whole
+second its envelope's `time` names, which is the only reading of that time a
+consumer ever gets — so every place this service holds or compares an event's time
+holds that same instant: the delivered envelope, the routing log, the archived copy,
+and so the inclusive window a replay selects by ("only events that occurred between
+the EventStartTime and EventEndTime are replayed").
+
+(c) The root cause: `src/ops/put_events.rs::screen` wrote the event's own time as
+the raw instant it took it from (the entry's `Time` with its fractional part, or the
+clock), and that unrounded instant is what the routing log and the archive stored,
+while the envelope every consumer reads was formatted through
+`state::to_event_time`, which truncates to the second. The truncation is now one
+derivation, `state::event_instant`, applied where an event's time is TAKEN — the
+`PutEvents` and `PutPartnerEvents` screens and a scheduled rule's own firing — and
+`to_event_time` formats from it, so the instant an event is held at and the instant
+it is reported at cannot diverge.
+
+Pinned by `tests/all/replay_window_uses_the_reported_event_time.rs`.
+
+### Cause 1 — served, and not what the replayed check spends its 60 s on
+
+The forward and the hop limit are served: the forwarded envelope carries the same
+field set, with the same values, as the same event delivered by a publication made
+directly onto the destination bus (bar the id the receiving bus mints, the event's
+own time and the detail), carries no replay name, and the copy that arrived by the
+forward is not forwarded on while the link it would have crossed still carries an
+event published directly on that bus. Pinned by
+`tests/all/forwarded_envelope_is_the_published_one.rs`, beside the existing
+`tests/all/bus_forward_happens_once.rs`, `tests/all/zz_probe.rs` and
+`core/router/tests/all/zz_probe_forward_replay.rs`.
+
+What the check spends its cap on is client-side waiting that no emulator latency
+shortens: it is an ABSENCE check (bus C must receive nothing for the forwarded
+event), an absence is only provable by waiting the window out, its own budgets are
+120 s liveness / 90 s delivery against a harness that caps every check at 60 s, and
+its replay key lands INSIDE `sqs.receive_message(..., WaitTimeSeconds=…)`, which is
+where a long poll over a queue that is (correctly) empty spends exactly the seconds
+the client asked for. The same shape was measured and recorded in
+`issues/things-that-now-work/20261124T132051Z-events-sqs-5-causes-puttargets-refusal-messages-for.md`,
+where the whole forward scenario cost the assembled router about 0.6 s. The
+emulator owes no clock-driven transition anywhere in that scenario.

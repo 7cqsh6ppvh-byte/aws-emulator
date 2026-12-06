@@ -448,10 +448,16 @@ fn screen(entry: PutPartnerEventsRequestEntry, now: ::std::time::SystemTime) -> 
         detail: entry.detail,
         resources,
         // The entry's own `Time` is the event's time when it carries one;
-        // otherwise the event is timestamped as it is ingested.
-        time: entry
-            .time
-            .and_then(|at| ::std::time::SystemTime::try_from(at).ok())
-            .unwrap_or(now),
+        // otherwise the event is timestamped as it is ingested. Either way the
+        // event's time is the instant this service REPORTS it at — the second the
+        // envelope's `time` names ([`crate::state::event_instant`]) — so the
+        // routing log holds the very instant every consumer of the event read
+        // off it.
+        time: crate::state::event_instant(
+            entry
+                .time
+                .and_then(|at| ::std::time::SystemTime::try_from(at).ok())
+                .unwrap_or(now),
+        ),
     })
 }

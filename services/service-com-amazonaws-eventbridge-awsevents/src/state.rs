@@ -4618,9 +4618,32 @@ pub fn to_event_time(at: SystemTime) -> String {
     // Truncating the instant, rather than trimming the text, is what keeps the form
     // the same for every reading: a clock reading whose remainder happens to be zero
     // formats identically to one whose does not.
-    ::aws_smithy_types::DateTime::from_secs(to_wire_timestamp(at).secs())
+    ::aws_smithy_types::DateTime::from(event_instant(at))
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
         .unwrap_or_default()
+}
+
+/// The instant an event's own `time` NAMES: the whole second `at` falls in.
+///
+/// An event's time is reported at whole-second precision and no finer
+/// ([`to_event_time`]), so that second IS the event's time as this service
+/// represents it — and it is therefore the instant every reader of that time has
+/// to see: the routing log, the archive the event is captured in, and so the
+/// window a replay selects it by ([`ReplayRecord::replays`]). An event reported at
+/// one second but HELD at a finer instant inside it is an event a replay over a
+/// window ending at that second would leave behind, although the event the client
+/// read occurred inside the window — so the remainder is dropped once, where the
+/// event's time is taken, rather than only where it is formatted.
+///
+/// TRUNCATED, not rounded, as the formatting is: the value names the second the
+/// event's instant is in, which for an instant before the epoch is still the
+/// second it is in.
+pub fn event_instant(at: SystemTime) -> SystemTime {
+    let second = to_wire_timestamp(at).secs();
+    match u64::try_from(second) {
+        Ok(after_epoch) => SystemTime::UNIX_EPOCH + Duration::from_secs(after_epoch),
+        Err(_) => SystemTime::UNIX_EPOCH - Duration::from_secs(second.unsigned_abs()),
+    }
 }
 
 /// Encode a list page token for the last key returned.

@@ -7,9 +7,12 @@
 //! "Starts the specified replay ... A replay processes events to replay based on
 //! the time in the event" (this operation's documentation): the archive the
 //! `EventSourceArn` names is read for the events whose OWN time lies in
-//! `[EventStartTime, EventEndTime]` ([`crate::state::ReplayRecord::replays`]), and
-//! each of them is re-published onto `Destination.Arn` — "the ARN of the event bus
-//! to replay event to. You can replay events only to the event bus specified to
+//! `[EventStartTime, EventEndTime]` ([`crate::state::ReplayRecord::replays`]) —
+//! that time being the instant the event CARRIES, which is the whole second its
+//! envelope's `time` names ([`crate::state::event_instant`]), so a window a client
+//! wrote from the times it read off the events selects the very events it named —
+//! and each of them is re-published onto `Destination.Arn` — "the ARN of the event
+//! bus to replay event to. You can replay events only to the event bus specified to
 //! create the archive", so a destination naming no event bus of this account is
 //! the missing bus it is and one that exists but is not the archive's source bus
 //! is refused. An `EventSourceArn` that resolves to no archive this account holds is
