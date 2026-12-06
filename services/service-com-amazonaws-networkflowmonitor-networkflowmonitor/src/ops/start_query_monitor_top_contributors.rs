@@ -4,10 +4,12 @@
 //! Starts a top-contributors query over one monitor and answers with the `queryId`
 //! the caller polls it with.
 //!
-//! The window the request names has to BE a window: a request whose `endTime`
-//! precedes its `startTime` is refused with the modelled `ValidationException`
-//! (HTTP 400) before anything is minted. The monitor also has to be one this
-//! service's store holds — `ValidationException` is the only client refusal this
+//! The window the request names has to BE a window the query interface can answer
+//! from: a request whose `endTime` precedes its `startTime` is refused with the
+//! modelled `ValidationException` (HTTP 400) before anything is minted, and so is one
+//! whose `startTime` is further in the past than the flow telemetry a query reads is
+//! retained for ([`crate::state::QUERY_LOOK_BACK`]). The monitor also has to be one
+//! this service's store holds — `ValidationException` is the only client refusal this
 //! operation models, so an unknown `monitorName` is named in one.
 //!
 //! The accepted query is minted into the store ([`crate::state::Query`]), so
@@ -210,6 +212,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::query_owner_missing(crate::state::MONITOR_RESOURCE),
                 )
                 .into(),
+            );
+        }
+
+        // The window has to begin inside the period the flow telemetry a query reads
+        // is retained for, exactly as it does on the workload-insights plane: the
+        // bound is the query interface's ([`crate::state::QUERY_LOOK_BACK`]), not one
+        // family's, and it is relative to the instant the call runs.
+        if let Some(refusal) = crate::state::start_time_beyond_look_back(input.start_time, now) {
+            return Err(
+                StartQueryMonitorTopContributorsErrorModeled::ValidationException(refusal).into(),
             );
         }
 

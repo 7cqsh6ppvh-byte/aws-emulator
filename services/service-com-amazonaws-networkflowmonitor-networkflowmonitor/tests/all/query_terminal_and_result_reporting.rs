@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::harness::{targets, Answer, Emulator, PAST_PROVISIONING};
+use crate::harness::{recent_window, targets, Answer, Emulator, PAST_PROVISIONING};
 
 /// Longer than `nfm::state::QUERY_COMPLETION_DELAY`, so a poll after this wait is
 /// one the clock already owes the terminal status to.
@@ -138,11 +138,13 @@ impl Plane {
         }
     }
 
-    /// `StartQuery*` with `metric`, over a window every family accepts.
+    /// `StartQuery*` with `metric`, over a window every family accepts: inside the
+    /// look-back a `startTime` is bounded by, whenever this suite runs.
     async fn start(&self, family: Family, metric: &str) -> Answer {
+        let (start, end) = recent_window();
         let body = json!({
-            "startTime": "2026-10-22T19:07:07Z",
-            "endTime": "2026-10-22T20:07:07Z",
+            "startTime": start,
+            "endTime": end,
             "metricName": metric,
             "destinationCategory": "UNCLASSIFIED"
         });

@@ -42,7 +42,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
-use crate::harness::{client_token, targets, Answer, Emulator};
+use crate::harness::{client_token, recent_window, targets, Answer, Emulator};
 
 /// The sentence AWS words a query-interface call whose owning MONITOR does not exist
 /// with: fixed text in full, with no monitor name and no ARN in it.
@@ -184,13 +184,15 @@ fn assert_served(case: &str, answer: &Answer) {
     );
 }
 
-/// A `StartQuery*` body: a well-formed window, a metric of this family's own enum, and
-/// the `destinationCategory` every such request carries
+/// A `StartQuery*` body: a well-formed window inside the look-back a `startTime` is
+/// bounded by, a metric of this family's own enum, and the `destinationCategory` every
+/// such request carries
 /// (`smithy_query(query="shape",shape="DestinationCategory")` declares UNCLASSIFIED).
 fn start_query_body(family: Family) -> Value {
+    let (start, end) = recent_window();
     json!({
-        "startTime": "2026-10-22T19:07:07Z",
-        "endTime": "2026-10-22T20:07:07Z",
+        "startTime": start,
+        "endTime": end,
         "metricName": family.metric(),
         "destinationCategory": "UNCLASSIFIED",
     })

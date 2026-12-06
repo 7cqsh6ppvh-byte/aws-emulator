@@ -22,7 +22,10 @@
 //! `QUEUED` or `RUNNING` has not produced them and a `CANCELED` one never will — so
 //! that read is refused with the modelled `ValidationException`
 //! ([`crate::state::results_unavailable`]) rather than answered with an empty
-//! success that a caller could not tell from a finished query's.
+//! success that a caller could not tell from a finished query's. A query whose
+//! window has no width at all (its `startTime` equal to its `endTime`) names no
+//! interval to aggregate over, so this read reports that too
+//! ([`crate::state::collapsed_window`]) rather than an empty page.
 //!
 //! `@readonly`: the only write it makes is materializing the status change the clock
 //! has already made due.
@@ -244,6 +247,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
+
+        // The WINDOW of the query this read reports from: a start equal to its end
+        // names no interval to aggregate over, so there is nothing to report for it
+        // and the read is refused with the modelled `ValidationException`
+        // ([`crate::state::collapsed_window`]) rather than serialized as an empty
+        // page a caller could not tell from a period with no traffic in it.
+        if let Some(refusal) = crate::state::collapsed_window(query) {
+            return Err(
+                GetQueryResultsWorkloadInsightsTopContributorsDataErrorModeled::ValidationException(
+                    refusal,
+                )
+                .into(),
+            );
+        }
 
         if let Some(refusal) = crate::state::results_unavailable(query) {
             return Err(

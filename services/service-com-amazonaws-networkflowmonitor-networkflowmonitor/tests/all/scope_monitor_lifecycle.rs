@@ -18,8 +18,8 @@ use serde_json::{json, Value};
 // The ONE harness every suite in this crate dispatches through
 // (`tests/all/harness.rs`).
 use crate::harness::{
-    client_token, extra_region, is_uuid_shaped, targets, Answer, Emulator, ACCOUNT_ID,
-    PAST_PROVISIONING, REGION, SIGNING_NAME,
+    client_token, extra_region, is_uuid_shaped, recent_window, targets, Answer, Emulator,
+    ACCOUNT_ID, PAST_PROVISIONING, REGION, SIGNING_NAME,
 };
 
 /// The statuses `MonitorStatus` declares, from the model
@@ -2391,12 +2391,13 @@ async fn deleting_a_performance_monitor_is_observable_by_every_later_reader() {
         let arn = created.text("monitorArn");
 
         let query_id = if with_query {
+            let (start, end) = recent_window();
             let started = emulator
                 .start_performance_query(
                     name,
                     json!({
-                        "startTime": "2026-10-22T19:07:07Z",
-                        "endTime": "2026-10-22T20:07:07Z",
+                        "startTime": start,
+                        "endTime": end,
                         "queryType": PERFORMANCE_QUERY_TYPE,
                     }),
                 )
@@ -2595,9 +2596,12 @@ async fn a_performance_monitor_query_runs_on_the_clock_and_reports_its_result_se
 
     let mut ids: BTreeSet<String> = BTreeSet::new();
     for (case, extra) in rows {
+        // A window inside the look-back a `startTime` is bounded by, so every row is
+        // about the members it varies rather than about the window.
+        let (start, end) = recent_window();
         let mut body = json!({
-            "startTime": "2026-10-22T19:07:07Z",
-            "endTime": "2026-10-22T20:07:07Z",
+            "startTime": start,
+            "endTime": end,
             "queryType": PERFORMANCE_QUERY_TYPE,
         });
         for (key, value) in extra.as_object().expect("a JSON object of extra members") {
@@ -2708,12 +2712,13 @@ async fn a_performance_monitor_query_runs_on_the_clock_and_reports_its_result_se
 
     // A stop while the query is still moving is the terminal CANCELED, and a
     // canceled query never reports results.
+    let (start, end) = recent_window();
     let started = emulator
         .start_performance_query(
             name,
             json!({
-                "startTime": "2026-10-22T19:07:07Z",
-                "endTime": "2026-10-22T20:07:07Z",
+                "startTime": start,
+                "endTime": end,
                 "queryType": PERFORMANCE_QUERY_TYPE,
             }),
         )
@@ -2789,12 +2794,13 @@ async fn every_performance_monitor_query_refusal_names_its_condition() {
     }
     await_performance_monitor_active(&emulator, name, "the monitor the queries hang off").await;
 
+    let (start, end) = recent_window();
     let started = emulator
         .start_performance_query(
             name,
             json!({
-                "startTime": "2026-10-22T19:07:07Z",
-                "endTime": "2026-10-22T20:07:07Z",
+                "startTime": start,
+                "endTime": end,
                 "queryType": PERFORMANCE_QUERY_TYPE,
             }),
         )
@@ -2833,8 +2839,8 @@ async fn every_performance_monitor_query_refusal_names_its_condition() {
                 .start_performance_query(
                     absent,
                     json!({
-                        "startTime": "2026-10-22T19:07:07Z",
-                        "endTime": "2026-10-22T20:07:07Z",
+                        "startTime": start,
+                        "endTime": end,
                         "queryType": PERFORMANCE_QUERY_TYPE,
                     }),
                 )

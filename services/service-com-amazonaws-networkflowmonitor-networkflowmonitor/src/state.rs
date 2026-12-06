@@ -33,6 +33,8 @@ use crate::ops::types::{
 
 mod performance_monitors;
 mod update_tokens;
+mod query_window;
+pub use query_window::*;
 
 pub use performance_monitors::*;
 pub use update_tokens::*;
@@ -1698,37 +1700,6 @@ pub fn results_unavailable(query: &Query) -> Option<ValidationException> {
             query.status.as_wire()
         ))),
     })
-}
-
-/// The message the modelled 400 for an inverted query window carries.
-///
-/// A `StartQuery*` request whose `endTime` is earlier than its `startTime` names no
-/// window at all, and the refusal is the same sentence whatever the two instants
-/// were: it states the relation that failed and echoes nothing of the request. This
-/// is the wording the real service answers that condition with, which is why it is
-/// a constant rather than built per request.
-pub const END_BEFORE_START: &str = "EndTime cannot be before StartTime";
-
-/// `Some(the modelled 400)` when `end_time` is earlier than `start_time`, `None`
-/// when the two bound a window a query can cover.
-///
-/// The three `StartQuery*` operations all take the same `@required` `startTime` /
-/// `endTime` pair, so one check serves all three: a window is well formed when its
-/// end is not before its start, and an empty window (the two equal) is well formed.
-/// The comparison is on the instant each value names — whole seconds and then the
-/// sub-second part — so two values that differ only below the second still order
-/// correctly.
-pub fn inverted_window(
-    start_time: ::aws_smithy_types::DateTime,
-    end_time: ::aws_smithy_types::DateTime,
-) -> Option<ValidationException> {
-    let instant = |at: ::aws_smithy_types::DateTime| (at.secs(), at.subsec_nanos());
-    if instant(end_time) < instant(start_time) {
-        return Some(ValidationException {
-            message: Some(refusal_message(END_BEFORE_START)),
-        });
-    }
-    None
 }
 
 /// The listing a page token belongs to, so a token minted by one list is not

@@ -54,7 +54,9 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_networkflowmonitor_networkflowmonitor as nfm;
 
-use crate::harness::{extra_region, targets, Answer, Emulator, ACCOUNT_ID, REGION, SIGNING_NAME};
+use crate::harness::{
+    extra_region, recent_window, targets, Answer, Emulator, ACCOUNT_ID, REGION, SIGNING_NAME,
+};
 use crate::resource_tags::{create, KINDS};
 
 /// The status a success that reports content answers with (the protocol default the
@@ -110,10 +112,13 @@ fn assert_refusal(case: &str, answer: &Answer, status: u16, code: &str) {
 /// The body the two workload-insights `StartQuery*` operations require: the window and
 /// the two enums their models mark `@required`
 /// (`smithy_query(query="operation",operation="StartQueryWorkloadInsightsTopContributors")`).
+/// The window is inside the look-back a `startTime` is bounded by, so the start is
+/// accepted whenever this suite runs.
 fn workload_insights_query() -> Value {
+    let (start, end) = recent_window();
     json!({
-        "startTime": "2026-10-23T17:00:00Z",
-        "endTime": "2026-10-23T18:00:00Z",
+        "startTime": start,
+        "endTime": end,
         "metricName": "TIMEOUTS",
         "destinationCategory": "INTRA_AZ"
     })
@@ -121,9 +126,10 @@ fn workload_insights_query() -> Value {
 
 /// The same for the monitor family, whose metric enum is `MonitorMetric`.
 fn monitor_query() -> Value {
+    let (start, end) = recent_window();
     json!({
-        "startTime": "2026-10-23T17:00:00Z",
-        "endTime": "2026-10-23T18:00:00Z",
+        "startTime": start,
+        "endTime": end,
         "metricName": "ROUND_TRIP_TIME",
         "destinationCategory": "INTRA_AZ"
     })

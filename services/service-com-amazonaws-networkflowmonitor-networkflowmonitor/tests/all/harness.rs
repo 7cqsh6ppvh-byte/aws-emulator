@@ -10,8 +10,10 @@
 #![allow(dead_code)]
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use aws_smithy_types::date_time::Format;
+use aws_smithy_types::DateTime;
 use serde_json::{json, Value};
 use service_com_amazonaws_networkflowmonitor_networkflowmonitor as nfm_service;
 use smithy_server_runtime::MultiServiceRouter;
@@ -81,6 +83,42 @@ pub fn extra_region(index: usize) -> &'static str {
 /// Longer than `state::PROVISIONING_DELAY`, so a call after this wait is one the
 /// clock already owes the terminal status to.
 pub const PAST_PROVISIONING: Duration = Duration::from_millis(900);
+
+/// The instant `ago` before the call, as seconds from the epoch.
+///
+/// A query window is bounded relative to the instant the call runs
+/// (`state::QUERY_LOOK_BACK`), so a suite that needs a window the query interface
+/// accepts asks for one here rather than naming a fixed instant that falls outside
+/// the look-back as soon as the calendar moves past it. Whole seconds only, so a
+/// rendering of it carries no fractional part.
+pub fn epoch_seconds_ago(ago: Duration) -> i64 {
+    let since_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("a host clock after the epoch");
+    let at = since_epoch
+        .as_secs()
+        .checked_sub(ago.as_secs())
+        .expect("an instant after the epoch");
+    i64::try_from(at).expect("an instant inside the modelled range")
+}
+
+/// The same instant rendered as the RFC 3339 string every
+/// `@timestampFormat("date-time")` member of this service is carried on.
+pub fn seconds_ago(ago: Duration) -> String {
+    DateTime::from_secs(epoch_seconds_ago(ago))
+        .fmt(Format::DateTime)
+        .expect("an RFC 3339 renderable instant")
+}
+
+/// A one-hour window that ENDS an hour before the call: inside the query
+/// interface's look-back whenever the suite runs, and in the past, as a window over
+/// already-observed telemetry is.
+pub fn recent_window() -> (String, String) {
+    (
+        seconds_ago(Duration::from_secs(2 * 60 * 60)),
+        seconds_ago(Duration::from_secs(60 * 60)),
+    )
+}
 
 /// One emulator holding exactly this service, dispatched over HTTP.
 pub struct Emulator {

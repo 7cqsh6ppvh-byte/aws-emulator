@@ -229,6 +229,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // The WINDOW of the query this read reports from, as on every other results
+        // reader of this interface: a start equal to its end names no interval to
+        // aggregate over, so the read is refused with the modelled
+        // `ValidationException` ([`crate::state::collapsed_window`]).
+        if let Some(refusal) = crate::state::collapsed_window(query) {
+            return Err(
+                GetQueryResultsMonitorTopContributorsErrorModeled::ValidationException(refusal)
+                    .into(),
+            );
+        }
+
         if let Some(refusal) = crate::state::results_unavailable(query) {
             return Err(
                 GetQueryResultsMonitorTopContributorsErrorModeled::ValidationException(refusal)

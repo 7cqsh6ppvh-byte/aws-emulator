@@ -5,9 +5,13 @@
 //! time-series form of the same question — and answers with the `queryId` the caller
 //! polls it with.
 //!
-//! The window the request names has to BE a window: a request whose `endTime`
-//! precedes its `startTime` is refused with the modelled `ValidationException`
-//! (HTTP 400) before anything is minted. The scope also has to be one this service's
+//! The window the request names has to BE a window the query interface can answer
+//! from: a request whose `endTime` precedes its `startTime` is refused with the
+//! modelled `ValidationException` (HTTP 400) before anything is minted, and so is one
+//! whose `startTime` is further in the past than the flow telemetry a query reads is
+//! retained for ([`crate::state::QUERY_LOOK_BACK`]). A window whose start EQUALS its
+//! end is accepted here and reported where its results are read
+//! ([`crate::state::collapsed_window`]). The scope also has to be one this service's
 //! store holds — `ValidationException` is the only client refusal this operation
 //! models, so an unknown `scopeId` is named in one.
 //!
@@ -227,6 +231,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 StartQueryWorkloadInsightsTopContributorsDataErrorModeled::ValidationException(
                     crate::state::query_owner_missing(crate::state::SCOPE_RESOURCE),
+                )
+                .into(),
+            );
+        }
+
+        // The window has to begin inside the period the flow telemetry a query reads
+        // is retained for: a start further back than
+        // [`crate::state::QUERY_LOOK_BACK`] names a period this interface cannot be
+        // answered for, so it is the modelled `ValidationException` (400) rather than
+        // a query that would report an empty series for it. The bound is relative to
+        // the instant the call runs, which is the clock the store was just settled
+        // with.
+        if let Some(refusal) = crate::state::start_time_beyond_look_back(input.start_time, now) {
+            return Err(
+                StartQueryWorkloadInsightsTopContributorsDataErrorModeled::ValidationException(
+                    refusal,
                 )
                 .into(),
             );

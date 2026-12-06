@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::harness::{extra_region, targets, Answer, Emulator};
+use crate::harness::{extra_region, recent_window, targets, Answer, Emulator};
 
 /// How long a poll for a status the clock owes keeps looking before it gives up.
 /// Deliberately far longer than the span a fresh resource or query settles after,
@@ -181,9 +181,12 @@ impl Plane {
         )
         .await;
 
+        // A window inside the look-back a `startTime` is bounded by, so every start
+        // below is accepted and the rows are about the PAGING of its results.
+        let (start, end) = recent_window();
         let window = json!({
-            "startTime": "2026-10-22T19:07:07Z",
-            "endTime": "2026-10-22T20:07:07Z",
+            "startTime": start,
+            "endTime": end,
         });
         let mut targets_built: Vec<Target> = Vec::new();
         for reader in READERS {

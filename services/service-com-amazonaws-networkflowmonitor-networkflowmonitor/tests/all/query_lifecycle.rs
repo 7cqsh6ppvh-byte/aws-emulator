@@ -33,7 +33,10 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use service_com_amazonaws_networkflowmonitor_networkflowmonitor as nfm;
 
-use crate::harness::{is_uuid_shaped, targets, Answer, Emulator, PAST_PROVISIONING};
+use crate::harness::{
+    epoch_seconds_ago, is_uuid_shaped, recent_window, seconds_ago, targets, Answer, Emulator,
+    PAST_PROVISIONING,
+};
 
 /// Longer than `nfm::state::QUERY_COMPLETION_DELAY`, so a poll after this wait is
 /// one the clock already owes the terminal status to.
@@ -165,11 +168,21 @@ impl Plane {
         self.start_raw(family, self.owner(family), body).await
     }
 
+    /// `StartQuery*` over a window the query interface accepts whenever this suite
+    /// runs: inside the seven-day look-back a `startTime` is bounded by, rather than
+    /// a fixed instant that falls outside it as soon as the calendar moves on. What
+    /// a test that is not about the window itself starts a query with.
+    async fn start_live(&self, family: Family) -> Answer {
+        let (start, end) = recent_window();
+        self.start(family, json!(start), json!(end)).await
+    }
+
     /// `StartQuery*` with an explicit metric, for the unit catalog.
     async fn start_metric(&self, family: Family, metric: &str) -> Answer {
+        let (start, end) = recent_window();
         let body = json!({
-            "startTime": "2026-10-22T19:07:07Z",
-            "endTime": "2026-10-22T20:07:07Z",
+            "startTime": start,
+            "endTime": end,
             "metricName": metric,
             "destinationCategory": "UNCLASSIFIED"
         });
@@ -220,54 +233,62 @@ struct WindowRow {
     end: Value,
 }
 
-/// Every form of the modelled wire value this service has to read. The format is
-/// `@timestampFormat("date-time")` — RFC 3339 — so the dimensions are the precision
-/// of the rendering and the instant it names, including both ends of the range a
-/// 32-bit epoch could carry.
+/// Every form of the modelled wire value this service has to read, over windows the
+/// query interface can answer from. The format is `@timestampFormat("date-time")` —
+/// RFC 3339 — so the dimensions are the precision of the rendering and the instant
+/// it names, including one past the range a 32-bit epoch could carry.
+///
+/// Every window here begins inside the look-back a `startTime` is bounded by
+/// (`state::QUERY_LOOK_BACK`), so the rows are about the FORM alone; the look-back
+/// itself is a rule of its own, spanned by `query_window_bounds.rs`.
 fn accepted_windows() -> Vec<WindowRow> {
+    // One instant inside the look-back, rendered at each precision the format
+    // admits: the whole-second form a stock SDK renders carries no fractional part,
+    // so a fractional one is that same instant with the part spliced in.
+    let (start, end) = recent_window();
+    let sub_second = |rendered: &str, fraction: &str| {
+        json!(rendered.replace('Z', &format!("{fraction}Z")))
+    };
     vec![
         WindowRow {
             case: "whole seconds, the form a stock SDK renders",
-            start: json!("2026-10-22T19:07:07Z"),
-            end: json!("2026-10-22T20:07:07Z"),
+            start: json!(start.clone()),
+            end: json!(end.clone()),
         },
         WindowRow {
             case: "millisecond precision",
-            start: json!("2026-10-22T19:07:07.123Z"),
-            end: json!("2026-10-22T20:07:07.987Z"),
+            start: sub_second(&start, ".123"),
+            end: sub_second(&end, ".987"),
         },
         WindowRow {
             case: "nanosecond precision",
-            start: json!("2026-10-22T19:07:07.123456789Z"),
-            end: json!("2026-10-22T19:07:07.123456790Z"),
+            start: sub_second(&start, ".123456789"),
+            end: sub_second(&start, ".123456790"),
         },
         WindowRow {
-            case: "the epoch itself",
-            start: json!("1970-01-01T00:00:00Z"),
-            end: json!("1970-01-01T01:00:00Z"),
+            case: "the first instant inside the look-back",
+            start: json!(seconds_ago(Duration::from_secs(7 * 24 * 60 * 60 - 1))),
+            end: json!(end.clone()),
         },
         WindowRow {
+            // A window that has not happened yet: the look-back bounds how far BACK
+            // a start may be and says nothing about the future.
             case: "past the 32-bit epoch rollover",
             start: json!("2038-01-19T03:14:07Z"),
             end: json!("2038-01-19T03:14:08Z"),
         },
         WindowRow {
-            case: "a leap day",
-            start: json!("2024-02-29T00:00:00Z"),
-            end: json!("2024-02-29T23:59:59Z"),
-        },
-        WindowRow {
             case: "an empty window: the end equal to the start",
-            start: json!("2026-10-22T20:07:07Z"),
-            end: json!("2026-10-22T20:07:07Z"),
+            start: json!(start.clone()),
+            end: json!(start.clone()),
         },
         WindowRow {
             // The protocol's own default form for a timestamp, which the codec reads
             // from a JSON number whatever format the member declares. Here so the
             // `date-time` fix is shown not to have closed the numeric form.
             case: "epoch seconds as a JSON number",
-            start: json!(1_761_163_627i64),
-            end: json!(1_761_167_227i64),
+            start: json!(epoch_seconds_ago(Duration::from_secs(2 * 60 * 60))),
+            end: json!(epoch_seconds_ago(Duration::from_secs(60 * 60))),
         },
     ]
 }
@@ -457,22 +478,23 @@ async fn a_well_formed_window_is_accepted_at_and_either_side_of_the_boundary() {
 
     // The bound the refusal above enforces is `end >= start`. Here are the boundary
     // itself and the first value on the accepted side, at second and sub-second
-    // precision.
+    // precision, over a window inside the look-back a start is bounded by.
+    let (earlier, later) = recent_window();
     let rows: Vec<(&str, Value, Value)> = vec![
         (
             "the boundary: end equal to start",
-            json!("2026-10-22T20:07:07Z"),
-            json!("2026-10-22T20:07:07Z"),
+            json!(later.clone()),
+            json!(later.clone()),
         ),
         (
             "one nanosecond forwards",
-            json!("2026-10-22T20:07:07Z"),
-            json!("2026-10-22T20:07:07.000000001Z"),
+            json!(later.clone()),
+            json!(later.replace('Z', ".000000001Z")),
         ),
         (
             "one second forwards",
-            json!("2026-10-22T20:07:06Z"),
-            json!("2026-10-22T20:07:07Z"),
+            json!(earlier.clone()),
+            json!(seconds_ago(Duration::from_secs(2 * 60 * 60 - 1))),
         ),
     ];
 
@@ -493,13 +515,7 @@ async fn a_started_query_reaches_succeeded_on_the_clock_and_reads_back_its_resul
     let plane = Plane::new().await;
 
     for family in FAMILIES {
-        let started = plane
-            .start(
-                *family,
-                json!("2026-10-22T19:07:07Z"),
-                json!("2026-10-22T20:07:07Z"),
-            )
-            .await;
+        let started = plane.start_live(*family).await;
         assert_eq!(
             started.status, 200,
             "case {family:?}: expected 200, got {} with body {}",
@@ -625,13 +641,7 @@ async fn results_are_refused_for_a_query_that_has_not_succeeded() {
 
     for family in FAMILIES {
         // Still moving: the query has not produced results yet.
-        let running = plane
-            .start(
-                *family,
-                json!("2026-10-22T19:07:07Z"),
-                json!("2026-10-22T20:07:07Z"),
-            )
-            .await;
+        let running = plane.start_live(*family).await;
         let running_id = running.text("queryId");
         let answer = plane.results(*family, &running_id).await;
         assert_eq!(
@@ -647,13 +657,7 @@ async fn results_are_refused_for_a_query_that_has_not_succeeded() {
         );
 
         // Stopped: the query never will produce results.
-        let canceled = plane
-            .start(
-                *family,
-                json!("2026-10-22T19:07:07Z"),
-                json!("2026-10-22T20:07:07Z"),
-            )
-            .await;
+        let canceled = plane.start_live(*family).await;
         let canceled_id = canceled.text("queryId");
         let stopped = plane.stop(*family, &canceled_id).await;
         assert_eq!(
@@ -698,13 +702,7 @@ async fn stopping_a_query_cancels_it_and_a_second_stop_is_a_replay() {
     let plane = Plane::new().await;
 
     for family in FAMILIES {
-        let started = plane
-            .start(
-                *family,
-                json!("2026-10-22T19:07:07Z"),
-                json!("2026-10-22T20:07:07Z"),
-            )
-            .await;
+        let started = plane.start_live(*family).await;
         let query_id = started.text("queryId");
 
         let stopped = plane.stop(*family, &query_id).await;
@@ -748,13 +746,7 @@ async fn stopping_a_query_that_already_finished_is_accepted_and_changes_nothing(
     let plane = Plane::new().await;
 
     for family in FAMILIES {
-        let started = plane
-            .start(
-                *family,
-                json!("2026-10-22T19:07:07Z"),
-                json!("2026-10-22T20:07:07Z"),
-            )
-            .await;
+        let started = plane.start_live(*family).await;
         let query_id = started.text("queryId");
 
         tokio::time::sleep(PAST_QUERY_COMPLETION).await;
@@ -793,13 +785,7 @@ async fn a_query_id_is_only_reachable_under_the_resource_and_family_that_minted_
     // share one `scopeId` and differ only in their URI.
     let mut minted: Vec<(Family, String)> = Vec::new();
     for family in FAMILIES {
-        let started = plane
-            .start(
-                *family,
-                json!("2026-10-22T19:07:07Z"),
-                json!("2026-10-22T20:07:07Z"),
-            )
-            .await;
+        let started = plane.start_live(*family).await;
         minted.push((*family, started.text("queryId")));
     }
 
@@ -917,13 +903,7 @@ async fn an_unknown_query_id_is_answered_by_each_reader_as_its_model_allows() {
 
     // One real query exists, so each answer below is about the id and not about an
     // empty store.
-    let started = plane
-        .start(
-            Family::Monitor,
-            json!("2026-10-22T19:07:07Z"),
-            json!("2026-10-22T20:07:07Z"),
-        )
-        .await;
+    let started = plane.start_live(Family::Monitor).await;
     let known = started.text("queryId");
 
     // Each row carries the id and whether a `StopQuery*` SERVES it: the stop models no
@@ -1069,13 +1049,15 @@ async fn a_modelled_constraint_on_a_start_query_member_is_still_refused_at_the_b
 
     // The hand-written input schemas have to keep every constraint the derive
     // captured, so these are refused before any handler runs: `limit`'s
-    // `@range(1, 500)`, and the two enum value sets.
+    // `@range(1, 500)`, and the two enum value sets. The window is one the query
+    // interface accepts, so each row is refused for the member it is about.
+    let (start, end) = recent_window();
     let rows: Vec<(&str, Value)> = vec![
         (
             "limit below its range",
             json!({
-                "startTime": "2026-10-22T19:07:07Z",
-                "endTime": "2026-10-22T20:07:07Z",
+                "startTime": start,
+                "endTime": end,
                 "metricName": "ROUND_TRIP_TIME",
                 "destinationCategory": "UNCLASSIFIED",
                 "limit": 0
@@ -1084,8 +1066,8 @@ async fn a_modelled_constraint_on_a_start_query_member_is_still_refused_at_the_b
         (
             "limit above its range",
             json!({
-                "startTime": "2026-10-22T19:07:07Z",
-                "endTime": "2026-10-22T20:07:07Z",
+                "startTime": start,
+                "endTime": end,
                 "metricName": "ROUND_TRIP_TIME",
                 "destinationCategory": "UNCLASSIFIED",
                 "limit": 501
@@ -1094,8 +1076,8 @@ async fn a_modelled_constraint_on_a_start_query_member_is_still_refused_at_the_b
         (
             "a metric the enum does not declare",
             json!({
-                "startTime": "2026-10-22T19:07:07Z",
-                "endTime": "2026-10-22T20:07:07Z",
+                "startTime": start,
+                "endTime": end,
                 "metricName": "PACKET_LOSS",
                 "destinationCategory": "UNCLASSIFIED"
             }),
@@ -1103,8 +1085,8 @@ async fn a_modelled_constraint_on_a_start_query_member_is_still_refused_at_the_b
         (
             "a destination category the enum does not declare",
             json!({
-                "startTime": "2026-10-22T19:07:07Z",
-                "endTime": "2026-10-22T20:07:07Z",
+                "startTime": start,
+                "endTime": end,
                 "metricName": "ROUND_TRIP_TIME",
                 "destinationCategory": "INTER_PLANET"
             }),
@@ -1112,7 +1094,7 @@ async fn a_modelled_constraint_on_a_start_query_member_is_still_refused_at_the_b
         (
             "a required member absent",
             json!({
-                "endTime": "2026-10-22T20:07:07Z",
+                "endTime": end,
                 "metricName": "ROUND_TRIP_TIME",
                 "destinationCategory": "UNCLASSIFIED"
             }),
@@ -1143,8 +1125,8 @@ async fn a_modelled_constraint_on_a_start_query_member_is_still_refused_at_the_b
                 Family::Monitor,
                 &plane.monitor_name,
                 json!({
-                    "startTime": "2026-10-22T19:07:07Z",
-                    "endTime": "2026-10-22T20:07:07Z",
+                    "startTime": start,
+                    "endTime": end,
                     "metricName": "ROUND_TRIP_TIME",
                     "destinationCategory": "UNCLASSIFIED",
                     "limit": limit
@@ -1176,13 +1158,7 @@ async fn a_top_contributors_stop_is_served_for_identifiers_that_resolve_to_no_qu
     // One live query per family, so an id minted ELSEWHERE is a row of its own.
     let mut minted: Vec<(Family, String)> = Vec::new();
     for family in FAMILIES {
-        let started = plane
-            .start(
-                *family,
-                json!("2026-10-22T19:07:07Z"),
-                json!("2026-10-22T20:07:07Z"),
-            )
-            .await;
+        let started = plane.start_live(*family).await;
         minted.push((*family, started.text("queryId")));
     }
 
@@ -1236,13 +1212,7 @@ async fn a_top_contributors_stop_is_served_for_identifiers_that_resolve_to_no_qu
 
         // Serving those is not a blanket success: the stop whose identifiers DO
         // resolve still cancels the query, which its own status read reports.
-        let started = plane
-            .start(
-                *family,
-                json!("2026-10-22T19:07:07Z"),
-                json!("2026-10-22T20:07:07Z"),
-            )
-            .await;
+        let started = plane.start_live(*family).await;
         let query_id = started.text("queryId");
         let stopped = plane.stop(*family, &query_id).await;
         assert_eq!(
@@ -1299,11 +1269,7 @@ async fn a_monitor_status_read_reports_succeeded_for_an_identifier_it_holds_no_q
 
     // A query of ANOTHER family, whose id is therefore no monitor query.
     let elsewhere = plane
-        .start(
-            Family::WorkloadInsights,
-            json!("2026-10-22T19:07:07Z"),
-            json!("2026-10-22T20:07:07Z"),
-        )
+        .start_live(Family::WorkloadInsights)
         .await
         .text("queryId");
 
@@ -1350,13 +1316,7 @@ async fn a_monitor_status_read_reports_succeeded_for_an_identifier_it_holds_no_q
 
     // The complement: `SUCCEEDED` is not a constant. The monitor's OWN query reports
     // the outcome it reached — here the `CANCELED` a stop left it in.
-    let started = plane
-        .start(
-            Family::Monitor,
-            json!("2026-10-22T19:07:07Z"),
-            json!("2026-10-22T20:07:07Z"),
-        )
-        .await;
+    let started = plane.start_live(Family::Monitor).await;
     let query_id = started.text("queryId");
     assert_eq!(
         plane.stop(Family::Monitor, &query_id).await.status,

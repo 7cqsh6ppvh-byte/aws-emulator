@@ -26,7 +26,7 @@
 
 use serde_json::{json, Value};
 
-use crate::harness::{targets, Answer, Emulator};
+use crate::harness::{recent_window, targets, Answer, Emulator};
 
 /// Which of the three top-contributors lifecycles a row drives: each binds its own
 /// stop, under its own collection and owner kind.
@@ -139,11 +139,14 @@ impl Plane {
         }
     }
 
-    /// `StartQuery*` under the live owner, answering the minted `queryId`.
+    /// `StartQuery*` under the live owner, answering the minted `queryId`. The window
+    /// is one inside the look-back a `startTime` is bounded by, so the start is
+    /// accepted whenever this suite runs.
     async fn start(&self, family: Family) -> String {
+        let (start, end) = recent_window();
         let body: Value = json!({
-            "startTime": "2026-10-22T19:07:07Z",
-            "endTime": "2026-10-22T20:07:07Z",
+            "startTime": start,
+            "endTime": end,
             "metricName": family.metric(),
             "destinationCategory": "UNCLASSIFIED"
         });
