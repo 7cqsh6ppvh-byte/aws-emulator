@@ -242,12 +242,6 @@ pub const VALIDITY_EXCEEDS_USAGE_MODE_MESSAGE: &str =
 /// certificate is signed by another CA, so only this kind self-signs.
 pub const CA_TYPE_ROOT: &str = "ROOT";
 
-/// The `TemplateArn` segment of the certificate template that produces a ROOT CA's own
-/// certificate: `arn:aws:acm-pca:::template/RootCACertificate/V1` and any later version of
-/// it. Matched as the segment rather than as a whole ARN, because the version is the
-/// template's own and the rule is about which KIND of certificate was asked for.
-pub const ROOT_CA_CERTIFICATE_TEMPLATE: &str = ":template/RootCACertificate/";
-
 /// What Amazon Web Services Private CA answers when a CA is asked to issue a certificate
 /// in a state that does not allow issuance: one sentence about the CA, naming no request
 /// of its own.
@@ -1540,6 +1534,12 @@ impl CertificateAuthorityRecord {
     /// certificate template, and the certification request presented is the CA's own.
     /// Anything else asked of a CA outside `ACTIVE` is the state refusal
     /// ([`ISSUANCE_INVALID_STATE_MESSAGE`]).
+    ///
+    /// WHICH template that is is decided by the one classifier of template kinds in this
+    /// crate ([`names_root_ca_certificate_template`]), so every variant of the root CA
+    /// certificate kind names it — the `Blank…` ones and the `_APIPassthrough` /
+    /// `_APICSRPassthrough` ones included, which are the only templates under which an
+    /// `ApiPassthrough` reaches a certificate at all.
     pub fn signs_its_own_root_certificate(
         &self,
         template_arn: Option<&str>,
@@ -1547,7 +1547,7 @@ impl CertificateAuthorityRecord {
     ) -> bool {
         self.status == STATUS_PENDING_CERTIFICATE
             && self.ca_type == CA_TYPE_ROOT
-            && template_arn.is_some_and(|arn| arn.contains(ROOT_CA_CERTIFICATE_TEMPLATE))
+            && names_root_ca_certificate_template(template_arn)
             && self.is_own_certification_request(certification_request)
     }
 

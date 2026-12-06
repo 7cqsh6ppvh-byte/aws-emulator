@@ -389,8 +389,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> IssueCertificate<
         // certification request under the root CA certificate template while it is still
         // waiting for a certificate, which is the self-signed certificate its activation
         // then imports (the documented root-CA procedure: create the CA, read its CSR,
-        // issue under `template/RootCACertificate/V1`, import the result). Every other
-        // issuance needs the CA active. The CA's state is judged before the body of the
+        // issue under a root CA certificate template, import the result) — under any variant
+        // of that template kind ([`crate::state::names_root_ca_certificate_template`]), so a
+        // root CA whose own certificate takes content from the API is activated too. Every
+        // other issuance needs the CA active. The CA's state is judged before the body of the
         // request is read apart from what decides that exception, so the service answers
         // the state error for a CA that has not been activated whatever else the request
         // carries.

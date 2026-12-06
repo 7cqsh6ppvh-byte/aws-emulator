@@ -213,9 +213,25 @@ pub fn certificate_template(template_arn: Option<&str>) -> CertificateTemplate {
 /// and a request that names no template is answered under the default end-entity template
 /// ([`DEFAULT_TEMPLATE_NAME`]), so neither of those is one.
 pub fn names_ca_certificate_template(template_arn: Option<&str>) -> bool {
-    template_arn.and_then(template_name).is_some_and(|name| {
-        name.contains(ROOT_CA_TEMPLATE_KIND) || name.contains(SUBORDINATE_CA_TEMPLATE_KIND)
-    })
+    names_root_ca_certificate_template(template_arn)
+        || template_arn
+            .and_then(template_name)
+            .is_some_and(|name| name.contains(SUBORDINATE_CA_TEMPLATE_KIND))
+}
+
+/// Whether the template a request names defines a ROOT CA's OWN certificate — the one
+/// certificate a root CA signs for itself, which is what activates it.
+///
+/// Read off the KIND portion of the template's name, exactly as the kind of a CA certificate
+/// of either kind is ([`names_ca_certificate_template`]): the `RootCACertificate` kind
+/// defines a root CA's certificate, its `Blank…` variants and its `_APIPassthrough` /
+/// `_APICSRPassthrough` ones included, which take the rest of their content from an
+/// `ApiPassthrough` but still define the certificate of a root CA. The version portion of the
+/// ARN is the template's own, so it says nothing about the kind either.
+pub fn names_root_ca_certificate_template(template_arn: Option<&str>) -> bool {
+    template_arn
+        .and_then(template_name)
+        .is_some_and(|name| name.contains(ROOT_CA_TEMPLATE_KIND))
 }
 
 /// The portions of a template's name that say the certificate issued under it takes content
