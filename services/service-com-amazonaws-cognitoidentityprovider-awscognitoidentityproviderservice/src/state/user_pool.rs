@@ -1861,6 +1861,23 @@ impl UserPool {
             .collect()
     }
 
+    /// This pool's domain REACHED under the name `name` — the name it was
+    /// created under, or the fully-qualified name an Amazon Cognito prefix
+    /// domain of this pool's Region yields
+    /// ([`UserPoolDomain::is_reached_as`]) — or `None` when this pool holds no
+    /// domain that answers to that name.
+    ///
+    /// What a REPORT of a domain resolves: a caller that holds the host its
+    /// managed login pages and OAuth2 endpoints are served on asks about the
+    /// same configuration as one that holds the prefix it was created under, and
+    /// a read answers both with the stored record.
+    pub fn domain_reached_as(&self, name: &str) -> Option<&UserPoolDomain> {
+        [self.domain.as_ref(), self.custom_domain.as_ref()]
+            .into_iter()
+            .flatten()
+            .find(|stored| stored.is_reached_as(name, &self.region))
+    }
+
     /// This pool's domain under the name `domain` — its prefix domain or its
     /// custom one — or `None` when this pool holds no domain of that name.
     pub fn domain_named(&self, domain: &str) -> Option<&UserPoolDomain> {
@@ -2147,7 +2164,7 @@ impl UserPool {
         }
         self.domain
             .as_ref()
-            .map(|prefix| format!("{}.auth.{}.amazoncognito.com", prefix.domain, self.region))
+            .map(|prefix| cognito_prefix_domain_name(&prefix.domain, &self.region))
     }
 
     /// The user-verification requirement this pool's passkey registrations ask

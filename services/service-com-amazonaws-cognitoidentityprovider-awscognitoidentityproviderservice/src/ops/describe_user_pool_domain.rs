@@ -169,8 +169,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this operation reports that by binding NO member of the description
         // rather than by refusing: the answer is a 200 carrying an empty
         // `DomainDescription`.
+        //
+        // The name is resolved as a name the domain is REACHED under
+        // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::domain_reached_as`]):
+        // "the domain that you want to describe" (this operation's `Domain`) is
+        // the prefix an Amazon Cognito domain was created under or the
+        // fully-qualified name that prefix yields — "a prefix value of myprefix
+        // for a user pool in the us-east-1 Region results in a domain of
+        // myprefix.auth.us-east-1.amazoncognito.com"
+        // (`CreateUserPoolDomain.Domain`) — and both name the one configuration.
+        // The description reports the STORED name either way, which for a prefix
+        // domain is "the prefix alone" (`DomainDescriptionType.Domain`).
         let domain_description = guard
-            .domain(&input.domain)
+            .domain_reached_as(&input.domain)
             .map_or_else(DomainDescriptionType::default, |stored| {
                 stored.to_domain_description(now)
             });

@@ -112,6 +112,26 @@ impl UserPoolDomain {
         self.custom_domain_config.is_some()
     }
 
+    /// Whether this domain of a pool in `region` is REACHED under the name
+    /// `name`.
+    ///
+    /// A domain has one STORED name — the string the create named it by — and
+    /// that is the name a read of it reports
+    /// (`DomainDescriptionType.Domain`: "for custom domains, this is the
+    /// fully-qualified domain name, such as auth.example.com. For Amazon Cognito
+    /// prefix domains, this is the prefix alone"). An Amazon Cognito PREFIX
+    /// domain is additionally reached under the fully-qualified name that prefix
+    /// yields: "a prefix value of myprefix for a user pool in the us-east-1
+    /// Region results in a domain of myprefix.auth.us-east-1.amazoncognito.com"
+    /// (`CreateUserPoolDomain.Domain`), which is the host a browser, an OAuth2
+    /// client and a managed login page address the pool's hosted endpoints at —
+    /// so that name names THIS domain too. A CUSTOM domain's stored name already
+    /// IS its fully-qualified name, so it has the one name.
+    pub fn is_reached_as(&self, name: &str, region: &str) -> bool {
+        self.domain == name
+            || (!self.is_custom() && cognito_prefix_domain_name(&self.domain, region) == name)
+    }
+
     /// The `CloudFrontDomain` a create or an update of this domain reports:
     /// "Amazon Cognito returns this value if you set a custom domain with
     /// `CustomDomainConfig`. If you set an Amazon Cognito prefix domain, this
@@ -170,6 +190,19 @@ impl UserPoolDomain {
             routing: self.routing.clone(),
         }
     }
+}
+
+/// The fully-qualified name an Amazon Cognito PREFIX domain `prefix` of a pool in
+/// `region` is reached under: "a prefix value of `myprefix` for a user pool in
+/// the `us-east-1` Region results in a domain of
+/// `myprefix.auth.us-east-1.amazoncognito.com`" (`CreateUserPoolDomain.Domain`
+/// in this service's model).
+///
+/// The one place this name is composed, so every part of this crate that names a
+/// pool's hosted endpoints names the same host.
+#[must_use]
+pub fn cognito_prefix_domain_name(prefix: &str, region: &str) -> String {
+    format!("{prefix}.auth.{region}.amazoncognito.com")
 }
 
 /// The words an Amazon Cognito prefix domain may not contain

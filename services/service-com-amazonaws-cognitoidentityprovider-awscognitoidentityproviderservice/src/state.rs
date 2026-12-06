@@ -1952,6 +1952,21 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             .find_map(|pool| pool.domain_named(domain))
     }
 
+    /// The stored user pool domain REACHED under the name `name`, or `None` when
+    /// no pool in this emulator answers to it.
+    ///
+    /// The name a domain is reached under is the name it was created under or,
+    /// for an Amazon Cognito prefix domain, the fully-qualified name that prefix
+    /// yields in the pool's Region ([`UserPoolDomain::is_reached_as`]) — both
+    /// name the one configuration, so a REPORT of a domain resolves either. As
+    /// with [`Self::domain`], the lookup spans every pool: a domain is
+    /// identified by its name alone.
+    pub fn domain_reached_as(&self, name: &str) -> Option<&UserPoolDomain> {
+        self.user_pools
+            .values()
+            .find_map(|pool| pool.domain_reached_as(name))
+    }
+
     /// Store a challenge session and return its token.
     ///
     /// Sessions the clock has already expired are swept first — the expiry was
