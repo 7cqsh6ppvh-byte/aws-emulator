@@ -241,10 +241,11 @@ fn performed(
         deleted,
         // A delete WRITES no document: it creates none and overwrites none, which is what
         // the two counts a copy reports are about ([`super::reindex`]), so it meets no
-        // conflict either.
+        // conflict either — and it leaves no document untouched.
         created: 0,
         updated: 0,
         conflicts: 0,
+        noops: 0,
         // The documents the scroll paged through, which is what its batch count is of.
         processed: deleted,
         scroll_size: asked.scroll_size,

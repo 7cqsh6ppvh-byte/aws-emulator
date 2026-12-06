@@ -150,17 +150,20 @@ pub struct SubmittedByQuery {
     pub requests_per_second: f64,
 }
 
-/// What a COPY between indexes came to, for the record a client that did not wait for it
-/// reads ([`ByQueryTask::finished`]): the documents the source query selected and what
-/// writing each into the destination did there.
+/// What a by-query write the CALL ITSELF performed came to, for the record a client that did
+/// not wait for it reads ([`ByQueryTask::finished`]): the documents the query selected and
+/// what the write did to each of them.
 #[derive(Debug, Clone, Copy)]
 pub struct Copied {
-    /// How many documents the copy wrote, created and updated together.
+    /// How many documents the write reached, whatever it then did to each.
     pub total: usize,
     /// How many of them the destination held no document of that id for.
     pub created: usize,
     /// How many were written over a document it did hold.
     pub updated: usize,
+    /// How many of them the write REMOVED — what a scripted update by query does to a
+    /// document whose script asked for it, and what a copy between indexes does to none.
+    pub deleted: usize,
 }
 
 impl ByQueryTask {
@@ -230,7 +233,7 @@ impl ByQueryTask {
             requests_per_second,
             total: copied.total,
             processed: copied.total,
-            deleted: 0,
+            deleted: copied.deleted,
             created: copied.created,
             updated: copied.updated,
             pending: VecDeque::new(),
@@ -319,6 +322,9 @@ impl ByQueryTask {
             // A background run of this surface removes documents and overwrites none, so it
             // meets no conflict.
             conflicts: 0,
+            // ... and it leaves no document untouched: every document it reaches is one the
+            // run removes.
+            noops: 0,
             processed: self.processed,
             scroll_size: self.scroll_size,
             requests_per_second: self.requests_per_second,
@@ -393,6 +399,10 @@ pub struct ByQueryReport {
     /// create-only copy counts for a document the destination already holds, and what a
     /// delete meets none of.
     pub conflicts: usize,
+    /// How many documents the write left exactly as they were — what a scripted update by
+    /// query counts for a document whose script asked for no write at all, and what a delete
+    /// and a copy count none of.
+    pub noops: usize,
     /// How many of them the scroll paged through, which is what the batch count is of.
     pub processed: usize,
     /// The size of one batch of that scroll, as the request named it.
@@ -422,11 +432,11 @@ impl ByQueryReport {
             "total": self.total,
             "deleted": self.deleted,
             "batches": self.batches(),
-            // Nothing this emulator's writes can produce: no removal leaves a document
-            // untouched, and nothing is retried. A write that met a document it was told
-            // not to overwrite is the one conflict a by-query write of this surface counts.
+            // Nothing is retried. A write that met a document it was told not to overwrite
+            // is the one conflict a by-query write of this surface counts, and a document
+            // whose own script asked for no write is the one it leaves untouched.
             "version_conflicts": self.conflicts,
-            "noops": 0,
+            "noops": self.noops,
             "retries": { "bulk": 0, "search": 0 },
             "throttled_millis": millis(self.throttled),
             "requests_per_second": self.requests_per_second,
@@ -435,6 +445,21 @@ impl ByQueryReport {
             "throttled_until_millis": 0,
             "failures": Vec::<Value>::new(),
         })
+    }
+
+    /// The report an UPDATE BY QUERY is answered with: the same figures, and the one that
+    /// write is about beside them — the documents it WROTE over, each of which the index
+    /// already held, so none of them was created.
+    ///
+    /// Rendered from the same counts as every other form, so a run's answer and the `status`
+    /// a poll of its handle reports cannot differ.
+    #[must_use]
+    pub fn rendered_update(&self) -> Value {
+        let mut rendered = self.rendered();
+        if let Some(members) = rendered.as_object_mut() {
+            members.insert("updated".to_string(), json!(self.updated));
+        }
+        rendered
     }
 
     /// The report a COPY between indexes is answered with: the same figures, and the two the
@@ -466,7 +491,7 @@ impl ByQueryReport {
             "deleted": self.deleted,
             "batches": self.batches(),
             "version_conflicts": self.conflicts,
-            "noops": 0,
+            "noops": self.noops,
             "retries": { "bulk": 0, "search": 0 },
             "throttled_millis": millis(self.throttled),
             "requests_per_second": self.requests_per_second,

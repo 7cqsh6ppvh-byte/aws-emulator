@@ -315,8 +315,16 @@ async fn the_implicit_keyword_subfield_holds_the_exact_values_of_its_parent() {
         },
         Row {
             case: "a member the document really holds under that name",
-            query: json!({ "term": { "nested.keyword": "a real member" } }),
+            // The member is a string the write mapped dynamically, so what holds its exact
+            // value is ITS own `keyword` sub-field: the path names the member the document
+            // holds rather than the implicit sub-field of the object above it.
+            query: json!({ "term": { "nested.keyword.keyword": "a real member" } }),
             expected: vec!["member"],
+        },
+        Row {
+            case: "that member's own analysed field, asked unanalysed",
+            query: json!({ "term": { "nested.keyword": "a real member" } }),
+            expected: vec![],
         },
     ];
 

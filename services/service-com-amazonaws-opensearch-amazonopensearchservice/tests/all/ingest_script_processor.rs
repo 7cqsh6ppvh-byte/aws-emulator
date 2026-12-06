@@ -364,13 +364,16 @@ async fn a_script_processor_reads_what_the_processors_before_it_left() {
     }
 
     // The rewritten document is what a SEARCH of the index then matches: the lowercased
-    // keyword is in the index, so a term query for it finds the document the write stored.
+    // value is in the index, so an exact-term query for it on the field's own unanalysed
+    // sub-field finds the document the write stored. The term is compared against what the
+    // index holds for the field, so the whole value is asked of `title.keyword` rather than
+    // of the analysed `title` — whose terms are the value's own tokens.
     let found = rest_prefixed(
         &emulator,
         domain,
         "POST",
         "/titles/_search",
-        Some(json!({ "query": { "term": { "title": "mixed case" } } })),
+        Some(json!({ "query": { "term": { "title.keyword": "mixed case" } } })),
     )
     .await;
     assert_eq!(
@@ -379,6 +382,23 @@ async fn a_script_processor_reads_what_the_processors_before_it_left() {
         "case \"a term query for the rewritten title\": expected every rewritten document \
          matched, got {:?}",
         found.body["hits"]
+    );
+    // ... and the same value asked of the ANALYSED field matches nothing, because a term is
+    // not analysed and the field indexes the value's tokens.
+    let unanalysed = rest_prefixed(
+        &emulator,
+        domain,
+        "POST",
+        "/titles/_search",
+        Some(json!({ "query": { "term": { "title": "mixed case" } } })),
+    )
+    .await;
+    assert_eq!(
+        unanalysed.body["hits"]["total"]["value"],
+        json!(0),
+        "case \"a term query for the rewritten title on the analysed field\": expected no \
+         document matched, got {:?}",
+        unanalysed.body["hits"]
     );
 }
 

@@ -16,7 +16,7 @@ emulator-server = { workspace = true }
 emulator-telemetry = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["sync", "time"] }
 bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
@@ -179,6 +179,14 @@ murmur3 = "0.5"
 # a write of that configuration in (`state::audit`): the patch document a client sends is
 # applied by the maintained implementation rather than by a walk written here.
 json-patch = { version = "4.2", default-features = false }
+# A domain's published data-plane address is an HTTP endpoint, served on the connection the
+# core accepted and TLS-terminated (`engine.listeners().tcp`), so the HTTP/1.1 framing on it
+# is the `hyper` server's rather than this emulator's (`state::domain_plane::http_wire`).
+# `hyper-util` carries the tokio IO and timer adapters for it, and `http-body-util` the
+# bounded body read.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = { version = "0.1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -206,6 +214,13 @@ rcgen = "0.13"
 # with a real signature over the request, which is what that surface verifies. TEST-ONLY.
 aws-sigv4 = { workspace = true }
 aws-credential-types = { workspace = true }
+# The suite that dials a domain's PUBLISHED address does it the way a client does: it opens a
+# TCP connection to the published port, runs the client side of the TLS handshake against the
+# certificate this emulator serves, and writes HTTP/1.1 on it. `tokio`'s net and IO are what
+# carry those bytes. TEST-ONLY.
+tokio = { workspace = true, features = ["net", "io-util", "sync", "time"] }
+rustls = { workspace = true }
+tokio-rustls = "0.26"
 
 [lints]
 workspace = true

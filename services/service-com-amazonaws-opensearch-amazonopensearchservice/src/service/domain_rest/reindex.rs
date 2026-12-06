@@ -65,15 +65,17 @@ const OP_TYPE_CREATE: &str = "create";
 /// See [`OP_TYPE`].
 const OP_TYPE_INDEX: &str = "index";
 
-/// The member the request says what to do when such a write CONFLICTS with, and the two
-/// values it takes: `proceed` counts the conflict and goes on, `abort` stops the copy.
-const CONFLICTS: &str = "conflicts";
+/// The two members every by-query write says what to do about a write that CONFLICTS with,
+/// and the two values they take: `proceed` counts the conflict and goes on, `abort` stops the
+/// write. Shared with the update by query, which carries the same member
+/// ([`super::update_by_query`]).
+pub(super) const CONFLICTS: &str = "conflicts";
 
 /// See [`CONFLICTS`].
-const CONFLICTS_PROCEED: &str = "proceed";
+pub(super) const CONFLICTS_PROCEED: &str = "proceed";
 
 /// See [`CONFLICTS`].
-const CONFLICTS_ABORT: &str = "abort";
+pub(super) const CONFLICTS_ABORT: &str = "abort";
 
 /// `POST /_reindex`.
 pub(super) fn reindex_request(
@@ -192,6 +194,8 @@ fn reindex(
         created: copy.written.created,
         updated: copy.written.updated,
         conflicts: copy.conflicts,
+        // A copy writes every document it reached: it leaves none untouched.
+        noops: 0,
         processed: matched,
         scroll_size,
         requests_per_second: throttle,
@@ -266,7 +270,11 @@ fn requested_batch(body: &Value, request: &Request<'_>) -> Result<usize, Box<RtR
 /// the engine's refusal of a value that is none of them, since reading such a value as one
 /// of the words would do what the client did not ask for. `None` where the request names
 /// the member not at all.
-fn named_word(
+///
+/// `pub(super)` because every by-query write reads the words its members take this way — the
+/// `conflicts` an update by query carries among them ([`super::update_by_query`]) — so one
+/// member has one reading and one refusal.
+pub(super) fn named_word(
     body: &Value,
     path: &[&str],
     takes: &[&'static str],
@@ -382,6 +390,9 @@ fn copied(
         total: 0,
         created: 0,
         updated: 0,
+        // A copy removes no document: what it does to one the destination already holds is
+        // decided by its own `op_type`.
+        deleted: 0,
     };
     let mut conflicts = 0_usize;
     let mut failures: Vec<Value> = Vec::new();

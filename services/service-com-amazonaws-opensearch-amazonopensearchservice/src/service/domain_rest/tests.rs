@@ -92,12 +92,16 @@ fn a_query_selects_by_the_clause_it_states() {
         // its own uses.
         let mut analyzed = BTreeSet::new();
         select.analyzed_clauses(&mut analyzed);
+        // ... and the fields a term-level clause compares against the index's own INDEXED
+        // TERMS, resolved here exactly as the scan resolves them.
+        let mut indexed = BTreeSet::new();
+        select.indexed_fields(&mut indexed);
         let budget = ::std::cell::Cell::new(0_usize);
         let terms = Terms::of(
             state::analysis::IndexAnalysis::default(),
             &state::analysis::PackageFiles::default(),
             &analyzed,
-            &BTreeSet::new(),
+            &indexed,
             &budget,
         )
         .map_err(|_| ())

@@ -220,6 +220,12 @@ pub const ACTION_DELETE_DOCUMENT: &str = "indices:data/write/delete";
 /// delete-by-query API is registered under.
 pub const ACTION_DELETE_BY_QUERY: &str = "indices:data/write/delete/byquery";
 
+/// The action updating every document a query selects asks for — the action the engine's own
+/// update-by-query API is registered under, and one the `index` action group's
+/// `indices:data/write/update*` pattern carries beside the single-document update
+/// ([`super::fgac_permissions`]).
+pub const ACTION_UPDATE_BY_QUERY: &str = "indices:data/write/update/byquery";
+
 /// The action reading ONE task of the cluster asks for — the monitoring action the engine's
 /// own task API is registered under, which is what a client polls a by-query write it
 /// offloaded through.

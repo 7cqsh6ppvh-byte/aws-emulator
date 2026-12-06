@@ -237,6 +237,10 @@ mod alerting;
 /// The DELETE BY QUERY API: the documents a query selects, removed.
 mod delete_by_query;
 
+/// The UPDATE BY QUERY API: the documents a query selects, rewritten by the script the
+/// request carries.
+mod update_by_query;
+
 /// The REINDEX API: the documents of one index copied into another, judged by that index's
 /// own mappings.
 mod reindex;
@@ -909,6 +913,34 @@ pub fn served<Eng: Send + Sync + 'static>(
             can_notify: ctx.is_some(),
         },
     )
+}
+
+/// The CREDENTIAL decision for a request that arrived on the LISTENER one domain is published
+/// on, taken in front of the cluster: `Some(refusal)` for a request presenting AWS credential
+/// material this emulator does not accept — a key it never minted, a signature that key's
+/// secret did not produce, a session token that is not that credential's own — and `None` for
+/// one whose credential it verified and for one presenting none at all.
+///
+/// The ONE decision ([`published_credential::presented`]), exported so the wire that accepts a
+/// connection on that address takes it BEFORE anything of the domain is read
+/// ([`crate::state::domain_plane`]): the core owns the socket and its TLS and the handler owns
+/// the credential, so this is where the check the router performs for a front-door request is
+/// performed. [`serve_published`] takes the same decision for every caller that reaches it by
+/// another route, so neither path can serve a credential the other would refuse.
+///
+/// A request presenting NO credential material is refused by nothing here, exactly as it is at
+/// the front door: it reaches the cluster, which is what decides a caller that speaks for
+/// nobody — the domain's own access policy and, where it is switched on, its fine-grained
+/// access control ([`serve_resolved`]).
+#[must_use]
+pub fn credential_refusal(
+    req: &::http::Request<Vec<u8>>,
+    callback: Option<&::smithy_server_runtime::EmbeddedEmulator>,
+) -> Option<::http::Response<Vec<u8>>> {
+    let presented = published_credential::presented(req, state::ARN_NAMESPACE, callback);
+    presented
+        .refusal()
+        .map(|refusal| as_http(credential_refused(refusal)))
 }
 
 /// Answer a request that arrived on the LISTENER one domain is published on
@@ -2253,6 +2285,12 @@ fn serve_resolved(
         // resolves the same documents the same way.
         [index, "_delete_by_query"] if !reserved(index) => {
             delete_by_query::delete_by_query_request(domain, request, index, files)
+        }
+        // The documents a query selects, REWRITTEN by the request's own script — the other
+        // write form of that same search, resolving the same documents the same way
+        // ([`update_by_query`]).
+        [index, "_update_by_query"] if !reserved(index) => {
+            update_by_query::update_by_query_request(domain, request, index, files)
         }
         [index, "_refresh"] if !reserved(index) => {
             refreshing::refresh_request(domain, request, Some(index))
@@ -3980,12 +4018,18 @@ fn admits_document(
     };
     let mut clauses = BTreeSet::new();
     select.analyzed_clauses(&mut clauses);
+    // The fields whose own INDEXED TERMS the narrowing compares against without a text of
+    // its own to analyze, which need the chain that produced those terms resolved — read
+    // here exactly as the scan reads them ([`scan`]), so one query narrows a search and this
+    // single-document question alike.
+    let mut indexed = BTreeSet::new();
+    select.indexed_fields(&mut indexed);
     let budget = ::std::cell::Cell::new(0_usize);
     let Ok(terms) = Terms::of(
         state::analysis::IndexAnalysis::of(&index.schema),
         files,
         &clauses,
-        &BTreeSet::new(),
+        &indexed,
         &budget,
     ) else {
         return false;

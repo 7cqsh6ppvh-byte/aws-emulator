@@ -140,9 +140,13 @@ pub(super) fn field_clause(field: &str, text: &str, phrase: bool) -> Selector {
 pub(super) enum Selector {
     /// Every document.
     All,
-    /// A field's value equals one of these, compared as the field's own mapping says its
-    /// values ARE ([`equals`]) — which is how a `keyword` term, a `match` on a numeric field
-    /// and a term naming an instant in another of its forms all behave.
+    /// One of the TERMS the field indexes equals one of these, compared as the field's own
+    /// mapping says its values ARE ([`equals`]) — which is how a `keyword` term, a `match` on
+    /// a numeric field and a term naming an instant in another of its forms all behave.
+    ///
+    /// A term-level clause, so this text is NOT analyzed and what it is compared against is
+    /// what the field indexes: the value itself for a field holding its values whole, and
+    /// each token of its indexing chain for an analyzed one.
     Equals { field: String, values: Vec<String> },
     /// A field's text, ANALYZED, shares a term with this text analyzed the same way: what a
     /// `match` asks, and what a `match_phrase` asks of the terms in order (`phrase`).
@@ -361,11 +365,12 @@ impl Selector {
     }
 
     /// Collect the fields whose own INDEXED TERMS this selector reads without analyzing a
-    /// text of its own — the fields a `prefix` compares against — so each index resolves the
-    /// chain that produced those terms before its documents are scanned.
+    /// text of its own — the fields a `prefix` and a term-level equality compare against — so
+    /// each index resolves the chain that produced those terms before its documents are
+    /// scanned.
     pub(super) fn indexed_fields(&self, into: &mut BTreeSet<String>) {
         match self {
-            Self::Prefix { field, .. } => {
+            Self::Prefix { field, .. } | Self::Equals { field, .. } => {
                 into.insert(field.clone());
             }
             Self::All_(clauses) | Self::None_(clauses) | Self::Any(clauses) => {
@@ -637,6 +642,14 @@ pub(super) fn vector_at(terms: &Terms, source: &Value, field: &str) -> Option<Ve
 
 /// Whether the document `source` holds, at `field`, a value EQUAL to one of `wanted`.
 ///
+/// Compared against what the index INDEXES for that field, and with the clause's own value
+/// NOT analyzed — which is the whole of a term-level clause: a field the index holds its
+/// values whole for (a keyword, a number, a boolean) is compared against the value itself,
+/// and an ANALYZED field against the terms its own indexing chain produced
+/// ([`indexed_terms`]), so a value that is not one of those terms — a multi-word or
+/// mixed-case text, which the chain lower-cased and split — matches no document of such a
+/// field however exactly it reproduces the stored source.
+///
 /// Compared as the field's own mapping says its values ARE, not as they are written: a field
 /// mapped as an instant compares the instants both sides parse to, so one value written as a
 /// date and the same value written as epoch milliseconds are the same value — while every
@@ -657,8 +670,7 @@ fn equals(terms: &Terms, source: &Value, field: &str, wanted: &[String]) -> bool
             .filter_map(|wanted| state::date_values::parsed_millis(wanted))
             .any(|wanted| held.contains(&wanted));
     }
-    terms
-        .texts(source, field)
+    indexed_terms(terms, source, field)
         .iter()
         .any(|held| wanted.iter().any(|wanted| wanted == held))
 }
@@ -936,9 +948,10 @@ pub(super) fn read_selector(
     }
     match name.as_str() {
         "match_all" => Ok(Selector::All),
-        // A `term` asks for the field's value exactly as it is stored; a `match` and a
-        // `match_phrase` ask the question of the TERMS the field's analyzer produces, which
-        // is what makes an index's own analysis settings decide what a query finds.
+        // A `term` asks for a TERM the field indexes, with its own value left unanalyzed; a
+        // `match` and a `match_phrase` ask the question of the terms the field's analyzer
+        // produces from THEIR text as well, which is what makes an index's own analysis
+        // settings decide what a query finds.
         "term" => {
             let (field, wanted) = single_field(name, value)?;
             let wanted = wanted

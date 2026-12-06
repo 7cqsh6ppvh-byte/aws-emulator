@@ -10,10 +10,14 @@
 //! it. A value carrying a path is therefore unusable to every client that does any of those
 //! three, however reachable it is for one that concatenates.
 //!
-//! So a domain publishes a listener of ITS OWN, opened through the core
-//! (`engine.listeners().http(..)`, which owns the socket, the bind interface and the TLS):
-//! ONE listener per domain, so the ADDRESS identifies the domain and the whole path of a
-//! request stays the client's. The host AWS names a domain's endpoint by
+//! A domain publishes a listener of ITS OWN, opened through the core
+//! (`engine.listeners().tcp(..)`, which owns the socket, the bind interface, the TLS, the
+//! connection cap and the idle timeout): ONE listener per domain, so the ADDRESS identifies
+//! the domain and the whole path of a request stays the client's. The HTTP/1.1 the client then
+//! speaks on that connection is framed by the `hyper` server on the decrypted stream
+//! ([`http_wire`]), which is what lets this address ADMIT the requests a client sends it
+//! concurrently — a bulk load from several threads — rather than shedding them. The host AWS
+//! names a domain's endpoint by
 //! (`search-<domain>-<suffix>.<region>.es.amazonaws.com`) resolves nowhere on the machine
 //! this emulator runs on, and the emulator's own front door can only serve a request that
 //! carries the domain in its path ([`crate::service::domain_rest`]), which a client told a
@@ -44,10 +48,12 @@
 //! reader looks ([`::service_common::published_data_planes`]) — for as long as the port is
 //! open, which is why the handle that keeps it open is what withdraws the record.
 
-use std::future::Future;
-use std::pin::Pin;
-
 use super::ComAmazonawsOpensearchAmazonopensearchserviceState as ServiceState;
+
+/// The HTTP/1.1 wire this address answers on, and what bounds one request of it: the framing
+/// on the connection the core accepted, and the admission of the requests a client sends
+/// concurrently.
+mod http_wire;
 
 /// One domain's data-plane listener: the address it answers on, and the handle that keeps it
 /// open.
@@ -121,7 +127,7 @@ pub async fn publish<Eng: Send + Sync + 'static>(
     if state.lock().domain_planes.contains_key(domain_name) {
         return;
     }
-    let Some(plane) = open(engine, domain_name, callback).await else {
+    let Some(plane) = opened(engine, domain_name, callback).await else {
         return;
     };
     let authority = plane.authority().to_string();
@@ -140,6 +146,35 @@ pub async fn publish<Eng: Send + Sync + 'static>(
     };
     record.plane_authority = Some(authority);
     store.domain_planes.insert(domain_name.to_string(), plane);
+}
+
+/// Open one domain's listener on a TASK of its own, so a runtime that cannot open a socket at
+/// ALL leaves the domain publishing the prefixed path-style address instead of taking the
+/// create down with it.
+///
+/// A host may drive this emulator on an executor built with no IO driver — a current-thread
+/// runtime a test harness or an embedding host built without one — where binding a socket is
+/// not an error the bind reports but a panic the runtime raises. A panic on a task is the
+/// task's ([`::tokio::task::JoinError`]), so it is answered here as "no listener could be
+/// opened", which is the position [`super::published_domain_address`] already covers.
+async fn opened<Eng: Send + Sync + 'static>(
+    engine: ::std::sync::Arc<Eng>,
+    domain_name: &str,
+    callback: ::smithy_server_runtime::EmbeddedEmulator,
+) -> Option<DomainPlane> {
+    let named = domain_name.to_string();
+    let opening = ::tokio::spawn(async move { open(engine, &named, callback).await });
+    match opening.await {
+        Ok(plane) => plane,
+        Err(error) => {
+            ::tracing::warn!(
+                %error,
+                domain_name,
+                "a domain's data-plane address could not be opened on this runtime"
+            );
+            None
+        }
+    }
 }
 
 /// Open one domain's listener, or `None` when this engine vends none and when the socket
@@ -165,10 +200,7 @@ async fn open<Eng: Send + Sync + 'static>(
         domain_name: domain_name.to_string(),
         callback,
     };
-    let listener = match listeners
-        .http(handler, ::emulator_server::HttpPolicy::default())
-        .await
-    {
+    let listener = match listeners.tcp(handler).await {
         Ok(listener) => listener,
         // Reported rather than discarded, so a port range or a descriptor table that is
         // exhausted is told apart from a runtime that opens no sockets at all.
@@ -204,8 +236,9 @@ fn shared_engine<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<&::engine::
     (engine as &dyn ::std::any::Any).downcast_ref::<::engine::InMemoryEngine>()
 }
 
-/// Serves ONE domain's published address. The core runs the browser checks and owns CORS;
-/// this answers the OpenSearch REST request out of the domain's own records.
+/// Serves ONE domain's published address. The core owns the socket and the TLS on it; this
+/// frames the HTTP/1.1 a client speaks on the decrypted stream ([`http_wire`]) and answers
+/// each request out of the domain's own records.
 ///
 /// The shared engine is held because the decisions this plane takes are not this service's
 /// alone: WHO a request speaks for is a question about the account's identity records, which
@@ -224,22 +257,11 @@ struct DomainRestServer<Eng> {
     callback: ::smithy_server_runtime::EmbeddedEmulator,
 }
 
-impl<Eng: Send + Sync + 'static> ::emulator_server::HttpHandler for DomainRestServer<Eng> {
-    fn handle(
-        &self,
-        req: ::http::Request<Vec<u8>>,
-    ) -> Pin<Box<dyn Future<Output = ::http::Response<Vec<u8>>> + Send>> {
+impl<Eng: Send + Sync + 'static> ::emulator_server::NativeHandler for DomainRestServer<Eng> {
+    fn serve(&self, conn: ::emulator_server::ListenerConn) -> http_wire::Served {
         let engine = ::std::sync::Arc::clone(&self.engine);
         let domain_name = self.domain_name.clone();
         let callback = self.callback.clone();
-        Box::pin(async move {
-            crate::service::domain_rest::serve_published(
-                &*engine,
-                &domain_name,
-                &req,
-                Some(&callback),
-            )
-            .await
-        })
+        Box::pin(async move { http_wire::serve(engine, domain_name, callback, conn).await })
     }
 }
