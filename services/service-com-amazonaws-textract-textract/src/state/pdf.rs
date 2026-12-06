@@ -4,25 +4,29 @@
 //!
 //! A PDF is one of the formats Amazon Textract names for a document
 //! (`UnsupportedDocumentException`: "Documents for operations can be in PNG, JPEG,
-//! PDF, or TIFF format"), and unlike a raster it is not a picture of a page: the characters
+//! PDF, or TIFF format"), and it carries its characters one of two ways. The characters
 //! of a text-bearing PDF are STATED by the document, in the text objects of each page's
-//! content stream, together with the font that maps the codes it shows to characters. So a
-//! PDF needs no recogniser — it needs a parser — and this module is that parse:
+//! content stream, together with the font that maps the codes it shows to characters — such a
+//! page needs no recogniser but a parser, and this module is that parse:
 //! [`read_pages`] walks the document's page tree with the maintained `pdf-extract` crate
 //! (which decodes the streams, reads the font programs and their encodings, and reports the
 //! characters each page shows in reading order) and hands back one entry per page of the
-//! document.
+//! document. A SCANNED page states no characters at all: it draws a picture of itself, and
+//! the characters are in those pixels, so the picture is handed to the one recogniser every
+//! raster read of this service goes through ([`pictures`]).
 //!
 //! What this establishes, and what it does not:
 //!
 //! * the text is the text the document itself carries, and the page count is the number of
 //!   pages its page tree really holds, so `DocumentMetadata$Pages` and the `Block`s derived
 //!   from the text describe this document;
-//! * nothing is recognised off pixels, because no page is drawn: a page's characters are
-//!   read exactly as the document states them, which is why a block derived from them
-//!   reports [`STATED_TEXT_CONFIDENCE`];
-//! * a page whose content stream shows no text at all is a page with no words — a page of
-//!   the document all the same, counted as one;
+//! * the characters of a page that STATES them are read exactly as the document states them,
+//!   nothing being recognised in their place, which is why a block derived from them reports
+//!   [`STATED_TEXT_CONFIDENCE`]; the characters of a page that states none and DRAWS a
+//!   picture of itself instead — a scanned page — are in those pixels, and are recognised off
+//!   them ([`pictures`]) exactly as a submitted raster's are;
+//! * a page that neither states text nor draws a picture this reads is a page with no
+//!   words — a page of the document all the same, counted as one;
 //! * a document nothing can be read out of — bytes that only open like a PDF, a broken
 //!   cross-reference table, a page tree with no page in it, or a document whose content is
 //!   locked away — establishes no text, and is answered with the one refusal the service
@@ -546,7 +550,12 @@ fn extract(
             );
             return Err(Unreadable::UnsupportedFormat);
         }
-        pages.push(page_of(&document, page_id, page_text(&sink.take_page()), deadline)?);
+        pages.push(page_of(
+            &document,
+            page_id,
+            page_text(&sink.take_page()),
+            deadline,
+        )?);
     }
     Ok(pages)
 }

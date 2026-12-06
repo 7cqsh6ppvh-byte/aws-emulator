@@ -9,9 +9,10 @@
 //! TIFF format"; `DetectDocumentText`: "[t]he input document must be in one of the
 //! following image formats: JPEG, PNG, PDF, or TIFF"), whichever channel carries it: inline
 //! `Document$Bytes` and an Amazon S3 object carry the same formats and differ only in the
-//! SIZE each is held to. A PDF carries its own
-//! characters: so the text of each of its pages is READ out of the document — not recognised
-//! off pixels, which a PDF has none of — and `DocumentMetadata$Pages` is the number of pages
+//! SIZE each is held to. A page of a PDF that SETS text carries its own
+//! characters: so the text of each such page is READ out of the document — not recognised
+//! off pixels, which the page draws none of (a page that draws its characters instead is
+//! `crate::scanned_pdf_pages`' rule) — and `DocumentMetadata$Pages` is the number of pages
 //! the document really holds. An asynchronous job over a readable PDF therefore settles
 //! `SUCCEEDED` and reports that document's `PAGE`/`LINE`/`WORD` blocks, while a synchronous
 //! operation, whose documented ceiling is one page, refuses a document of more pages with

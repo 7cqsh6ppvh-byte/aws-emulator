@@ -34,9 +34,14 @@
 //!   answered as such rather than refused;
 //! * bytes that are a PDF document — the pages are parsed
 //!   and each one's text is read out of the text objects the document STATES it with
-//!   ([`pdf`]), so nothing is recognised off pixels: a PDF is not a picture of a page, it
-//!   carries its own characters. A page that shows no text is a page with no words, counted
-//!   as a page of the document all the same;
+//!   ([`pdf`]); a page that states no text DRAWS its characters instead — a scanned page,
+//!   whose pixels carry them — so the picture it draws is handed to the same [`ocr`] the
+//!   raster channel goes through and the page answers with the characters its ink was
+//!   measured with ([`pdf::pictures`]). A page that neither states text nor draws a picture
+//!   this reads is a page with no words, counted as a page of the document all the same.
+//!   How many pages a document holds is read off its page tree before any page's content is,
+//!   so a document of more pages than the operation reading it processes ([`Reads`]) is
+//!   refused there;
 //! * bytes no document can be read out of — in no format Amazon Textract names for a
 //!   document, or in one of them but truncated or otherwise undecodable — refused as
 //!   [`Unreadable::UnsupportedFormat`], which the handlers

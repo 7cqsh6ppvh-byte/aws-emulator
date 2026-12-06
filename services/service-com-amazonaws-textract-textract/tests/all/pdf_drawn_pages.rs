@@ -45,8 +45,9 @@ const UNSUPPORTED_DOCUMENT_FORMAT_MESSAGE: &str = "Request has unsupported docum
 
 /// How a page's picture states its pixels.
 ///
-/// `pub(crate)`: `crate::scanned_page_counts` writes its own documents of drawn pages with
-/// the same writer, so one renderer of a scanned PDF serves both suites.
+/// `pub(crate)`: `crate::scanned_page_counts` and `crate::scanned_pdf_pages` write their own
+/// documents of drawn pages with the same writer, so one renderer of a scanned PDF serves
+/// every suite.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Pixels {
     /// The samples themselves, with no filter at all.

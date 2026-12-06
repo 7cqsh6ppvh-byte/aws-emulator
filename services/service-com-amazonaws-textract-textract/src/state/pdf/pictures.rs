@@ -87,6 +87,9 @@ pub struct Drawn {
 /// is. `Err` carries a ceiling the pictures of the page are over
 /// ([`Unreadable::TooLarge`]), which is the one thing about them that is not a question of
 /// what they show.
+///
+/// `deadline` is the parse's own: it is observed between the page's pictures, so a page of
+/// many of them is abandoned at the budget like any other work.
 pub fn read_drawn(
     document: &Document,
     page_id: ObjectId,
