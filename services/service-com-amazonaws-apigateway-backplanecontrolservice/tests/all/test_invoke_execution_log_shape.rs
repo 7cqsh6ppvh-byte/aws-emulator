@@ -77,12 +77,17 @@ fn is_stated_instant(stated: &str) -> bool {
 }
 
 /// The request id an execution log names, asserting the whole log's shape: the opening line
-/// names a request by an id of the form a request id has, and every line after it states the
-/// invocation's instant, the separator and a step.
+/// names a request by an id of the form a request id has, the log ENDS with a line break, and
+/// every line after the opening one states the invocation's instant, the separator and a step.
 ///
 /// Answers the id so a case can assert what two logs agree and differ on.
 fn request_id_of(log: &str, case: &str) -> String {
-    let mut lines = log.split('\n');
+    // A log is a sequence of LINES, so it ends with the break its last line ends with; the
+    // steps are what stands before that break.
+    let stated = log.strip_suffix('\n').unwrap_or_else(|| {
+        panic!("case {case}: expected the log to end with a line break, got {log:?}")
+    });
+    let mut lines = stated.split('\n');
     let opening = lines
         .next()
         .unwrap_or_else(|| panic!("case {case}: the log carries no line at all"));

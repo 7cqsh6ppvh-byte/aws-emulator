@@ -283,9 +283,13 @@ impl ExecutionLog {
         }
     }
 
-    /// The log as the operation reports it: one line per step, newline separated.
+    /// The log as the operation reports it: one line per step, newline separated, ending with
+    /// the line break that line ends with.
     pub(crate) fn rendered(&self) -> String {
-        self.lines.join("\n")
+        self.lines
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect::<String>()
     }
 }
 
@@ -328,6 +332,119 @@ pub(crate) fn stated_parameters(parameters: &BTreeMap<String, String>) -> String
 // string and the names of the maps a caller supplies — is
 // `crate::service::invoke::simulated_request`, the one reader both `TestInvoke*` operations
 // share.
+
+/// What performing the method's INTEGRATION left for the log's account of the integration
+/// leg: where the request was addressed, what crossed each of the integration's own two
+/// transformation points, what the integration answered and how long answering took.
+///
+/// Built for a call whose integration WAS performed and crossed those points. An integration
+/// that was not performed at all leaves none of this, so the log states no step of a call that
+/// was never made ([`PerformedLeg::of`]).
+#[derive(Debug)]
+struct PerformedLeg {
+    /// The endpoint the integration request was addressed at, or `None` for an integration
+    /// that put no request on a wire — a `MOCK`, answered from the api's own records.
+    addressed: Option<String>,
+    /// The headers the integration request carried that the SERVING itself set: the media
+    /// type the call travelled under and whatever header the addressed backend names its
+    /// operation in. Empty for a request whose headers are the caller's own, passed through.
+    sent_headers: Vec<(String, String)>,
+    /// The integration request AS MADE — the method request after the integration's own
+    /// request transformation.
+    sent: Vec<u8>,
+    /// The status the integration's own answer carried
+    /// ([`crate::service::invoke::stage_logs::answered_status`]).
+    status: u16,
+    /// The headers that answer carried, each name beside the value it carries.
+    answered_headers: Vec<(String, String)>,
+    /// The integration's own answer AS IT CAME BACK — before the integration response's
+    /// mapping of it.
+    received: Vec<u8>,
+    /// How long performing the integration took, which the log states beside the status.
+    latency: ::std::time::Duration,
+}
+
+impl PerformedLeg {
+    /// The leg `performed` crossed, or `None` for a call that crossed neither of the
+    /// integration's transformation points.
+    ///
+    /// `mapped` is the status the call mapped to, which is what a `MOCK` whose rendered
+    /// request named no status answered ([`crate::service::invoke::stage_logs::answered_status`]).
+    fn of(
+        performed: &crate::service::invoke::Performed,
+        mapped: u16,
+        addressed: Option<String>,
+        latency: ::std::time::Duration,
+    ) -> Option<Self> {
+        let (sent, received) = performed.exchanged_payloads()?;
+        Some(Self {
+            addressed,
+            sent_headers: performed.exchanged_request_headers(),
+            sent,
+            status: crate::service::invoke::stage_logs::answered_status(&performed.answer, mapped),
+            answered_headers: performed
+                .answer
+                .headers
+                .iter()
+                .map(|(name, values)| (name.clone(), values.join(", ")))
+                .collect(),
+            received,
+            latency,
+        })
+    }
+
+    /// State this leg in `log`, in the order the call crossed it: the request as it was MADE
+    /// — the endpoint it was addressed at, the headers the serving set on it and its payload
+    /// after the integration's request transformation — that it was carried there, and then
+    /// the ANSWER as it came back: the status it carried beside the latency of the call, its
+    /// headers, and its payload before the integration response mapped it.
+    ///
+    /// The steps of a call PUT ON A WIRE — the endpoint it was addressed at, that it was
+    /// carried there, and the status, latency and headers it was answered with — are stated
+    /// only for an integration that addressed an endpoint: an integration answered from the
+    /// api's own records reached none, so no request of it was sent and no answer of one came
+    /// back. What CROSSED the integration's two transformation points is stated whichever
+    /// answered it, because both points are crossed either way: the integration's own
+    /// `requestTemplates` and `passthroughBehavior` make the integration request out of the
+    /// method request, and what the integration answers is read back before its integration
+    /// responses map it. The request's own header line is stated only where the serving set a
+    /// header on it. A step that did not happen is not stated.
+    fn stated(&self, log: &mut ExecutionLog) {
+        let stage_logs = |what: &str, headers: &[(String, String)]| {
+            crate::service::invoke::stage_logs::traced_header_map_line(what, headers)
+        };
+        if let Some(addressed) = self.addressed.as_deref() {
+            log.line(crate::service::invoke::stage_logs::endpoint_request_uri_line(addressed));
+        }
+        if !self.sent_headers.is_empty() {
+            log.line(stage_logs(
+                crate::service::invoke::stage_logs::ENDPOINT_REQUEST_HEADERS_STEP,
+                &self.sent_headers,
+            ));
+        }
+        log.line(crate::service::invoke::stage_logs::traced_payload_line(
+            "Endpoint request body after transformations",
+            &self.sent,
+        ));
+        if let Some(addressed) = self.addressed.as_deref() {
+            log.line(crate::service::invoke::stage_logs::sending_request_line(
+                addressed,
+            ));
+            log.line(crate::service::invoke::stage_logs::received_response_line(
+                self.status,
+                self.latency,
+            ));
+            log.line(stage_logs(
+                crate::service::invoke::stage_logs::ENDPOINT_RESPONSE_HEADERS_STEP,
+                &self.answered_headers,
+            ));
+        }
+        log.line(crate::service::invoke::stage_logs::traced_payload_line(
+            "Endpoint response body before transformations",
+            &self.received,
+        ));
+    }
+}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -646,10 +763,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // simulated request omits, is refused with the integration never performed. Both
         // halves are the data plane's own ([`parameters_refusal`], [`pending_body_check`]),
         // so one validator decides a call that reached a socket and one that never did.
+        let body_check = pending_body_check(&api, Some(&method), &call);
         let refused_by_validator = parameters_refusal(&api, Some(&method), &call).or_else(|| {
-            pending_body_check(&api, Some(&method), &call)
+            body_check
+                .as_ref()
                 .and_then(|pending| pending.refusal(call.payload()))
         });
+        // The method's own REQUEST VALIDATOR's finding for a request it ADMITTED: a validator
+        // that checked the payload against the model the method maps the request's content
+        // type to and found it admissible states that, naming that content type, so a
+        // developer reading the log sees the check RAN and passed rather than inferring it
+        // from the absence of a refusal.
+        if body_check.is_some() && refused_by_validator.is_none() {
+            log.line(format!(
+                "Request validation succeeded for content type {}",
+                call.media_type()
+            ));
+        }
         // What the method declares about the request: its request validator, so a request it
         // refuses is never performed.
         let performed = match refused_by_validator.map(Refused::Validator) {
@@ -658,6 +788,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The api's own Region is the endpoint an `AWS` integration naming no Region
                 // of its own is called at.
                 Ok(resolved) => {
+                    // WHERE the integration addresses its backend, which the log states
+                    // before the request is made and again as it is carried: the `uri` the
+                    // record names, with the stage variables the caller simulated already
+                    // resolved into it. An integration that addresses no endpoint — a `MOCK`,
+                    // answered from the api's own records — names none, so neither line is
+                    // written: there was no endpoint for the request to be addressed at.
+                    let addressed = resolved
+                        .integration
+                        .as_ref()
+                        .and_then(|integration| integration.uri.clone())
+                        .filter(|uri| !uri.is_empty());
                     // The integration ANSWERS, and the integration's own responses map that
                     // answer to the method response — the same two steps, in the same order,
                     // the data plane takes ([`integration_response::mapped`]), so a
@@ -671,7 +812,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // connection is opened, no name is resolved and no address is dialled —
                     // an address this emulator publishes nothing on reaches nothing at all,
                     // and is reported as the integration this api cannot perform.
-                    simulated_integration::performed(
+                    //
+                    // The clock is read around performing it alone, because the log reports
+                    // the INTEGRATION's own latency beside the status it answered — the span
+                    // of the call, not the span of the whole simulation, which the response's
+                    // `latency` member reports.
+                    let started_integration = ::std::time::Instant::now();
+                    let answered = simulated_integration::performed(
                         &*self.engine,
                         ctx,
                         api.arn_region(),
@@ -680,7 +827,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &call,
                         &simulated_call,
                     )
-                    .await
+                    .await;
+                    let integration_latency = started_integration.elapsed();
+                    answered
                         .and_then(|performed| {
                             integration_response::mapped(
                                 Some(&resolved),
@@ -688,12 +837,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 &performed.answer,
                             )
                             .map(|mapped| {
-                                (
-                                    mapped,
-                                    performed.configuration_error,
-                                    performed.exchanged_payloads(),
-                                    performed.exchanged_request_headers(),
-                                )
+                                let leg = PerformedLeg::of(
+                                    &performed,
+                                    mapped.status,
+                                    addressed,
+                                    integration_latency,
+                                );
+                                (mapped, performed.configuration_error, leg)
                             })
                         })
                         .map_err(Refused::Integration)
@@ -702,36 +852,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         };
         let (status, body, mut headers, completed) = match performed {
-            Ok((served, configuration_error, exchanged, exchanged_headers)) => {
+            Ok((served, configuration_error, leg)) => {
                 let mut headers = served.headers;
                 headers.insert(CONTENT_TYPE_HEADER.to_string(), vec![served.content_type]);
-                // The two INTEGRATION PHASES of the call, which the stage's own execution log
-                // records at this very point ([`crate::service::invoke::stage_logs`]): the
-                // integration request as the integration's own transformation made it, and the
-                // answer that came back as it was, before this api's integration responses
-                // mapped it.
-                if let Some((sent, received)) = exchanged.as_ref() {
-                    // The HEADERS that request carried that the serving itself set — the
-                    // media type the call travelled under and the header naming the operation
-                    // — which is how a developer reads what an AWS integration sent the
-                    // service it names. A request whose headers are the caller's own carries
-                    // none here, so no line is written for it.
-                    if !exchanged_headers.is_empty() {
-                        log.line(
-                            crate::service::invoke::stage_logs::traced_header_map_line(
-                                crate::service::invoke::stage_logs::ENDPOINT_REQUEST_HEADERS_STEP,
-                                &exchanged_headers,
-                            ),
-                        );
-                    }
-                    log.line(crate::service::invoke::stage_logs::traced_payload_line(
-                        "Endpoint request body after transformations",
-                        sent,
-                    ));
-                    log.line(crate::service::invoke::stage_logs::traced_payload_line(
-                        "Endpoint response body before transformations",
-                        received,
-                    ));
+                // The INTEGRATION LEG of the call, which the stage's own execution log records
+                // at this very point ([`crate::service::invoke::stage_logs`]): the request as
+                // it was made and the answer as it came back, each stated in the order the
+                // call crossed them ([`PerformedLeg::stated`]).
+                if let Some(leg) = leg.as_ref() {
+                    leg.stated(&mut log);
                 }
                 // How the execution ENDED, which the log states once the method response it
                 // produced has been stated: a backend answer API Gateway could not use is a

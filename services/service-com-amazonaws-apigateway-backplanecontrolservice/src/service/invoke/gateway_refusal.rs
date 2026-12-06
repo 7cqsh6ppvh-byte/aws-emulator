@@ -79,9 +79,10 @@ impl GatewayRefusal {
     ///
     /// The finding of the BODY half names the content type the `Model` was selected by —
     /// `Method$requestModels` maps a content type to the model a request of that type is
-    /// checked against — and carries the validator's own report of what about the payload
-    /// failed it. The finding of the PARAMETERS half is the sentence naming the parameters the
-    /// request did not carry, which is that finding whole.
+    /// checked against, stated as the validator's own steps state a content type, bare — and
+    /// carries the validator's own report of what about the payload failed it. The finding of
+    /// the PARAMETERS half is the sentence naming the parameters the request did not carry,
+    /// which is that finding whole.
     ///
     /// Read by the caller that REPORTS a refused call rather than answering it on the wire
     /// (`TestInvokeMethod`'s execution log), so the log states what the validator found rather
@@ -89,7 +90,7 @@ impl GatewayRefusal {
     pub fn validation_finding(&self, media_type: &str) -> String {
         if self.response_type == BAD_REQUEST_BODY_TYPE {
             return format!(
-                "Request body does not match model schema for content type \"{media_type}\": {}",
+                "Request body does not match model schema for content type {media_type}: {}",
                 self.validation_detail
             );
         }

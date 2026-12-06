@@ -91,9 +91,13 @@ struct Row {
 }
 
 /// The steps of `log`, in order: every line after the opening one, with its stated instant and
-/// the separator taken off.
+/// the separator taken off. The log's own trailing line break is not a step.
 fn steps(log: &str, case: &str) -> Vec<String> {
-    log.split('\n')
+    log.strip_suffix('\n')
+        .unwrap_or_else(|| {
+            panic!("case {case}: expected the log to end with a line break, got {log:?}")
+        })
+        .split('\n')
         .skip(1)
         .map(|line| {
             line.split_once(SEPARATOR)
@@ -297,7 +301,7 @@ async fn a_simulated_invocation_the_validator_refuses_states_the_validators_find
                 "headers": { "Content-Type": "application/json" },
                 "body": r#"{"id":"a1"}"#,
             }),
-            "Request body does not match model schema for content type \"application/json\": ",
+            "Request body does not match model schema for content type application/json: ",
             "400",
         ),
         (
@@ -308,7 +312,7 @@ async fn a_simulated_invocation_the_validator_refuses_states_the_validators_find
                 "headers": { "Content-Type": "application/json" },
                 "body": r#"{"id":"a1","qty":"two"}"#,
             }),
-            "Request body does not match model schema for content type \"application/json\": ",
+            "Request body does not match model schema for content type application/json: ",
             "400",
         ),
         (
@@ -319,7 +323,7 @@ async fn a_simulated_invocation_the_validator_refuses_states_the_validators_find
                 "headers": { "Content-Type": "application/json" },
                 "body": "not a document",
             }),
-            "Request body does not match model schema for content type \"application/json\": ",
+            "Request body does not match model schema for content type application/json: ",
             "400",
         ),
         (

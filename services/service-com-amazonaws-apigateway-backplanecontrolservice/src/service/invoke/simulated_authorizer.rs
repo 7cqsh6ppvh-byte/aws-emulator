@@ -221,7 +221,9 @@ pub(crate) async fn simulated<Eng: Send + Sync + 'static>(
     // no function to invoke. A request that carried no identity source returns above, having
     // invoked nothing, so no such line is written for it either.
     if let Some(uri) = authorizer.authorizer_uri.as_deref() {
-        report.steps.push(format!("Endpoint request URI: {uri}"));
+        report
+            .steps
+            .push(super::stage_logs::endpoint_request_uri_line(uri));
     }
     let pending = custom_authorizer::Pending {
         api_id: api.id.clone(),

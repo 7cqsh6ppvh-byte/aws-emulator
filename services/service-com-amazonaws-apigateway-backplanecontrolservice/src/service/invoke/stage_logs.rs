@@ -771,6 +771,65 @@ pub(crate) const ENDPOINT_REQUEST_HEADERS_STEP: &str = "Endpoint request headers
 /// The step the headers of the METHOD RESPONSE are stated under.
 pub(crate) const METHOD_RESPONSE_HEADERS_STEP: &str = "Method response headers";
 
+/// The step the headers an integration ANSWERED are stated under, which is the step a reader
+/// tells the media type and the backend's own correlation values of the answer from.
+pub(crate) const ENDPOINT_RESPONSE_HEADERS_STEP: &str = "Endpoint response headers";
+
+/// The line stating WHERE the integration request is addressed: the endpoint the
+/// integration's `uri` names, stated before the request is made.
+///
+/// One copy, shared by every account of an integration leg this service writes — the log of a
+/// simulated invocation and that of a simulated authorizer execution — so a developer reading
+/// either reads the endpoint off the same line.
+pub(crate) fn endpoint_request_uri_line(uri: &str) -> String {
+    format!("Endpoint request URI: {uri}")
+}
+
+/// The line stating that the integration request was CARRIED to that endpoint, naming it
+/// again: the step before the answer, so a reader of a log that stops here sees a call that
+/// was made and never answered.
+pub(crate) fn sending_request_line(uri: &str) -> String {
+    format!("Sending request to {uri}")
+}
+
+/// The line stating what the integration ANSWERED: the status its answer carried and how long
+/// obtaining it took, in the whole milliseconds the call ran in
+/// ([`crate::state::measured_millis`]), so a call answered inside a millisecond is not stated
+/// as having taken no time.
+pub(crate) fn received_response_line(status: u16, latency: Duration) -> String {
+    format!(
+        "Received response. Status: {status}, Integration latency: {} ms",
+        crate::state::measured_millis(latency)
+    )
+}
+
+/// The status the INTEGRATION's own answer carried, which is what the line above states — not
+/// the status the method response it was mapped to carries.
+///
+/// A backend answer carries its own, and an answer nothing maps is that backend's answer
+/// itself. The two that carry none are read as the integration reports them: a Lambda run that
+/// ERRORED still answered the invocation it was made by, which is answered
+/// [`LAMBDA_INVOCATION_ANSWERED`] with the error named in the answer's own header, and a `MOCK`
+/// reached no backend at all, so the status of its answer is the one its rendered integration
+/// request named — `mapped`, the status the call mapped to, where it named none.
+pub(crate) fn answered_status(answer: &crate::state::IntegrationAnswer, mapped: u16) -> u16 {
+    match &answer.mapping {
+        crate::state::AnswerMapping::Backend(status)
+        | crate::state::AnswerMapping::Passed(status) => *status,
+        crate::state::AnswerMapping::FunctionError(_) => LAMBDA_INVOCATION_ANSWERED,
+        crate::state::AnswerMapping::Mock(code) => code
+            .as_deref()
+            .and_then(|code| code.parse::<u16>().ok())
+            .unwrap_or(mapped),
+    }
+}
+
+/// The status an INVOCATION of a Lambda function is answered with for a run that errored: the
+/// invocation itself succeeded — what failed is the run, reported in the answer's own function
+/// error header — so the integration's answer carries the status a performed invocation
+/// carries.
+const LAMBDA_INVOCATION_ANSWERED: u16 = 200;
+
 /// The header names an execution log states no VALUE for: the names a caller's own credential
 /// travels under, matched case-insensitively because a header name is case-insensitive.
 ///
