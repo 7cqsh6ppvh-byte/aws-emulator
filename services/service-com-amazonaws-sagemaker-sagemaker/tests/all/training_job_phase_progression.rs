@@ -49,7 +49,8 @@
 //! `SecondaryStatusTransitions`. That schedule is anchored on the run this create performed —
 //! after the instant the job reports it was created and no later than the instant the caller
 //! held the create's answer ([`stages_are_laid_out_from_the_run_the_create_performed`]) — each
-//! stage of the run is in effect for a whole [`PHASE_SPAN`], and every read is held to the
+//! stage of the run is in effect for a whole [`PHASE_SPAN`], the stage that runs the container
+//! for the window the clock reveals that work over besides, and every read is held to the
 //! stage that schedule says was due when the read was made
 //! ([`each_read_reports_the_stage_that_was_due`]). So a loaded host that looks later than an
 //! idle one observes a later stage, and no claim rests on a poll — or on a response — landing
@@ -112,6 +113,11 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// schedule the emulator actually lays out.
 const PHASE_SPAN: Duration =
     service_com_amazonaws_sagemaker_sagemaker::state::TRAINING_JOB_PHASE_SPAN;
+
+/// The `SecondaryStatus` member of the stage that RUNS the job's container ("Training -
+/// Training is in progress", `DescribeTrainingJob$SecondaryStatus`): the one stage whose window
+/// is its span plus the work the clock reveals of what that container stated.
+const TRAINING_STAGE: &str = "Training";
 
 /// A `MaxRuntimeInSeconds` that falls strictly INSIDE the span the clock lays a job's work out
 /// over: the whole second below that span, read from the state's own schedule so the row that
@@ -237,8 +243,10 @@ fn each_read_reports_the_stage_that_was_due(
 /// ran anything: the stages the run performed are laid out from the instant the run REPORTED —
 /// which is inside the create that accepted the job, after the job was accepted and before the
 /// caller could hold the answer — each is in effect for exactly one [`PHASE_SPAN`] however much
-/// work the run did, and one of those windows belongs to a stage of the work in progress for a
-/// poller to observe.
+/// work the run did, bar the stage that RUNS the container, which is in effect for that span
+/// plus the window the clock reveals the container's work over
+/// (`state::revealed_container_work`), and one of those windows belongs to a stage of the work
+/// in progress for a poller to observe.
 ///
 /// What is weighed is the schedule's own ANCHOR, which the job reports: the first stage of the
 /// RUN is owed one span after the run reported, so the anchor is that entry's start less a
@@ -249,7 +257,8 @@ fn each_read_reports_the_stage_that_was_due(
 ///   is what tells a schedule laid out from the run's report apart from one laid out from the
 ///   creation instant — the run does its work inside the create, so the stage the job was
 ///   ACCEPTED in covers that work and is in effect for a span plus however long it took, while
-///   each stage of the run is in effect for exactly one span;
+///   each stage of the run is in effect for one span, the stage that runs the container for that
+///   span and the revealed window of its work besides;
 /// * the only instant of this host's own that enters it is the one the caller held the create's
 ///   answer at, and a host that runs slowly can only push that instant LATER, i.e. loosen the
 ///   comparison: the run reported before the answer reached the caller, whatever the host spent
@@ -293,16 +302,35 @@ fn stages_are_laid_out_from_the_run_the_create_performed(
          cannot be anchored later than the {answered} the caller held that answer at, got \
          {anchor} in {settled}"
     );
-    // The instant the stage at the index being weighed is owed, a span at a time from there.
+    // The instant the stage at the index being weighed is owed, a span at a time from there —
+    // and the window the clock reveals the container's work over on the stage that RUNS it,
+    // which the state's own rule fixes (`state::revealed_container_work`) and no row here states
+    // a container program of its own for.
+    let working = service_com_amazonaws_sagemaker_sagemaker::state::revealed_container_work(
+        Duration::ZERO,
+        last.saturating_sub(1),
+    )
+    .as_secs_f64();
     let mut owed = anchor;
     for (index, (status, start, end, _)) in transitions.iter().enumerate() {
+        // What this stage is in effect for: a whole span, and the revealed window besides on the
+        // one stage that runs the container.
+        let window = if status == TRAINING_STAGE {
+            span + working
+        } else {
+            span
+        };
         if index > 0 {
             owed += span;
             assert!(
                 (start - owed).abs() <= TIMESTAMP_SLACK,
                 "case {case:?}: the {status} stage is owed one {PHASE_SPAN:?} per stage ahead \
-                 of it, which is {owed}, got {start} in {settled}"
+                 of it, and the revealed window of {working} seconds past the stage that runs \
+                 the container, which is {owed}, got {start} in {settled}"
             );
+            if status == TRAINING_STAGE {
+                owed += working;
+            }
         }
         if index < last {
             let left = end.unwrap_or_else(|| {
@@ -310,14 +338,14 @@ fn stages_are_laid_out_from_the_run_the_create_performed(
             });
             let held = left - start;
             assert!(
-                held >= span - TIMESTAMP_SLACK,
-                "case {case:?}: the {status} stage must be in effect for a whole {PHASE_SPAN:?}, \
-                 got {held} seconds of it in {settled}"
+                held >= window - TIMESTAMP_SLACK,
+                "case {case:?}: the {status} stage must be in effect for its whole {window} \
+                 seconds, got {held} of them in {settled}"
             );
             assert!(
-                index == 0 || held <= span + TIMESTAMP_SLACK,
+                index == 0 || held <= window + TIMESTAMP_SLACK,
                 "case {case:?}: the {status} stage of the run must be in effect for exactly \
-                 {PHASE_SPAN:?}, got {held} seconds of it in {settled}"
+                 {window} seconds, got {held} of them in {settled}"
             );
         }
     }

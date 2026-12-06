@@ -54,13 +54,18 @@ const REGION: &str = "us-east-1";
 /// The account id the emulator mints its ARNs under.
 const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 
-/// Long enough to pass `state::TRAINING_JOB_ENDS_AFTER`, so the clock owes the job its
-/// terminal status. Read from the constant itself, so the wait tracks the span the state
-/// gives a job's work.
-const PAST_ENDS_DUE: Duration =
-    service_com_amazonaws_sagemaker_sagemaker::state::TRAINING_JOB_ENDS_AFTER
-        .saturating_mul(2)
-        .saturating_add(Duration::from_millis(100));
+/// How long a poll below keeps looking before the suite calls the emulator broken, and how
+/// often it looks.
+///
+/// Far longer than any schedule this state lays a job's work out over, so the deadline bounds
+/// a lifecycle that never settles rather than the condition a case waits for.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(180);
+/// See [`SETTLE_DEADLINE`].
+const SETTLE_POLL: Duration = Duration::from_millis(50);
+
+/// The `TrainingJobStatus` members nothing leaves on its own, so a poll that reaches one is
+/// over (smithy_query query=shape shape=TrainingJobStatus).
+const TERMINAL_STATUSES: [&str; 3] = ["Completed", "Failed", "Stopped"];
 
 /// The bucket every case stages its channel objects in and writes its artifact to.
 pub const BUCKET: &str = "sagemaker-training-run";
@@ -343,6 +348,31 @@ pub fn str_field(body: &Value, member: &str) -> String {
         .to_string()
 }
 
+/// Poll `DescribeTrainingJob` until `job` reports a status nothing leaves on its own, answering
+/// that read.
+///
+/// A wait for the CONDITION and never for a span: the clock owes the job its terminal status at
+/// an instant of its own, past the window the stages of its work are revealed over, so a reader
+/// looks again until the job is terminal under a deadline far longer than any schedule this
+/// state lays out ([`SETTLE_DEADLINE`]). Shared by every suite of this crate that waits for a
+/// training job's own outcome, so the tree holds one reading of that wait.
+pub async fn settled_job(emulator: &Emulator, job: &str) -> Value {
+    let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let read = emulator
+            .sagemaker_ok("DescribeTrainingJob", &json!({ "TrainingJobName": job }))
+            .await;
+        if TERMINAL_STATUSES.contains(&str_field(&read, "TrainingJobStatus").as_str()) {
+            return read;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the training job {job} must reach a terminal status, last read {read}"
+        );
+        tokio::time::sleep(SETTLE_POLL).await;
+    }
+}
+
 /// The `__type` an error body carries, with any `namespace#` prefix stripped.
 pub fn error_code(body: &Value) -> String {
     body.get("__type")
@@ -541,13 +571,7 @@ async fn an_accepted_training_job_runs_and_reports_the_artifact_it_wrote() {
             row.case
         );
 
-        tokio::time::sleep(PAST_ENDS_DUE).await;
-        let settled = emulator
-            .sagemaker_ok(
-                "DescribeTrainingJob",
-                &json!({ "TrainingJobName": row.job }),
-            )
-            .await;
+        let settled = settled_job(&emulator, row.job).await;
         assert_eq!(
             (
                 str_field(&settled, "TrainingJobStatus"),
@@ -725,10 +749,7 @@ async fn the_fitted_model_follows_the_records_the_run_read() {
                 ),
             )
             .await;
-        tokio::time::sleep(PAST_ENDS_DUE).await;
-        let settled = emulator
-            .sagemaker_ok("DescribeTrainingJob", &json!({ "TrainingJobName": job }))
-            .await;
+        let settled = settled_job(&emulator, &job).await;
         assert_eq!(
             str_field(&settled, "TrainingJobStatus"),
             "Completed",
@@ -849,10 +870,7 @@ async fn an_input_data_source_that_answers_no_object_is_refused_synchronously() 
                  with {answered}",
                 row.case
             );
-            tokio::time::sleep(PAST_ENDS_DUE).await;
-            let settled = emulator
-                .sagemaker_ok("DescribeTrainingJob", &json!({ "TrainingJobName": job }))
-                .await;
+            let settled = settled_job(&emulator, &job).await;
             assert_eq!(
                 str_field(&settled, "TrainingJobStatus"),
                 "Completed",
@@ -972,10 +990,7 @@ async fn a_run_that_produced_nothing_reports_the_condition_that_stopped_it() {
                 ),
             )
             .await;
-        tokio::time::sleep(PAST_ENDS_DUE).await;
-        let settled = emulator
-            .sagemaker_ok("DescribeTrainingJob", &json!({ "TrainingJobName": job }))
-            .await;
+        let settled = settled_job(&emulator, &job).await;
         assert_eq!(
             (
                 str_field(&settled, "TrainingJobStatus"),
@@ -1371,10 +1386,7 @@ async fn an_admitted_execution_role_runs_the_job_whatever_form_its_trust_documen
             row.case
         );
 
-        tokio::time::sleep(PAST_ENDS_DUE).await;
-        let settled = emulator
-            .sagemaker_ok("DescribeTrainingJob", &json!({ "TrainingJobName": &job }))
-            .await;
+        let settled = settled_job(&emulator, &job).await;
         assert_eq!(
             (
                 str_field(&settled, "TrainingJobStatus"),

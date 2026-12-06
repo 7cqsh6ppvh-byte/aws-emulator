@@ -314,7 +314,9 @@ pub const ENDPOINT_IN_SERVICE_AFTER: Duration = Duration::from_millis(300);
 /// against a polling client's own sleep interval would put a single walk past that budget and
 /// leave every behaviour that follows a settled resource unreachable, however right each
 /// individual answer is. The stages of a walk therefore SHARE this span
-/// ([`stage_span`]).
+/// ([`stage_span`]) — stretched only so far as the window the WORK is revealed over has to
+/// outlast one of that client's looks ([`WORK_IS_REVEALED_OVER_AT_LEAST`]), which is what makes
+/// the stages observable at all.
 pub const LIFECYCLE_WALK_SETTLES_AFTER: Duration = Duration::from_secs(3);
 
 /// One stage's share of a walk of `stages` stages that settles in `walk`
@@ -330,6 +332,33 @@ pub const fn stage_span(walk: Duration, stages: u32) -> Duration {
         _ => Duration::from_nanos(1),
     }
 }
+
+/// How coarsely a CLIENT looks again while it waits for a resource whose non-terminal status is
+/// a WALK of reported stages: the interval a progress poller reads the record on.
+///
+/// Tens of seconds, because the stages such a client watches take minutes on the real service:
+/// an SDK waiter, a console progress view, or a script that branches on the stage a job is in —
+/// to tell "still bringing the data down" from "the container is training", or to act while the
+/// work is still live — sleeps between reads rather than spinning.
+///
+/// Nothing in this crate sleeps for it and nothing is timed against it: it is the interval the
+/// window a resource's work is revealed over has to be WIDER than, because a window narrower
+/// than one of a client's looks is gone between two of them and the work is never observable in
+/// progress at all, however right each individual answer is.
+pub const CLIENT_LOOKS_AGAIN_EVERY: Duration = Duration::from_secs(10);
+
+/// The narrowest window the stages of such a resource's WORK are laid out over: from the first
+/// stage of the work to the terminal status that follows the last of them.
+///
+/// A whole clock-owed span ([`LIFECYCLE_WALK_SETTLES_AFTER`]) wider than
+/// [`CLIENT_LOOKS_AGAIN_EVERY`], so a client looking again on its own cadence lands inside the
+/// window wherever the phase of its loop falls, and reads one of the stages that run the work
+/// rather than a resource that was accepted and then found already terminal. It is a FLOOR on
+/// the window and not a target: the stages still share the compressed span the clock owes the
+/// walk ([`stage_span`]), and a client chaining this lifecycle with the ones it feeds still
+/// reaches the end of the chain inside one budget of its own.
+pub const WORK_IS_REVEALED_OVER_AT_LEAST: Duration =
+    CLIENT_LOOKS_AGAIN_EVERY.saturating_add(LIFECYCLE_WALK_SETTLES_AFTER);
 
 /// How long after `CreateMlflowApp` the clock owes the `Creating` -> `Created`
 /// transition of `MlflowAppStatus`.

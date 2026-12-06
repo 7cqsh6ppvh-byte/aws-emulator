@@ -6,7 +6,8 @@
 //! of them.
 //!
 //! RULE — a status this emulator owes the CLOCK settles inside the compressed band this project
-//! gives such a transition, a few seconds past the call that started it, and that holds for the
+//! gives such a transition, seconds past the call that started it rather than the minutes the
+//! real service takes, and that holds for the
 //! WHOLE walk of a non-terminal status the model documents as an ORDERED SEQUENCE of stages
 //! (`DescribeTrainingJob$SecondaryStatus`, `DescribeAutoMLJobV2$AutoMLJobSecondaryStatus`) rather
 //! than for each stage of it on its own. A client does not wait out one lifecycle in isolation,
@@ -18,7 +19,8 @@
 //!
 //! The band is a CEILING and not a target, and no span in it is zero: the first read a caller can
 //! make after a create still finds the resource short of its terminal status, and a caller that
-//! keeps reading observes the stages in the order the model documents them.
+//! keeps reading observes the stages in the order the model documents them — a walk also has to
+//! outlast one of such a caller's looks for those stages to be observable at all.
 //!
 //! [`every_clock_owed_job_walk_settles_inside_a_client_budget`]'s rows span what the rule
 //! generalises over: the KIND of walk (a training job's, an AutoML job V2's — the two lifecycles
@@ -57,10 +59,12 @@ const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 /// The band this project gives a transition the clock owes, stated here as the ceiling the rule
 /// fixes rather than read from the constant under test — a span read from that constant would
 /// hold whatever the constant said. The chain below waits out FIVE such walks one after another
-/// inside one client budget, and a hosting client's budget for a flow like it is about a minute,
-/// so no single walk may take more than a small part of one; the figure leaves generous room
-/// besides for the work a create performs in process before its walk is laid out.
-const WALK_WINDOW: Duration = Duration::from_secs(10);
+/// inside one client budget, and a hosting client's budget for a flow like it is a few minutes,
+/// so no single walk may take more than a part of one; the figure leaves generous room besides
+/// for the work a create performs in process before its walk is laid out. It is a CEILING on a
+/// window the same rule gives a FLOOR: the stages of a walk are what a client polls for, so the
+/// walk also has to outlast the interval that client looks again on.
+const WALK_WINDOW: Duration = Duration::from_secs(25);
 
 /// How long a poll keeps looking before the suite calls the emulator broken, and how often it
 /// looks. Far longer than any span this state gives a lifecycle, so it bounds one that never

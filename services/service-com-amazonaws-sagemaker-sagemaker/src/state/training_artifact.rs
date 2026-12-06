@@ -56,8 +56,9 @@ const DUE_SLACK: Duration = Duration::from_millis(50);
 ///
 /// Returns at once: the write happens in a task of its own, because the create has to answer
 /// while the job is still `InProgress` and the artifact is not published until the stage that
-/// uploads it. The task waits no longer than the span the whole of a job's work is given
-/// ([`super::TRAINING_JOB_ENDS_AFTER`]), so a clock jump cannot leave it sleeping, and it
+/// uploads it. The task waits no longer than the longest schedule a job's work can be laid out
+/// over ([`super::LONGEST_TRAINING_JOB_SCHEDULE`]), so a clock jump cannot leave it sleeping
+/// while still covering the stage that uploads a job whose container worked for a while, and it
 /// claims the same held archive a read claims.
 ///
 /// One task is armed per ACCEPTED job and holds nothing but that wait and the job's name —
@@ -75,7 +76,7 @@ pub fn publish_when_due<Eng: Send + Sync + 'static>(
             .duration_since(SystemTime::now())
             .unwrap_or_default()
             .saturating_add(DUE_SLACK)
-            .min(super::TRAINING_JOB_ENDS_AFTER.saturating_add(DUE_SLACK));
+            .min(super::LONGEST_TRAINING_JOB_SCHEDULE.saturating_add(DUE_SLACK));
         ::tokio::time::sleep(wait).await;
         publish_due_artifact(&*engine, &callback, &region, SystemTime::now(), &job_name).await;
     });

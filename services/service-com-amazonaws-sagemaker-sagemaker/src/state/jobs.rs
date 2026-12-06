@@ -22,17 +22,23 @@ use super::*;
 /// ([`crate::state::stage_span`], [`crate::state::LIFECYCLE_WALK_SETTLES_AFTER`]): a training
 /// job is one leg of what a client does with it — a flow that trains a model, registers it,
 /// hosts it on an endpoint and then updates that endpoint waits out one clock-owed lifecycle
-/// after another inside a single budget of its own — so what the schedule is sized against is
-/// the WALK, and the stages of the work divide it. A per-stage span sized against a polling
-/// client's own sleep interval instead would put this one lifecycle past such a budget, and
-/// every behaviour that follows a settled job (the model it feeds, the endpoint that hosts it,
-/// the inference that endpoint serves) would be unreachable however right each answer is.
+/// after another inside a single budget of its own — so what the ORDER of the stages is sized
+/// against is the WALK, and the stages of the work divide it. What is sized against a polling
+/// client's own look-again interval is the window the WORK as a whole is revealed over
+/// ([`revealed_container_work`]) and not each stage of it: a client learns the work is under way
+/// only from the stage the job reports, so a window narrower than one of its looks leaves the
+/// whole group unobservable — while a per-STAGE span that wide would multiply the walk by its
+/// stage count and put this one lifecycle past such a client's budget, leaving every behaviour
+/// that follows a settled job (the model it feeds, the endpoint that hosts it, the inference
+/// that endpoint serves) unreachable however right each answer is.
 ///
 /// Nothing sleeps for it: each stage's due instant is stored and materialised by the next call
 /// that reads the job ([`TrainingJob::settle_status`]), so a client reading as the stages fall
 /// due observes them in order, and one reading coarsely observes the terminal status. The stage
-/// that runs the CONTAINER is in effect for as long as that container's own work took besides,
-/// up to the ceiling the clock reveals of it ([`MAX_REVEALED_CONTAINER_WORK`]).
+/// that runs the CONTAINER is in effect for the window the clock reveals that container's work
+/// over besides ([`revealed_container_work`]), which is what keeps the whole group of stages the
+/// model puts under `InProgress` wider than one of a polling client's own looks
+/// ([`crate::state::WORK_IS_REVEALED_OVER_AT_LEAST`]).
 pub const TRAINING_JOB_PHASE_SPAN: Duration =
     crate::state::stage_span(TRAINING_JOB_ENDS_AFTER, TRAINING_JOB_WALK_STAGES);
 
@@ -99,6 +105,45 @@ pub const MAX_REVEALED_CONTAINER_WORK: Duration =
 /// for the contention to be observable at all. A window of a couple of walks is gone while the
 /// second claimant is still making its own first move.
 const REVEALED_WORK_WALKS: u32 = 4;
+
+/// How long the clock keeps the stage that RUNS THE CONTAINER in effect, beside the span that
+/// stage shares with every other one ([`TRAINING_JOB_PHASE_SPAN`]): the work the container's own
+/// program stated ([`crate::state::ContainerOutcome::took`]), bounded below so the stages of a
+/// job's work are laid out over a window a polling client can look inside
+/// ([`crate::state::WORK_IS_REVEALED_OVER_AT_LEAST`]) and above by the ceiling this emulator
+/// reveals of a long statement ([`MAX_REVEALED_CONTAINER_WORK`]).
+///
+/// `stages_of_work` is how many stages the run reported ([`crate::state::TrainingRunOutcome::phases`]),
+/// because those stages carry their own spans of the window: a run that brings data down has one
+/// more of them than a run with nothing to download, and what the floor fixes is the WHOLE
+/// window rather than this one stage, so the stage that runs the container takes up whatever the
+/// others leave of it.
+///
+/// Why a floor at all: `SecondaryStatus` is how a client learns the work is under way — the
+/// stages the model groups under `InProgress` are what a poller branches on, and what a test or
+/// an automation acting on a live job has to catch — and a container that states no work of its
+/// own (every built-in algorithm here, whose fit is performed in process in no time at all) would
+/// otherwise leave that whole group in effect for a couple of spans, which a client looking again
+/// on its own cadence steps straight over: it would read the job accepted and then already
+/// terminal, with no observable active-container phase at all.
+#[must_use]
+pub fn revealed_container_work(stated: Duration, stages_of_work: usize) -> Duration {
+    let spans = TRAINING_JOB_PHASE_SPAN
+        .saturating_mul(u32::try_from(stages_of_work.saturating_add(1)).unwrap_or(u32::MAX));
+    let floor = crate::state::WORK_IS_REVEALED_OVER_AT_LEAST
+        .saturating_sub(spans)
+        .min(MAX_REVEALED_CONTAINER_WORK);
+    stated.clamp(floor, MAX_REVEALED_CONTAINER_WORK)
+}
+
+/// The longest the clock-owed schedule of a training job's work can run to, from the instant its
+/// run reported: the whole walk ([`TRAINING_JOB_ENDS_AFTER`]) plus the most of its container's
+/// work the clock reveals beside it ([`MAX_REVEALED_CONTAINER_WORK`]).
+///
+/// What anything waiting for a job's own schedule bounds its wait by, so a clock jump cannot
+/// leave it sleeping (see [`crate::state::publish_when_due`]).
+pub const LONGEST_TRAINING_JOB_SCHEDULE: Duration =
+    TRAINING_JOB_ENDS_AFTER.saturating_add(MAX_REVEALED_CONTAINER_WORK);
 
 /// When the clock owes the stage that FOLLOWS `stages_before` stages of work which the
 /// accepting call performed server-side and reported at `reported_at`.
@@ -626,15 +671,15 @@ impl TrainingJob {
     /// The stages the run went through ([`crate::state::TrainingRunOutcome::phases`]) and the
     /// terminal status that follows them are laid out from the instant the run REPORTED
     /// ([`stage_due_after`]), each owed [`TRAINING_JOB_PHASE_SPAN`] after the one before it —
-    /// and the stage that runs the CONTAINER owed the time that container's own work took
-    /// besides ([`MAX_REVEALED_CONTAINER_WORK`]): the run is performed inside the create that
-    /// accepted the job, so a schedule measured from the creation instant is already spent by
-    /// the time that create answers whenever the work took longer than one span, and the job's
+    /// and the stage that runs the CONTAINER owed the window the clock reveals that container's
+    /// work over besides ([`revealed_container_work`]): the run is performed inside the create
+    /// that accepted the job, so a schedule measured from the creation instant is already spent
+    /// by the time that create answers whenever the work took longer than one span, and the job's
     /// first observation would be its terminal one. Measured from the report, a caller that
     /// describes the job as soon as its create answers observes `InProgress` with no stage of
     /// the work begun, and one that keeps polling observes `Downloading`, `Training` and
     /// `Uploading` in the order the run performed them before the terminal status — however
-    /// long the work itself took.
+    /// long the work itself took, and however coarsely that caller looks again.
     ///
     /// The status the clock then materialises is always the one the run produced, and how long
     /// the job REPORTS its work having taken is what that work stated
@@ -648,11 +693,13 @@ impl TrainingJob {
         if self.status == TRAINING_STATUS_IN_PROGRESS {
             self.work_took = outcome.took();
             // The stage that TRAINS is the one the container's own work happens in, so it is in
-            // effect for as long as that work took, bounded by how much of it the clock reveals
-            // ([`MAX_REVEALED_CONTAINER_WORK`]): a job whose container really works for a while
-            // is observable in that stage for about as long, and one whose program asked for no
-            // time of its own passes through every stage in a span each.
-            let working = self.work_took.min(MAX_REVEALED_CONTAINER_WORK);
+            // effect for the window the clock reveals that work over
+            // ([`revealed_container_work`]): as long as the program stated, never so narrow that
+            // the stages of the work go by between two of a polling client's looks, and never
+            // wider than the ceiling. So a job whose container really works for a while is
+            // observable in that stage for about as long, and one whose program asked for no time
+            // of its own still has an observable active-container phase.
+            let working = revealed_container_work(self.work_took, outcome.phases().len());
             let mut starts_at = at;
             for status in outcome.phases() {
                 // Each stage begins once the one before it has had its own span.
@@ -1537,6 +1584,24 @@ mod tests {
         }
     }
 
+    /// When the clock owes the stage that follows `stages_before` of the stages `reached` for a
+    /// run that reported at `reported_at` and stated no container work of its own.
+    ///
+    /// The schedule [`TrainingJob::record_run`] lays out, read the way a client reading
+    /// `SecondaryStatusTransitions` would: a span per stage, and the window the clock reveals the
+    /// container's work over ([`revealed_container_work`]) on the stage that RUNS it.
+    fn stage_at(reported_at: SystemTime, reached: &[String], stages_before: usize) -> SystemTime {
+        let working = revealed_container_work(Duration::ZERO, reached.len());
+        let mut at = reported_at;
+        for status in reached.iter().take(stages_before) {
+            at += TRAINING_JOB_PHASE_SPAN;
+            if status == TRAINING_SECONDARY_STATUS_TRAINING {
+                at += working;
+            }
+        }
+        at + TRAINING_JOB_PHASE_SPAN
+    }
+
     /// RULE: the terminal status a reader materialises is the one the job's own RUN reported,
     /// and a job whose run has not reported is not settled at all however late the read is —
     /// so a run slower than the clock's span still settles into what it produced.
@@ -1731,9 +1796,11 @@ mod tests {
                 job.secondary_status
             );
 
-            // Then every stage the run went through, each a span after the one before it.
+            // Then every stage the run went through, each a span after the one before it — and
+            // the one that runs the container also owed the window the clock reveals that work
+            // over, whether or not the container stated any of its own.
             for (index, stage) in reached.iter().enumerate() {
-                let due = stage_due_after(reported_at, TRAINING_JOB_PHASE_SPAN, index);
+                let due = stage_at(reported_at, &reached, index);
                 job.settle_status(due);
                 assert_eq!(
                     (job.status.as_str(), job.secondary_status.as_deref()),
@@ -1746,7 +1813,7 @@ mod tests {
             }
 
             // And last the terminal status the run produced, a span past the final stage.
-            let ends_at = stage_due_after(reported_at, TRAINING_JOB_PHASE_SPAN, reached.len());
+            let ends_at = stage_at(reported_at, &reached, reached.len());
             assert_eq!(
                 job.ends_at, ends_at,
                 "case {case:?}: expected the terminal status a span past the last stage, \
@@ -1834,7 +1901,7 @@ mod tests {
                 .expect("a run that produced an artifact has a stage that uploads it");
             assert_eq!(
                 due,
-                stage_due_after(reported_at, TRAINING_JOB_PHASE_SPAN, reached.len()),
+                stage_at(reported_at, &reached, reached.len()),
                 "case {case:?}: expected the artifact owed once the stage that uploads it is \
                  over, got {due:?}"
             );

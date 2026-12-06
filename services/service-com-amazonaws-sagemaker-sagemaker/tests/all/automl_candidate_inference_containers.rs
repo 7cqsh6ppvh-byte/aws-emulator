@@ -161,16 +161,18 @@ fn key_of(case: &str, uri: &str) -> String {
 /// location, and that pair registers as a model as it stands.
 #[tokio::test]
 async fn the_best_candidate_carries_the_container_it_is_deployable_as() {
+    let key = "candidates/input/data.csv";
+    let name = "automl-candidate";
+    // Every row's job is accepted before any of them is read, so the rows' lifecycles run side
+    // by side and the suite waits out ONE walk of the work rather than one per row.
+    let mut started: Vec<(Row, Emulator, String)> = Vec::new();
     for row in rows() {
         let emulator = Emulator::new();
         emulator.given_bucket(BUCKET).await;
-        let key = "candidates/input/data.csv";
         emulator.given_object(BUCKET, key, &row.data).await;
         let role_arn = emulator
             .given_role("automl-candidate-role", Some(&read_and_write()))
             .await;
-        let case = row.case;
-        let name = "automl-candidate";
 
         emulator
             .sagemaker_ok(
@@ -178,7 +180,12 @@ async fn the_best_candidate_carries_the_container_it_is_deployable_as() {
                 &create_body(name, &role_arn, key, &row),
             )
             .await;
-        let read = settled(&emulator, case, name).await;
+        started.push((row, emulator, role_arn));
+    }
+
+    for (row, emulator, role_arn) in &started {
+        let case = row.case;
+        let read = settled(emulator, case, name).await;
         assert_eq!(
             str_field(&read, "AutoMLJobStatus"),
             "Completed",

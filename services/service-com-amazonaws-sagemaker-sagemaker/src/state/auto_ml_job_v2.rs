@@ -42,20 +42,27 @@ pub const AUTO_ML_JOB_QUOTA: usize = 1_000;
 /// the work in turn before the terminal status. Nothing sleeps: the due instant is stored and
 /// materialised by the next call that reads the record.
 ///
-/// It is a SHARE of the span the whole walk is owed in rather than a span of its own
-/// ([`super::stage_span`], [`super::LIFECYCLE_WALK_SETTLES_AFTER`]): such a job is one leg of
-/// what a client does with it — a flow that fits candidates, registers the best one and hosts
-/// it on an endpoint waits out one clock-owed lifecycle after another inside a single budget of
-/// its own — so what the schedule is sized against is the WALK, and the stages of the work
-/// divide it.
+/// It is a SHARE of the window the stages of the work are laid out over
+/// ([`super::stage_span`], [`super::WORK_IS_REVEALED_OVER_AT_LEAST`]) rather than a span sized
+/// on its own: such a job is one leg of what a client does with it — a flow that fits
+/// candidates, registers the best one and hosts it on an endpoint waits out one clock-owed
+/// lifecycle after another inside a single budget of its own — so what the schedule is sized
+/// against is the WALK, and the stages of the work divide it. What fixes that window is the
+/// interval a client looks again on ([`super::CLIENT_LOOKS_AGAIN_EVERY`]): the only way a
+/// client learns how far an Autopilot job has got is by POLLING
+/// `AutoMLJobSecondaryStatus`, so a window narrower than one of its looks would leave every
+/// stage of the work unobservable — the job read accepted and then already terminal.
 pub const AUTO_ML_JOB_PHASE_SPAN: Duration =
-    super::stage_span(AUTO_ML_JOB_TERMINAL_AFTER, AUTO_ML_JOB_WALK_STAGES);
+    super::stage_span(super::WORK_IS_REVEALED_OVER_AT_LEAST, AUTO_ML_JOB_WORK_STAGES);
 
-/// The stages of the LONGEST walk an AutoML job here takes, which
-/// [`AUTO_ML_JOB_TERMINAL_AFTER`] is shared out between: the four stages of a run that gets
-/// through its candidates (`AnalyzingData` through `CandidateDefinitionsGenerated`,
-/// [`AutoMLRunOutcome::phases`]) and the terminal status that follows them.
-const AUTO_ML_JOB_WALK_STAGES: u32 = 5;
+/// The stages of the WORK an AutoML job here gets through, which the window that work is
+/// revealed over ([`super::WORK_IS_REVEALED_OVER_AT_LEAST`]) is shared out between:
+/// `AnalyzingData` through `CandidateDefinitionsGenerated` ([`AutoMLRunOutcome::phases`]).
+const AUTO_ML_JOB_WORK_STAGES: u32 = 4;
+
+/// The stages of the LONGEST walk an AutoML job here takes: the stages of the work
+/// ([`AUTO_ML_JOB_WORK_STAGES`]) and the `Starting` the job is accepted in.
+const AUTO_ML_JOB_WALK_STAGES: u32 = AUTO_ML_JOB_WORK_STAGES + 1;
 
 /// How long after `CreateAutoMLJobV2` the clock owes the job's terminal transition.
 ///
@@ -65,10 +72,12 @@ const AUTO_ML_JOB_WALK_STAGES: u32 = 5;
 /// and writes their artifacts — the longest a job here takes — so a caller that waits this
 /// long observes a terminal status and a waiter terminates.
 ///
-/// It is the span this crate gives any such walk ([`super::LIFECYCLE_WALK_SETTLES_AFTER`]), so
+/// It is the walk's own stages at the span this crate gives one ([`AUTO_ML_JOB_PHASE_SPAN`]), so
 /// a client that chains this lifecycle with the ones it feeds reaches the end of the chain
-/// inside one budget of its own.
-pub const AUTO_ML_JOB_TERMINAL_AFTER: Duration = super::LIFECYCLE_WALK_SETTLES_AFTER;
+/// inside one budget of its own, and still compressed by orders of magnitude against the real
+/// service's.
+pub const AUTO_ML_JOB_TERMINAL_AFTER: Duration =
+    AUTO_ML_JOB_PHASE_SPAN.saturating_mul(AUTO_ML_JOB_WALK_STAGES);
 
 /// `AutoMLJobStatus`'s members an AutoML job V2 created here passes through
 /// (`smithy_query` shape=AutoMLJobStatus: Completed | InProgress | Failed | Stopped |

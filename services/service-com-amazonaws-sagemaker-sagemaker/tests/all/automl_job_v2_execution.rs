@@ -306,6 +306,10 @@ fn pointer_str(body: &Value, pointer: &str) -> String {
 /// picked, the metrics it measured, the notebooks it wrote and the attributes it resolved.
 #[tokio::test]
 async fn an_accepted_job_runs_itself_to_completed_and_reports_what_it_produced() {
+    let name = "automl-run";
+    // Every row's job is accepted before any of them is read, so the rows' lifecycles run side
+    // by side and the suite waits out ONE walk of the work rather than one per row.
+    let mut started: Vec<(Row, Emulator)> = Vec::new();
     for row in rows() {
         let emulator = Emulator::new();
         emulator.given_bucket(BUCKET).await;
@@ -315,13 +319,15 @@ async fn an_accepted_job_runs_itself_to_completed_and_reports_what_it_produced()
         let role_arn = emulator
             .given_role("automl-run-role", Some(&read_and_write()))
             .await;
-        let case = row.case;
-        let name = "automl-run";
-
         emulator
             .sagemaker_ok("CreateAutoMLJobV2", &create_body(name, &role_arn, &row))
             .await;
-        let settled = settled(&emulator, case, name).await;
+        started.push((row, emulator));
+    }
+
+    for (row, emulator) in &started {
+        let case = row.case;
+        let settled = settled(emulator, case, name).await;
 
         assert_eq!(
             str_field(&settled, "AutoMLJobStatus"),
@@ -471,7 +477,7 @@ async fn an_accepted_job_runs_itself_to_completed_and_reports_what_it_produced()
 
         // Reading the settled job again reports exactly the same thing: the clock moved it,
         // and a read moves nothing.
-        let again = settled_read(&emulator, name).await;
+        let again = settled_read(emulator, name).await;
         assert_eq!(
             again, settled,
             "case {case:?}: a settled job must read back identically"
@@ -497,12 +503,13 @@ async fn the_objective_metric_is_measured_over_the_jobs_own_data() {
         .await;
 
     // Two datasets differing in their records, each its own job: a measurement over one
-    // cannot be a measurement over the other.
+    // cannot be a measurement over the other. Both are accepted before either is read, so the
+    // two walks run side by side.
     let datasets = [
         ("narrow", csv_records(30, 2)),
         ("wide", csv_classes(30, 3)),
     ];
-    let mut values: Vec<(String, f64)> = Vec::new();
+    let mut started: Vec<(&str, String)> = Vec::new();
     for (case, data) in datasets {
         let key = format!("measure/{case}.csv");
         emulator.given_object(BUCKET, &key, &data).await;
@@ -526,7 +533,11 @@ async fn the_objective_metric_is_measured_over_the_jobs_own_data() {
         emulator
             .sagemaker_ok("CreateAutoMLJobV2", &create_body(&name, &role_arn, &row))
             .await;
-        let settled = settled(&emulator, case, &name).await;
+        started.push((case, name));
+    }
+    let mut values: Vec<(String, f64)> = Vec::new();
+    for (case, name) in &started {
+        let settled = settled(&emulator, case, name).await;
         assert_eq!(
             str_field(&settled, "AutoMLJobStatus"),
             "Completed",
@@ -536,7 +547,7 @@ async fn the_objective_metric_is_measured_over_the_jobs_own_data() {
             .pointer("/BestCandidate/FinalAutoMLJobObjectiveMetric/Value")
             .and_then(Value::as_f64)
             .unwrap_or_else(|| panic!("case {case:?}: no measured objective in {settled}"));
-        values.push((case.to_string(), value));
+        values.push(((*case).to_string(), value));
     }
     assert!(
         (values[0].1 - values[1].1).abs() > f64::EPSILON,

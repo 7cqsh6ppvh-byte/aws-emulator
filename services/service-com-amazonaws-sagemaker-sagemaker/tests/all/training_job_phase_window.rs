@@ -71,8 +71,10 @@ const STAGE_SPAN: Duration =
 ///
 /// The band this project gives a transition the clock owes, stated as the ceiling the rule fixes
 /// rather than read from the constant under test: a client chains this lifecycle with the ones it
-/// feeds inside one budget of about a minute, so the walk is over inside a small part of one.
-const WALK_CEILING: Duration = Duration::from_secs(10);
+/// feeds inside one budget of about a minute, so the walk is over inside a part of one — while
+/// still outlasting the interval such a client looks again on, which is what makes the stages of
+/// the work observable at all and fixes the FLOOR the same rule gives that window.
+const WALK_CEILING: Duration = Duration::from_secs(25);
 
 /// How long the poll loop keeps looking before the suite calls the emulator broken. Far longer
 /// than the whole walk of a job's work, so it bounds a lifecycle that never settles rather than

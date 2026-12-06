@@ -179,8 +179,10 @@ async fn a_training_job_runs_the_python_program_its_entrypoint_declares() {
         },
     ];
 
+    // Every row's job is accepted before any of them is read, so the rows' lifecycles run side
+    // by side and the suite waits out ONE walk of the work rather than one per row.
+    let mut started: Vec<(Row, Emulator, String)> = Vec::new();
     for row in rows {
-        let case = row.case;
         let emulator = Emulator::new();
         emulator.given_bucket(BUCKET).await;
         let role_arn = emulator
@@ -199,8 +201,13 @@ async fn a_training_job_runs_the_python_program_its_entrypoint_declares() {
         }
 
         emulator.sagemaker_ok("CreateTrainingJob", &body).await;
+        started.push((row, emulator, output));
+    }
+
+    for (row, emulator, output) in &started {
+        let case = row.case;
         let read = ended(
-            &emulator,
+            emulator,
             case,
             "DescribeTrainingJob",
             &json!({ "TrainingJobName": row.name }),
@@ -230,7 +237,7 @@ async fn a_training_job_runs_the_python_program_its_entrypoint_declares() {
             ),
         }
         if let Some((name, contents)) = row.entry {
-            let archive = object_until(&emulator, case, &artifact_key(&output, row.name)).await;
+            let archive = object_until(emulator, case, &artifact_key(output, row.name)).await;
             let entries = archive_entries(&archive);
             let held: Vec<&str> = entries.iter().map(|(entry, _)| entry.as_str()).collect();
             assert_eq!(

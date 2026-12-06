@@ -50,8 +50,12 @@
 //! over, and the checkpoints it produced from the stage that TRAINS, which this call arms for
 //! the instants the clock owes them ([`crate::state::publish_when_due`]), so a client that
 //! polls `SecondaryStatus` to decide when the artifact exists never finds it before the job
-//! says so. The stage that runs the CONTAINER is in effect for as long as that container's own
-//! program stated its work took, bounded by how much of that work the clock reveals
+//! says so. The stage that runs the CONTAINER is in effect for the window the clock reveals that
+//! container's work over ([`crate::state::revealed_container_work`]): as long as the program
+//! stated, never narrower than a client's own look-again interval
+//! ([`crate::state::WORK_IS_REVEALED_OVER_AT_LEAST`]) so a poller reading on its own cadence
+//! finds the work in progress rather than a job accepted and then already terminal, and never
+//! wider than the ceiling the clock reveals of a long statement
 //! ([`crate::state::MAX_REVEALED_CONTAINER_WORK`]) so the whole lifecycle stays inside a window
 //! a client's poll loop can traverse; a job whose `StoppingCondition.MaxRuntimeInSeconds`
 //! falls inside the runtime that work took is ended on that cap instead, with the
