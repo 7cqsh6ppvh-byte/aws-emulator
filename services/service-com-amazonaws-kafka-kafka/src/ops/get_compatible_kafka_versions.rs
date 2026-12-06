@@ -15,16 +15,21 @@
 //!   like any other: publishing the path off it is what moves a cluster still
 //!   running it forward.
 //! * Without `ClusterArn` (the member is optional in the model): the whole
-//!   published matrix — one entry per ROW the catalog publishes
-//!   ([`crate::state::published_kafka_versions`]), in published order, each
-//!   carrying that source's own target list.
+//!   published matrix, row for row and in published order
+//!   ([`crate::state::PUBLISHED_COMPATIBILITY_MATRIX`]), each row carrying its own
+//!   target list.
 //!
 //! Without a cluster this call PUBLISHES a table rather than answering about one
-//! version, and the table the service publishes is a sequence of (source version
-//! -> target versions) rows: a version the catalog publishes on more than one row
-//! is therefore a source on as many rows here, exactly as `ListKafkaVersions`
-//! pages that version's rows. The two read paths are one catalog seen twice, so a
-//! row either of them gains or loses is gained or lost in both.
+//! version. The model fixes nothing about that table's CONTENT, so its rows are
+//! recorded behaviour rather than a projection of any rule: the service publishes
+//! a source on as many rows as it publishes paths off it — two rows of one source
+//! carrying two different target lists — and orders both the rows and each row's
+//! targets the way it publishes them rather than by release. So this
+//! branch serves that table as published, while the cluster-scoped branch above
+//! answers about ONE version, through the same derivation an in-place version
+//! update is admitted on. Every version the table names is one the catalog
+//! publishes ([`crate::state::published_matrix_names_catalogued_versions`]), while
+//! the catalog carries one version the table publishes no row for.
 //!
 //! A `ClusterArn` that is not shaped like an MSK cluster ARN is a
 //! `BadRequestException`; a well-formed one this endpoint's region holds no cluster
@@ -189,10 +194,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // The source versions this answer covers: the one version the named
-        // cluster runs, or every catalogued version when the caller names none —
+        // The rows this answer carries: the one row about the version the named
+        // cluster runs, or the whole published table when the caller names none —
         // `ClusterArn` is optional in the model.
-        let source_versions: Vec<String> = match input.cluster_arn.as_deref() {
+        let rows: Vec<CompatibleKafkaVersion> = match input.cluster_arn.as_deref() {
             Some(cluster_arn) => {
                 // Decided FIRST, before anything the request names is resolved:
                 // AWS authorizes at the IAM layer ahead of the service, so a
@@ -249,29 +254,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into());
                 }
-                vec![cluster.kafka_version.clone()]
+                // ONE row, about the version the cluster runs: the upgrades the
+                // service would install on it, which is the set an update of this
+                // cluster is admitted on.
+                let source_version = cluster.kafka_version.clone();
+                vec![CompatibleKafkaVersion {
+                    target_versions: Some(crate::state::compatible_target_versions(
+                        &source_version,
+                    )),
+                    source_version: Some(source_version),
+                }]
             }
-            // The published table: one row per row the catalog publishes, in the
-            // order it publishes them, so this answer and the catalog listing
-            // report the same sequence of versions.
-            None => crate::state::published_kafka_versions()
+            // The published table, as the service publishes it: every row, in
+            // published order, each carrying its own target list.
+            None => crate::state::published_compatibility_matrix()
                 .iter()
-                .map(ToString::to_string)
+                .map(|row| CompatibleKafkaVersion {
+                    target_versions: Some(
+                        row.target_versions.iter().map(ToString::to_string).collect(),
+                    ),
+                    source_version: Some(row.source_version.to_string()),
+                })
                 .collect(),
         };
 
         Ok(GetCompatibleKafkaVersionsOutput {
-            compatible_kafka_versions: Some(
-                source_versions
-                    .into_iter()
-                    .map(|source_version| CompatibleKafkaVersion {
-                        target_versions: Some(crate::state::compatible_target_versions(
-                            &source_version,
-                        )),
-                        source_version: Some(source_version),
-                    })
-                    .collect(),
-            ),
+            compatible_kafka_versions: Some(rows),
         })
     }
 }

@@ -3,16 +3,20 @@
 //! The upgrade path `GetCompatibleKafkaVersions` publishes OFF a version the
 //! service has deprecated.
 //!
-//! RULE: the published matrix carries the upgrade ladder of every version the
-//! catalog publishes, whatever lifecycle status its rows carry — the versions the
-//! service still installs, on that source's own build line and strictly newer,
-//! plus the one crossing to the `.kraft` line at the final release still offered in
-//! ZooKeeper mode. Deprecating a version narrows what an upgrade may LAND on and
-//! never what it may start FROM: publishing the path off a deprecated version is
-//! how a cluster still running one is moved forward. A source carries an empty
-//! ladder only when its line has nothing installed above it, when its line carries
-//! no path at all, or when its release is below the oldest one the service
-//! publishes a path off.
+//! RULE: the published matrix carries the upgrade ladder of a version the catalog
+//! publishes whatever lifecycle status its rows carry — targets on that source's own
+//! build line and strictly newer, plus the one crossing to the `.kraft` line at the
+//! final release still offered in ZooKeeper mode. Deprecating a version narrows what
+//! an upgrade may LAND on and never what it may start FROM: publishing the path off a
+//! deprecated version is how a cluster still running one is moved forward. A source
+//! carries an empty ladder only when its line has nothing offered above it, when its
+//! line carries no path at all, or when its release is below the oldest one the
+//! service publishes a path off.
+//!
+//! WHICH rows the service publishes, and in which order, is its own published table
+//! (`published_compatibility_matrix_rows.rs`): it may publish several rows for a
+//! source and none for another, so this suite reads the ladder a row carries rather
+//! than the row sequence.
 //!
 //! Asserted over a TABLE whose rows differ along what the rule generalises over —
 //! the source's lifecycle status, its build line (ZooKeeper mode, the `.tiered`
@@ -26,8 +30,6 @@
 //! (the shared harness in `tests/all/kafka_harness.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
-
-use service_com_amazonaws_kafka_kafka::state::new_cluster_kafka_versions;
 
 use crate::kafka_harness::{
     kafka_version_line as line, kafka_version_release as release, pct, poll_until_active,
@@ -153,23 +155,24 @@ fn offered(catalog: &BTreeMap<String, Vec<String>>, version: &str) -> bool {
         .is_some_and(|statuses| statuses.iter().any(|status| status == ACTIVE))
 }
 
-/// The versions the service still INSTALLS on a running cluster: the offering a
-/// create of the standard brokers is admitted on, read from the create gate rather
-/// than from the matrix under test, so the expectation below is computed from a
-/// different derivation than the answer it judges.
-fn installed() -> Vec<&'static str> {
-    new_cluster_kafka_versions("kafka.m5.large").to_vec()
+/// The versions the service still OFFERS as an upgrade target: every version the
+/// catalog publishes an `ACTIVE` row for, read from the listing rather than from the
+/// matrix under test, so the expectation below is computed from a different
+/// publication than the answer it judges.
+fn offered_versions(catalog: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    catalog
+        .keys()
+        .filter(|version| offered(catalog, version))
+        .cloned()
+        .collect()
 }
 
 /// The ladder the published catalog implies for `source`, computed here from the
-/// catalog and the installed set: every installed version on the source's own line
+/// catalog: every version it still offers on the source's own line
 /// naming a strictly newer release, plus — at the one release the crossing is
 /// offered at — the `.kraft` version of that release. Independent of the source's
 /// lifecycle status, which is the rule under test.
-fn implied_ladder(
-    catalog: &BTreeMap<String, Vec<String>>,
-    source: &str,
-) -> BTreeSet<&'static str> {
+fn implied_ladder(catalog: &BTreeMap<String, Vec<String>>, source: &str) -> BTreeSet<String> {
     if !publishes_a_path_off(source) {
         return BTreeSet::new();
     }
@@ -182,7 +185,7 @@ fn implied_ladder(
         .map(|version| release(version))
         .max()
         .unwrap_or_default();
-    installed()
+    offered_versions(catalog)
         .into_iter()
         .filter(|target| match line(target) == line(source) {
             // The same line, further along it.
@@ -216,7 +219,7 @@ fn publishes_a_path_off(version: &str) -> bool {
 /// components, the `.tiered` storage line), in where they sit on the ZooKeeper line
 /// (the oldest `2.x` release, the middle, the patch release just above the oldest
 /// installed version) and in release era — including versions the report this rule
-/// came from does not cite (`2.6.3`, `2.7.0`, `2.8.2.tiered`, `3.6.0.1`).
+/// came from does not cite (`2.6.3`, `2.7.0`, `2.8.2.tiered`, `2.2.1`).
 #[tokio::test]
 async fn a_deprecated_source_carries_the_ladder_of_its_own_line() {
     let emulator = Emulator::new();
@@ -225,12 +228,12 @@ async fn a_deprecated_source_carries_the_ladder_of_its_own_line() {
 
     let rows: &[(&str, &[&str])] = &[
         ("2.1.0", &["3.6.0", "3.7.x", "3.8.x", "3.9.x"]),
+        ("2.2.1", &["3.6.0", "3.7.x", "3.8.x", "3.9.x"]),
         ("2.4.1.1", &["3.6.0", "3.7.x", "3.8.x", "3.9.x"]),
         ("2.6.3", &["3.6.0", "3.7.x", "3.8.x", "3.9.x"]),
         ("2.7.0", &["3.6.0", "3.7.x", "3.8.x", "3.9.x"]),
         ("2.8.2.tiered", &["3.6.0", "3.7.x", "3.8.x", "3.9.x"]),
         ("3.5.1", &["3.6.0", "3.7.x", "3.8.x", "3.9.x"]),
-        ("3.6.0.1", &["3.7.x", "3.8.x", "3.9.x"]),
     ];
 
     for (source, ladder) in rows {
@@ -269,18 +272,21 @@ async fn a_deprecated_source_carries_the_ladder_of_its_own_line() {
         // And the ladder is the one the catalog itself implies, status aside.
         let implied = implied_ladder(&catalog, source);
         assert_eq!(
-            wanted,
-            implied.iter().copied().collect::<BTreeSet<&str>>(),
+            ladder
+                .iter()
+                .map(|target| (*target).to_string())
+                .collect::<BTreeSet<String>>(),
+            implied,
             "case source={source:?}: this row must state what the catalog implies, which is \
              {implied:?}"
         );
     }
 }
 
-/// RULE, exhaustively: every row the matrix publishes carries the ladder its line
-/// and release imply, whatever status the catalog publishes that source under — so
-/// no source is terminal merely because the service stopped offering it, and every
-/// source with installed software above it on its line carries a non-empty ladder.
+/// RULE, exhaustively: every row the matrix publishes names targets its line and
+/// release permit, whatever status the catalog publishes that source under — and no
+/// source is terminal merely because the service stopped offering it: a deprecated
+/// source with offered software above it on its line carries a non-empty ladder.
 #[tokio::test]
 async fn every_published_source_carries_its_lines_ladder_whatever_its_status() {
     let emulator = Emulator::new();
@@ -290,14 +296,22 @@ async fn every_published_source_carries_its_lines_ladder_whatever_its_status() {
     let mut deprecated_with_a_ladder = 0usize;
     for (source, targets) in &matrix {
         let implied = implied_ladder(&catalog, source);
-        let answered: BTreeSet<&str> = targets.iter().map(String::as_str).collect();
-        assert_eq!(
-            answered,
-            implied.iter().copied().collect::<BTreeSet<&str>>(),
-            "case source={source:?}: expected the ladder {implied:?}, got {targets:?}"
+        let answered: BTreeSet<String> = targets.iter().cloned().collect();
+        assert!(
+            answered.is_subset(&implied),
+            "case source={source:?}: every target must be one its line and release permit \
+             ({implied:?}), got {targets:?}"
         );
-        if !offered(&catalog, source) && !targets.is_empty() {
-            deprecated_with_a_ladder += 1;
+        if !offered(&catalog, source) {
+            assert_eq!(
+                targets.is_empty(),
+                implied.is_empty(),
+                "case source={source:?}: a deprecated source is terminal only when its line \
+                 offers nothing above it ({implied:?}), got {targets:?}"
+            );
+            if !targets.is_empty() {
+                deprecated_with_a_ladder += 1;
+            }
         }
     }
     assert!(
@@ -356,9 +370,10 @@ async fn only_a_source_with_nowhere_to_go_is_terminal() {
     );
 }
 
-/// RULE: the per-cluster form of the same reader answers the row the published
-/// table carries for the version that cluster RUNS — one derivation seen twice, so
-/// a client that reads either plans the same upgrade.
+/// RULE: the per-cluster form of the same reader answers about the version that
+/// cluster RUNS, naming the targets a row the published table carries for that
+/// version names — the table's own row order aside, which is the table's publication
+/// and not an answer about a version.
 ///
 /// Rows: a cluster on a ZooKeeper-mode source in the middle of its line, one at the
 /// release the crossing to KRaft is offered at, and one on the KRaft line.
@@ -381,15 +396,20 @@ async fn a_clusters_ladder_is_the_row_the_table_publishes() {
             reported, *source,
             "case {case}: the row must name the version the cluster runs, got {reported:?}"
         );
-        let from_table: &Vec<String> = table
+        let answered: BTreeSet<&String> = ladder.iter().collect();
+        let published: Vec<BTreeSet<&String>> = table
             .iter()
-            .find(|(row, _)| row.as_str() == *source)
-            .map(|(_, targets)| targets)
-            .unwrap_or_else(|| panic!("case {case}: the table must publish a row for {source:?}"));
-        assert_eq!(
-            &ladder, from_table,
-            "case {case}: the cluster's ladder must be the row the table publishes, got \
-             {ladder:?}"
+            .filter(|(row, _)| row.as_str() == *source)
+            .map(|(_, targets)| targets.iter().collect())
+            .collect();
+        assert!(
+            !published.is_empty(),
+            "case {case}: the table must publish a row for {source:?}"
+        );
+        assert!(
+            published.contains(&answered),
+            "case {case}: the cluster's ladder must name a published row's targets, got \
+             {ladder:?} against {published:?}"
         );
     }
 }

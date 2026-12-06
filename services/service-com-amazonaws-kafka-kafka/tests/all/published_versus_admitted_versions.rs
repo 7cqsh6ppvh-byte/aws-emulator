@@ -428,10 +428,11 @@ async fn a_published_row_is_not_a_version_an_operation_admits() {
     );
 }
 
-/// RULE: the published compatibility matrix is a table of the SAME published rows
+/// RULE: the published compatibility matrix names the same published VERSIONS
 /// — so the variant-line row the catalogue publishes is a source there too, and
 /// since the service does not offer it, it is terminal and no source may be
-/// upgraded onto it.
+/// upgraded onto it. WHICH rows that table publishes, and in which order, is its
+/// own publication (`published_compatibility_matrix_rows.rs`).
 #[tokio::test]
 async fn the_matrix_publishes_the_variant_line_row_as_a_terminal_source() {
     let emulator = Emulator::new();
@@ -469,22 +470,24 @@ async fn the_matrix_publishes_the_variant_line_row_as_a_terminal_source() {
         })
         .collect();
 
-    // One source row per published row, in published order.
+    // Every source the table publishes is a version the listing publishes.
     let sources: Vec<String> = entries.iter().map(|(source, _)| source.clone()).collect();
     let published_versions: Vec<String> = published
         .iter()
         .map(|(version, _)| version.clone())
         .collect();
-    assert_eq!(
-        sources, published_versions,
-        "the matrix must publish one source per published row, in published order"
-    );
+    for source in &sources {
+        assert!(
+            published_versions.contains(source),
+            "case source={source:?}: no published catalog row names this version, got \
+             {published_versions:?}"
+        );
+    }
 
     // Rows: the published versions whose line has no upgrade off it — the `link`
     // line, which is on no metadata-mode line at all, and the newest KRaft
     // version, which nothing newer is published beside.
-    for terminal in ["3.8.link", "4.2.x.kraft"] {
-        let targets: Vec<&Vec<String>> = entries
+    for terminal in ["3.8.link", "4.2.x.kraft"] {        let targets: Vec<&Vec<String>> = entries
             .iter()
             .filter(|(source, _)| source == terminal)
             .map(|(_, targets)| targets)

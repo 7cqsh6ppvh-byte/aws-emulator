@@ -288,10 +288,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             state.settled_replicator_in(&region, &input.replicator_arn, now)
         else {
             // A reference this endpoint resolves nothing for is reported as the
-            // absence it is, in the sentence this service answers for an absent
-            // resource, behind the member framing this surface states a
-            // parameter at fault with, and with that member named in
-            // `invalidParameter`.
+            // absence it is, in the one fixed sentence this service answers for an
+            // absent resource, with that member named in `invalidParameter` and no
+            // qualifier in front of the sentence.
             return Err(UpdateReplicationInfoErrorModeled::NotFoundException(
                 crate::state::replicator_resolves_to_nothing(),
             )

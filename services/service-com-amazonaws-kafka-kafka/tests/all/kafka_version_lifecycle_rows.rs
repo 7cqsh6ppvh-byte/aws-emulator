@@ -166,19 +166,19 @@ async fn a_version_published_under_two_statuses_is_served_on_both_rows() {
 /// RULE: a second row for a version changes no answer ABOUT that version: the
 /// version set is de-duplicated, so a version the catalog publishes an `ACTIVE`
 /// row for is offered exactly once wherever the service answers about versions —
-/// the upgrade matrix's target lists, the valid-value list a refusal carries — and
+/// the upgrade table's target lists, the valid-value list a refusal carries — and
 /// the create gate judges it by the version too, admitting exactly the versions
-/// that refusal lists. The matrix's SOURCES are the catalog's rows instead: that
-/// answer publishes the table rather than answering about one version, so a
-/// version published twice is a source twice.
+/// that refusal lists. The upgrade table's SOURCES are its OWN publication instead:
+/// that answer publishes a table rather than answering about one version, so it may
+/// publish a version on several rows or on none
+/// (`published_compatibility_matrix_rows.rs`).
 #[tokio::test]
 async fn a_second_row_changes_no_answer_about_the_version() {
     let emulator = Emulator::new();
     let catalog = published_rows(&emulator).await;
     let versions = distinct_versions(&catalog);
 
-    // The upgrade matrix publishes one entry per published ROW, in published
-    // order.
+    // The upgrade table publishes its own rows, each naming a published version.
     let matrix = emulator
         .call("GET", "/v1/compatible-kafka-versions", None)
         .await;
@@ -200,18 +200,35 @@ async fn a_second_row_changes_no_answer_about_the_version() {
         })
         .collect();
     let published: Vec<String> = catalog.iter().map(|(version, _)| version.clone()).collect();
-    assert_eq!(
-        sources, published,
-        "the matrix must publish one entry per published row, in published order"
-    );
-    for version in &versions {
-        let rows = published.iter().filter(|row| *row == version).count();
-        let occurrences = sources.iter().filter(|source| *source == version).count();
-        assert_eq!(
-            occurrences, rows,
-            "case version={version:?}: expected one matrix entry per published row ({rows}), \
-             got {occurrences}"
+    for source in &sources {
+        assert!(
+            published.contains(source),
+            "case source={source:?}: a table source must be a published version, got {published:?}"
         );
+    }
+    // Each target list names a version once: a second catalog row for a version
+    // never doubles it in an answer ABOUT versions.
+    for entry in matrix
+        .at("/compatibleKafkaVersions")
+        .as_array()
+        .unwrap_or_else(|| panic!("expected a compatibleKafkaVersions list, got {}", matrix.body))
+    {
+        let targets: Vec<&str> = entry["targetVersions"]
+            .as_array()
+            .unwrap_or_else(|| panic!("an entry without targetVersions: {entry}"))
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .unwrap_or_else(|| panic!("a non-string target version: {entry}"))
+            })
+            .collect();
+        for (index, target) in targets.iter().enumerate() {
+            assert!(
+                !targets[..index].contains(target),
+                "case target={target:?}: a target is named once per row, got {targets:?}"
+            );
+        }
     }
 
     // The valid-value list a refusal carries is drawn from that same de-duplicated
@@ -292,10 +309,10 @@ async fn a_second_row_changes_no_answer_about_the_version() {
                 created.body
             ),
         }
-        // Whichever of the two it is, the version is answered about by the VERSION
-        // rather than by its last row: the matrix offers it as a target exactly
-        // when the service still SHIPS it — the set that same refusal lists —
-        // since an in-place update installs the software the service ships.
+        // Whichever of the two it is, a version the published table names as a
+        // target is one the service still OFFERS: the table may name a line a
+        // standard create does not admit (the refusal's list is narrower), but it
+        // names no version the catalog has stopped publishing as offered.
         let offered_as_target = matrix
             .at("/compatibleKafkaVersions")
             .as_array()
@@ -306,11 +323,13 @@ async fn a_second_row_changes_no_answer_about_the_version() {
                     .as_array()
                     .is_some_and(|targets| targets.iter().any(|target| target == version))
             });
-        assert_eq!(
-            offered_as_target,
-            listed.contains(&version),
-            "case version={version:?}: a version the service ships is an upgrade target and one \
-             it has stopped shipping is no source's target, whatever its rows say, got {}",
+        let still_offered = published_statuses(&catalog, version)
+            .iter()
+            .any(|status| *status == ACTIVE);
+        assert!(
+            !offered_as_target || still_offered,
+            "case version={version:?}: a version the catalog no longer publishes as offered is \
+             no source's target, whatever its rows say, got {}",
             matrix.body
         );
     }

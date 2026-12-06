@@ -9,9 +9,8 @@
 //! about the resource and nothing of the request, whatever family the ARN names; the input
 //! member that carried the reference is reported in `invalidParameter`, which is the member
 //! the model declares for naming it. One condition, one sentence, with the attribution where
-//! the model puts it — introduced, on the surfaces that state a parameter at fault that way
-//! (the REPLICATOR APIs, RECORDED), by that surface's `Invalid parameter <member>: ` framing
-//! and by nothing else.
+//! the model puts it — and with nothing in front of the sentence on any surface of this
+//! service, the replicator APIs included.
 //!
 //! The rows span what the rule generalises over: the resource family the ARN names
 //! (cluster, replicator), the operation that resolves it (both cluster readers, both
@@ -28,25 +27,6 @@ use crate::kafka_harness::{pct, Emulator, Reply, ACCOUNT, REGION};
 /// rather than imported from the service, so an assertion cannot agree with a constant
 /// that is wrong.
 const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
-
-/// How the surface a row addresses states a parameter at fault: bare, the sentence alone
-/// (the cluster APIs and every other family whose refusals carry no member framing), or
-/// behind the `Invalid parameter <member>: ` framing the replicator APIs introduce it with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Framing {
-    Bare,
-    Parameter,
-}
-
-/// The whole message a call that resolved nothing answers: the service's one sentence, in
-/// the framing that surface states a parameter at fault with. The member at fault travels in
-/// `invalidParameter` either way.
-fn expected_message(framing: Framing, member: &str) -> String {
-    match framing {
-        Framing::Bare => RESOURCE_NOT_FOUND.to_string(),
-        Framing::Parameter => format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}"),
-    }
-}
 
 /// The wire name of the member a CLUSTER call carries its target's ARN in.
 const CLUSTER_ARN_MEMBER: &str = "clusterArn";
@@ -69,16 +49,13 @@ fn never_minted_arn(region: &str, resource_type: &str, name: &str) -> String {
     format!("arn:aws:kafka:{region}:{ACCOUNT}:{resource_type}/{name}/{ISSUED_IDENTIFIER}")
 }
 
-/// One row: the case, the request to make, and the member the refusal must blame — which is
-/// also what decides how the sentence is introduced.
+/// One row: the case, the request to make, and the member the refusal must blame.
 struct Row {
     case: String,
     method: &'static str,
     uri: String,
     body: Option<Value>,
     member: &'static str,
-    /// How the surface the row addresses introduces that member in the message.
-    framing: Framing,
     /// The ARN the request carries, which must appear nowhere in the message.
     reference: String,
 }
@@ -95,7 +72,6 @@ fn rows() -> Vec<Row> {
             uri: format!("/v1/clusters/{}", pct(&cluster)),
             body: None,
             member: CLUSTER_ARN_MEMBER,
-            framing: Framing::Bare,
             reference: cluster.clone(),
         });
         rows.push(Row {
@@ -104,7 +80,6 @@ fn rows() -> Vec<Row> {
             uri: format!("/api/v2/clusters/{}", pct(&cluster)),
             body: None,
             member: CLUSTER_ARN_MEMBER,
-            framing: Framing::Bare,
             reference: cluster.clone(),
         });
         rows.push(Row {
@@ -113,7 +88,6 @@ fn rows() -> Vec<Row> {
             uri: format!("/replication/v1/replicators/{}", pct(&replicator)),
             body: None,
             member: REPLICATOR_ARN_MEMBER,
-            framing: Framing::Parameter,
             reference: replicator.clone(),
         });
         rows.push(Row {
@@ -122,7 +96,6 @@ fn rows() -> Vec<Row> {
             uri: format!("/replication/v1/replicators/{}", pct(&replicator)),
             body: None,
             member: REPLICATOR_ARN_MEMBER,
-            framing: Framing::Parameter,
             reference: replicator.clone(),
         });
         rows.push(Row {
@@ -141,18 +114,17 @@ fn rows() -> Vec<Row> {
                 "targetKafkaClusterArn": never_minted_arn(region, "cluster", "target"),
             })),
             member: REPLICATOR_ARN_MEMBER,
-            framing: Framing::Parameter,
             reference: replicator.clone(),
         });
     }
     rows
 }
 
-/// Assert `reply` is the 404 the rule calls for: that one sentence as the message, in the
-/// surface's framing, the member at fault in `invalidParameter`, and nothing of the request
+/// Assert `reply` is the 404 the rule calls for: that one sentence as the WHOLE message, the
+/// member at fault in `invalidParameter`, and nothing of the request
 /// in the text.
-fn assert_not_found(reply: &Reply, case: &str, member: &str, framing: Framing, reference: &str) {
-    let expected = expected_message(framing, member);
+fn assert_not_found(reply: &Reply, case: &str, member: &str, reference: &str) {
+    let expected = RESOURCE_NOT_FOUND;
     assert_eq!(
         (reply.status, reply.error_code()),
         (404, "NotFoundException"),
@@ -183,14 +155,13 @@ fn assert_not_found(reply: &Reply, case: &str, member: &str, framing: Framing, r
 }
 
 /// RULE: one sentence for one condition, across the families and the operations that
-/// resolve a reference — bare, or behind the framing its surface states a parameter at fault
-/// with.
+/// resolve a reference — bare on every surface of this service.
 #[tokio::test]
 async fn every_family_words_an_unresolvable_reference_alike() {
     let emulator = Emulator::new();
     for row in rows() {
         let reply = emulator.call(row.method, &row.uri, row.body.clone()).await;
-        assert_not_found(&reply, &row.case, row.member, row.framing, &row.reference);
+        assert_not_found(&reply, &row.case, row.member, &row.reference);
     }
 }
 
@@ -271,7 +242,6 @@ async fn a_released_replicator_is_worded_like_one_never_minted() {
         &reply,
         "DescribeReplicator on a replicator this endpoint released",
         REPLICATOR_ARN_MEMBER,
-        Framing::Parameter,
         &held,
     );
 }

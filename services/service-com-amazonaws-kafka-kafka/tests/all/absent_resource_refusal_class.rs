@@ -8,21 +8,21 @@
 //! there — asserted over tables rather than over one request:
 //!
 //! 1. The refusal CLASS follows what could GRANT the call. The grant for a call
-//!    that MANAGES a client connection made over the multi-VPC private connectivity
-//!    surface — the surface a cluster's own resource-based policy is attached for —
+//!    over the multi-VPC private connectivity surface — the surface a cluster's own
+//!    resource-based policy is attached for, whether the call CONFIGURES it or manages a
+//!    client connection made over it —
 //!    can rest on a document that lives ON the target cluster, and a cluster this
 //!    endpoint holds no record of carries no document at all: such a call reaches no
 //!    grant and is refused by the IAM layer (HTTP 403, `AccessDeniedException`, the
 //!    sentence naming the calling principal, the action and the ARN as submitted,
 //!    closing on the clause for a decision no resource-based policy allowed). Every
-//!    other cluster-scoped call — the connectivity CONFIGURATION among them, which no
-//!    cluster policy grants — rests on the caller's own identity-based documents,
+//!    other cluster-scoped call rests on the caller's own identity-based documents,
 //!    which are in force whether or not the cluster exists, so it reports the absence
 //!    as the absence it is.
 //! 2. That report is ONE answer for every resource family of this service whose
 //!    reader models it: HTTP 404 `NotFoundException` whose message is the
-//!    service's single fixed sentence — which the replicator surface introduces with
-//!    the member at fault, as it introduces every parameter at fault — with the input
+//!    service's single fixed sentence — on the replicator surface as on every other, with
+//!    nothing in front of it — with the input
 //!    member that carried the
 //!    reference named in `invalidParameter`, the member the model declares for that
 //!    attribution ("The parameter that caused the error"), and no part of the
@@ -92,39 +92,13 @@ fn kafka_arn(region: &str, account: &str, resource_type: &str, name: &str, ident
     format!("arn:aws:kafka:{region}:{account}:{resource_type}/{name}/{identifier}")
 }
 
-/// How the surface a row addresses states the parameter at fault: bare, the sentence
-/// alone (the cluster, channel, cluster-operation and VPC-connection surfaces), or
-/// behind the `Invalid parameter <member>: ` framing the replicator surface
-/// introduces every parameter at fault with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Framing {
-    Bare,
-    Parameter,
-}
-
-/// The whole message a call that resolved nothing answers: the one fixed sentence, in the
-/// framing the surface it addresses states a parameter at fault with. The member at fault
-/// travels in `invalidParameter` either way.
-fn absence_message(framing: Framing, member: &str) -> String {
-    match framing {
-        Framing::Bare => RESOURCE_NOT_FOUND.to_string(),
-        Framing::Parameter => format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}"),
-    }
-}
-
-/// Assert `reply` reported an absence: the fixed sentence for `member` as the WHOLE
+/// Assert `reply` reported an absence: the fixed sentence as the WHOLE
 /// message, `member` named in `invalidParameter`, and nothing of `reference` in the text.
-fn assert_reported_absent(
-    reply: &Reply,
-    case: &str,
-    member: &str,
-    framing: Framing,
-    reference: &str,
-) {
-    let expected = absence_message(framing, member);
+fn assert_reported_absent(reply: &Reply, case: &str, member: &str, reference: &str) {
+    let expected = RESOURCE_NOT_FOUND;
     assert_eq!(
         (reply.status, reply.error_code(), reply.error_message()),
-        (NOT_FOUND_STATUS, NOT_FOUND_CODE, expected.as_str()),
+        (NOT_FOUND_STATUS, NOT_FOUND_CODE, expected),
         "case {case:?}: expected {NOT_FOUND_STATUS} {NOT_FOUND_CODE} {expected:?}, \
          got {} {}",
         reply.status,
@@ -181,10 +155,10 @@ fn cluster_calls() -> Vec<ClusterCall> {
                 "currentVersion": VERSION_TOKEN,
                 "connectivityInfo": { "publicAccess": { "type": "DISABLED" } },
             })),
-            // The CONFIGURATION of that surface is not one of the actions a cluster
-            // policy governs, so the caller's own documents are what grant it and they
-            // hold whether or not the cluster exists.
-            grant_can_rest_on_the_targets_own_policy: false,
+            // The CONFIGURATION of that surface is the surface a cluster policy is
+            // attached for too, so the document that can grant it lives ON the target
+            // cluster, which a cluster this endpoint holds no record of carries none of.
+            grant_can_rest_on_the_targets_own_policy: true,
         },
         ClusterCall {
             operation: "RejectClientVpcConnection",
@@ -320,7 +294,7 @@ async fn the_refusal_for_an_absent_cluster_follows_the_surface_the_call_acts_on(
                     target,
                 );
             } else {
-                assert_reported_absent(&reply, &case, "clusterArn", Framing::Bare, target);
+                assert_reported_absent(&reply, &case, "clusterArn", target);
             }
         }
     }
@@ -334,8 +308,6 @@ struct Reference {
     uri: String,
     body: Option<Value>,
     member: &'static str,
-    /// How the surface it addresses introduces that member in the message.
-    framing: Framing,
     reference: String,
 }
 
@@ -364,7 +336,6 @@ fn references() -> Vec<Reference> {
                     uri: format!("/replication/v1/replicators/{}", pct(&arn)),
                     body: None,
                     member: "replicatorArn",
-                    framing: Framing::Parameter,
                     reference: arn.clone(),
                 });
                 rows.push(Reference {
@@ -373,7 +344,6 @@ fn references() -> Vec<Reference> {
                     uri: format!("/replication/v1/replicators/{}", pct(&arn)),
                     body: None,
                     member: "replicatorArn",
-                    framing: Framing::Parameter,
                     reference: arn.clone(),
                 });
                 rows.push(Reference {
@@ -396,7 +366,6 @@ fn references() -> Vec<Reference> {
                         ),
                     })),
                     member: "replicatorArn",
-                    framing: Framing::Parameter,
                     reference: arn,
                 });
             }
@@ -412,7 +381,6 @@ fn references() -> Vec<Reference> {
         uri: format!("/api/v2/clusters/{}", pct(&cluster)),
         body: None,
         member: "clusterArn",
-        framing: Framing::Bare,
         reference: cluster.clone(),
     });
     rows.push(Reference {
@@ -431,7 +399,6 @@ fn references() -> Vec<Reference> {
         ),
         body: None,
         member: "clusterArn",
-        framing: Framing::Bare,
         reference: cluster.clone(),
     });
     let operation_arn = format!(
@@ -444,7 +411,6 @@ fn references() -> Vec<Reference> {
         uri: format!("/api/v2/operations/{}", pct(&operation_arn)),
         body: None,
         member: "clusterOperationArn",
-        framing: Framing::Bare,
         reference: operation_arn,
     });
     let connection = format!(
@@ -457,7 +423,6 @@ fn references() -> Vec<Reference> {
         uri: format!("/v1/vpc-connection/{}", pct(&connection)),
         body: None,
         member: "vpcConnectionArn",
-        framing: Framing::Bare,
         reference: connection,
     });
 
@@ -477,6 +442,6 @@ async fn every_family_reports_an_unresolvable_reference_in_the_one_fixed_sentenc
     );
     for row in rows {
         let reply = emulator.call(row.method, &row.uri, row.body.clone()).await;
-        assert_reported_absent(&reply, &row.case, row.member, row.framing, &row.reference);
+        assert_reported_absent(&reply, &row.case, row.member, &row.reference);
     }
 }

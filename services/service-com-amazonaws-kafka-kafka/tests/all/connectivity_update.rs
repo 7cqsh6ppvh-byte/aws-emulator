@@ -23,7 +23,6 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::authorization::caller_principal;
-use service_com_amazonaws_kafka_kafka::state::{CLUSTER_ARN_MEMBER, RESOURCE_NOT_FOUND_MESSAGE};
 
 use crate::cluster_lifecycle::BOOTSTRAP_MEMBERS;
 use crate::kafka_harness::{
@@ -504,8 +503,9 @@ async fn an_absent_cluster_gets_one_wording_from_every_operation() {
 
 /// RULE: a connectivity update is refused — changing nothing — for a `ClusterArn`
 /// this endpoint cannot parse (`BadRequestException`), for a well-formed one its
-/// region holds no cluster for (`NotFoundException`: the absence is reported as the
-/// absence it is), for a cluster that is not
+/// region holds no cluster for (the authorization refusal: the document that could
+/// grant a call over this surface lives ON the target cluster, and there is none),
+/// for a cluster that is not
 /// `ACTIVE`, for a `CurrentVersion` that is not the one the cluster is at, and for
 /// a request that names neither thing the operation can change.
 #[tokio::test]
@@ -555,7 +555,8 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
     // empty region are cluster references identifying no cluster, which
     // authorization refuses before anything resolves; then a well-formed ARN no
     // cluster holds, and this cluster's own ARN seen from another region's
-    // endpoint — both of which resolve to nothing and are reported absent.
+    // endpoint — both of which carry no document for a call over the connectivity
+    // surface, so both reach no grant.
     let rows: Vec<(&str, String, &str, Value, u16, &str)> = vec![
         (
             "not-an-arn",
@@ -604,16 +605,16 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
             ),
             REGION,
             json!({ "currentVersion": version, "connectivityInfo": connectivity }),
-            404,
-            "NotFoundException",
+            403,
+            "AccessDeniedException",
         ),
         (
             "another-region",
             arn.clone(),
             "us-east-1",
             json!({ "currentVersion": version, "connectivityInfo": connectivity }),
-            404,
-            "NotFoundException",
+            403,
+            "AccessDeniedException",
         ),
         (
             "stale-version",
@@ -668,10 +669,10 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
         }
     }
 
-    // A cluster this endpoint's Region holds no record of is reported ABSENT: what
-    // grants this call are the caller's own identity-based documents, which hold
-    // whether or not the cluster exists, so there is no document on the target for
-    // the absence to be reported as a withheld grant instead.
+    // A cluster this endpoint's Region holds no record of carries no resource-based
+    // policy, and that document is what can grant a call over the surface clients
+    // reach the brokers over: the call reaches no grant, and is refused over the ARN
+    // as submitted rather than told whether the cluster is there.
     let absent_arn = format!(
         "arn:aws:kafka:{REGION}:{ACCOUNT}:cluster/absent/11111111-2222-4333-8444-555555555555-1"
     );
@@ -684,14 +685,22 @@ async fn update_connectivity_refuses_what_it_cannot_apply() {
     .await;
     assert_eq!(
         absent.body["message"].as_str(),
-        Some(RESOURCE_NOT_FOUND_MESSAGE),
-        "case absent-cluster: expected the service's not-found sentence, got {}",
+        Some(
+            format!(
+                "User: {} is not authorized to perform: kafka:UpdateConnectivity on resource: \
+                 {absent_arn} because no resource-based policy allows the \
+                 kafka:UpdateConnectivity action",
+                caller_principal()
+            )
+            .as_str()
+        ),
+        "case absent-cluster: expected the authorization refusal's wording, got {}",
         absent.body
     );
     assert_eq!(
-        absent.body["invalidParameter"].as_str(),
-        Some(CLUSTER_ARN_MEMBER),
-        "case absent-cluster: expected the refusal to name {CLUSTER_ARN_MEMBER} at fault, got {}",
+        absent.body["invalidParameter"],
+        Value::Null,
+        "case absent-cluster: an authorization refusal names no parameter at fault, got {}",
         absent.body
     );
 

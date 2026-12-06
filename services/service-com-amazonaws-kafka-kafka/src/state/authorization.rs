@@ -82,29 +82,29 @@
 //! ARN names ([`TargetReading::decided_by_the_targets_account`]). The caller's own
 //! identity-based decision is taken for it exactly as for every other target.
 //!
-//! An operation that MANAGES a client VPC connection made over the surface clients
-//! REACH a cluster over is decided one step further
-//! ([`no_resource_policy_for_cluster`]). Multi-VPC private connectivity is the
+//! An operation over the surface clients REACH a cluster over — its CONFIGURATION,
+//! and the MANAGEMENT of a client VPC connection made over it — is decided one step
+//! further ([`no_resource_policy_for_cluster`]). Multi-VPC private connectivity is the
 //! surface a cluster's own resource-based policy is attached for, and the document
 //! that can grant such a call lives ON the target cluster: a cluster this endpoint
 //! holds no record of carries no document at all, so the call reaches no grant and
 //! the answer is the authorization refusal naming the ARN as submitted, rather than
-//! a report of what this registry holds. That is the recorded answer for
-//! `RejectClientVpcConnection`; `CreateVpcConnection`'s own target is decided the
-//! same way for a value it can hold no document on, and answered as an absence for a
-//! reference this endpoint simply holds no cluster under
-//! ([`authorize_target_cluster`]).
+//! a report of what this registry holds. That is this service's recorded answer for
+//! `RejectClientVpcConnection` and for `UpdateConnectivity`, each over a well-formed
+//! cluster ARN of the CALLER'S OWN account that a Region holds no cluster for;
+//! `CreateVpcConnection`'s own target is decided the same way for a value it can hold
+//! no document on, and answered as an absence for a reference this endpoint simply
+//! holds no cluster under ([`authorize_target_cluster`]) — its target being named in
+//! the BODY rather than ADDRESSED in a path label.
 //!
-//! CONFIGURING that surface is not one of them. `kafka:UpdateConnectivity` is not an
-//! action a cluster policy governs ([`CLUSTER_POLICY_ACTIONS`]), so what grants it
-//! are the caller's own identity-based documents, which are in force whether or not
-//! the cluster exists: this service's recorded answer for such a call against a
-//! well-formed cluster ARN of the CALLER'S OWN account that a Region holds no cluster
-//! for is the absence itself, the modelled `NotFoundException` naming the member that
-//! carried the reference. What its recorded authorization refusal reports instead is
-//! the target nothing this account holds can allow — an ARN of ANOTHER account, which
-//! is why that refusal closes on the clause naming a resource-based policy as what
-//! did not allow the action ([`authorize_action`]).
+//! [`CLUSTER_POLICY_ACTIONS`] is a different question and stays as Amazon MSK
+//! publishes it: it names the actions a STORED document is evaluated for once the
+//! cluster it is attached to has been resolved ([`authorize_cluster_policy`]), which
+//! is where the identity-based default deny is held back because that document can
+//! allow the call on its own. Which VALUES reach a grant at all is decided before any
+//! of that, from the request alone, and for the surface above it is decided on the
+//! submitted ARN: an action outside that list is still an action no document of this
+//! endpoint's can allow over a cluster it holds no record of.
 //!
 //! A call that CHANGES or REPORTS any other part of a cluster — its storage, its
 //! brokers, its monitoring, its security, its version, its own description — rests
@@ -690,8 +690,10 @@ fn no_grant_for_cluster<Eng: Send + Sync + 'static, E>(
     )
 }
 
-/// The refusal a call that MANAGES a client VPC connection of a cluster earns when
-/// this endpoint holds no cluster under the ARN it named.
+/// The refusal a call over a cluster's CLIENT-CONNECTIVITY surface earns when this
+/// endpoint holds no cluster under the ARN it named — its CONFIGURATION
+/// (`UpdateConnectivity`) as much as the MANAGEMENT of a client VPC connection made
+/// over it (`RejectClientVpcConnection`).
 ///
 /// Multi-VPC private connectivity is the surface a cluster's own resource-based
 /// policy is attached for,
@@ -702,7 +704,10 @@ fn no_grant_for_cluster<Eng: Send + Sync + 'static, E>(
 /// decision no resource-based policy allowed
 /// ([`::service_common::iam_authorization::not_authorized_by_resource_policy`]),
 /// naming the ARN exactly as the request submitted it — so a caller it refuses
-/// learns nothing about what this registry holds.
+/// learns nothing about what this registry holds. It is this service's recorded
+/// answer for both of those calls, and it is taken on the submitted ARN before the
+/// registry is resolved, which is a decision about the VALUE rather than about the
+/// stored document [`CLUSTER_POLICY_ACTIONS`] names the actions of.
 ///
 /// `operation` is the caller's own `Operation::NAME`, so the action can never drift
 /// from the operation taking the decision, and the principal is the one the
@@ -729,6 +734,12 @@ pub fn no_resource_policy_for_cluster<Eng: Send + Sync + 'static, E>(
 /// Spelled as API names, which is what the operations taking the decision pass as
 /// their own `Operation::NAME`; `kafka:` prefixed, they are the actions a stored
 /// document is evaluated for.
+///
+/// It is the list AWS publishes for that document, and NOT the list of calls whose
+/// absent target reaches no grant: whether a RESOLVED cluster's policy is consulted
+/// for an action is this list's question, while which submitted VALUES reach a grant
+/// at all is decided before the registry is read
+/// ([`no_resource_policy_for_cluster`]).
 pub const CLUSTER_POLICY_ACTIONS: [&str; 4] = [
     "CreateVpcConnection",
     "GetBootstrapBrokers",

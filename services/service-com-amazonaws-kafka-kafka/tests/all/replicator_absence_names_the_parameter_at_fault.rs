@@ -4,22 +4,21 @@
 //! where a client reads them: over the same `MultiServiceRouter` the emulator serves from
 //! (the shared `kafka_harness`).
 //!
-//! RULE: the surface that states a parameter at fault inside its message — the Replicator
-//! APIs, which say `Invalid parameter <member>: ` before every such refusal — states a
-//! reference that resolved to NOTHING that way too: HTTP 404 `NotFoundException` whose
-//! message is that framing of the member that carried the reference followed by the
-//! service's fixed sentence for an absent resource, with the same member reported in
-//! `invalidParameter` and no part of the request in the text. The families whose refusals
-//! frame no parameter in their message answer that sentence BARE, so which form a caller
-//! gets is the surface's and not the condition's.
+//! RULE: a reference that resolved to NOTHING is one answer on every surface of this
+//! service, the Replicator APIs included: HTTP 404 `NotFoundException` whose message is the
+//! service's fixed sentence for an absent resource and NOTHING else — the member that
+//! carried the reference reported in `invalidParameter`, where the model declares that
+//! attribution, and no part of the request in the text. The `Invalid parameter <member>: `
+//! qualifier the Replicator APIs put in front of a parameter they will not ACT ON does not
+//! introduce it: the resource is missing rather than the value unusable.
 //!
-//! The rows differ along what the rule generalises over: for the framed form, the operation
+//! The rows differ along what the rule generalises over: the operation
 //! that resolves a replicator by ARN (its reader, its delete and the replication update),
 //! the HTTP method that carries it, the name and identifier segments the ARN spells, the
 //! Region and the account it names, and HOW the endpoint comes to hold no replicator under
-//! the ARN — one it never minted, and one it minted here and released; for the bare form,
-//! the resource family (cluster, topic, channel, VPC connection, cluster policy) and the
-//! operation that resolves it.
+//! the ARN — one it never minted, and one it minted here and released; and the other
+//! resource families (cluster, topic, channel, VPC connection, cluster policy) with the
+//! operation that resolves each.
 
 use serde_json::{json, Value};
 
@@ -58,23 +57,6 @@ const OTHER_ACCOUNT: &str = "999999999999";
 /// Another Region, for the row served by an endpoint that could hold no such replicator.
 const OTHER_REGION: &str = "eu-central-1";
 
-/// How the surface a row addresses states the parameter at fault.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Framing {
-    /// The sentence alone, with the member reported only in `invalidParameter`.
-    Bare,
-    /// The sentence behind this surface's `Invalid parameter <member>: ` framing.
-    Parameter,
-}
-
-/// The WHOLE message the rule calls for, in `framing`, about `member`.
-fn expected_message(framing: Framing, member: &str) -> String {
-    match framing {
-        Framing::Bare => ABSENT_SENTENCE.to_string(),
-        Framing::Parameter => format!("Invalid parameter {member}: {ABSENT_SENTENCE}"),
-    }
-}
-
 /// An Amazon MSK ARN of `region` and `account` naming `resource` — the form this service
 /// mints, for something it never minted.
 fn kafka_arn(region: &str, account: &str, resource: &str) -> String {
@@ -86,14 +68,14 @@ fn replicator_arn(region: &str, account: &str, name: &str, identifier: &str) -> 
     kafka_arn(region, account, &format!("replicator/{name}/{identifier}"))
 }
 
-/// Assert `reply` is the 404 the rule calls for: `framing`'s message about `member`, that
-/// member in `invalidParameter`, and nothing of `reference`, the Region or the account in
-/// the text.
-fn assert_absent(reply: &Reply, case: &str, member: &str, framing: Framing, reference: &str) {
-    let expected = expected_message(framing, member);
+/// Assert `reply` is the 404 the rule calls for: the service's one sentence as the WHOLE
+/// message, `member` in `invalidParameter`, and nothing of `reference`, the Region or the
+/// account in the text.
+fn assert_absent(reply: &Reply, case: &str, member: &str, reference: &str) {
+    let expected = ABSENT_SENTENCE;
     assert_eq!(
         (reply.status, reply.error_code(), reply.error_message()),
-        (404, "NotFoundException", expected.as_str()),
+        (404, "NotFoundException", expected),
         "case {case:?}: expected 404 NotFoundException {expected:?}, got {} {}",
         reply.status,
         reply.body
@@ -147,7 +129,7 @@ fn replicator_calls(
 }
 
 /// Address `arn` through every operation that resolves a replicator on its own path, from an
-/// endpoint serving `region`, and assert each answer takes the framed form.
+/// endpoint serving `region`, and assert each answer carries the one unqualified sentence.
 async fn assert_every_replicator_path(
     emulator: &Emulator,
     case: &str,
@@ -168,17 +150,17 @@ async fn assert_every_replicator_path(
             &reply,
             &format!("{operation}: {case}"),
             REPLICATOR_ARN_MEMBER,
-            Framing::Parameter,
             arn,
         );
     }
 }
 
-/// RULE, on the surface that frames the parameter: whatever a well-formed replicator ARN
+/// RULE, on the replicator surface: whatever a well-formed replicator ARN
 /// spells, and whichever of its operations is called, a reference this endpoint resolves no
-/// replicator for carries the framed message.
+/// replicator for carries the one fixed sentence with the parameter named only in
+/// `invalidParameter`.
 #[tokio::test]
-async fn a_replicator_reference_that_resolves_to_nothing_names_the_parameter_in_the_message() {
+async fn a_replicator_reference_that_resolves_to_nothing_names_the_parameter_in_the_attribution() {
     let emulator = Emulator::new();
 
     // Every way a well-formed replicator ARN can name no replicator of the endpoint that is
@@ -305,11 +287,11 @@ async fn a_released_replicator_is_worded_like_one_never_minted() {
     .await;
 }
 
-/// RULE, the CONTRAST that makes it the surface's and not the condition's: the families
-/// whose refusals frame no parameter in their message answer the same sentence BARE for the
-/// same condition, with the member at fault reported only in `invalidParameter`.
+/// RULE, the other end of the generalisation: the other resource families answer the SAME
+/// sentence for the same condition, with the member at fault reported in `invalidParameter`
+/// — so the answer is the condition's and not one surface's.
 #[tokio::test]
-async fn the_families_that_frame_no_parameter_answer_the_sentence_bare() {
+async fn every_other_family_answers_the_same_sentence() {
     let emulator = Emulator::new();
     let cluster = kafka_arn(
         REGION,
@@ -380,6 +362,6 @@ async fn the_families_that_frame_no_parameter_answer_the_sentence_bare() {
 
     for (case, method, uri, member, reference) in &rows {
         let reply = emulator.call(method, uri, None).await;
-        assert_absent(&reply, case, member, Framing::Bare, reference);
+        assert_absent(&reply, case, member, reference);
     }
 }

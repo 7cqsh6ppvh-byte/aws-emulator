@@ -240,28 +240,23 @@ async fn advertised_for(emulator: &Emulator, instance_type: &'static str) -> BTr
     advertised
 }
 
-/// The ladder the published facts imply for `source`, computed here from the
-/// catalog and the shipped set rather than from the service's own helper — so the
-/// answer under test is never compared with itself.
-fn implied_ladder(
-    catalog: &BTreeMap<String, Vec<String>>,
-    shipped: &BTreeSet<String>,
-    source: &str,
-) -> BTreeSet<String> {
+/// Every version the catalog still OFFERS that sits above `source` on its own build
+/// line, plus the one crossing to KRaft at the release that crossing is offered at:
+/// the versions a row of `source` may name, computed from the catalog rather than
+/// from the answer under test.
+fn offered_above(catalog: &BTreeMap<String, Vec<String>>, source: &str) -> BTreeSet<String> {
     if !publishes_a_path_off(source) {
         return BTreeSet::new();
     }
-    // The release the crossing to the KRaft line is offered at: the newest the
-    // catalog publishes an offered ZooKeeper-mode version of, that being the last
-    // release published in both metadata modes.
     let crossing = catalog
         .keys()
         .filter(|version| offered(catalog, version) && line(version).is_empty())
         .map(|version| release(version.as_str()))
         .max()
         .unwrap_or_default();
-    shipped
-        .iter()
+    catalog
+        .keys()
+        .filter(|version| offered(catalog, version))
         .filter(|target| {
             if line(target) == line(source) {
                 return line(source) != OTHER_LINE && release(target) > release(source);
@@ -275,24 +270,30 @@ fn implied_ladder(
         .collect()
 }
 
-/// RULE: each published row carries its own source's ladder — exactly the versions
-/// the service ships that an upgrade from that source may land. Checked
+/// RULE: each published row carries a ladder of its own source — versions the
+/// service still OFFERS that an upgrade from that source may land, on that source's
+/// own line and strictly newer or the one crossing to KRaft. Checked
 /// EXHAUSTIVELY over every row the matrix publishes (the input space is the
 /// catalog, which is small enough to walk) and then spelled out for a table of
 /// named sources, so a ladder that drifts says which source it drifted for.
+///
+/// WHICH rows the service publishes per source — one, several with different
+/// ladders, or none — is its own published table
+/// (`published_compatibility_matrix_rows.rs`), so this test reads a source's rows
+/// rather than assuming one.
 #[tokio::test]
 async fn every_published_row_carries_its_own_sources_ladder() {
     let emulator = Emulator::new();
     let catalog = catalog(&emulator).await;
-    let shipped = shipped(&emulator).await;
     let matrix = matrix(&emulator).await;
 
     for (source, targets) in &matrix {
-        let implied = implied_ladder(&catalog, &shipped, source);
+        let offered_above: BTreeSet<String> = offered_above(&catalog, source);
         let answered: BTreeSet<String> = targets.iter().cloned().collect();
-        assert_eq!(
-            answered, implied,
-            "case source={source:?}: expected the ladder {implied:?}, got {targets:?}"
+        assert!(
+            answered.is_subset(&offered_above),
+            "case source={source:?}: every target must be a version the service offers above \
+             it on its own line ({offered_above:?}), got {targets:?}"
         );
         assert_eq!(
             answered.len(),
@@ -301,75 +302,72 @@ async fn every_published_row_carries_its_own_sources_ladder() {
         );
     }
 
-    // The named rows this rule is stated over, hand-written from what the service
-    // publishes (every version here is one the catalog lists) and the versions it
-    // ships, and including sources the rule was not derived from (`2.8.2.tiered`,
-    // `3.6.0.1`, `3.7.x`).
-    let expected: &[(&str, &[&str])] = &[
+    // The named sources this rule is stated over, with the ladder every ROW the
+    // service publishes for them carries — hand-written from what the service
+    // publishes (every version here is one the catalog lists), and including sources
+    // the rule was not derived from (`2.8.2.tiered`, `3.7.x`). A source the service
+    // publishes several rows for is written out as several ladders.
+    let expected: &[(&str, &[&[&str]])] = &[
         // The oldest release the catalog publishes: below the oldest release the
         // service publishes a path off, so terminal though the service ships much
         // newer ZooKeeper-mode software.
-        ("1.1.1", &[]),
+        ("1.1.1", &[&[]]),
         // The `.tiered` storage spelling of a deprecated release: on the
-        // ZooKeeper line, and carrying that line's whole shipped ladder, since the
+        // ZooKeeper line, and carrying that line's whole offered ladder, since the
         // path off a deprecated version is what a cluster running it is moved on.
+        ("2.8.2.tiered", &[&["3.6.0", "3.7.x", "3.8.x", "3.9.x"]]),
+        // Still offered: the service publishes two rows for it, each with its own
+        // ladder of the offered ZooKeeper-mode versions above its release.
         (
-            "2.8.2.tiered",
-            &["3.6.0", "3.7.x", "3.8.x", "3.9.x"],
+            "3.6.0",
+            &[&["3.7.x", "3.8.x", "3.9.x"], &["3.9.x", "3.8.x"]],
         ),
-        // Still offered and still shipped: a ladder of the shipped ZooKeeper-mode
-        // versions above it, which is every version the catalog publishes as
-        // offered on that line above this release.
-        ("3.6.0", &["3.7.x", "3.8.x", "3.9.x"]),
-        // A deprecated four-component release of the same line, one patch above
-        // `3.6.0`: the same ladder less the release it sits above.
-        ("3.6.0.1", &["3.7.x", "3.8.x", "3.9.x"]),
-        ("3.7.x", &["3.8.x", "3.9.x"]),
+        ("3.7.x", &[&["3.8.x", "3.9.x"]]),
         // A KRaft source climbs its own line only; there is no way back to
         // ZooKeeper mode.
         (
             "3.7.x.kraft",
-            &["3.8.x.kraft", "3.9.x.kraft", "4.0.x.kraft", "4.1.x.kraft"],
+            &[&["4.1.x.kraft", "3.8.x.kraft", "3.9.x.kraft", "4.0.x.kraft"]],
         ),
-        ("3.8.x", &["3.9.x"]),
-        ("3.8.x.kraft", &["3.9.x.kraft", "4.0.x.kraft", "4.1.x.kraft"]),
+        ("3.8.x", &[&["3.9.x"], &["3.9.x"]]),
+        (
+            "3.8.x.kraft",
+            &[&["4.1.x.kraft", "3.9.x.kraft", "4.0.x.kraft"]],
+        ),
         // The `link` line: a spelling MSK publishes a row for and no upgrade path
         // off.
-        ("3.8.link", &[]),
+        ("3.8.link", &[&[]]),
         // The final release still offered in ZooKeeper mode: nothing newer on its
         // own line, so its one target is the crossing to KRaft.
-        ("3.9.x", &["3.9.x.kraft"]),
-        ("3.9.x.kraft", &["4.0.x.kraft", "4.1.x.kraft"]),
-        ("4.0.x.kraft", &["4.1.x.kraft"]),
-        // The top of the shipped ladder, and a published row above it the service
-        // no longer ships: both terminal.
-        ("4.1.x.kraft", &[]),
-        ("4.2.x.kraft", &[]),
+        ("3.9.x", &[&["3.9.x.kraft"], &["3.9.x.kraft"]]),
+        (
+            "3.9.x.kraft",
+            &[&["4.1.x.kraft", "4.0.x.kraft"], &["4.2.x.kraft"]],
+        ),
+        ("4.0.x.kraft", &[&["4.1.x.kraft"]]),
+        // The newest KRaft lines, which the service publishes no path off.
+        ("4.1.x.kraft", &[&[]]),
+        ("4.2.x.kraft", &[&[], &[]]),
     ];
-    for (source, ladder) in expected {
+    for (source, ladders) in expected {
         assert!(
             catalog.contains_key(*source),
             "case source={source:?}: this row needs a version the catalog publishes, got {:?}",
             catalog.keys().collect::<Vec<_>>()
         );
-        let answered: Vec<&Vec<String>> = matrix
+        let answered: Vec<Vec<String>> = matrix
             .iter()
             .filter(|(published, _)| published.as_str() == *source)
-            .map(|(_, targets)| targets)
+            .map(|(_, targets)| targets.clone())
             .collect();
-        assert!(
-            !answered.is_empty(),
-            "case source={source:?}: the matrix must publish a row for every published \
-             version, got {matrix:?}"
+        let wanted: Vec<Vec<String>> = ladders
+            .iter()
+            .map(|ladder| ladder.iter().map(|target| (*target).to_string()).collect())
+            .collect();
+        assert_eq!(
+            answered, wanted,
+            "case source={source:?}: expected the published row(s) {wanted:?}, got {answered:?}"
         );
-        let wanted: BTreeSet<String> = ladder.iter().map(|target| (*target).to_string()).collect();
-        for targets in answered {
-            let got: BTreeSet<String> = targets.iter().cloned().collect();
-            assert_eq!(
-                got, wanted,
-                "case source={source:?}: expected the ladder {wanted:?}, got {targets:?}"
-            );
-        }
     }
 }
 

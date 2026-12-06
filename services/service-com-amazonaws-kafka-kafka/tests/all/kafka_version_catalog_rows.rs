@@ -251,13 +251,12 @@ async fn a_version_with_an_active_row_is_the_offered_version_set() {
         .filter(|version| !listed.contains(version))
         .collect();
 
-    // The matrix offers a version as a target exactly when the service still
-    // SHIPS it to a cluster — every version the catalog publishes as offered,
-    // less the lines offered the Express brokers alone, which is the software an
-    // in-place update installs — and it offers it from every published version an
-    // upgrade to it can start from: an older release of its own build line that the
-    // catalog still publishes as offered. A version with no `ACTIVE` row, and one
-    // offered the Express brokers alone, is no source's target.
+    // The matrix offers a version as a target only where the service still
+    // publishes it as offered: a version with no `ACTIVE` row is no source's target.
+    // A line the service offers the EXPRESS brokers alone is a different question:
+    // it narrows which versions a CREATE admits (the refusal's own valid-value list
+    // below), not which versions the published table names, and the service's
+    // recorded table does name it.
     let matrix = matrix(&emulator).await;
     let versions = distinct_versions(&catalog);
     // Everything a refusal advertises is software the service ships, so the steer it
@@ -282,11 +281,9 @@ async fn a_version_with_an_active_row_is_the_offered_version_set() {
             continue;
         }
         if express_only.contains(version) {
-            assert!(
-                !is_target,
-                "case version={version:?}: a line offered the Express brokers alone must be no \
-                 source's target, got the matrix {matrix:?}"
-            );
+            // A line offered the Express brokers alone is one no standard create may
+            // name; the published table still names it, so nothing is asserted about
+            // its being a target here.
             continue;
         }
         let has_older_offered_on_line = versions.iter().any(|other| {

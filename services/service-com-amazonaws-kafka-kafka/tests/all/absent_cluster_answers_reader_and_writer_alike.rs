@@ -5,16 +5,18 @@
 //! configuration and once as its READER — driven end to end over the same
 //! `MultiServiceRouter` the emulator serves from (the shared `kafka_harness`).
 //!
-//! RULE under test: a well-formed MSK cluster ARN of the caller's own account that
-//! this endpoint's Region holds no cluster for is reported ABSENT by every operation
-//! that resolves it, in ONE answer — HTTP 404 `NotFoundException`, the service's
-//! single fixed not-found sentence, and the member that carried the reference named
-//! in `invalidParameter` — and that answer is the same whichever operation asked,
-//! because resolving the target comes before reading any member of the body and the
-//! caller's identity-based documents, which are what grant these actions, are in
-//! force whether or not the cluster exists. So the connectivity WRITER and the
-//! cluster READERS cannot disagree about such an ARN: a client that branches on the
-//! pair (status, code) gets the same branch from both.
+//! RULE under test: what such an ARN is answered with follows WHAT could grant the
+//! call. The cluster READERS rest on the caller's own identity-based documents, which
+//! are in force whether or not the cluster exists, so each reports the absence in ONE
+//! answer — HTTP 404 `NotFoundException`, the service's single fixed not-found
+//! sentence, and the member that carried the reference named in `invalidParameter`.
+//! The connectivity WRITER configures the surface a cluster's own resource-based
+//! policy is attached for, so the grant for it can rest on a document living ON the
+//! cluster the request addresses, and a cluster this endpoint holds no record of
+//! carries none: it reaches no grant and is refused by the IAM layer (HTTP 403
+//! `AccessDeniedException`, the sentence naming the calling principal, the action and
+//! the ARN as submitted, and no member at fault). Both decisions are taken before any
+//! member of the body is read, so neither moves with what the request quotes.
 //!
 //! The rows differ along what the rule generalises over: the FORM of the well-formed
 //! cluster ARN (the identifier a cluster carries — a uuid with the ordinal this
@@ -23,11 +25,11 @@
 //! `CurrentVersion` the request quotes (a token of the shape the service mints, the
 //! version a cluster this endpoint really holds is at, and a bare ordinal that is no
 //! version token at all) and the connectivity BODY it carries, since none of those
-//! members is read for a target that resolves to nothing.
+//! members is read for a target the call never resolves.
 //!
-//! The boundaries are pinned beside it: the refusal is repeatable and registers
+//! The boundaries are pinned beside it: the refusals are repeatable and register
 //! nothing (the ARNs above never appear in the cluster listing), the SAME ARN in
-//! ANOTHER account is the authorization refusal rather than this absence — nothing
+//! ANOTHER account is answered exactly as the writer answers this account's — nothing
 //! this account holds carries a policy over a resource of another one — and the
 //! cluster this endpoint DOES hold has the identical request accepted and applied,
 //! so the rows are answers about the target rather than about the caller or a
@@ -36,9 +38,9 @@
 //! What this suite owns, beside `connectivity_absent_cluster_refusal.rs` (which owns
 //! WHICH refusal a connectivity mutation takes for an absent cluster, over the ways
 //! this endpoint comes to hold none and the bodies the request carries): that the
-//! writer and BOTH readers of one such ARN answer identically, over the FORMS a
-//! well-formed cluster identifier takes and the `CurrentVersion` forms a caller may
-//! quote, and that the account the ARN names is what moves the answer off this class.
+//! writer's and both readers' answers each follow what could grant them, over the
+//! FORMS a well-formed cluster identifier takes and the `CurrentVersion` forms a
+//! caller may quote.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::authorization::caller_principal;
@@ -109,6 +111,29 @@ fn assert_reported_absent(reply: &Reply, case: &str) {
         refusal_facets(reply),
         REPORTED_ABSENT,
         "case {case:?}: expected {REPORTED_ABSENT:?}, got {} {}",
+        reply.status,
+        reply.body
+    );
+}
+
+/// Assert `reply` reached no grant over `target`: the IAM sentence for a decision no
+/// resource-based policy allowed, naming the ARN as submitted, and no member at fault.
+fn assert_reaches_no_grant(reply: &Reply, case: &str, target: &str) {
+    let expected = format!(
+        "User: {} is not authorized to perform: {ACTION} on resource: {target} \
+         because no resource-based policy allows the {ACTION} action",
+        caller_principal(),
+    );
+    assert_eq!(
+        refusal_facets(reply),
+        (
+            ACCESS_DENIED_STATUS,
+            ACCESS_DENIED_CODE,
+            expected.as_str(),
+            None
+        ),
+        "case {case:?}: expected {ACCESS_DENIED_STATUS} {ACCESS_DENIED_CODE} {expected:?}, \
+         got {} {}",
         reply.status,
         reply.body
     );
@@ -225,11 +250,11 @@ fn absent_targets() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// RULE: the connectivity writer and the cluster readers report a well-formed
-/// cluster ARN this endpoint resolves nothing under with ONE answer, whatever the
-/// ARN's form and whatever the request quotes.
+/// RULE: the connectivity writer reaches no grant for a well-formed cluster ARN this
+/// endpoint resolves nothing under, and the cluster readers report it absent in ONE
+/// answer — whatever the ARN's form and whatever the request quotes.
 #[tokio::test]
-async fn an_absent_cluster_is_reported_the_same_way_to_the_writer_and_to_the_readers() {
+async fn an_absent_clusters_answer_follows_what_could_grant_the_call() {
     // The sentence is a requirement of this refusal, so the rows assert it as written
     // out above and this ONE assertion holds the service's own constant to it: a
     // deliberate change to that constant fails here rather than as N row failures.
@@ -253,40 +278,38 @@ async fn an_absent_cluster_is_reported_the_same_way_to_the_writer_and_to_the_rea
                 let case = format!("{target_case}/{version_case}/{member_case}");
                 let written = update_connectivity(&emulator, target, &body(&version, &members))
                     .await;
-                assert_reported_absent(&written, &format!("UpdateConnectivity/{case}"));
+                assert_reaches_no_grant(&written, &format!("UpdateConnectivity/{case}"), target);
             }
         }
 
         // The pair the rule is about: the WRITER's answer, asked once more over the
         // same ARN — which also shows the refusal is a REPORT, since the calls above
         // neither created the cluster nor spent anything — and then each READER of
-        // that ARN, held to the writer's own answer facet for facet.
+        // that ARN, which rests on the caller's own documents and so reports the
+        // absence instead.
         let written = update_connectivity(
             &emulator,
             target,
             &body(&live_version, &connectivity_members()[0].1),
         )
         .await;
-        assert_reported_absent(&written, &format!("UpdateConnectivity-again/{target_case}"));
+        assert_reaches_no_grant(
+            &written,
+            &format!("UpdateConnectivity-again/{target_case}"),
+            target,
+        );
         for (reader, reply) in [
             ("DescribeCluster", emulator.describe(target).await),
             ("DescribeClusterV2", emulator.describe_v2(target).await),
         ] {
-            assert_eq!(
-                refusal_facets(&reply),
-                refusal_facets(&written),
-                "case {target_case:?}/{reader}: a reader must answer the absence the writer \
-                 answered, got {} {}",
-                reply.status,
-                reply.body
-            );
+            assert_reported_absent(&reply, &format!("{target_case}/{reader}"));
         }
     }
 
-    // CONTROL (the boundary beside the rule): the same ARN forms in an account this
-    // emulator does not serve are refused by the IAM layer instead — nothing this
-    // account holds carries a policy over another account's resource — so the
-    // reported absence above is an answer about this Region's registry. The whole
+    // CONTROL (the same rule, on the ACCOUNT): the same ARN forms in an account this
+    // emulator does not serve are refused in exactly those words too — nothing this
+    // account holds carries a policy over another account's resource — so the writer's
+    // refusal above is not an answer about the account the ARN names. The whole
     // sentence is read, not just the status, so the row is an answer about the
     // ACCOUNT rather than any refusal that happens to be a 403.
     for (target_case, target) in &targets {
@@ -297,19 +320,7 @@ async fn an_absent_cluster_is_reported_the_same_way_to_the_writer_and_to_the_rea
             &body(&live_version, &connectivity_members()[0].1),
         )
         .await;
-        let expected = format!(
-            "User: {} is not authorized to perform: {ACTION} on resource: {foreign} \
-             because no resource-based policy allows the {ACTION} action",
-            caller_principal(),
-        );
-        assert_eq!(
-            (reply.status, reply.error_code(), reply.error_message()),
-            (ACCESS_DENIED_STATUS, ACCESS_DENIED_CODE, expected.as_str()),
-            "case {target_case:?}/another-account: expected {ACCESS_DENIED_STATUS} \
-             {ACCESS_DENIED_CODE} {expected:?}, got {} {}",
-            reply.status,
-            reply.body
-        );
+        assert_reaches_no_grant(&reply, &format!("{target_case}/another-account"), &foreign);
     }
 
     // CONTROL: none of the refused calls registered a cluster, so the listing still

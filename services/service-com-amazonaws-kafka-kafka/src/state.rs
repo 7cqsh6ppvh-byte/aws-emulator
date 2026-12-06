@@ -260,6 +260,10 @@ pub use topic_reassignment::*;
 /// The service's published Apache Kafka version catalog: the rows the listing
 /// pages, and every version-aware answer derived from them.
 mod kafka_versions;
+/// The upgrade-compatibility TABLE the service publishes to a caller that names no
+/// cluster: recorded rows over the versions that catalog publishes.
+mod compatibility_matrix;
+pub use compatibility_matrix::*;
 /// The ARNs this service reads and the refusals a value it cannot read earns:
 /// one parse, one predicate per resource kind, and one envelope per condition.
 mod arn_vocabulary;
@@ -1035,10 +1039,11 @@ pub const DEFAULT_NETWORK_TYPE: &str = "IPV4";
 /// `NotFoundException$InvalidParameter`, not by the sentence, so a reader that
 /// knows which member it was still says the same thing about the resource.
 ///
-/// It is the whole message on the surfaces that frame no parameter in their
-/// refusal text ([`resource_not_found`]); the REPLICATOR surface, which does
-/// ([`parameter_fault_sentence`]), states this same sentence behind that framing
-/// ([`replicator_resolves_to_nothing`]).
+/// It is the WHOLE message of every refusal of this condition, on every surface of
+/// this service: the `Invalid parameter <member>: ` framing the replicator surface
+/// states a parameter it will not ACT ON with ([`parameter_fault_sentence`])
+/// introduces a fault of the VALUE, which a reference naming a resource this
+/// endpoint does not hold is not ([`replicator_resolves_to_nothing`]).
 pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// The message Amazon MSK answers an update whose `CurrentVersion` is not the
@@ -1083,15 +1088,15 @@ pub const CURRENT_VERSION_MEMBER: &str = "currentVersion";
 /// ([`CLUSTER_ARN_MEMBER`] and its siblings), which is how every refusal of this
 /// service names the parameter at fault.
 ///
-/// ONE answer for one condition, for every resource family of this service whose
-/// refusals carry no member framing — a cluster, a configuration, a channel, a VPC
-/// connection: the message is the service's single fixed sentence, and the member
-/// that carried the reference travels where the model puts that attribution
+/// ONE answer for one condition, for every resource family of this service — a
+/// cluster, a configuration, a channel, a VPC connection, a replicator: the message
+/// is the service's single fixed sentence, and the member that carried the reference
+/// travels where the model puts that attribution
 /// (`NotFoundException$InvalidParameter`, "The parameter that caused the error")
 /// rather than in the sentence. So the attribution is read the same way whichever
 /// reference missed, and a client matching the service's one not-found sentence
-/// matches it for all of them. The REPLICATOR surface states the SAME sentence
-/// behind its own member framing instead ([`replicator_resolves_to_nothing`]).
+/// matches it for all of them. The REPLICATOR surface names this same answer for its
+/// own family ([`replicator_resolves_to_nothing`]).
 ///
 /// Built here because an operation whose own model does not DECLARE the shape
 /// still answers it for a reference it cannot resolve — the service answers the
@@ -1106,30 +1111,24 @@ pub fn resource_not_found(member: &str) -> crate::ops::types::NotFoundException 
 }
 
 /// The same refusal for a REPLICATOR reference: the same CONDITION as every other
-/// resource family's ([`resource_not_found`]), worded the way the REPLICATOR
-/// surface words a parameter it will not act on.
+/// resource family's, answered the same way ([`resource_not_found`]).
 ///
-/// RECORDED behaviour: that surface states every such refusal behind the
-/// `Invalid parameter <member>: ` framing it owns ([`parameter_fault_sentence`],
-/// also in front of [`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`]), so the message is
-/// the service's one fixed not-found sentence ([`RESOURCE_NOT_FOUND_MESSAGE`])
-/// introduced by the member that carried the reference — while the families whose
-/// refusals carry no such framing (a cluster, a configuration, a channel, a VPC
-/// connection) answer the bare sentence. The member is named in the modelled
-/// attribution (`NotFoundException$InvalidParameter`) as well, and no part of the
-/// submitted value reaches the text.
+/// A reference that resolves to NOTHING is one answer across this service, whatever
+/// family the reference names: the service's single fixed not-found sentence
+/// ([`RESOURCE_NOT_FOUND_MESSAGE`]) as the WHOLE message, with the member that
+/// carried the reference travelling where the model puts that attribution
+/// (`NotFoundException$InvalidParameter`) rather than in the text. RECORDED
+/// behaviour for this surface too: the `Invalid parameter <member>: ` framing it
+/// states a parameter it will not ACT ON with ([`parameter_fault_sentence`], in
+/// front of [`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`] and of the state refusals)
+/// introduces a fault of the VALUE, and a reference that names a resource this
+/// endpoint does not hold is no such fault — so no qualifier precedes the sentence.
 ///
 /// Kept as the replicator surface's own name for that condition so the three
 /// operations that resolve a replicator by ARN cannot word it three ways, and so
 /// the member they name is spelled once.
 pub fn replicator_resolves_to_nothing() -> crate::ops::types::NotFoundException {
-    crate::ops::types::NotFoundException {
-        invalid_parameter: Some(REPLICATOR_ARN_MEMBER.to_string()),
-        message: Some(parameter_fault_sentence(
-            REPLICATOR_ARN_MEMBER,
-            RESOURCE_NOT_FOUND_MESSAGE,
-        )),
-    }
+    resource_not_found(REPLICATOR_ARN_MEMBER)
 }
 
 /// `sentence` behind the `Invalid parameter <member>: ` framing the REPLICATOR
@@ -1140,12 +1139,12 @@ pub fn replicator_resolves_to_nothing() -> crate::ops::types::NotFoundException 
 /// the WIRE carries it ([`REPLICATOR_ARN_MEMBER`] and its siblings), and no part
 /// of the request's own value reaches the text.
 ///
-/// It frames every refusal that surface states about a parameter it will not act on — the
-/// stale version a replicator call quotes ([`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`]), the
-/// state a replicator is in, and a replicator reference that resolved to NOTHING
-/// ([`replicator_resolves_to_nothing`]), whose sentence is the service's fixed not-found one
-/// ([`resource_not_found`]) behind this framing. The families that carry no such framing
-/// answer that sentence bare.
+/// It frames every refusal that surface states about a parameter it will not ACT ON —
+/// the stale version a replicator call quotes
+/// ([`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`]) and the state a replicator is in. A
+/// reference that resolved to NOTHING is not such a fault: the resource is missing
+/// rather than the value unusable, so it answers the service's one fixed not-found
+/// sentence bare, as every family does ([`replicator_resolves_to_nothing`]).
 pub fn parameter_fault_sentence(member: &str, sentence: &str) -> String {
     format!("Invalid parameter {member}: {sentence}")
 }

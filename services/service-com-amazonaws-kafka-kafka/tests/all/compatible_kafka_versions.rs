@@ -18,9 +18,9 @@
 //! publishes a path off and one the catalog does not publish at all is TERMINAL
 //! and reports an empty list.
 //! With a `ClusterArn` the single source version is the one the STORED cluster
-//! runs; without one, the answer is the published TABLE — one row per ROW the
-//! catalog publishes, in published order, which is the sequence
-//! `ListKafkaVersions` pages.
+//! runs; without one, the answer is the PUBLISHED table — the service's own sequence
+//! of rows, pinned by `published_compatibility_matrix_rows.rs`, which names only
+//! versions this catalog publishes.
 //!
 //! Each suite asserts that rule over a TABLE whose rows differ along what the rule
 //! generalises over: where the source sits in the catalog (oldest, deprecated, the
@@ -297,9 +297,9 @@ fn the_catalog_is_published_in_ascending_release_order() {
 /// Every row's source version is one a CREATE ADMITS — the set MSK still offers a
 /// new cluster of this broker category — because that is the only way a cluster
 /// gets into the registry. The sources it does not admit, the deprecated versions
-/// included, are covered by the published matrix below
-/// (`the_matrix_covers_every_catalogued_source_version`), which answers about every
-/// catalogued source without a cluster.
+/// included, are covered by the published table below
+/// (`the_matrix_is_the_published_table_of_per_source_rows`), which the service
+/// publishes without a cluster.
 #[tokio::test]
 async fn compatible_targets_are_the_upgrades_the_catalog_permits() {
     let emulator = Emulator::new();
@@ -370,12 +370,19 @@ async fn compatible_targets_are_the_upgrades_the_catalog_permits() {
     }
 }
 
-/// RULE: with no `ClusterArn` the answer is the whole published matrix — one entry
-/// per ROW the catalog publishes, in the catalog's published order, each carrying
-/// the upgrades the catalog permits from that source, so a client reading the
-/// matrix is offered a per-source subset rather than one blanket list.
+/// RULE: with no `ClusterArn` the answer is the whole PUBLISHED table — the service's
+/// own sequence of (source version -> target versions) rows, which it publishes as a
+/// table rather than as a projection of this catalog: it may publish a source on
+/// several rows with a different target list on each, and it may publish none for a
+/// catalogued version. Every version it names, as a source or as a target, is still
+/// one the catalog publishes, and every row carries that row's own target list rather
+/// than one blanket list.
+///
+/// The ROWS the service publishes are pinned, in published order, by
+/// `published_compatibility_matrix_rows.rs`; what this test asserts is the shape of
+/// the answer and its agreement with the catalog.
 #[tokio::test]
-async fn the_matrix_covers_every_catalogued_source_version() {
+async fn the_matrix_is_the_published_table_of_per_source_rows() {
     let emulator = Emulator::new();
     let reply = compatible_matrix(&emulator).await;
     assert_eq!(
@@ -384,41 +391,26 @@ async fn the_matrix_covers_every_catalogued_source_version() {
         reply.status, reply.body
     );
     let answered = entries(&reply);
-    let published: Vec<&'static str> = KAFKA_VERSION_CATALOG
-        .iter()
-        .map(|entry| entry.version)
-        .collect();
-    assert_eq!(
-        answered.len(),
-        published.len(),
-        "expected one entry per published row ({}), got {}",
-        published.len(),
-        answered.len()
-    );
-    for (entry, published) in answered.iter().zip(published.iter()) {
-        let (source, targets) = entry;
-        assert_eq!(
-            source, published,
-            "case source={source:?}: expected the catalog order, {published} comes here"
-        );
-        assert_eq!(
-            targets,
-            &targets_from_catalog(source),
-            "case source={source:?}: expected {:?}, got {targets:?}",
-            targets_from_catalog(source)
-        );
-    }
-    // Every version the catalog publishes is a source, whatever number of rows it
-    // is published under.
-    for version in catalogued() {
+    // Every version the table names is one the catalog publishes, and every TARGET is
+    // one the service still offers: an upgrade installs software it still ships.
+    for (source, targets) in &answered {
         assert!(
-            answered.iter().any(|(source, _)| source == version),
-            "case version={version:?}: the matrix must publish a row for it, got {answered:?}"
+            catalogued().iter().any(|version| version == source),
+            "case source={source:?}: the catalog publishes no row for this source"
         );
+        assert!(
+            !targets.contains(source),
+            "case source={source:?}: the source version must not be a target, got {targets:?}"
+        );
+        for target in targets {
+            assert!(
+                is_offered(target),
+                "case source={source:?}: target {target:?} is not offered"
+            );
+        }
     }
-    // The matrix is a per-source graph, not one shared list: a terminal version
-    // reports no target at all, and two sources on different lines are offered
-    // different things.
+    // The table is a per-source table, not one shared list: a terminal source reports
+    // no target at all, and the rows carry more than one target list between them.
     let terminal: Vec<&(String, Vec<String>)> = answered
         .iter()
         .filter(|(_, targets)| targets.is_empty())
@@ -435,16 +427,19 @@ async fn the_matrix_covers_every_catalogued_source_version() {
         distinct.len() > 1,
         "expected the matrix to offer different targets per source, got {answered:?}"
     );
-    // And no deprecated version is ever an upgrade target, whichever source names
-    // it.
+    // And it is the service's OWN table rather than this catalog read twice: some
+    // source is published on more than one row, carrying its own list on each.
+    let mut lists_per_source: std::collections::BTreeMap<&String, Vec<&Vec<String>>> =
+        Default::default();
     for (source, targets) in &answered {
-        for target in targets {
-            assert!(
-                is_offered(target),
-                "case source={source:?}: target {target:?} is not offered"
-            );
-        }
+        lists_per_source.entry(source).or_default().push(targets);
     }
+    assert!(
+        lists_per_source
+            .values()
+            .any(|lists| lists.len() > 1 && lists.iter().any(|list| *list != lists[0])),
+        "expected a source published on two rows with two target lists, got {answered:?}"
+    );
 }
 
 /// RULE: a reader that models both errors separates a `ClusterArn` it cannot parse
@@ -588,65 +583,57 @@ fn page_versions(reply: &Reply) -> Vec<String> {
         .collect()
 }
 
-/// RULE: the table this operation publishes without a `ClusterArn` IS the
-/// published catalog, row for row and in published order — so its source sequence
-/// is exactly the version sequence `ListKafkaVersions` publishes, and a version
-/// the catalog publishes on N rows is a source on N rows. Asserted from the WIRE
-/// alone, so a table derived from a second, drifting list would fail here.
+/// RULE: the table this operation publishes without a `ClusterArn` names only versions
+/// the service's catalog publishes — so a client that folds the table and one that reads
+/// `ListKafkaVersions` talk about the same broker software — while being the service's
+/// OWN table: the rows it publishes per version are its own count, not the catalog's.
+/// Asserted from the WIRE alone, so a table naming a version no catalog read reports
+/// would fail here.
 #[tokio::test]
-async fn the_published_table_is_the_published_catalog_row_for_row() {
+async fn the_published_table_names_only_versions_the_catalog_publishes() {
     let emulator = Emulator::new();
     let published = page_versions(&list_versions(&emulator, "").await);
     let answered = entries(&compatible_matrix(&emulator).await);
     let sources: Vec<String> = answered.iter().map(|(source, _)| source.clone()).collect();
-    assert_eq!(
-        sources, published,
-        "the matrix must publish one source per published catalog row, in published order"
-    );
-
-    // Spelled out per version as well as a sequence, so a row the table drops or
-    // doubles names the version it happened to.
-    let mut rows_per_version: std::collections::BTreeMap<&String, usize> = Default::default();
-    for version in &published {
-        *rows_per_version.entry(version).or_default() += 1;
-    }
-    for (version, rows) in &rows_per_version {
-        let answered = sources.iter().filter(|source| source == version).count();
-        assert_eq!(
-            answered, *rows,
-            "case version={version:?}: the catalog publishes {rows} row(s) for it, so the \
-             matrix must publish {rows}, got {answered}"
+    for source in &sources {
+        assert!(
+            published.contains(source),
+            "case source={source:?}: no catalog row publishes this version, got {published:?}"
         );
     }
-    // Both classes of row the catalog has are covered: a version published once,
-    // and a version published more than once.
-    assert!(
-        rows_per_version.values().any(|rows| *rows == 1),
-        "the catalog must publish some version on one row, got {rows_per_version:?}"
-    );
-    assert!(
-        rows_per_version.values().any(|rows| *rows > 1),
-        "the catalog must publish some version on more than one row, got {rows_per_version:?}"
-    );
-
-    // Every row of one version carries the same upgrade set: the targets are an
-    // answer ABOUT the version, so publishing the version twice cannot offer two
-    // different ladders from it.
-    let mut targets_per_version: std::collections::BTreeMap<&String, &Vec<String>> =
-        Default::default();
     for (source, targets) in &answered {
-        let first = targets_per_version.entry(source).or_insert(targets);
-        assert_eq!(
-            *first, targets,
-            "case version={source:?}: every published row of a version must carry the same \
-             upgrade set, got {first:?} and {targets:?}"
-        );
+        for target in targets {
+            assert!(
+                published.contains(target),
+                "case source={source:?}: target {target:?} is published by no catalog row"
+            );
+        }
     }
+
+    // Spelled out per version as well, so the two publications' counts are read
+    // rather than assumed equal: the table publishes its own number of rows for a
+    // version, which for some version is more than the catalog's.
+    let mut catalog_rows: std::collections::BTreeMap<&String, usize> = Default::default();
+    for version in &published {
+        *catalog_rows.entry(version).or_default() += 1;
+    }
+    let mut table_rows: std::collections::BTreeMap<&String, usize> = Default::default();
+    for source in &sources {
+        *table_rows.entry(source).or_default() += 1;
+    }
+    assert!(
+        table_rows
+            .iter()
+            .any(|(version, rows)| catalog_rows.get(version).copied().unwrap_or_default() < *rows),
+        "expected the table to publish its own row count for some version, got {table_rows:?} \
+         against {catalog_rows:?}"
+    );
 }
 
-/// RULE: that agreement holds however the catalog is READ — a walk of
-/// `ListKafkaVersions` at any page size reports the same row sequence the table
-/// publishes, so neither read path can drift from the other.
+/// RULE: the catalog reads the same however it is PAGED — a walk of
+/// `ListKafkaVersions` at any page size reports the one published row sequence, and
+/// every source the table publishes is a version that walk reports, so neither read
+/// path can drift from the other.
 #[tokio::test]
 async fn the_published_table_agrees_with_a_paged_walk_of_the_catalog() {
     let emulator = Emulator::new();
@@ -654,10 +641,11 @@ async fn the_published_table_agrees_with_a_paged_walk_of_the_catalog() {
         .into_iter()
         .map(|(source, _)| source)
         .collect();
+    let unpaged = page_versions(&list_versions(&emulator, "").await);
 
     // Rows: the page sizes a client reads the catalog at — one row at a time, a
     // size that divides the catalog unevenly, and one page for the lot.
-    for page_size in [1, 7, sources.len()] {
+    for page_size in [1, 7, unpaged.len()] {
         let mut walked: Vec<String> = Vec::new();
         let mut query = format!("?maxResults={page_size}");
         loop {
@@ -678,8 +666,15 @@ async fn the_published_table_agrees_with_a_paged_walk_of_the_catalog() {
             }
         }
         assert_eq!(
-            walked, sources,
-            "case maxResults={page_size}: the walked catalog must be the table's source sequence"
+            walked, unpaged,
+            "case maxResults={page_size}: the walked catalog must be the published sequence"
         );
+        for source in &sources {
+            assert!(
+                walked.contains(source),
+                "case maxResults={page_size}: the table's source {source:?} must be a version \
+                 the catalog publishes"
+            );
+        }
     }
 }

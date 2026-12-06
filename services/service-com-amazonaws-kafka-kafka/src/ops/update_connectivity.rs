@@ -28,18 +28,26 @@
 //! submitted, before anything is resolved ([`crate::state::authorization`]).
 //!
 //! Which refusal a `ClusterArn` this endpoint's Region holds no cluster for draws
-//! follows WHO could grant the call. `kafka:UpdateConnectivity` is not one of the
-//! actions a cluster's own resource-based policy governs
-//! ([`crate::state::authorization::CLUSTER_POLICY_ACTIONS`]), so the documents that
-//! grant it are the CALLER's own, and those are in force whether or not the cluster
-//! exists: an ARN of the caller's own account that resolves to nothing is therefore
-//! reported ABSENT, as every other reader and writer of a cluster reports a reference
-//! it resolves nothing for — the modelled `NotFoundException` (HTTP 404) naming the
-//! member that carried the reference in `invalidParameter` and the service's one fixed
-//! not-found sentence ([`crate::state::resource_not_found`]). An ARN of ANOTHER
-//! account is the case nothing this account holds can allow, and that is the one this
-//! surface answers as a withheld grant, decided over the ARN as submitted before
-//! anything is resolved ([`crate::state::authorization`]).
+//! follows WHAT could grant the call. This one CONFIGURES the surface clients reach
+//! the brokers over — public access and multi-VPC private connectivity — which is
+//! the surface a cluster's own resource-based policy is attached for, so the grant
+//! for it can rest on a document that lives ON the cluster the request ADDRESSES in
+//! its path label, and a cluster this endpoint holds no record of carries no
+//! document at all. The decision is therefore taken on the ARN as submitted, before
+//! existence is resolved: such a call reaches no grant and is refused as
+//! unauthorized — HTTP 403 `AccessDeniedException` in the sentence AWS words a
+//! decision no resource-based policy allowed, naming the ARN exactly as the request
+//! submitted it ([`crate::state::authorization::no_resource_policy_for_cluster`]),
+//! the same answer the management of a connection made over that surface gives
+//! (`RejectClientVpcConnection`). It is RECORDED behaviour of this surface, and it
+//! is a decision about the submitted VALUE: which actions a RESOLVED cluster's
+//! stored document is evaluated for is the separate question
+//! [`crate::state::authorization::CLUSTER_POLICY_ACTIONS`] answers, and this
+//! operation is not on that list. An ARN of ANOTHER account reaches the same
+//! refusal through the gate below. A mutation or read of any OTHER part of a
+//! cluster rests on the CALLER's own documents, which are in force whether or not
+//! the cluster exists, and reports the absence as the absence it is
+//! ([`crate::state::resource_not_found`]).
 //!
 //! The authorization decision over the target still comes before any member of the
 //! BODY is read, as every authorization decision of this service does.
@@ -233,18 +241,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // settling lookup every other operation uses, so the transitions the clock
         // already owed this cluster are materialised before its state and version
         // are judged. An ARN this endpoint's Region holds no cluster for — absent,
-        // or belonging to another Region — resolves to nothing, and the documents
-        // that grant THIS action are the caller's own, which hold whether or not the
-        // cluster exists: there is no document on the target for the absence to be
-        // reported as a withheld grant instead, so it is reported as the absence it
-        // is ([`crate::state::resource_not_found`]). The ARN of another ACCOUNT is
-        // the case nothing this account holds can allow, and the gate above has
-        // already answered it.
+        // or belonging to another Region — resolves to nothing, and a cluster this
+        // endpoint holds no record of carries no resource-based policy: that
+        // document is what can grant a call over the surface clients reach the
+        // brokers over, so this one reaches no grant and is refused as unauthorized
+        // rather than told whether the cluster is there, naming the ARN as
+        // submitted.
         let Some(cluster) = state.settled_cluster_in_mut(&region, &input.cluster_arn, now) else {
-            return Err(UpdateConnectivityErrorModeled::NotFoundException(
-                crate::state::resource_not_found(crate::state::CLUSTER_ARN_MEMBER),
-            )
-            .into());
+            return Err(crate::state::authorization::no_resource_policy_for_cluster(
+                &*self.engine,
+                ctx,
+                Self::NAME,
+                &input.cluster_arn,
+            ));
         };
 
         // Both members the operation can change are optional in the model, so a

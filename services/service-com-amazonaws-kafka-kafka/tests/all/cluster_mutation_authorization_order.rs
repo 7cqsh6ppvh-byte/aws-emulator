@@ -157,16 +157,16 @@ fn mutations() -> Vec<Mutation> {
             members: json!({ "enhancedMonitoring": "PER_BROKER" }),
             grant_can_rest_on_the_targets_own_policy: false,
         },
-        // The call that CONFIGURES the surface clients REACH the cluster over is
-        // granted by the caller's own documents too — it is not one of the actions a
-        // cluster's resource-based policy governs — so a caller its policies permit
-        // is told about the target like every other mutation.
+        // The call that CONFIGURES the surface clients REACH the cluster over is the
+        // one a cluster's own resource-based policy is attached for, so the grant for
+        // it can rest on a document living ON the target: a caller its policies permit
+        // still reaches no grant when this endpoint holds no cluster there.
         Mutation {
             operation: "UpdateConnectivity",
             method: "PUT",
             suffix: "/connectivity",
             members: json!({ "connectivityInfo": { "publicAccess": { "type": "DISABLED" } } }),
-            grant_can_rest_on_the_targets_own_policy: false,
+            grant_can_rest_on_the_targets_own_policy: true,
         },
     ]
 }

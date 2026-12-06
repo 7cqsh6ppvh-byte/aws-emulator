@@ -96,67 +96,6 @@ fn publishes_a_path_off(version: &str) -> bool {
         .is_some_and(|major| *major >= OLDEST_UPGRADABLE_MAJOR)
 }
 
-/// A version no catalog publishes, so a create naming it is refused with the whole
-/// valid-value list of the broker category it asked for.
-const NO_SUCH_VERSION: &str = "0.0.0-no-such-version";
-
-/// The versions the service still SHIPS to a cluster, read off the wire: the
-/// versions the catalog publishes as offered, less the lines it advertises to the
-/// EXPRESS brokers alone — a line offered those brokers only is not software
-/// installed on a running cluster. That is the software an in-place update installs,
-/// so it is the set a matrix row may offer as a target.
-///
-/// Read from the published catalog rather than from the valid-value list a create's
-/// refusal carries: that list is MSK's narrower STEER for a cluster that does not
-/// exist yet, a subset of what it still ships and admits.
-async fn shipped_versions(emulator: &Emulator) -> BTreeSet<String> {
-    let catalog = published(&list_versions(emulator).await);
-    let standard = advertised_versions(emulator, "kafka.m5.large").await;
-    let express_only: BTreeSet<String> = advertised_versions(emulator, "express.m7g.large")
-        .await
-        .into_iter()
-        .filter(|version| !standard.contains(version))
-        .collect();
-    catalog
-        .iter()
-        .filter(|(version, statuses)| {
-            statuses.iter().any(|status| status == ACTIVE) && !express_only.contains(*version)
-        })
-        .map(|(version, _)| version.clone())
-        .collect()
-}
-
-/// The valid-value list a create of `instance_type`'s brokers is refused with, read
-/// off that refusal's own sentence.
-async fn advertised_versions(
-    emulator: &Emulator,
-    instance_type: &'static str,
-) -> BTreeSet<String> {
-    let reply = emulator
-        .create(&ClusterRequest {
-            kafka_version: NO_SUCH_VERSION,
-            instance_type,
-            ..ClusterRequest::named("advertised-versions")
-        })
-        .await;
-    assert_eq!(
-        (reply.status, reply.error_code()),
-        (400, "BadRequestException"),
-        "a create naming no published version must be refused, got {} {}",
-        reply.status,
-        reply.body
-    );
-    let message = reply.error_message().to_string();
-    let listed = message
-        .rsplit_once("Valid values: [")
-        .and_then(|(_, tail)| tail.strip_suffix(']'))
-        .unwrap_or_else(|| {
-            panic!("the refusal must carry a valid-value list, got {message:?}")
-        })
-        .to_string();
-    listed.split(", ").map(str::to_string).collect()
-}
-
 /// The release at which the catalog offers the KRaft migration: the newest
 /// release it publishes an OFFERED ZooKeeper-mode version of, which is the last
 /// release published in both metadata modes.
@@ -197,12 +136,13 @@ fn rows(reply: &Reply) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
-/// RULE: both read paths answer from one catalog — every source the matrix reports
-/// is a version the listing publishes, every target is one the listing reports as
-/// still offered, and the matrix publishes one source per published ROW, in
-/// published order.
+/// RULE: both read paths answer about one set of versions — every source the table
+/// reports is a version the listing publishes, and every target is one the listing
+/// reports as still offered. The table is the service's OWN publication, so it is not
+/// the listing's row sequence: it publishes its own number of rows per version, which
+/// for some version is more than one and for another is none.
 #[tokio::test]
-async fn the_matrix_is_derived_from_the_published_catalog() {
+async fn the_matrix_and_the_listing_answer_from_one_catalog() {
     let emulator = Emulator::new();
     let catalog = published(&list_versions(&emulator).await);
     let matrix = rows(&matrix(&emulator).await);
@@ -239,28 +179,24 @@ async fn the_matrix_is_derived_from_the_published_catalog() {
             );
         }
     }
-    // Every published ROW is a row the matrix publishes a source for, in the same
-    // order: the matrix is the published table of that catalog, so a client
-    // choosing an upgrade finds the row for whatever its cluster runs, and a
-    // version the catalog publishes twice is a source twice.
+    // The table publishes its own rows rather than the listing's: some version is a
+    // source more than once, and the two publications' row sequences are not equal.
     let sources: Vec<&String> = matrix.iter().map(|(source, _)| source).collect();
-    for version in catalog.keys() {
+    let mut rows_per_source: BTreeMap<&String, usize> = BTreeMap::new();
+    for source in &sources {
+        *rows_per_source.entry(source).or_default() += 1;
+    }
+    assert!(
+        rows_per_source.values().any(|rows| *rows > 1),
+        "expected the table to publish some source on more than one row, got {rows_per_source:?}"
+    );
+    let published_rows = published_sequence(&list_versions(&emulator).await);
+    for version in &published_rows {
         assert!(
-            sources.contains(&version),
-            "case version={version:?}: the matrix must answer for every published version, \
-             got {sources:?}"
+            catalog.contains_key(version),
+            "case version={version:?}: a published row must name a published version"
         );
     }
-    let published_rows = published_sequence(&list_versions(&emulator).await);
-    assert_eq!(
-        sources
-            .iter()
-            .map(|source| (*source).clone())
-            .collect::<Vec<String>>(),
-        published_rows,
-        "the matrix must publish one source per published catalog row, in published order, \
-         got {matrix:?}"
-    );
 }
 
 /// The version of every ROW the catalog publishes, in published order — a version
@@ -280,21 +216,19 @@ fn published_sequence(reply: &Reply) -> Vec<String> {
         .collect()
 }
 
-/// RULE: the matrix is a per-source upgrade GRAPH, not one blanket list: each
-/// source's targets are the versions the service would install on a cluster
-/// running it — software it still ships to a new cluster, on that source's own
-/// build line and strictly newer, or, at the one release the catalog offers the
-/// crossing at (its final offered ZooKeeper-mode release), the KRaft version of
-/// that release — and nothing at all off a release the service publishes no path
-/// off. So a terminal version reports an EMPTY list and two sources on different
-/// lines are offered different things.
+/// RULE: the table is a per-source upgrade GRAPH, not one blanket list: a row's
+/// targets are versions a cluster running that source could be moved ONTO — software
+/// the service still offers, on the source's own build line and strictly newer, or,
+/// at the one release the catalog offers the crossing at (its final offered
+/// ZooKeeper-mode release), the KRaft version of that release — and nothing at all off
+/// a release the service publishes no path off. So a terminal version reports an
+/// EMPTY list and two sources on different lines are offered different things.
 #[tokio::test]
 async fn each_source_is_offered_only_the_upgrades_its_own_line_permits() {
     let emulator = Emulator::new();
     let catalog = published(&list_versions(&emulator).await);
     let matrix = rows(&matrix(&emulator).await);
     let crossing = migration_release(&catalog);
-    let shipped = shipped_versions(&emulator).await;
 
     for (source, targets) in &matrix {
         // No self-upgrade, and no duplicate: a version is offered once or not at
@@ -329,13 +263,14 @@ async fn each_source_is_offered_only_the_upgrades_its_own_line_permits() {
                 );
             }
         }
-        // And every version the catalog permits is offered: the row is the whole
-        // subset, not a sample of it.
+        // And every version the row names is one the catalog still offers on that
+        // source's line: the row is the service's own subset of them, which is why it
+        // is read as a subset rather than recomputed here.
         let permitted: BTreeSet<&String> = match publishes_a_path_off(source) {
             false => BTreeSet::new(),
             true => catalog
                 .keys()
-                .filter(|version| shipped.contains(version.as_str()))
+                .filter(|version| offered(&catalog, version))
                 .filter(|version| {
                     if line(version) == line(source) {
                         line(source) != OTHER_LINE && release(version) > release(source)
@@ -348,10 +283,10 @@ async fn each_source_is_offered_only_the_upgrades_its_own_line_permits() {
                 })
                 .collect(),
         };
-        assert_eq!(
-            distinct, permitted,
-            "case source={source:?}: expected exactly the permitted upgrades {permitted:?}, \
-             got {targets:?}"
+        assert!(
+            distinct.is_subset(&permitted),
+            "case source={source:?}: expected a subset of the permitted upgrades \
+             {permitted:?}, got {targets:?}"
         );
     }
 
