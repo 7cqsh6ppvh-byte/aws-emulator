@@ -4,25 +4,27 @@
 //! fault a document can be rejected for — end to end over the wire (the `Xray`
 //! harness in [`super::xray_wire`]).
 //!
-//! The rule under test: every `UnprocessedTraceSegment` states ONE sentence,
-//! the same whatever is wrong with the document — the fixed text
-//! `Invalid segment. ErrorCode: ` followed by that entry's own `ErrorCode`,
-//! restated — so the CODE is the only thing that distinguishes one class of
-//! fault from another and no class gets a sentence of its own. The model
-//! documents `UnprocessedTraceSegment$Message` only as "The error message" and
-//! publishes no value set for it or for `ErrorCode`
+//! The rule under test: every `UnprocessedTraceSegment` states the fixed text of
+//! its rejection CLASS followed by that entry's own `ErrorCode`, restated, and
+//! there are two classes of text — `Invalid entity. ErrorCode: ` for a document
+//! that is readable JSON but no segment or subsegment OBJECT, and
+//! `Invalid segment. ErrorCode: ` for every document the service read as a
+//! segment (bytes that are no JSON document, a member at fault, a trace with no
+//! room). The model documents `UnprocessedTraceSegment$Message` only as "The
+//! error message" and publishes no value set for it or for `ErrorCode`
 //! (`smithy_query(query="shape",shape="com.amazonaws.xray#UnprocessedTraceSegment")`),
-//! so the sentence below is recorded behaviour, written out here as a literal
+//! so the sentences below are recorded behaviour, written out here as literals
 //! rather than read from the crate: a suite that borrowed the crate's own
-//! constant would agree with whatever text the crate holds.
+//! constants would agree with whatever text the crate holds.
 //!
 //! The rows span what the rule generalises over — which class of fault the
 //! document has and in which form it arrives: a document that is no segment
-//! object at all, one whose documented required member is absent, one whose
-//! member is present but unusable (the wrong JSON type, an instant no trace can
-//! be recorded at, a value outside the form the member documents, a nesting
-//! deeper than this service holds), and one whose trace has no room left — the
-//! last of which no other suite words.
+//! object at all, in each of the two forms that come to (readable JSON that is no
+//! object, and bytes that are no JSON document), one whose documented required
+//! member is absent, one whose member is present but unusable (the wrong JSON
+//! type, an instant no trace can be recorded at, a value outside the form the
+//! member documents, a nesting deeper than this service holds), and one whose
+//! trace has no room left — the last of which no other suite words.
 //!
 //! Each way a document fails to be an ENTITY is enumerated in
 //! [`super::unreadable_segment_document_message`], and the classes' codes are
@@ -36,10 +38,14 @@ use service_com_amazonaws_xray_awsxray::state::MAX_SEGMENTS_PER_TRACE;
 
 use super::xray_wire::{array, root_document, trace_id, Answer, Xray};
 
-/// The fixed text EVERY per-document rejection leads with, as X-Ray's recorded
-/// `PutTraceSegments` responses word it. Written out here, not imported: this is
-/// the text under test.
-const MESSAGE_PREFIX: &str = "Invalid segment. ErrorCode: ";
+/// The fixed text a rejection of a document read AS a segment leads with, as
+/// X-Ray's recorded `PutTraceSegments` responses word it. Written out here, not
+/// imported: this is the text under test.
+const SEGMENT_MESSAGE_PREFIX: &str = "Invalid segment. ErrorCode: ";
+
+/// The fixed text a rejection of a document that is readable JSON but no entity
+/// at all leads with, likewise written out rather than imported.
+const ENTITY_MESSAGE_PREFIX: &str = "Invalid entity. ErrorCode: ";
 
 /// The instants the documents below carry: an interval in the past, read from no
 /// clock, so what a case asserts follows from the documents alone.
@@ -52,6 +58,8 @@ struct Row {
     case: &'static str,
     document: String,
     code: &'static str,
+    /// The fixed text the row's class is worded with.
+    prefix: &'static str,
 }
 
 /// The `UnprocessedTraceSegment` entries of one answer.
@@ -72,16 +80,16 @@ fn reported(entry: &Value) -> (Option<&str>, Option<&str>) {
     )
 }
 
-/// Assert the one sentence on `entry`: the code the row expects, and the fixed
-/// text followed by that code restated.
-fn assert_worded(case: &str, entry: &Value, expected_code: &str) {
+/// Assert the sentence on `entry`: the code the row expects, and its class's
+/// fixed text followed by that code restated.
+fn assert_worded(case: &str, entry: &Value, expected_code: &str, prefix: &str) {
     let (code, message) = reported(entry);
     assert_eq!(
         code,
         Some(expected_code),
         "case {case:?}: expected ErrorCode {expected_code:?}, got {entry:?}"
     );
-    let due = format!("{MESSAGE_PREFIX}{expected_code}");
+    let due = format!("{prefix}{expected_code}");
     assert_eq!(
         message,
         Some(due.as_str()),
@@ -90,23 +98,30 @@ fn assert_worded(case: &str, entry: &Value, expected_code: &str) {
 }
 
 /// The documents that are no segment OBJECT at all, which is the parse class:
-/// text that is no JSON, and a JSON value an object is not. The full
-/// enumeration of those forms is the sibling suite's; these rows are here so
-/// the class the recording is about is pinned against the LITERAL text.
+/// bytes that are no JSON document, worded as a rejected SEGMENT, and a JSON
+/// value an object is not, worded as no ENTITY. The full enumeration of those
+/// forms is the sibling suite's; these rows are here so each class the
+/// recordings are about is pinned against the LITERAL text.
 fn unreadable() -> Vec<Row> {
     [
-        ("text that is not JSON", "not a document at all".to_string()),
+        (
+            "text that is not JSON",
+            "not a document at all".to_string(),
+            SEGMENT_MESSAGE_PREFIX,
+        ),
         (
             "a JSON array of segment objects",
             json!([complete(&trace_id(501), "9ab0000000000501")]).to_string(),
+            ENTITY_MESSAGE_PREFIX,
         ),
-        ("a JSON double", "-0.5".to_string()),
+        ("a JSON double", "-0.5".to_string(), ENTITY_MESSAGE_PREFIX),
     ]
     .into_iter()
-    .map(|(case, document)| Row {
+    .map(|(case, document, prefix)| Row {
         case,
         document,
         code: "ParseError",
+        prefix,
     })
     .collect()
 }
@@ -180,6 +195,7 @@ fn member_faults() -> Vec<Row> {
                 case,
                 document: document.to_string(),
                 code,
+                prefix: SEGMENT_MESSAGE_PREFIX,
             }
         })
         .collect()
@@ -215,7 +231,7 @@ fn deep_subsegment(levels: usize) -> Value {
 }
 
 #[tokio::test]
-async fn every_rejection_class_is_worded_with_the_one_fixed_sentence() {
+async fn every_rejection_class_is_worded_with_its_own_fixed_sentence() {
     let xray = Xray::new();
 
     let rows: Vec<Row> = unreadable().into_iter().chain(member_faults()).collect();
@@ -233,7 +249,7 @@ async fn every_rejection_class_is_worded_with_the_one_fixed_sentence() {
         rows.len()
     );
     for (row, entry) in rows.iter().zip(answered) {
-        assert_worded(row.case, entry, row.code);
+        assert_worded(row.case, entry, row.code, row.prefix);
     }
 }
 
@@ -276,5 +292,10 @@ async fn a_document_the_trace_has_no_room_for_is_worded_the_same_way() {
         1,
         "exactly the document past the cap is reported, got {answered:?}"
     );
-    assert_worded("a trace with no room left", &answered[0], "LimitExceeded");
+    assert_worded(
+        "a trace with no room left",
+        &answered[0],
+        "LimitExceeded",
+        SEGMENT_MESSAGE_PREFIX,
+    );
 }

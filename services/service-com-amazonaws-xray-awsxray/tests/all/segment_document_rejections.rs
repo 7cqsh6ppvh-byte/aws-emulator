@@ -18,10 +18,11 @@
 //!   present but not of the form that member documents: `id` is "a 64-bit
 //!   identifier for the segment … in 16 hexadecimal digits" and `trace_id` is
 //!   `1-<8 hex>-<24 hex>`.
-//! * the `Message` beside the code restates it after the fixed text for a
-//!   rejected SEGMENT, whichever way the document is at fault — unreadable as an
-//!   entity at all, a member (or its trace's room) at fault — so the code alone
-//!   says which class it is.
+//! * the `Message` beside the code restates it after the fixed text of the
+//!   rejection's CLASS: readable JSON that is no segment or subsegment object is
+//!   no ENTITY at all and is worded as one, while every document the service read
+//!   as a segment — bytes that are no JSON document, a member at fault, a trace
+//!   with no room — is worded as a rejected SEGMENT.
 //! * nothing is stored for a refused document, and the repaired twin of one is
 //!   accepted afterwards.
 //! * a trace's segment budget counts the documents a CLIENT submitted, never the
@@ -44,7 +45,8 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_xray_awsxray::state::{
-    INVALID_SEGMENT_MESSAGE_PREFIX, MAX_SEGMENTS_PER_TRACE, SEGMENT_ERROR_PARSE,
+    INVALID_ENTITY_MESSAGE_PREFIX, INVALID_SEGMENT_MESSAGE_PREFIX, MAX_SEGMENTS_PER_TRACE,
+    SEGMENT_ERROR_PARSE,
 };
 
 use super::xray_wire::{array, root_document, trace_id, Answer, Xray};
@@ -93,10 +95,10 @@ fn entry(value: &Value) -> (Option<&str>, Option<&str>, Option<&str>) {
     )
 }
 
-/// The `Message` X-Ray states beside `code`: the fixed text for a rejected
-/// segment, then the code restated.
-fn message_for(code: &str) -> String {
-    format!("{INVALID_SEGMENT_MESSAGE_PREFIX}{code}")
+/// The `Message` X-Ray states beside `code`: the fixed text of the rejection's
+/// class, then the code restated.
+fn message_for(prefix: &str, code: &str) -> String {
+    format!("{prefix}{code}")
 }
 
 /// Whether the store holds the trace `trace`, read back through
@@ -123,6 +125,8 @@ struct Defect {
     document: String,
     code: &'static str,
     id: Option<String>,
+    /// The fixed text of the class the rejection belongs to.
+    prefix: &'static str,
 }
 
 /// The first of the traces the rows below name; each row takes the next one.
@@ -204,26 +208,39 @@ fn defects() -> Vec<Defect> {
             document: document.to_string(),
             code,
             id: keyed,
+            prefix: INVALID_SEGMENT_MESSAGE_PREFIX,
         });
     }
 
     // Documents that are no ENTITY at all: these carry no `Id`, and their
-    // `Message` is the same wording as every other rejection's.
-    for (case, document) in [
-        ("a JSON array", "[]".to_string()),
+    // `Message` is worded by whether the service could read the document as
+    // JSON — readable JSON that is no entity object is worded as an invalid
+    // entity, bytes that are no JSON document as an invalid segment.
+    for (case, document, prefix) in [
+        ("a JSON array", "[]".to_string(), INVALID_ENTITY_MESSAGE_PREFIX),
         (
             "a JSON array of entities",
             json!([{"id": "9ab000000000ffff"}]).to_string(),
+            INVALID_ENTITY_MESSAGE_PREFIX,
         ),
-        ("a JSON scalar", "42".to_string()),
-        ("a JSON string", "\"segment\"".to_string()),
-        ("text that is not JSON", "{\"trace_id\": ".to_string()),
+        ("a JSON scalar", "42".to_string(), INVALID_ENTITY_MESSAGE_PREFIX),
+        (
+            "a JSON string",
+            "\"segment\"".to_string(),
+            INVALID_ENTITY_MESSAGE_PREFIX,
+        ),
+        (
+            "text that is not JSON",
+            "{\"trace_id\": ".to_string(),
+            INVALID_SEGMENT_MESSAGE_PREFIX,
+        ),
     ] {
         rows.push(Defect {
             case,
             document,
             code: SEGMENT_ERROR_PARSE,
             id: None,
+            prefix,
         });
     }
     rows
@@ -259,7 +276,7 @@ async fn every_defective_document_is_answered_for_with_its_own_code_and_id() {
     );
     for (row, got) in rows.iter().zip(answered) {
         let (id, code, message) = entry(got);
-        let expected = message_for(row.code);
+        let expected = message_for(row.prefix, row.code);
         assert_eq!(
             (id, code),
             (row.id.as_deref(), Some(row.code)),
@@ -380,7 +397,7 @@ async fn refusals_stay_attributed_amid_the_documents_that_landed() {
         (
             None,
             Some("ParseError"),
-            Some("Invalid segment. ErrorCode: ParseError"),
+            Some("Invalid entity. ErrorCode: ParseError"),
         ),
         (
             None,

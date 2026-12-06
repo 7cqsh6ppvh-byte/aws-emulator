@@ -157,25 +157,37 @@ pub const ARN_NAMESPACE: &str = "xray";
 /// `Invalid` plus the member name, and a document refused because its trace is
 /// full takes [`SEGMENT_ERROR_LIMIT_EXCEEDED`]. So the code is where the fault
 /// is named, and [`segment_member_code`] is the single place a member's code is
-/// built; the `Message` beside it RESTATES the code after the one fixed text
-/// every per-document rejection leads with
-/// ([`INVALID_SEGMENT_MESSAGE_PREFIX`]).
+/// built; the `Message` beside it RESTATES the code after the fixed text of the
+/// rejection's CLASS ([`INVALID_SEGMENT_MESSAGE_PREFIX`] or
+/// [`INVALID_ENTITY_MESSAGE_PREFIX`]).
 pub const SEGMENT_ERROR_PARSE: &str = "ParseError";
 
-/// The fixed text EVERY per-document rejection's `Message` leads with, whatever
-/// about the document is at fault.
+/// The fixed text a per-document rejection's `Message` leads with when the
+/// document was read AS a segment.
 ///
-/// A submitted document is a SEGMENT, so a rejection of one says so: whether the
-/// document could not be read as an entity at all (text that is not JSON, or
-/// JSON that is no segment or subsegment object — the code
-/// [`SEGMENT_ERROR_PARSE`], with no `Id`, because the document named no entity to
-/// key the rejection under), whether it IS a segment object but one of its
-/// members breaks a rule — absent where the operation documents it as required,
-/// of the wrong JSON type, or not of the form that member documents — or whether
-/// the trace it names is full. The CODE is what distinguishes those classes from
-/// one another, so the message draws no distinction of its own: the code follows
-/// the text, and nothing of the request reaches the sentence.
+/// That is every class but one: text the service could not read as JSON at all,
+/// a segment object one of whose members breaks a rule — absent where the
+/// operation documents it as required, of the wrong JSON type, or not of the form
+/// that member documents — and a document whose trace is full. The CODE that
+/// follows distinguishes those classes from one another, and nothing of the
+/// request reaches the sentence.
+///
+/// A document that IS readable JSON but is no entity at all takes the other
+/// class's text ([`INVALID_ENTITY_MESSAGE_PREFIX`]), so the two are split on
+/// whether the submitted bytes were readable JSON.
 pub const INVALID_SEGMENT_MESSAGE_PREFIX: &str = "Invalid segment. ErrorCode: ";
+
+/// The fixed text a per-document rejection's `Message` leads with when the
+/// document is readable JSON that is no entity at all — a JSON array, number,
+/// string, boolean or null, rather than a segment or subsegment OBJECT.
+///
+/// Such a document named no entity, so the rejection carries no `Id` and takes
+/// the code [`SEGMENT_ERROR_PARSE`], exactly as unreadable text does; what
+/// differs is the sentence, because the fault is not a segment the service could
+/// not accept but a document that is no entity for it to read. So the class a
+/// client's framing-error branch matches on is carried by the text, and the two
+/// `ParseError` classes stay distinguishable.
+pub const INVALID_ENTITY_MESSAGE_PREFIX: &str = "Invalid entity. ErrorCode: ";
 
 // ---------------------------------------------------------------------------
 // Encryption configuration
@@ -1732,27 +1744,43 @@ pub struct SegmentRejection {
     /// [`SEGMENT_ERROR_PARSE`], [`SEGMENT_ERROR_LIMIT_EXCEEDED`], or a member
     /// code built by [`segment_member_code`].
     pub error_code: String,
-    /// The code, restated after [`INVALID_SEGMENT_MESSAGE_PREFIX`], the one
-    /// fixed text every per-document rejection leads with.
+    /// The code, restated after the fixed text of the rejection's class
+    /// ([`INVALID_SEGMENT_MESSAGE_PREFIX`] or [`INVALID_ENTITY_MESSAGE_PREFIX`]).
     pub message: String,
 }
 
 impl SegmentRejection {
     /// A rejection naming `error_code`, with the `Message` X-Ray states beside
-    /// it: the one fixed text for a rejected document, then the code, restated.
-    fn new(id: Option<&str>, error_code: String) -> Self {
+    /// it: the fixed text of its class, then the code, restated.
+    fn with_prefix(id: Option<&str>, error_code: String, prefix: &str) -> Self {
         Self {
             id: id.map(str::to_string),
-            message: format!("{INVALID_SEGMENT_MESSAGE_PREFIX}{error_code}"),
+            message: format!("{prefix}{error_code}"),
             error_code,
         }
     }
 
-    /// A document that could not be read as an entity at all: text that is not
-    /// JSON, or JSON that is no segment or subsegment object. It named no
-    /// entity, so the rejection carries no `Id`.
-    fn unparseable() -> Self {
+    /// A rejection of a document read AS a segment: unreadable text, a member
+    /// that breaks a rule, or a trace with no room.
+    fn new(id: Option<&str>, error_code: String) -> Self {
+        Self::with_prefix(id, error_code, INVALID_SEGMENT_MESSAGE_PREFIX)
+    }
+
+    /// Text the service could not read as JSON at all. It named no entity, so
+    /// the rejection carries no `Id`.
+    fn unreadable() -> Self {
         Self::new(None, SEGMENT_ERROR_PARSE.to_string())
+    }
+
+    /// A document that IS readable JSON but is no segment or subsegment object —
+    /// no entity at all, so the rejection carries no `Id` and words itself as
+    /// the entity class rather than as a rejected segment.
+    fn not_an_entity() -> Self {
+        Self::with_prefix(
+            None,
+            SEGMENT_ERROR_PARSE.to_string(),
+            INVALID_ENTITY_MESSAGE_PREFIX,
+        )
     }
 
     /// A document missing a documented required member.
@@ -1845,11 +1873,15 @@ fn flag(object: &JsonObject, member: &str) -> bool {
 /// record stored under it. `document` is kept on the record as it arrived, which
 /// is what every reader of the segment renders its answer from.
 pub fn parse_segment_document(document: &str) -> Result<(String, SegmentRecord), SegmentRejection> {
+    // The two ways a document is no entity are worded apart: bytes that are no
+    // JSON document were read as a segment and refused as one, while JSON the
+    // service CAN read but that is no segment or subsegment object is no entity
+    // for it to read at all.
     let value: serde_json::Value =
-        serde_json::from_str(document).map_err(|_| SegmentRejection::unparseable())?;
+        serde_json::from_str(document).map_err(|_| SegmentRejection::unreadable())?;
     let object = value
         .as_object()
-        .ok_or_else(SegmentRejection::unparseable)?;
+        .ok_or_else(SegmentRejection::not_an_entity)?;
 
     // The segment's own id first: a rejection reports it when the document
     // carried one, so a client can tell which document failed.

@@ -1,30 +1,41 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What `PutTraceSegments` SAYS about a submitted document it could not read at all — end to
-//! end over the wire (the `Xray` harness in [`super::xray_wire`]).
+//! What `PutTraceSegments` SAYS about a submitted document it could not store — end to end
+//! over the wire (the `Xray` harness in [`super::xray_wire`]).
 //!
-//! The rule under test: a submitted document is a SEGMENT, so every per-document rejection's
-//! `Message` leads with the fixed text for a rejected segment and then restates the
-//! rejection's own `ErrorCode` — "Invalid segment. ErrorCode: <code>" — whatever about the
-//! document is at fault. A document that could not be read as an entity at all is the
-//! `ParseError` class and carries no `Id`, because it named no entity to key the rejection
-//! under; the call itself still answers 200, since a per-document rejection is the only
-//! channel this operation has for a bad document (`UnprocessedTraceSegment` carries `Id`,
-//! `ErrorCode` and `Message`, and the model publishes no value set for either text,
+//! The rule under test: every per-document rejection's `Message` is the fixed text of its
+//! rejection CLASS followed by the rejection's own `ErrorCode`, restated — nothing of the
+//! request or of stored state reaches the sentence, and the code is its only variable part.
+//! There are two classes of text:
+//!
+//! * a document that is READABLE JSON but is no segment or subsegment OBJECT is no entity at
+//!   all, and is reported as "Invalid entity. ErrorCode: <code>";
+//! * every other refused document was read as a segment — bytes that are no JSON document, a
+//!   segment object whose member breaks a rule, a document whose trace is full — and is
+//!   reported as "Invalid segment. ErrorCode: <code>".
+//!
+//! A document that is no entity, either way, carries no `Id`, because it named no entity to
+//! key the rejection under, and takes the `ParseError` code; the call itself still answers
+//! 200, since a per-document rejection is the only channel this operation has for a bad
+//! document (`UnprocessedTraceSegment` carries `Id`, `ErrorCode` and `Message`, and the model
+//! publishes no value set for either text,
 //! `smithy_query(query="shape",shape="UnprocessedTraceSegment")`).
 //!
-//! The rows span what the rule generalises over: HOW the document fails to be an entity (text
-//! that is not JSON at all, a truncated object, and each JSON type that is not an object —
-//! array, number, string, boolean, null), and they are read beside the member-rule classes of
-//! the same batch, which carry the same fixed prefix with their own codes.
+//! The rows span what the rule generalises over: HOW the document fails — each JSON type that
+//! is not an object (array, number, string, boolean, null), bytes that are no JSON document at
+//! all (prose, a truncated object, nothing), and the member-rule classes of an entity the
+//! service did read — so both texts are asserted beside each other over one batch.
 
 use serde_json::{json, Value};
 
-use service_com_amazonaws_xray_awsxray::state::INVALID_SEGMENT_MESSAGE_PREFIX;
+use service_com_amazonaws_xray_awsxray::state::{
+    INVALID_ENTITY_MESSAGE_PREFIX, INVALID_SEGMENT_MESSAGE_PREFIX,
+};
 
 use super::xray_wire::{array, root_document, trace_id, Xray};
 
-/// The code X-Ray gives a document it could not read as an entity.
+/// The code X-Ray gives a document it could not read as an entity, whichever way it failed to
+/// be one.
 const PARSE_ERROR: &str = "ParseError";
 
 /// The instants the complete documents below carry: an interval in the past, read from no
@@ -32,9 +43,9 @@ const PARSE_ERROR: &str = "ParseError";
 const STARTED: f64 = 1_700_000_200.0;
 const ENDED: f64 = 1_700_000_201.0;
 
-/// The `Message` a rejection carrying `code` has to state.
-fn message_for(code: &str) -> String {
-    format!("{INVALID_SEGMENT_MESSAGE_PREFIX}{code}")
+/// The `Message` a rejection of `code` in the class `prefix` has to state.
+fn message_for(prefix: &str, code: &str) -> String {
+    format!("{prefix}{code}")
 }
 
 /// The `UnprocessedTraceSegment` entries of one answer, as (`Id`, `ErrorCode`, `Message`).
@@ -51,25 +62,65 @@ fn entries(body: &Value) -> Vec<(Option<&str>, Option<&str>, Option<&str>)> {
         .collect()
 }
 
-/// Every way a submitted document fails to be an entity at all.
-fn unreadable_documents() -> Vec<(&'static str, String)> {
+/// Every way a submitted document fails to be an entity at all, with the class text its
+/// rejection is due: readable JSON that is no object is no ENTITY, and bytes that are no JSON
+/// document were read as a SEGMENT.
+fn unreadable_documents() -> Vec<(&'static str, String, &'static str)> {
     vec![
-        ("text that is not JSON at all", "not a document".to_string()),
-        ("a truncated object", "{\"trace_id\": ".to_string()),
-        ("a JSON array", json!([{ "id": "aaaaaaaaaaaaaaaa" }]).to_string()),
-        ("a JSON number", "42".to_string()),
-        ("a JSON string", "\"a segment\"".to_string()),
-        ("a JSON boolean", "true".to_string()),
-        ("JSON null", "null".to_string()),
-        ("an empty document", String::new()),
+        (
+            "text that is not JSON at all",
+            "not a document".to_string(),
+            INVALID_SEGMENT_MESSAGE_PREFIX,
+        ),
+        (
+            "a truncated object",
+            "{\"trace_id\": ".to_string(),
+            INVALID_SEGMENT_MESSAGE_PREFIX,
+        ),
+        (
+            "an empty document",
+            String::new(),
+            INVALID_SEGMENT_MESSAGE_PREFIX,
+        ),
+        (
+            "an empty JSON array",
+            "[]".to_string(),
+            INVALID_ENTITY_MESSAGE_PREFIX,
+        ),
+        (
+            "a JSON array of entities",
+            json!([{ "id": "aaaaaaaaaaaaaaaa" }]).to_string(),
+            INVALID_ENTITY_MESSAGE_PREFIX,
+        ),
+        (
+            "a JSON number",
+            "42".to_string(),
+            INVALID_ENTITY_MESSAGE_PREFIX,
+        ),
+        (
+            "a JSON string",
+            "\"a segment\"".to_string(),
+            INVALID_ENTITY_MESSAGE_PREFIX,
+        ),
+        (
+            "a JSON boolean",
+            "true".to_string(),
+            INVALID_ENTITY_MESSAGE_PREFIX,
+        ),
+        (
+            "JSON null",
+            "null".to_string(),
+            INVALID_ENTITY_MESSAGE_PREFIX,
+        ),
     ]
 }
 
-/// RULE: every document that cannot be read as an entity is reported as an invalid SEGMENT
-/// carrying the `ParseError` code and no `Id`, and the call still answers 200.
+/// RULE: a document that is no entity is reported with the `ParseError` code and no `Id`, and
+/// the call still answers 200 — worded as an invalid ENTITY when the document was readable
+/// JSON and as an invalid SEGMENT when it was no JSON document at all.
 #[tokio::test]
-async fn an_unreadable_document_is_reported_as_an_invalid_segment() {
-    for (index, (case, document)) in unreadable_documents().into_iter().enumerate() {
+async fn a_document_that_is_no_entity_is_worded_by_whether_it_was_readable_json() {
+    for (index, (case, document, prefix)) in unreadable_documents().into_iter().enumerate() {
         let xray = Xray::new();
 
         // One complete document beside it, so each row shows the batch still landed what it
@@ -90,15 +141,12 @@ async fn an_unreadable_document_is_reported_as_an_invalid_segment() {
             "case {case:?}: a bad document must not fail the call, got {put:?}"
         );
         let answered = entries(&put.body);
+        let expected = message_for(prefix, PARSE_ERROR);
         assert_eq!(
             answered,
-            vec![(
-                None,
-                Some(PARSE_ERROR),
-                Some(message_for(PARSE_ERROR).as_str())
-            )],
-            "case {case:?}: expected exactly the unreadable document reported as an invalid \
-             segment, got {answered:?}"
+            vec![(None, Some(PARSE_ERROR), Some(expected.as_str()))],
+            "case {case:?}: expected exactly the unreadable document reported with the \
+             Message {expected:?}, got {answered:?}"
         );
 
         // The complete document of the same batch landed, so the row is about the rejected
@@ -117,14 +165,16 @@ async fn an_unreadable_document_is_reported_as_an_invalid_segment() {
     }
 }
 
-/// RULE over the whole class: the fixed text is the SAME for a document that is no entity and
-/// for one that is an entity whose member breaks a rule — only the restated code differs.
+/// RULE over the whole class, read in ONE batch: the entity text is stated for the document
+/// that is readable JSON and no entity, and the segment text for every document the service
+/// read as a segment — each followed by that entry's own code, restated.
 #[tokio::test]
-async fn every_rejection_class_leads_with_the_same_fixed_text() {
+async fn each_rejection_class_leads_with_its_own_fixed_text() {
     let xray = Xray::new();
 
     // An entity whose `id` is not "a 64-bit identifier … in 16 hexadecimal digits", one with
-    // no `name`, and one that is no entity at all: three classes, one prefix.
+    // no `name`, one that is readable JSON but no entity, and bytes that are no JSON document:
+    // four rejections, two texts.
     let mut bad_id = root_document("zzzz", &trace_id(610), "bad-id", STARTED, Some(ENDED));
     bad_id["id"] = json!("not-hex");
     let mut nameless = root_document("9ab0000000000f02", &trace_id(611), "x", STARTED, Some(ENDED));
@@ -138,6 +188,7 @@ async fn every_rejection_class_leads_with_the_same_fixed_text() {
             "[]".to_string(),
             bad_id.to_string(),
             nameless.to_string(),
+            "not a document".to_string(),
         ])
         .await;
     assert_eq!(
@@ -146,33 +197,40 @@ async fn every_rejection_class_leads_with_the_same_fixed_text() {
     );
 
     let answered = entries(&put.body);
+    let expected: Vec<(Option<&str>, Option<&str>, String)> = vec![
+        (
+            None,
+            Some(PARSE_ERROR),
+            message_for(INVALID_ENTITY_MESSAGE_PREFIX, PARSE_ERROR),
+        ),
+        (
+            Some("not-hex"),
+            Some("InvalidId"),
+            message_for(INVALID_SEGMENT_MESSAGE_PREFIX, "InvalidId"),
+        ),
+        (
+            Some("9ab0000000000f02"),
+            Some("MissingName"),
+            message_for(INVALID_SEGMENT_MESSAGE_PREFIX, "MissingName"),
+        ),
+        (
+            None,
+            Some(PARSE_ERROR),
+            message_for(INVALID_SEGMENT_MESSAGE_PREFIX, PARSE_ERROR),
+        ),
+    ];
     assert_eq!(
         answered.len(),
-        3,
+        expected.len(),
         "expected one entry per defective document, got {answered:?}"
     );
-    for (id, code, message) in &answered {
-        let code = code.unwrap_or_default();
-        let message = message.unwrap_or_default();
+    for (got, due) in answered.iter().zip(&expected) {
         assert_eq!(
-            message,
-            message_for(code),
-            "case {id:?}: a rejection's Message restates its ErrorCode after the one fixed \
-             text, got {message:?}"
-        );
-        assert!(
-            message.starts_with(INVALID_SEGMENT_MESSAGE_PREFIX),
-            "case {id:?}: expected the fixed text {INVALID_SEGMENT_MESSAGE_PREFIX:?}, got \
-             {message:?}"
+            (got.0, got.1, got.2.unwrap_or_default()),
+            (due.0, due.1, due.2.as_str()),
+            "case {:?}: expected the Message {:?}, got {got:?}",
+            due.1,
+            due.2
         );
     }
-    let codes: Vec<&str> = answered
-        .iter()
-        .map(|(_, code, _)| code.unwrap_or_default())
-        .collect();
-    assert_eq!(
-        codes,
-        vec![PARSE_ERROR, "InvalidId", "MissingName"],
-        "expected each document's own code, got {answered:?}"
-    );
 }

@@ -39,7 +39,9 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use service_com_amazonaws_xray_awsxray::state::INVALID_SEGMENT_MESSAGE_PREFIX;
+use service_com_amazonaws_xray_awsxray::state::{
+    INVALID_ENTITY_MESSAGE_PREFIX, INVALID_SEGMENT_MESSAGE_PREFIX,
+};
 
 // The wire harness lives ONCE, in `xray_wire`. Every item it owns is
 // re-exported here as well, so a suite that reaches the harness through this
@@ -488,6 +490,15 @@ async fn trace_summaries_and_traces_are_recomputed_from_the_stored_segment_docum
 // 2. A document the service cannot read is reported, not fatal
 // =============================================================================
 
+/// The rows below whose document is READABLE JSON that is no segment or
+/// subsegment object: no entity at all, which is the one class X-Ray words as an
+/// invalid ENTITY rather than as a rejected segment. Every other row — bytes
+/// that are no JSON document, and each member rule — was read as a segment.
+const ENTITY_CLASS_CASES: [&str; 2] = [
+    "a JSON array has no segment fields",
+    "a JSON scalar has no segment fields",
+];
+
 #[tokio::test]
 async fn an_unreadable_document_is_reported_and_the_rest_of_the_batch_still_lands() {
     let good_trace = trace_id(20);
@@ -497,9 +508,9 @@ async fn an_unreadable_document_is_reported_and_the_rest_of_the_batch_still_land
     // Each row is a different way of being unreadable; the expected ErrorCode
     // is X-Ray's own (`ParseError`, or `Missing`/`Invalid` plus the member in
     // PascalCase), and the reported Id is the document's own `id` when it
-    // carried one. The `Message` beside it leads with the fixed text for a
-    // rejected SEGMENT, whatever about the document is at fault, which
-    // `segment_document_rejections.rs` checks over the whole class.
+    // carried one. The `Message` beside it leads with the fixed text of the
+    // rejection's class ([`ENTITY_CLASS_CASES`]), which
+    // `unreadable_segment_document_message.rs` checks over the whole class.
     let rows: Vec<(&str, String, &str, Option<&str>)> = vec![
         (
             "not JSON at all",
@@ -600,6 +611,11 @@ async fn an_unreadable_document_is_reported_and_the_rest_of_the_batch_still_land
     ];
 
     for (label, bad, expected_code, expected_id) in rows {
+        let prefix = if ENTITY_CLASS_CASES.contains(&label) {
+            INVALID_ENTITY_MESSAGE_PREFIX
+        } else {
+            INVALID_SEGMENT_MESSAGE_PREFIX
+        };
         let xray = Xray::new();
         let put = xray.put_segments(&[good.clone(), bad.clone()]).await;
         assert_eq!(
@@ -626,7 +642,7 @@ async fn an_unreadable_document_is_reported_and_the_rest_of_the_batch_still_land
         );
         assert_eq!(
             unprocessed[0].get("Message").and_then(Value::as_str),
-            Some(format!("{INVALID_SEGMENT_MESSAGE_PREFIX}{expected_code}").as_str()),
+            Some(format!("{prefix}{expected_code}").as_str()),
             "case {label:?}: the rejection's Message restates its ErrorCode, got {:?}",
             unprocessed[0]
         );
