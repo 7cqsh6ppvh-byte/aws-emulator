@@ -168,10 +168,9 @@ struct Case {
     /// own, so it is published per model rather than implied by the model being
     /// conversational.
     optimization: bool,
-    /// `featuresSupported.batchInference.inRegion` and `batchSupported.baseModelSupported`:
-    /// whether a job submitted where the model is offered may run it.
+    /// `batchSupported.baseModelSupported`: whether a job submitted where the model is
+    /// offered accepts it.
     batch: bool,
-    /// `featuresSupported.batchInference.crossRegion` and
     /// `batchSupported.crossRegionSupported`: the other region scope, published in its own
     /// right, so it is its own column.
     cross_region_batch: bool,
@@ -538,19 +537,17 @@ async fn a_capability_holds_of_exactly_the_models_whose_attributes_establish_it(
         // `featuresSupported` names each published feature, and the capability members
         // below report one feature at a time, so the record and those members agree.
         let features = bedrock::state::model_features_supported(model);
-        let batch_inference = features.batch_inference.clone().unwrap_or_else(|| {
-            panic!(
-                "case {name:?}: featuresSupported.batchInference must be the record naming each \
-                 region scope, got {features:?}"
-            )
-        });
-        // Batch inference answers per region scope, so it is a record and never one bit, and
-        // each scope answers out of its own table.
+        // What a model-invocation job accepts answers per region scope, so it is a record and
+        // never one bit, and each scope answers in its own right. The batch-inference
+        // FEATURE's own per-scope tables are keyed by `modelId`, so the suites that own that
+        // rule assert them over the published catalogue rather than over the rows here,
+        // which are this suite's own.
+        let batch = bedrock::state::model_batch_support(model);
         assert_eq!(
-            (batch_inference.in_region, batch_inference.cross_region),
+            (batch.base_model_supported, batch.cross_region_supported),
             (Some(case.batch), Some(case.cross_region_batch)),
-            "case {name:?}: expected featuresSupported.batchInference to answer {:?} in region \
-             and {:?} across regions, got {batch_inference:?}",
+            "case {name:?}: expected batchSupported to accept the model {:?} in region and \
+             {:?} across regions, got {batch:?}",
             case.batch,
             case.cross_region_batch
         );

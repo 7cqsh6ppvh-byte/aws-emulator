@@ -20,8 +20,8 @@
 //! 2. `featuresSupported.promptOptimization` — a feature with a supported-models table of its
 //!    own, so it is published per model rather than implied by a model being conversational.
 //! 3. `featuresSupported.batchInference` and `batchSupported` — batch inference publishes one
-//!    table per REGION SCOPE, so the scope the model is offered in and the cross-region scope
-//!    are two published facts.
+//!    table per REGION SCOPE, and the feature's own table for a scope is published apart
+//!    from the models a JOB accepts in it, so the two records are four published facts.
 //! 4. `inferenceTypesSupported` — a model Amazon Bedrock offers only through a cross-region
 //!    inference profile publishes that, and no reserved capacity is sold over it.
 //! 5. `converse.userImageTypesSupported` — the format SET is what the Converse API accepts,
@@ -312,49 +312,69 @@ async fn prompt_optimization_answers_what_the_catalogue_publishes_for_the_model(
 // 3. Batch inference is published per region scope.
 // ---------------------------------------------------------------------------------------
 
-/// One row of the batch table: a published model and the two scopes the catalogue publishes
-/// batch inference for it in.
+/// One row of the batch table: a published model, the two scopes the batch-inference FEATURE
+/// publishes it in, and the two scopes a model-invocation JOB accepts it in — four published
+/// facts, not two reported twice.
 struct BatchCase {
     model_id: &'static str,
     note: &'static str,
-    in_region: bool,
-    cross_region: bool,
+    /// `featuresSupported.batchInference.inRegion` / `.crossRegion`: whether each region
+    /// scope's own feature table lists the model.
+    feature_in_region: bool,
+    feature_cross_region: bool,
+    /// `batchSupported.baseModelSupported` / `.crossRegionSupported`: whether a job accepts
+    /// the model in that scope, which the feature's table is no statement about.
+    job_in_region: bool,
+    job_cross_region: bool,
 }
 
-/// The table spans the three combinations the published tables produce — both scopes, the
-/// region the model is offered in alone, and neither — over a conversational model, a vision
-/// model and two embedding models, since `batchSupported` is reported for a model that
-/// answers a turn and `featuresSupported.batchInference` for every offered model.
+/// The table spans the combinations the published tables produce — both scopes, the region
+/// the model is offered in alone, and neither — over a conversational model, a vision model
+/// and two embedding models, since `batchSupported` is reported for a model that answers a
+/// turn and `featuresSupported.batchInference` for every offered model. The first row is a
+/// model whose feature scopes and job scopes DIFFER, which is what keeps either from being
+/// read off the other.
 const BATCH_CASES: &[BatchCase] = &[
     BatchCase {
         model_id: "meta.llama3-3-70b-instruct-v1:0",
-        note: "a conversational model both scopes' tables list",
-        in_region: true,
-        cross_region: true,
+        note: "a conversational model a job accepts in both scopes, which the feature's \
+               cross-region table lists and its in-region table does not",
+        feature_in_region: false,
+        feature_cross_region: true,
+        job_in_region: true,
+        job_cross_region: true,
     },
     BatchCase {
         model_id: "nvidia.nemotron-nano-12b-v2",
-        note: "a model only the in-region table lists",
-        in_region: true,
-        cross_region: false,
+        note: "a model only the in-region tables list",
+        feature_in_region: true,
+        feature_cross_region: false,
+        job_in_region: true,
+        job_cross_region: false,
     },
     BatchCase {
         model_id: "amazon.titan-embed-text-v2:0",
-        note: "an embedding model only the in-region table lists",
-        in_region: true,
-        cross_region: false,
+        note: "an embedding model only the in-region tables list",
+        feature_in_region: true,
+        feature_cross_region: false,
+        job_in_region: true,
+        job_cross_region: false,
     },
     BatchCase {
         model_id: "amazon.titan-embed-text-v1",
-        note: "an embedding model neither table lists",
-        in_region: false,
-        cross_region: false,
+        note: "an embedding model no table lists",
+        feature_in_region: false,
+        feature_cross_region: false,
+        job_in_region: false,
+        job_cross_region: false,
     },
     BatchCase {
         model_id: "openai.gpt-6-astra",
-        note: "a conversational model neither table lists",
-        in_region: false,
-        cross_region: false,
+        note: "a conversational model no table lists",
+        feature_in_region: false,
+        feature_cross_region: false,
+        job_in_region: false,
+        job_cross_region: false,
     },
 ];
 
@@ -371,8 +391,8 @@ async fn batch_inference_answers_per_region_scope_out_of_each_scopes_own_table()
         let features = summary.get("featuresSupported").unwrap_or(&Value::Null);
         let batch_inference = features.get("batchInference").unwrap_or(&Value::Null);
         for (scope, published) in [
-            ("inRegion", case.in_region),
-            ("crossRegion", case.cross_region),
+            ("inRegion", case.feature_in_region),
+            ("crossRegion", case.feature_cross_region),
         ] {
             assert_eq!(
                 batch_inference.get(scope).and_then(Value::as_bool),
@@ -382,8 +402,8 @@ async fn batch_inference_answers_per_region_scope_out_of_each_scopes_own_table()
             );
         }
 
-        // `batchSupported` reads the same published facts, so the two records cannot
-        // disagree about the model; it is reported for a model that answers a turn of a
+        // `batchSupported` answers out of the models a JOB accepts, which the feature's own
+        // tables are no statement about; it is reported for a model that answers a turn of a
         // conversation, which the suite owning that rule asserts.
         if let Some(batch) = summary.get("batchSupported") {
             assert_eq!(
@@ -391,14 +411,13 @@ async fn batch_inference_answers_per_region_scope_out_of_each_scopes_own_table()
                     batch.get("baseModelSupported").and_then(Value::as_bool),
                     batch.get("crossRegionSupported").and_then(Value::as_bool),
                 ),
-                (Some(case.in_region), Some(case.cross_region)),
-                "case {name:?} ({note}): batchSupported reads the same published scopes as the \
-                 feature record, so expected {:?} and {:?}, got {batch:?}",
-                case.in_region,
-                case.cross_region
+                (Some(case.job_in_region), Some(case.job_cross_region)),
+                "case {name:?} ({note}): batchSupported answers out of the models a job \
+                 accepts, so expected {:?} and {:?}, got {batch:?}",
+                case.job_in_region,
+                case.job_cross_region
             );
-            let customizable =
-                case.in_region && !model.customizations_supported.is_empty();
+            let customizable = case.job_in_region && !model.customizations_supported.is_empty();
             assert_eq!(
                 batch.get("customModelSupported").and_then(Value::as_bool),
                 Some(customizable),
@@ -429,8 +448,8 @@ async fn a_model_offered_through_an_inference_profile_alone_publishes_that() {
             false,
         ),
         (
-            "openai.gpt-6-luna",
-            "a sibling of the same line, offered on demand",
+            "openai.gpt-oss-120b-1:0",
+            "an open-weight model of the same provider, offered on demand",
             vec!["ON_DEMAND"],
             false,
         ),
@@ -516,7 +535,7 @@ async fn the_image_formats_keep_the_order_the_provider_line_publishes_them_in() 
             vec!["jpeg", "png", "gif", "webp"],
         ),
         (
-            "mistral.ministral-3-3b-instruct",
+            "zai.glm-5",
             "a model that takes no image, so nothing of that kind reaches it",
             Vec::new(),
         ),

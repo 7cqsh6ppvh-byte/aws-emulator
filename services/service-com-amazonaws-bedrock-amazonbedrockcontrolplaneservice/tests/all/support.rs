@@ -275,8 +275,8 @@ pub fn expected_foundation_model_projection(
         // each scope has its own supported-models table, so one scope's answer is not the
         // other's.
         "batchInference": {
-            "crossRegion": published("CROSS_REGION_BATCH_INFERENCE"),
-            "inRegion": published("BATCH_INFERENCE"),
+            "crossRegion": expected_batch_inference_cross_region(model),
+            "inRegion": expected_batch_inference_in_region(model),
         },
         "countTokens": expected_count_tokens_supported(model),
         "intelligentPromptRouting": published("INTELLIGENT_PROMPT_ROUTING"),
@@ -384,21 +384,45 @@ pub fn expected_user_document_formats(
     }
 }
 
-/// The schema of the provider-specific request fields the row's published LINE accepts, as
+/// The schema of the provider-specific request fields the row's published entry accepts, as
 /// the JSON-encoded string the Converse record reports it in — stated HERE rather than read
 /// off the service, for the same reason as the reasoning set below.
 ///
-/// A provider-specific field belongs to the provider's own API for the line, so the schema
-/// is published per line; of the lines this catalogue carries it is the OpenAI GPT-6 line
-/// that publishes one, the reasoning effort a request may choose. A line that publishes no
-/// extra field publishes no schema, so its models report no such member at all.
+/// Published per MODEL: a provider-specific field belongs to the provider's own API, but
+/// which VALUES of it a model accepts is published with that model's own entry, so two
+/// revisions of one line differ — one published with the option to spend no reasoning carries
+/// that value in the effort enum and one published without it leaves it out. A model whose
+/// entry publishes no extra field reports no such member at all.
 pub fn expected_additional_request_fields_schema(
     model: &bedrock::state::FoundationModel,
 ) -> Option<&'static str> {
-    model.model_id.starts_with("openai.gpt-6").then_some(concat!(
+    /// The graded reasoning efforts a model may be asked for.
+    const REASONING_EFFORT: &str = concat!(
         r#"{"reasoning_config":{"type":"enum","default":"medium","#,
         r#""enum":["low","medium","high","xhigh","max"]}}"#
-    ))
+    );
+    /// The same efforts beside the option to ask for NO reasoning at all.
+    const REASONING_EFFORT_WITH_NONE: &str = concat!(
+        r#"{"reasoning_config":{"type":"enum","default":"medium","#,
+        r#""enum":["none","low","medium","high","xhigh","max"]}}"#
+    );
+    /// The schema each model's own published entry carries, by `modelId`, in `modelId`
+    /// order; a model in no row publishes none.
+    const PUBLISHED_REQUEST_FIELD_SCHEMAS: &[(&str, &str)] = &[
+        ("openai.gpt-5.4", REASONING_EFFORT_WITH_NONE),
+        ("openai.gpt-5.5", REASONING_EFFORT_WITH_NONE),
+        ("openai.gpt-5.6-luna", REASONING_EFFORT_WITH_NONE),
+        ("openai.gpt-5.6-sol", REASONING_EFFORT_WITH_NONE),
+        ("openai.gpt-5.6-terra", REASONING_EFFORT_WITH_NONE),
+        ("openai.gpt-6-astra", REASONING_EFFORT),
+        ("openai.gpt-6-luna", REASONING_EFFORT_WITH_NONE),
+        ("openai.gpt-6-sol", REASONING_EFFORT_WITH_NONE),
+        ("openai.gpt-6.1-sol", REASONING_EFFORT),
+    ];
+    PUBLISHED_REQUEST_FIELD_SCHEMAS
+        .iter()
+        .find(|(model_id, _)| *model_id == model.model_id)
+        .map(|(_, schema)| *schema)
 }
 
 /// The image formats a turn may carry to a model that takes IMAGE (`ImageFormat` of the
@@ -482,13 +506,13 @@ pub fn expected_reasoning_embedded(model: &bedrock::state::FoundationModel) -> O
         ("deepseek.r1-v1:0", false),
         ("deepseek.v3-v1:0", false),
         ("deepseek.v3.2", false),
-        ("minimax.minimax-m2", false),
-        ("minimax.minimax-m2.1", false),
-        ("minimax.minimax-m2.5", false),
+        ("minimax.minimax-m2", true),
+        ("minimax.minimax-m2.1", true),
+        ("minimax.minimax-m2.5", true),
         ("mistral.magistral-small-2509", true),
         ("moonshot.kimi-k2-thinking", true),
         ("moonshotai.kimi-k2.5", false),
-        ("moonshotai.kimi-k3", false),
+        ("moonshotai.kimi-k3", true),
         ("nvidia.nemotron-nano-3-30b", false),
         ("openai.gpt-5.4", false),
         ("openai.gpt-5.5", false),
@@ -501,18 +525,18 @@ pub fn expected_reasoning_embedded(model: &bedrock::state::FoundationModel) -> O
         ("openai.gpt-6.1-sol", false),
         ("openai.gpt-oss-120b-1:0", false),
         ("openai.gpt-oss-20b-1:0", false),
-        ("openai.gpt-oss-safeguard-120b", false),
-        ("openai.gpt-oss-safeguard-20b", false),
+        ("openai.gpt-oss-safeguard-120b", true),
+        ("openai.gpt-oss-safeguard-20b", true),
         ("qwen.qwen3-235b-a22b-2507-v1:0", false),
         ("qwen.qwen3-32b-v1:0", false),
         ("qwen.qwen3-next-80b-a3b", false),
         ("qwen.qwen3-vl-235b-a22b", false),
-        ("xai.grok-4.6", false),
-        ("xai.grok-4.7", false),
+        ("xai.grok-4.6", true),
+        ("xai.grok-4.7", true),
         ("zai.glm-4.7", false),
         ("zai.glm-4.7-flash", false),
         ("zai.glm-5", false),
-        ("zai.glm-5.3", false),
+        ("zai.glm-5.3", true),
     ];
     PUBLISHED_REASONING_MODELS
         .iter()
@@ -572,11 +596,39 @@ pub fn expected_max_output_tokens(model: &bedrock::state::FoundationModel) -> Op
         })
 }
 
-/// Whether a token count is served for the row: a count is the MODEL's own tokenizer's, so
-/// it is served for the one provider's family this emulator's inference plane carries a
-/// tokenizer for.
+/// Whether the batch-inference FEATURE's own supported-models table lists the row for the
+/// region it is offered in, read off that table rather than off what a model-invocation job
+/// accepts (`batchSupported`): the catalogue publishes the two as attributes in their own
+/// right, so one is no statement about the other.
+///
+/// Read off the published list for the reason [`expected_open_ai_chat_completions`] is: it is
+/// a per-model list rather than a rule, and what the suites assert is that the projection
+/// reports what the catalogue publishes.
+pub fn expected_batch_inference_in_region(model: &bedrock::state::FoundationModel) -> bool {
+    bedrock::state::BATCH_INFERENCE_FEATURE_IN_REGION.contains(&model.model_id)
+}
+
+/// The same for the CROSS-REGION scope, which that feature publishes a table of its own for.
+pub fn expected_batch_inference_cross_region(model: &bedrock::state::FoundationModel) -> bool {
+    bedrock::state::BATCH_INFERENCE_FEATURE_CROSS_REGION.contains(&model.model_id)
+}
+
+/// Whether a token count is served for the row, read off the PUBLISHED table of the models
+/// a count is answered for: a count is the MODEL's own tokenizer's, so Amazon Bedrock
+/// publishes that operation's own supported-models list model by model rather than for a
+/// whole provider — two models of one provider differ here.
 pub fn expected_count_tokens_supported(model: &bedrock::state::FoundationModel) -> bool {
-    model.provider_name == "Anthropic"
+    /// The models a token count is answered for, by `modelId`, in `modelId` order.
+    const COUNT_TOKENS_MODELS: &[&str] = &[
+        "anthropic.claude-haiku-4-5-20251001-v1:0",
+        "anthropic.claude-opus-4-1-20250805-v1:0",
+        "anthropic.claude-opus-4-5-20251101-v1:0",
+        "anthropic.claude-opus-4-6-v1",
+        "anthropic.claude-sonnet-4-20250514-v1:0",
+        "anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "anthropic.claude-sonnet-4-6",
+    ];
+    COUNT_TOKENS_MODELS.contains(&model.model_id)
 }
 
 /// The bare error code out of an `__type` / `x-amzn-errortype` value, which may carry a

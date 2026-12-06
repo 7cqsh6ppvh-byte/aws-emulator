@@ -75,8 +75,8 @@ const CASES: &[Case] = &[
     },
     Case {
         model_id: "zai.glm-5.3",
-        note: "another provider's line that publishes such reasoning",
-        reasoning: Some(false),
+        note: "another provider's line, whose reasoning arrives inside the answer text",
+        reasoning: Some(true),
         documents: Some(&[]),
     },
     Case {

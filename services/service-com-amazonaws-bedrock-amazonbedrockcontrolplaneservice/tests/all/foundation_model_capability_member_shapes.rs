@@ -59,7 +59,8 @@ use bedrock::state::{FoundationModel, FOUNDATION_MODELS};
 use service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice as bedrock;
 
 use crate::support::{
-    emulator, expected_max_output_tokens, expected_reasoning_embedded,
+    emulator, expected_additional_request_fields_schema, expected_batch_inference_cross_region,
+    expected_batch_inference_in_region, expected_max_output_tokens, expected_reasoning_embedded,
     expected_user_document_formats, expected_user_image_formats, label, Emulator, Reply, REGION,
 };
 
@@ -94,9 +95,10 @@ struct Case {
     model_id: &'static str,
     /// What this row contributes to the table: the attribute combination it stands for.
     note: &'static str,
-    /// Whether a model invocation job submitted where the model is offered may run it.
+    /// Whether the batch-inference FEATURE's own table lists it for the region it is offered
+    /// in, which the feature publishes in its own right rather than off what a job accepts.
     batch_inference: bool,
-    /// Whether a job submitted in ANOTHER region may run it: the other region scope, which
+    /// Whether that feature's CROSS-REGION table lists it: the other region scope, which
     /// batch inference publishes in its own right.
     cross_region_batch_inference: bool,
     /// Whether reserved capacity may be bought for the model.
@@ -156,8 +158,9 @@ const CASES: &[Case] = &[
     Case {
         model_id: "amazon.nova-pro-v1:0",
         note: "another model of that provider published with full document understanding, \
-               reserved capacity sold over it and no published reasoning",
-        batch_inference: true,
+               reserved capacity sold over it and no published reasoning; the batch-inference \
+               feature's CROSS-REGION table lists it and its in-region table does not",
+        batch_inference: false,
         cross_region_batch_inference: true,
         provisioned_throughput: true,
         reasoning: None,
@@ -166,21 +169,22 @@ const CASES: &[Case] = &[
     },
     Case {
         model_id: "mistral.magistral-small-2509",
-        note: "a thinking line, which publishes its reasoning INSIDE the answer text; its \
-               image format list is the empty one its row's modalities carry today, which \
-               the report reports diverging and no disclosed value replaces",
-        batch_inference: false,
+        note: "a thinking line, which publishes its reasoning INSIDE the answer text; batch \
+               inference is published for the region it is offered in alone and it takes an \
+               image beside the text it is prompted with",
+        batch_inference: true,
         cross_region_batch_inference: false,
         provisioned_throughput: false,
         reasoning: Some(true),
         documents: &[],
-        images: &[],
+        images: PUBLISHED_IMAGE_FORMATS,
     },
     Case {
         model_id: "anthropic.claude-opus-4-6-v1",
-        note: "a reasoning model of the provider line published with PDF document input",
+        note: "a reasoning model of the provider line published with PDF document input, \
+               whose batch inference is published for ANOTHER region alone",
         batch_inference: false,
-        cross_region_batch_inference: false,
+        cross_region_batch_inference: true,
         provisioned_throughput: false,
         reasoning: Some(false),
         documents: &["pdf"],
@@ -189,8 +193,8 @@ const CASES: &[Case] = &[
     Case {
         model_id: "anthropic.claude-haiku-4-5-20251001-v1:0",
         note: "every feature's table lists it, on demand only, document input published for \
-               its provider line",
-        batch_inference: true,
+               its provider line; batch inference is published for another region alone",
+        batch_inference: false,
         cross_region_batch_inference: true,
         provisioned_throughput: false,
         reasoning: Some(false),
@@ -200,7 +204,7 @@ const CASES: &[Case] = &[
     Case {
         model_id: "google.gemma-3-12b-it",
         note: "another provider line that publishes its image formats PNG first",
-        batch_inference: false,
+        batch_inference: true,
         cross_region_batch_inference: false,
         provisioned_throughput: false,
         reasoning: None,
@@ -210,7 +214,7 @@ const CASES: &[Case] = &[
     Case {
         model_id: "qwen.qwen3-vl-235b-a22b",
         note: "a vision line that publishes PNG first and publishes reasoning",
-        batch_inference: false,
+        batch_inference: true,
         cross_region_batch_inference: false,
         provisioned_throughput: false,
         reasoning: Some(false),
@@ -229,8 +233,9 @@ const CASES: &[Case] = &[
     },
     Case {
         model_id: "meta.llama3-3-70b-instruct-v1:0",
-        note: "batch inference published, on demand only, text only",
-        batch_inference: true,
+        note: "a model a job accepts in both scopes whose batch-inference feature table \
+               lists it for another region alone, on demand only, text only",
+        batch_inference: false,
         cross_region_batch_inference: true,
         provisioned_throughput: false,
         reasoning: None,
@@ -239,8 +244,9 @@ const CASES: &[Case] = &[
     },
     Case {
         model_id: "qwen.qwen3-32b-v1:0",
-        note: "a reasoning model of a line published with no document input",
-        batch_inference: false,
+        note: "a reasoning model of a line published with no document input, which the \
+               in-region batch-inference table lists while no job accepts it",
+        batch_inference: true,
         cross_region_batch_inference: false,
         provisioned_throughput: false,
         reasoning: Some(false),
@@ -717,16 +723,8 @@ async fn every_summary_answers_every_capability_in_the_published_shape() {
         });
         let batch = features.get("batchInference").unwrap_or(&Value::Null);
         for (scope, published) in [
-            (
-                "crossRegion",
-                model
-                    .features_supported
-                    .contains(&"CROSS_REGION_BATCH_INFERENCE"),
-            ),
-            (
-                "inRegion",
-                model.features_supported.contains(&"BATCH_INFERENCE"),
-            ),
+            ("crossRegion", expected_batch_inference_cross_region(model)),
+            ("inRegion", expected_batch_inference_in_region(model)),
         ] {
             assert_eq!(
                 batch.get(scope).and_then(Value::as_bool),
@@ -995,15 +993,16 @@ async fn every_model_converse_reaches_reports_the_request_members_its_line_publi
         let Some(converse) = converse else {
             continue;
         };
-        let line_publishes_a_schema = model.model_id.starts_with("openai.gpt-6");
+        let model_publishes_a_schema = expected_additional_request_fields_schema(model).is_some();
         let schema = converse
             .get("additionalRequestFieldsSchema")
             .and_then(Value::as_str);
         assert_eq!(
             schema.is_some(),
-            line_publishes_a_schema,
+            model_publishes_a_schema,
             "case {name:?}: the provider-specific field schema is reported for a model whose \
-             line publishes one ({line_publishes_a_schema:?}) and for no other, got {converse:?}"
+             own published entry carries one ({model_publishes_a_schema:?}) and for no other, \
+             got {converse:?}"
         );
         if let Some(schema) = schema {
             let parsed: Value = serde_json::from_str(schema).unwrap_or_else(|error| {

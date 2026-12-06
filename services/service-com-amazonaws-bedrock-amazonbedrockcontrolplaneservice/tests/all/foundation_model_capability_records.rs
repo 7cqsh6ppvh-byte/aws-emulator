@@ -44,7 +44,8 @@ use bedrock::state::{FoundationModel, FOUNDATION_MODELS};
 use service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice as bedrock;
 
 use crate::support::{
-    emulator, expected_count_tokens_supported, expected_foundation_model_projection,
+    emulator, expected_batch_inference_cross_region, expected_batch_inference_in_region,
+    expected_count_tokens_supported, expected_foundation_model_projection,
     expected_max_output_tokens, expected_open_ai_chat_completions, expected_open_ai_responses,
     expected_reasoning_embedded, label, Emulator, Reply, REGION,
 };
@@ -309,8 +310,8 @@ async fn a_capability_is_reported_as_the_record_that_names_what_is_supported() {
             );
         }
         for (member, runs_scope) in [
-            ("crossRegion", published("CROSS_REGION_BATCH_INFERENCE")),
-            ("inRegion", runs_batch),
+            ("crossRegion", expected_batch_inference_cross_region(model)),
+            ("inRegion", expected_batch_inference_in_region(model)),
         ] {
             assert_eq!(
                 batch_inference.get(member).and_then(Value::as_bool),
