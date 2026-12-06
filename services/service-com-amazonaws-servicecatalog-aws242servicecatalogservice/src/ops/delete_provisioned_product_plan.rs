@@ -1,16 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteProvisionedProductPlan
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteProvisionedProductPlan`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteProvisionedProductPlan::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
-//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -138,18 +128,115 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteProvisionedProductPlan` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteProvisionedProductPlanErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+        let now = std::time::SystemTime::now();
+
+        // What this deletion has to dispose of, resolved under the lock — which is
+        // RELEASED before the resources behind the plan are deleted, because those are
+        // calls into CloudFormation and no store lock is held across an await.
+        let (change_set, plan_region, unmanaged_stack) = {
+            let mut state = state.lock();
+
+            // A provisioned product whose termination the clock has settled stopped
+            // existing at that instant — and so did the plan that planned a change to it
+            // — so those entries are dropped before anything is resolved.
+            state.forget_terminated_provisioned_products(now);
+
+            // The plan is addressed by id alone. A plan whose provisioned product no
+            // longer exists plans the change of a resource that is gone, so it does not
+            // resolve either and takes exactly the refusal a read of it takes.
+            let plan = match state.provisioned_product_plan(&input.plan_id, now) {
+                Some(plan) => plan,
+                None => return Err(plan_not_found(&input.plan_id)),
+            };
+
+            // The stack the PLANNING stood up, for a provisioned product this deletion
+            // stops Service Catalog managing: a plan over a provisioned product nothing
+            // had provisioned is a CREATE change set, which brings its stack into
+            // existence carrying no resource until the plan is executed. A provisioned
+            // product that outlives the plan keeps the stack behind it, which is where
+            // the resources it is managing live.
+            let unmanaged_stack = state
+                .provisioned_product_planned_into_existence(plan, now)
+                .map(|provisioned| crate::state::provisioned_product_stack_name(&provisioned.id));
+
+            (plan.change_set.clone(), plan.region.clone(), unmanaged_stack)
+        };
+
+        // "Deletes the specified plan": a plan IS a CloudFormation change set, so what
+        // the deletion takes away beside this service's own entry is that change set and
+        // — for a provisioned product it stops managing — the stack the planning of that
+        // provisioned product stood up. Both are CloudFormation's records, so
+        // CloudFormation is what deletes them.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteProvisionedProductPlan"))
+        // Both calls are dispatched IN PROCESS, by the framework's callback connector, to
+        // the CloudFormation mounted beside this service on the same engine, in the
+        // Region the plan was created in — where its change set lives, whatever Region
+        // THIS request was signed for (`crate::state::in_process_cloudformation`).
+        let mut undeleted =
+            crate::state::delete_plan_change_set(ctx, &plan_region, change_set.as_ref())
+                .await
+                .err();
+        if let Some(stack) = &unmanaged_stack {
+            if let Err(reason) = crate::state::delete_launch_stack(ctx, &plan_region, stack).await {
+                undeleted = undeleted.or(Some(reason));
+            }
+        }
+
+        // `IgnoreErrors`: "if set to true, Service Catalog stops managing the specified
+        // provisioned product even if it cannot delete the underlying resources" — so
+        // when it is not set, a resource behind the plan that could not be deleted is
+        // what this request answers, and nothing stops being managed: the plan is left
+        // exactly where it is and every read of it still resolves it. Deleting those
+        // records is idempotent, so the same request made again once that resource is
+        // deletable carries the deletion through.
+        match undeleted {
+            Some(reason) if !input.ignore_errors => {
+                return Err(resources_not_deleted(&input.plan_id, &reason))
+            }
+            Some(reason) => ::tracing::debug!(
+                plan = %input.plan_id,
+                %reason,
+                "a resource behind this plan could not be deleted, and the request asked for \
+                 the plan to be deleted anyway"
+            ),
+            None => {}
+        }
+
+        state
+            .lock()
+            .forget_provisioned_product_plan(&input.plan_id, now);
+
+        Ok(DeleteProvisionedProductPlanOutput {})
     }
+}
+
+/// This operation's not-found error for a plan id that resolves to no stored plan: the
+/// sentence a plan's own refusal is worded with, shared with every other read of a plan
+/// ([`crate::state::plan_not_found_message`]).
+fn plan_not_found(plan_id: &str) -> DeleteProvisionedProductPlanError {
+    DeleteProvisionedProductPlanErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::plan_not_found_message(plan_id)),
+    })
+    .into()
+}
+
+/// This operation's refusal of a delete whose underlying resources could not be deleted,
+/// which is the state `IgnoreErrors` exists for: the request asked for the plan to be
+/// deleted and did NOT ask for what is behind it to be left unmanaged, so the plan it
+/// addresses is the parameter this service cannot serve the request for.
+///
+/// The sentence is fixed text; its variable parts are the plan the request addressed and
+/// the reason the service that owns the record gave, which is passed on rather than
+/// reworded.
+fn resources_not_deleted(plan_id: &str, reason: &str) -> DeleteProvisionedProductPlanError {
+    DeleteProvisionedProductPlanErrorModeled::InvalidParametersException(
+        InvalidParametersException {
+            message: Some(format!(
+                "The resources behind the plan {plan_id} could not be deleted: {reason}"
+            )),
+        },
+    )
+    .into()
 }

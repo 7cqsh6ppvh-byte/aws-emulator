@@ -322,6 +322,38 @@ pub async fn delete_launch_stack(
         .map(|_| ())
 }
 
+/// Discard the change set `change_set` holds, which is what deleting the plan it backs
+/// does to it: a plan IS a CloudFormation change set, so deleting the plan takes that
+/// change set away rather than leaving a plan behind that nothing addresses any more.
+///
+/// A plan whose change set was never computed — one CloudFormation refused to plan, and
+/// one still being asked for — has none to discard, so nothing is asked of
+/// CloudFormation for it.
+///
+/// Answers the reason CloudFormation gave when it would not discard the change set: one
+/// it has an operation of its own in flight on, which is a resource behind the plan that
+/// cannot be deleted right now.
+pub async fn delete_plan_change_set(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    change_set: Option<&super::PlanChangeSet>,
+) -> Result<(), String> {
+    let Some(super::PlanChangeSet::Created(id)) = change_set else {
+        return Ok(());
+    };
+    in_process_cloudformation(ctx, region)
+        .delete_change_set()
+        // The handle recorded for a plan's change set is the id CloudFormation minted for
+        // it, which addresses that change set on its own: "if you specified the name of a
+        // change set to delete, specify the stack name ... associated with it" is the
+        // requirement a NAME carries, and this is not one.
+        .change_set_name(id)
+        .send()
+        .await
+        .map_err(error_message)
+        .map(|_| ())
+}
+
 /// The outputs of the stack `stack` names, as Service Catalog reports the outputs of a
 /// launch: "the output for the product created as the result of a request. For example,
 /// the output for a CloudFormation-backed product that creates an S3 bucket would

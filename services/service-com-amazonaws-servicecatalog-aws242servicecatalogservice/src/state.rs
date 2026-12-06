@@ -2060,6 +2060,49 @@ impl ComAmazonawsServicecatalogAws242servicecatalogserviceState {
         self.plan_idempotency.insert(token, plan_id);
     }
 
+    /// The provisioned product that exists only because `plan` does: one the plan itself
+    /// brought into existence and nothing has executed, which sits in
+    /// [`PROVISIONED_PRODUCT_STATUS_PLAN_IN_PROGRESS`] — "the plan operations were
+    /// performed to provision a new product, but resources have not yet been created".
+    ///
+    /// `None` for a plan whose provisioned product was provisioned independently of it,
+    /// and for one whose planned change has been carried out: both outlive the plan,
+    /// because an operation has been performed on them that the plan's deletion does not
+    /// undo.
+    pub fn provisioned_product_planned_into_existence(
+        &self,
+        plan: &ProvisionedProductPlan,
+        now: SystemTime,
+    ) -> Option<&ProvisionedProduct> {
+        self.provisioned_product(&plan.provisioned_product_id, now)
+            .filter(|provisioned| provisioned.plan_created && plan.execution.is_none())
+    }
+
+    /// Forget the plan `plan_id` addresses: its own entry, every idempotency token spent
+    /// on it, and the provisioned product that exists only because the plan does
+    /// ([`Self::provisioned_product_planned_into_existence`]) — deleting such a plan is
+    /// what stops Service Catalog managing that provisioned product, since nothing else
+    /// ever asked for it and no operation has been performed on it.
+    ///
+    /// A no-op for a plan id nothing stored carries, so a caller cannot tell a second
+    /// delete apart from the first by what it did to the store.
+    pub fn forget_provisioned_product_plan(&mut self, plan_id: &str, now: SystemTime) {
+        let unmanaged = self
+            .provisioned_product_plans
+            .get(plan_id)
+            .and_then(|plan| self.provisioned_product_planned_into_existence(plan, now))
+            .map(|provisioned| provisioned.id.clone());
+        self.provisioned_product_plans.remove(plan_id);
+        if let Some(provisioned_product_id) = unmanaged {
+            self.provisioned_products.remove(&provisioned_product_id);
+        }
+        // The token the deleted plan was created with no longer replays anything: the
+        // plan it made is gone, so the same token asks for a new plan the way an unseen
+        // one does.
+        let plans = &self.provisioned_product_plans;
+        self.plan_idempotency.retain(|_, id| plans.contains_key(id));
+    }
+
     /// `plan` as the modelled `ProvisionedProductPlanDetails`, EXCEPT the two members
     /// the change set behind it owns: its `Status` and that status's message, which the
     /// caller fills in from [`plan_report`] — the status of a plan is the status of the
