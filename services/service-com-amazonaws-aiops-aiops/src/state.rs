@@ -6,19 +6,16 @@
 //! stored exactly once, keyed by its 16-character id — the last segment of its ARN
 //! — so each operation reads and writes the one record.
 //!
-//! A group has TWO addresses, and which of them an operation accepts is decided by
-//! what the member it travels in documents. Every `{identifier}` member documents both
-//! — "Specify either the name or the ARN of the investigation group …"
-//! (`smithy_query(query="doc",shape="DeleteInvestigationGroupRequest",member="identifier")`,
-//! and the same sentence on the Get, Update and three policy requests) — which is what
-//! the modelled `InvestigationGroupIdentifier` admits side by side
-//! (`^(?:[\-_A-Za-z0-9]{1,512}|arn:…:investigation-group\/[A-Za-z0-9]{16})$`), so those
-//! members resolve through one name-or-ARN lookup
-//! ([`ComAmazonawsAiopsAiopsState::resolve_group_identifier`]). The tagging operations'
-//! `resourceArn` documents only the ARN ("The ARN of the CloudWatch investigations
-//! resource …"), so it resolves through the ARN lookup alone
-//! ([`ComAmazonawsAiopsAiopsState::resolve_group_arn`]). An identifier that addresses
-//! no stored group either way is a modelled 404.
+//! A group has ONE address: its ARN. Every member that names a group — the
+//! `{identifier}` of Get, Update, Delete and the three policy operations, and the
+//! tagging operations' `resourceArn` — therefore resolves through the one ARN lookup
+//! ([`ComAmazonawsAiopsAiopsState::resolve_group_arn`]), and text that is not a stored
+//! group's ARN addresses nothing and is the modelled 404, even when it is exactly the
+//! name a stored group carries. The modelled `InvestigationGroupIdentifier` pattern
+//! admits a bare label beside the ARN
+//! (`^(?:[\-_A-Za-z0-9]{1,512}|arn:…:investigation-group\/[A-Za-z0-9]{16})$`), so such a
+//! label passes the constraint walk; recorded responses show the service resolving no
+//! group from it, so it reaches this resolver and finds nothing.
 //!
 //! A group belongs to the Region its ARN names, and an account holds at most
 //! [`MAX_INVESTIGATION_GROUPS_PER_REGION`] of them there — so the store is keyed by
@@ -240,57 +237,21 @@ pub struct ComAmazonawsAiopsAiopsState {
 }
 
 impl ComAmazonawsAiopsAiopsState {
-    /// The id of the group an `{identifier}` member names in `request_region`: the group
-    /// whose ARN is exactly that identifier, or the group that carries it as its NAME.
+    /// The id of the group a member that names a group addresses in `request_region`:
+    /// the group whose ARN is exactly that text, and nothing else.
     ///
-    /// The ONE resolver this service addresses a group through for the `{identifier}`
-    /// members — Get, Update, Delete and the three policy operations — because each of
-    /// those members documents BOTH forms as an address: "Specify either the name or the
-    /// ARN of the investigation group …"
-    /// (`smithy_query(query="doc",shape="DeleteInvestigationGroupRequest",member="identifier")`).
-    /// The modelled `InvestigationGroupIdentifier` admits them side by side
-    /// (`^(?:[\-_A-Za-z0-9]{1,512}|arn:…:investigation-group\/[A-Za-z0-9]{16})$`), the
-    /// bare alternative being the name form. Text that is neither a stored group's ARN
-    /// nor a stored group's name resolves to `None` and the caller reports the modelled
-    /// 404.
-    ///
-    /// The two forms cannot collide: an ARN carries a `/`, which the modelled `name`
-    /// (`StringWithPatternAndLengthLimits`) does not admit, so no stored name is ever
-    /// shaped like an ARN.
-    ///
-    /// Like the ARN form, the NAME form is scoped to `request_region` — the Region the
-    /// request was signed for — so a name a group in another Region carries addresses
-    /// nothing here.
-    pub fn resolve_group_identifier(
-        &self,
-        identifier: &str,
-        request_region: &str,
-    ) -> Option<String> {
-        self.resolve_group_arn(identifier, request_region)
-            .or_else(|| self.resolve_group_name(identifier, request_region))
-    }
-
-    /// The id of the group in `request_region` whose `name` is exactly `name`: the NAME
-    /// half of [`Self::resolve_group_identifier`].
-    ///
-    /// A name identifies a group inside its Region (the Region holds at most
-    /// [`MAX_INVESTIGATION_GROUPS_PER_REGION`] of them), and it is matched in full and
-    /// byte for byte: a name is case-sensitive, so neither a prefix, a suffix nor a
-    /// differently-cased spelling of a stored name addresses the group.
-    fn resolve_group_name(&self, name: &str, request_region: &str) -> Option<String> {
-        self.groups_in_region(request_region)
-            .find(|group| group.name == name)
-            .map(|group| group.id.clone())
-    }
-
-    /// The id of the group an ARN member names: the group whose ARN is exactly that
-    /// text, in `request_region`.
-    ///
-    /// The resolver for a member documented as carrying an ARN and nothing else — the
-    /// tagging operations' `resourceArn` ("The ARN of the CloudWatch investigations
-    /// resource that you want to view tags for"). It is also the ARN half of
-    /// [`Self::resolve_group_identifier`], so the two members cannot disagree about what
-    /// an ARN addresses.
+    /// The ONE resolver this service addresses a group through — for the tagging
+    /// operations' `resourceArn` ("The ARN of the CloudWatch investigations resource
+    /// that you want to view tags for") and for the `{identifier}` of Get, Update,
+    /// Delete and the three policy operations alike — because an investigation group is
+    /// addressable only by its ARN. The modelled `InvestigationGroupIdentifier` admits a
+    /// bare label beside the ARN
+    /// (`^(?:[\-_A-Za-z0-9]{1,512}|arn:…:investigation-group\/[A-Za-z0-9]{16})$`) and the
+    /// member's documentation offers it as a second address, but recorded responses show
+    /// the service resolving no group from a label — not even the exact name of a group
+    /// the Region holds — so a label reaching here resolves to `None` and the caller
+    /// reports the modelled 404. A single resolver is what keeps the two member kinds
+    /// from disagreeing about what addresses a group.
     ///
     /// An ARN must match the stored ARN in EVERY field, so an ARN naming another
     /// partition, region or account resolves to nothing rather than to the group that
@@ -302,22 +263,22 @@ impl ComAmazonawsAiopsAiopsState {
     /// another one — whatever ARN the request carried. That keeps a single reader,
     /// writer and remover consistent with the regional `ListInvestigationGroups` and
     /// with the per-region create quota.
-    pub fn resolve_group_arn(&self, resource_arn: &str, request_region: &str) -> Option<String> {
-        let id = group_id_from_arn(resource_arn)?;
+    pub fn resolve_group_arn(&self, identifier: &str, request_region: &str) -> Option<String> {
+        let id = group_id_from_arn(identifier)?;
         self.investigation_groups
             .get(id)
-            .filter(|group| group.arn == resource_arn && group.region == request_region)
+            .filter(|group| group.arn == identifier && group.region == request_region)
             .map(|group| group.id.clone())
     }
 
-    /// The group `identifier` names in `request_region`, for a reporting operation.
+    /// The group `identifier` addresses in `request_region`, for a reporting operation.
     pub fn group(&self, identifier: &str, request_region: &str) -> Option<&InvestigationGroup> {
-        let id = self.resolve_group_identifier(identifier, request_region)?;
+        let id = self.resolve_group_arn(identifier, request_region)?;
         self.investigation_groups.get(&id)
     }
 
-    /// The group `identifier` names in `request_region`, for an operation the spec says
-    /// mutates it.
+    /// The group `identifier` addresses in `request_region`, for an operation the spec
+    /// says mutates it.
     ///
     /// `id` is part of this record's identity — the store is keyed on it — so it may
     /// not be reassigned through this handle. No operation needs to; the model binds
@@ -328,29 +289,7 @@ impl ComAmazonawsAiopsAiopsState {
         identifier: &str,
         request_region: &str,
     ) -> Option<&mut InvestigationGroup> {
-        let id = self.resolve_group_identifier(identifier, request_region)?;
-        self.investigation_groups.get_mut(&id)
-    }
-
-    /// The group whose ARN is exactly `resource_arn`, in `request_region`, for a
-    /// reporting operation whose member carries an ARN alone (the tagging frontend's
-    /// `resourceArn`).
-    pub fn group_by_arn(
-        &self,
-        resource_arn: &str,
-        request_region: &str,
-    ) -> Option<&InvestigationGroup> {
-        let id = self.resolve_group_arn(resource_arn, request_region)?;
-        self.investigation_groups.get(&id)
-    }
-
-    /// [`Self::group_by_arn`] for a tagging operation the spec says mutates the record.
-    pub fn group_by_arn_mut(
-        &mut self,
-        resource_arn: &str,
-        request_region: &str,
-    ) -> Option<&mut InvestigationGroup> {
-        let id = self.resolve_group_arn(resource_arn, request_region)?;
+        let id = self.resolve_group_arn(identifier, request_region)?;
         self.investigation_groups.get_mut(&id)
     }
 
@@ -447,7 +386,7 @@ impl ComAmazonawsAiopsAiopsState {
         identifier: &str,
         request_region: &str,
     ) -> Option<InvestigationGroup> {
-        let id = self.resolve_group_identifier(identifier, request_region)?;
+        let id = self.resolve_group_arn(identifier, request_region)?;
         self.investigation_groups.remove(&id)
     }
 

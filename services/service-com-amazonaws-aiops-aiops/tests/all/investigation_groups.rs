@@ -351,12 +351,11 @@ fn assert_members(case: &str, via: &str, expected: &Value, actual: &Value) {
     }
 }
 
-/// A created group reads back through BOTH addresses its `{identifier}` member
-/// documents — its ARN and its name — and through nothing else: the id segment of its
-/// ARN, a bare label the modelled pattern admits but no member documents as an address,
-/// addresses no group.
+/// A created group reads back through its ARN and through NOTHING else: neither the
+/// group's own name nor the id segment of its ARN — bare labels the modelled identifier
+/// pattern admits — addresses it.
 #[tokio::test]
-async fn a_created_group_reads_back_through_its_arn_and_its_name() {
+async fn a_created_group_reads_back_through_its_arn_and_through_nothing_else() {
     let router = emulator();
     let cases = group_cases();
 
@@ -396,12 +395,11 @@ async fn a_created_group_reads_back_through_its_arn_and_its_name() {
             case.name
         );
 
-        // The group's NAME is the second address the member documents, so the same
-        // record reads back through it — provided the name is inside the identifier's
-        // bare label class (`[\-_A-Za-z0-9]{1,512}`), because a name outside it never
-        // even reaches the handler and the modelled pattern refuses it at the boundary.
-        // The bare ID is a label the member documents as no address, so it resolves
-        // nothing.
+        // The group's NAME is no address: a label inside the identifier's bare label
+        // class (`[\-_A-Za-z0-9]{1,512}`) reaches the handler and resolves nothing,
+        // while a name outside that class never even reaches the handler because the
+        // modelled pattern refuses it at the boundary. The bare ID is one more label, so
+        // it resolves nothing either.
         let name = case.request["name"].as_str().unwrap_or_default().to_string();
         let name_is_bare_identifier = !name.is_empty()
             && name
@@ -410,15 +408,9 @@ async fn a_created_group_reads_back_through_its_arn_and_its_name() {
         let (status, by_name) = get_in(&router, region, &name).await;
         if name_is_bare_identifier {
             assert_eq!(
-                (status, by_name.get("arn").and_then(Value::as_str)),
-                (200, Some(arn.as_str())),
-                "case {:?} read via its own name: the name must address the group, \
+                status, 404,
+                "case {:?} read via its own name: a name addresses no group, \
                  got {status} / {by_name:?}",
-                case.name
-            );
-            assert_eq!(
-                by_name, body,
-                "case {:?}: the name and the ARN must report the identical record",
                 case.name
             );
         } else {
@@ -432,7 +424,7 @@ async fn a_created_group_reads_back_through_its_arn_and_its_name() {
         let (status, by_id) = get_in(&router, region, &id).await;
         assert_eq!(
             status, 404,
-            "case {:?} read via its own bare id: an id is not a documented address, \
+            "case {:?} read via its own bare id: an id is no address, \
              got {status} / {by_id:?}",
             case.name
         );

@@ -179,11 +179,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
 
         let mut store = state.lock();
-        // `resourceArn` is documented as the ARN of the resource to remove tags from —
-        // the ARN alone, unlike the `{identifier}` members, which document the group's
-        // name beside it — so it resolves through the ARN lookup (`crate::state`).
+        // `resourceArn` is documented as the ARN of the resource to remove tags from,
+        // and an investigation group is addressable by its ARN alone, so it resolves
+        // through the service's one group lookup (`crate::state`).
         let group = store
-            .group_by_arn_mut(&input.resource_arn, &region)
+            .group_mut(&input.resource_arn, &region)
             .ok_or_else(|| {
                 // A tagging call is served by the tagging frontend, whose absent-resource
                 // answer is 404 `NotFoundException` rather than this service's own

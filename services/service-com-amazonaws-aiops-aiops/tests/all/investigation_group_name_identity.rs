@@ -1,26 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end HTTP tests for WHAT a group's NAME addresses when it travels as an
-//! `{identifier}`: the group that carries it.
+//! End-to-end HTTP tests for how closely an `{identifier}` must match to address a
+//! group.
 //!
 //! Every case drives the real wire path — the production `MultiServiceRouter`,
 //! restJson1 serialization, the modelled-constraint walk and the handlers — so what is
 //! asserted is what a signed AWS SDK request observes.
 //!
-//! The rule under test: a group is addressed by either form its `{identifier}` member
-//! documents — "Specify either the name or the ARN of the investigation group …"
-//! (`smithy_query(query="doc",shape="GetInvestigationGroupRequest",member="identifier")`)
-//! — which is what the modelled pattern
-//! (`smithy_query(query="shape",shape="InvestigationGroupIdentifier")`) admits side by
-//! side (`^(?:[\-_A-Za-z0-9]{1,512}|arn:...:investigation-group\/[A-Za-z0-9]{16})$`): a
-//! stored group's NAME addresses it, and a label that is no stored group's name is
-//! answered with the modelled `ResourceNotFoundException` (404).
+//! The rule under test: a group is addressed by its own ARN and by nothing else, so
+//! every bare label the modelled `InvestigationGroupIdentifier`
+//! (`smithy_query(query="shape",shape="InvestigationGroupIdentifier")`) admits beside
+//! the ARN resolves no group — the name a stored group carries, and every neighbour of
+//! that name a caller might try instead, alike — and the call is answered with the
+//! modelled `ResourceNotFoundException` (404). The rule is tabulated across all six
+//! `{identifier}` operations in
+//! `investigation_group_identifier_resolves_the_arn_alone.rs`; this suite pins the
+//! MATCHING side of it: no spelling of the stored name, and no spelling near it, becomes
+//! an address, and none of those refusals reaches the record.
 //!
-//! The rule is tabulated across the six identifier operations in
-//! `investigation_group_identifier_forms.rs`; this suite pins the IDENTITY side of it: a
-//! name is matched in full and case-sensitively, so no neighbour of the name addresses
-//! the record, each form addresses the record that carries it NOW, and a refused label
-//! lookup changes nothing a later caller sees.
+//! Rows span the names the label class admits (hyphenated, mixed case, underscores and
+//! digits, the shortest the class admits) and, for each, the derivations of that name a
+//! caller might try: its two case foldings, a character added at either end, a character
+//! dropped, and its separators removed.
 
 use std::sync::Arc;
 
@@ -202,11 +203,13 @@ struct Label {
     derive: fn(&str) -> String,
 }
 
-/// The NEIGHBOURS of the stored name every row is probed with: the labels a caller might
-/// try instead of it. A name is matched in full and byte for byte, so none of these
-/// addresses the group — except where a derivation happens to reproduce the name itself,
-/// which the probe loop skips because that label IS the name.
+/// The labels every row is probed with: the stored name itself and the neighbours of it
+/// a caller might try instead. None of them is an address, so each is the modelled 404.
 const LABELS: &[Label] = &[
+    Label {
+        case: "the name itself",
+        derive: str::to_string,
+    },
     Label {
         case: "the name upper-cased",
         derive: |name| name.to_uppercase(),
@@ -243,11 +246,11 @@ const LABELS: &[Label] = &[
     },
 ];
 
-/// The group's own NAME addresses it, and no neighbour of that name does: each
-/// neighbour reports the modelled 404, while both documented forms report the group
-/// throughout.
+/// Neither the group's own name nor any neighbour of it addresses the group: each is the
+/// modelled 404, while the group's ARN reports the record throughout and the record is
+/// untouched by the refusals.
 #[tokio::test]
-async fn a_name_addresses_its_group_and_no_neighbour_of_it_does() {
+async fn neither_a_stored_name_nor_a_neighbour_of_it_addresses_the_group() {
     for (index, name) in NAMES.iter().enumerate() {
         let router = emulator();
         let region = region(index);
@@ -260,22 +263,8 @@ async fn a_name_addresses_its_group_and_no_neighbour_of_it_does() {
             "case {name:?}: the ARN must address the group, got {status} / {body:?}"
         );
 
-        // The stored name addresses the identical record.
-        let (status, by_name) = get_group(&router, &region, name).await;
-        assert_eq!(
-            (status, &by_name),
-            (200, &body),
-            "case {name:?}: the stored name must address the same record as the ARN, \
-             got {status} / {by_name:?}"
-        );
-
         for Label { case, derive } in LABELS {
             let probe = derive(name);
-            // A derivation that reproduces the name IS the name, which the row above
-            // already asserts addresses the group.
-            if probe == *name {
-                continue;
-            }
             let case = format!("{name:?} probed by {case} ({probe:?})");
             let (status, answer) = get_group(&router, &region, &probe).await;
             assert_eq!(
@@ -292,148 +281,6 @@ async fn a_name_addresses_its_group_and_no_neighbour_of_it_does() {
             (200, &body),
             "case {name:?}: the refused probes must leave the group as it was, \
              got {status} / {after:?}"
-        );
-    }
-}
-
-/// Each documented form addresses the record that carries it NOW: once the group is
-/// deleted neither its ARN nor its name addresses anything, and a group created
-/// afterwards with the same name is a new record with a new ARN — which the name
-/// addresses and the old ARN does not.
-#[tokio::test]
-async fn each_form_addresses_the_record_that_carries_it_now() {
-    for (index, name) in NAMES.iter().enumerate() {
-        let router = emulator();
-        let region = region(index);
-        let first = create_ok(&router, &region, name).await;
-
-        let (status, deleted) = call_in(
-            &router,
-            &region,
-            "DELETE",
-            &format!("/investigationGroups/{}", urlencode(&first)),
-            None,
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case {name:?}: a delete addressed by the ARN must succeed, \
-             got {status} / {deleted:?}"
-        );
-
-        let (status, absent) = get_group(&router, &region, &first).await;
-        assert_eq!(
-            (status, error_code(&absent).as_str()),
-            (404, RESOURCE_NOT_FOUND),
-            "case {name:?}: the deleted group's ARN addresses nothing, \
-             got {status} / {absent:?}"
-        );
-        let (status, absent) = get_group(&router, &region, name).await;
-        assert_eq!(
-            (status, error_code(&absent).as_str()),
-            (404, RESOURCE_NOT_FOUND),
-            "case {name:?}: the deleted group's name addresses nothing either, \
-             got {status} / {absent:?}"
-        );
-
-        let second = create_ok(&router, &region, name).await;
-        assert_ne!(
-            second, first,
-            "case {name:?}: the group created after the delete is a new resource, \
-             got the old ARN {second}"
-        );
-        let (status, body) = get_group(&router, &region, &second).await;
-        assert_eq!(
-            (status, body.get("name").and_then(Value::as_str)),
-            (200, Some(*name)),
-            "case {name:?}: the new ARN must address the new record, got {status} / {body:?}"
-        );
-        let (status, old) = get_group(&router, &region, &first).await;
-        assert_eq!(
-            (status, error_code(&old).as_str()),
-            (404, RESOURCE_NOT_FOUND),
-            "case {name:?}: the old ARN still addresses nothing, got {status} / {old:?}"
-        );
-        let (status, by_name) = get_group(&router, &region, name).await;
-        assert_eq!(
-            (status, &by_name),
-            (200, &body),
-            "case {name:?}: the reused name must address the new record, \
-             got {status} / {by_name:?}"
-        );
-    }
-}
-
-/// A refused label lookup changes nothing a later caller sees: the group still reads
-/// back byte for byte through both of its addresses, the Region still holds exactly the
-/// one group it held, and the Region's single group slot is still taken — so nothing was
-/// minted, moved or reclaimed by the refusals.
-#[tokio::test]
-async fn a_refused_label_lookup_changes_nothing_a_later_caller_sees() {
-    for (index, name) in NAMES.iter().enumerate() {
-        let router = emulator();
-        let region = region(index);
-        let arn = create_ok(&router, &region, name).await;
-
-        let (status, first) = get_group(&router, &region, &arn).await;
-        assert_eq!(
-            status, 200,
-            "case {name:?}: the ARN must read the group, got {status} / {first:?}"
-        );
-
-        // Refused reads through a label no group carries as its name, each interleaved
-        // with reads through both documented forms, which must report the same record
-        // byte for byte.
-        let unknown = format!("{name}X");
-        for round in 0..2 {
-            let (status, refused) = get_group(&router, &region, &unknown).await;
-            assert_eq!(
-                (status, error_code(&refused).as_str()),
-                (404, RESOURCE_NOT_FOUND),
-                "case {name:?} round {round}: {unknown:?} must resolve nothing, \
-                 got {status} / {refused:?}"
-            );
-            for (form, identifier) in [("the ARN", arn.as_str()), ("the name", *name)] {
-                let (status, again) = get_group(&router, &region, identifier).await;
-                assert_eq!(
-                    (status, &again),
-                    (200, &first),
-                    "case {name:?} round {round}: a read through {form} must report the \
-                     identical record, got {status} / {again:?}"
-                );
-            }
-        }
-
-        // The listing still reports exactly that one group.
-        let (status, listing) = call_in(&router, &region, "GET", "/investigationGroups", None).await;
-        let listed: Vec<&str> = listing
-            .get("investigationGroups")
-            .and_then(Value::as_array)
-            .unwrap_or_else(|| panic!("case {name:?}: no investigationGroups in {listing:?}"))
-            .iter()
-            .filter_map(|item| item.get("arn").and_then(Value::as_str))
-            .collect();
-        assert_eq!(
-            (status, listed.as_slice()),
-            (200, [arn.as_str()].as_slice()),
-            "case {name:?}: the reads must leave the Region holding exactly its one group, \
-             got {status} / {listing:?}"
-        );
-
-        // And the Region's single group slot is still taken, so no read consumed the
-        // quota either.
-        let (status, refused) = call_in(
-            &router,
-            &region,
-            "POST",
-            "/investigationGroups",
-            Some(&json!({ "name": "one-group-too-many", "roleArn": ROLE_ARN })),
-        )
-        .await;
-        assert_eq!(
-            (status, error_code(&refused).as_str()),
-            (402, "ServiceQuotaExceededException"),
-            "case {name:?}: the Region still holds its one group, got {status} / {refused:?}"
         );
     }
 }

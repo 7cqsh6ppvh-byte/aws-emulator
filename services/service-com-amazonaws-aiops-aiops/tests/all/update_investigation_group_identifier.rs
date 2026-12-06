@@ -6,16 +6,17 @@
 //! restJson1 serialization, the modelled-constraint walk and the handlers — so what is
 //! asserted is what a signed AWS SDK request observes.
 //!
-//! The rule under test: an update addresses its group by either form its `identifier`
-//! member documents — the group's name or its ARN
-//! (`smithy_query(query="doc",shape="UpdateInvestigationGroupRequest",member="identifier")`:
-//! "Specify either the name or the ARN of the investigation group that you want to
-//! modify.") — so for every member the operation accepts the change reaches the stored
-//! record through either form, every member the request omitted is left alone and the
-//! change is recorded on `lastModifiedBy`/`lastModifiedAt`. The modelled pattern
-//! (`smithy_query(query="shape",shape="InvestigationGroupIdentifier")`) admits the bare
-//! name beside the ARN
-//! (`^(?:[\-_A-Za-z0-9]{1,512}|arn:...:investigation-group\/[A-Za-z0-9]{16})$`).
+//! The rule under test: an update addresses its group by that group's ARN alone, so for
+//! every member the operation accepts the change reaches the stored record through the
+//! ARN, every member the request omitted is left alone and the change is recorded on
+//! `lastModifiedBy`/`lastModifiedAt`. The modelled pattern
+//! (`smithy_query(query="shape",shape="InvestigationGroupIdentifier")`) admits a bare
+//! label beside the ARN
+//! (`^(?:[\-_A-Za-z0-9]{1,512}|arn:...:investigation-group\/[A-Za-z0-9]{16})$`), and the
+//! member's documentation offers that label as a second address ("Specify either the
+//! name or the ARN of the investigation group that you want to modify."), but recorded
+//! responses show the service resolving no group from it: a label is answered with the
+//! modelled `ResourceNotFoundException` (404) and reaches no record.
 //!
 //! Rows span the MEMBER SET the operation accepts
 //! (`smithy_query(query="operation",operation="UpdateInvestigationGroup")`:
@@ -23,8 +24,8 @@
 //! `chatbotNotificationChannel`, `isCloudTrailEventHistoryEnabled`,
 //! `crossAccountConfigurations`) and so differ along the member's type — boolean,
 //! string, structure, list, map, list of structures — and along how many members one
-//! request carries: one, all of them, and none. Each row is applied through the name and
-//! then through the ARN.
+//! request carries: one, all of them, and none. Each row is applied through the name,
+//! which must reach nothing, and then through the ARN.
 
 use std::sync::Arc;
 
@@ -334,7 +335,7 @@ fn update_cases() -> Vec<UpdateCase> {
 
 /// An update addressed by the group's ARN applies the change to the stored record — for
 /// every member the operation accepts — and leaves the members it omitted alone; the
-/// same update addressed by the group's NAME reaches the same record.
+/// same update addressed by the group's NAME reaches nothing.
 #[tokio::test]
 async fn an_update_addressed_by_the_arn_applies_every_member() {
     for (index, UpdateCase {
@@ -351,8 +352,8 @@ async fn an_update_addressed_by_the_arn_applies_every_member() {
 
         let before = get_ok(&router, &home, &arn, case).await;
 
-        // The group's own NAME is the other address the member documents, so the same
-        // request applied through it reaches the same record.
+        // The group's own NAME is no address, so the same request applied through it
+        // reaches no record at all and the group stays exactly as it was.
         let (status, by_name) = call_in(
             &router,
             &home,
@@ -362,20 +363,17 @@ async fn an_update_addressed_by_the_arn_applies_every_member() {
         )
         .await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: an update addressed by the name must apply, \
+            (status, error_code(&by_name).as_str()),
+            (404, RESOURCE_NOT_FOUND),
+            "case {case:?}: an update addressed by the name must resolve nothing, \
              got {status} / {by_name:?}"
         );
         let via_name = get_ok(&router, &home, &arn, case).await;
-        for (member, want) in &expected {
-            assert_eq!(
-                via_name.get(*member),
-                Some(want),
-                "case {case:?}: the name-addressed update must reach the record: \
-                 expected {member} to read back as {want}, got {:?}",
-                via_name.get(*member)
-            );
-        }
+        assert_eq!(
+            via_name, before,
+            "case {case:?}: the refused name-addressed update must leave the record as \
+             it was, got {via_name:?}"
+        );
 
         update_ok(&router, &home, &arn, &patch, case).await;
 
@@ -450,8 +448,9 @@ async fn an_update_addressed_by_the_arn_applies_every_member() {
 }
 
 /// Repeated updates addressed by the ARN each reach the same record: a boolean member
-/// round-trips through both of its values, and every read reports the value the last
-/// update set — through the ARN and through the group's name alike.
+/// round-trips through both of its values, and every read through the ARN reports the
+/// value the last update set, while a read through the group's name resolves nothing at
+/// any step.
 #[tokio::test]
 async fn repeated_updates_addressed_by_the_arn_each_reach_the_stored_record() {
     let router = emulator();
@@ -493,9 +492,9 @@ async fn repeated_updates_addressed_by_the_arn_each_reach_the_stored_record() {
         )
         .await;
         assert_eq!(
-            (status, by_name.get("isCloudTrailEventHistoryEnabled")),
-            (200, Some(&json!(want))),
-            "case {case:?}: a read through the name must report the same record, \
+            (status, error_code(&by_name).as_str()),
+            (404, RESOURCE_NOT_FOUND),
+            "case {case:?}: a read through the name must resolve nothing, \
              got {status} / {by_name:?}"
         );
         let group = get_ok(&router, &home, &arn, &case).await;
@@ -509,15 +508,15 @@ async fn repeated_updates_addressed_by_the_arn_each_reach_the_stored_record() {
     }
 }
 
-/// An update addressed by neither documented form resolves nothing: a bare label no
-/// stored group carries as its NAME — the group's own id segment, and neighbours of the
-/// name, included — is answered with the modelled `ResourceNotFoundException` (404) and
-/// the stored record is left exactly as it was.
+/// An update addressed by anything but the group's ARN resolves nothing: a bare label —
+/// the group's own NAME, its own id segment, and neighbours of the name included — is
+/// answered with the modelled `ResourceNotFoundException` (404) and the stored record is
+/// left exactly as it was.
 #[tokio::test]
 async fn an_update_addressed_by_neither_documented_form_is_refused() {
     let router = emulator();
     let home = region(0);
-    let name = "addressed-by-name-or-arn";
+    let name = "addressed-by-its-arn";
     let arn = create_ok(&router, &home, name).await;
     let id = arn
         .rsplit('/')
@@ -526,11 +525,11 @@ async fn an_update_addressed_by_neither_documented_form_is_refused() {
         .to_string();
     let before = get_ok(&router, &home, &arn, "before the refusals").await;
 
-    // Rows differ along how the label relates to the stored name: unrelated to it, the
-    // id segment of the ARN (a label the member documents as no address), and the
-    // neighbours of the name a caller might try instead — a name is matched in full and
-    // is case-sensitive.
+    // Rows differ along how the label relates to the stored name: the name itself,
+    // unrelated to it, the id segment of the ARN, and the neighbours of the name a
+    // caller might try instead.
     for (case, identifier) in [
+        ("the group's own name", name.to_string()),
         ("the group's own id segment", id.clone()),
         (
             "a label no group carries as its name",

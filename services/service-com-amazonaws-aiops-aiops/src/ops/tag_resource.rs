@@ -196,11 +196,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         // `resourceArn` is documented as "The Amazon Resource Name (ARN) of the
-        // resource that you want to apply the tags to" — the ARN alone, unlike the
-        // `{identifier}` members, which document the group's name beside it — so it
-        // resolves through the ARN lookup (`crate::state`).
+        // resource that you want to apply the tags to", and an investigation group is
+        // addressable by its ARN alone, so it resolves through the service's one group
+        // lookup (`crate::state`).
         let group = store
-            .group_by_arn_mut(&input.resource_arn, &region)
+            .group_mut(&input.resource_arn, &region)
             .ok_or_else(|| {
                 // A tagging call is served by the tagging frontend, whose absent-resource
                 // answer is 404 `NotFoundException` rather than this service's own

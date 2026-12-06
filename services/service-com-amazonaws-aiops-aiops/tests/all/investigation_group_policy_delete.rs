@@ -122,8 +122,7 @@ async fn call_in(
 /// This service is regional (`aiops.<region>.<dns-suffix>`), so an endpoint serves only
 /// its own Region's groups and a caller reaches a group through the Region its ARN
 /// names. An identifier that is not a group ARN names no Region, so those rows sign for
-/// [`REGION`] — which is where the rows addressing a group by NAME expect to find it,
-/// and where the rows that resolve nothing still resolve nothing.
+/// [`REGION`] — where the group they probe lives, and where they still resolve nothing.
 fn region_of(identifier: &str) -> String {
     identifier
         .strip_prefix("arn:")
@@ -255,8 +254,8 @@ async fn deleting_a_policy_removes_the_stored_document_and_keeps_the_group() {
     for (index, document) in documents.iter().enumerate() {
         let name = format!("delete-policy-{index}");
         let arn = create_ok(&router, &region(index), &name).await;
-        // The ARN is the identifier form every row here addresses; the NAME form the
-        // member documents beside it has its own suite
+        // The ARN is the one identifier form that addresses a group; a bare label, the
+        // name included, addresses nothing and has its own suite
         // (`investigation_group_identifier_forms.rs`).
         let identifier = arn.clone();
         let case = format!("{name} ({} byte document)", document.len());
@@ -358,13 +357,13 @@ async fn deleting_a_policy_that_is_not_there_is_the_absent_resource_it_names() {
         "the two conditions must be distinguishable, got {group_absent:?} for both"
     );
 
-    // Rows: identifiers that resolve to no group at all — bare labels that are neither
-    // a stored group's name nor anything else this service addresses (the group's own
-    // id, a label nothing carries) and ARNs that differ from a stored one in exactly
-    // one field.
+    // Rows: identifiers that resolve to no group at all — bare labels, which address
+    // nothing whatever they spell (the group's own name, its own id, a label nothing
+    // carries) and ARNs that differ from a stored one in exactly one field.
     let arn = create_ok(&router, REGION, "policy-bearer").await;
     let id = id_of(&arn);
     for (form, identifier) in [
+        ("the group's own name", "policy-bearer".to_string()),
         ("the group's own bare id", id.clone()),
         ("a name no group carries", "no-such-group".to_string()),
         ("an id no group carries", "A".repeat(16)),
@@ -404,12 +403,9 @@ async fn deleting_a_policy_that_is_not_there_is_the_absent_resource_it_names() {
     }
 
     // A group that exists and carries no document — never put, and already deleted —
-    // reports the POLICY absent instead, addressed by either form the member documents:
-    // its ARN and its name.
-    for (case, identifier) in [
-        ("never put, via the arn", arn.clone()),
-        ("never put, via the name", "policy-bearer".to_string()),
-    ] {
+    // reports the POLICY absent instead, addressed by the one form that resolves it:
+    // its ARN.
+    for (case, identifier) in [("never put, via the arn", arn.clone())] {
         let (status, code, body) = delete_policy(&router, &identifier).await;
         assert_eq!(
             (status, code.as_str()),

@@ -7,26 +7,26 @@
 //! restJson1 serialization, the modelled-constraint walk and the handlers — so what is
 //! asserted is what a signed AWS SDK request observes.
 //!
-//! The rule under test: an investigation group is addressed by either form its
-//! `{identifier}` member documents — "Specify either the name or the ARN of the
-//! investigation group …"
-//! (`smithy_query(query="doc",shape="GetInvestigationGroupRequest",member="identifier")`,
-//! and the same sentence on the Delete, Update and three policy requests) — which is
-//! what the modelled pattern
+//! The rule under test: an investigation group is addressed by its own ARN and by
+//! nothing else, so an `{identifier}` that is not a stored group's exact ARN addresses
+//! nothing and the operation answers the modelled `ResourceNotFoundException` (404,
+//! `smithy_query(query="shape",shape="ResourceNotFoundException")`) — the name a stored
+//! group carries included. The modelled pattern
 //! (`smithy_query(query="shape",shape="InvestigationGroupIdentifier")`:
-//! `^(?:[\-_A-Za-z0-9]{1,512}|arn:...:investigation-group\/[A-Za-z0-9]{16})$`) admits
-//! side by side: the bare alternative is the NAME form. Text that is neither a stored
-//! group's name nor its exact ARN addresses nothing and the operation answers the
-//! modelled `ResourceNotFoundException` (404,
-//! `smithy_query(query="shape",shape="ResourceNotFoundException")`). The tagging
-//! operations' `resourceArn` documents the ARN alone, so a name never addresses a tag
-//! set.
+//! `^(?:[\-_A-Za-z0-9]{1,512}|arn:...:investigation-group\/[A-Za-z0-9]{16})$`) admits a
+//! bare label beside the ARN, and the member's documentation offers it as a second
+//! address — "Specify either the name or the ARN of the investigation group …"
+//! (`smithy_query(query="doc",shape="GetInvestigationGroupRequest",member="identifier")`,
+//! and the same sentence on the Delete, Update and three policy requests) — so a label
+//! passes the constraint walk and reaches the handler, where it resolves nothing. The
+//! tagging operations' `resourceArn` resolves the same way.
 //!
 //! Rows differ along the bare label: its length (each published bound of the label
 //! class), its character classes, its case, a label shaped like a group id, and the
 //! label a stored group carries as its name — and the rule is asserted against every
 //! operation that takes an identifier, reporting and mutating alike, with the group's
-//! own ARN as the control that each of those operations serves the same record.
+//! own ARN as the control that each of those operations serves the record the label did
+//! not reach.
 
 use std::sync::Arc;
 
@@ -321,12 +321,11 @@ fn name_cases() -> Vec<NameCase> {
     ]
 }
 
-/// A group's own NAME addresses the group on every operation that takes an
-/// `{identifier}`: each of the six serves the call through it, what a mutating one
-/// changed is visible through the group's ARN, and the two forms report the identical
-/// record.
+/// A group's own NAME addresses nothing on any operation that takes an `{identifier}`:
+/// each of the six answers the modelled 404 with the fixed sentence, nothing a mutating
+/// one would have changed reaches the record, and the group's ARN serves those calls.
 #[tokio::test]
-async fn a_group_name_addresses_the_group_on_every_identifier_operation() {
+async fn a_group_name_addresses_nothing_on_every_identifier_operation() {
     for (index, NameCase { case, name }) in name_cases().into_iter().enumerate() {
         // Each row needs its own group, so each row signs for its own Region.
         let router = emulator();
@@ -335,7 +334,8 @@ async fn a_group_name_addresses_the_group_on_every_identifier_operation() {
         let by_name = encode(&name);
         let by_arn = encode(&arn);
 
-        // The two documented forms report the identical record.
+        // The two documented forms do not answer alike: the ARN reports the record and
+        // the name reports the group absent.
         let (status, via_arn) = call_in(
             &router,
             &region,
@@ -358,14 +358,13 @@ async fn a_group_name_addresses_the_group_on_every_identifier_operation() {
         )
         .await;
         assert_eq!(
-            (status, &via_name),
-            (200, &via_arn),
-            "case {case:?}: the name must report the same record as the ARN, \
-             got {status} / {via_name:?}"
+            (status, error_code(&via_name).as_str(), message(&via_name)),
+            (404, RESOURCE_NOT_FOUND, GROUP_ABSENT.to_string()),
+            "case {case:?}: the name must address no group, got {status} / {via_name:?}"
         );
 
-        // The mutating operations serve the NAME too, and what they changed is visible
-        // through the ARN.
+        // The mutating operations refuse the NAME too, and nothing they would have
+        // changed reaches the record.
         let (status, updated) = call_in(
             &router,
             &region,
@@ -375,8 +374,9 @@ async fn a_group_name_addresses_the_group_on_every_identifier_operation() {
         )
         .await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: an update addressed by the name must succeed, \
+            (status, error_code(&updated).as_str(), message(&updated)),
+            (404, RESOURCE_NOT_FOUND, GROUP_ABSENT.to_string()),
+            "case {case:?}: an update addressed by the name must be refused, \
              got {status} / {updated:?}"
         );
         let (status, after) = call_in(
@@ -389,13 +389,13 @@ async fn a_group_name_addresses_the_group_on_every_identifier_operation() {
         .await;
         assert_eq!(
             (status, after.get("roleArn").and_then(Value::as_str)),
-            (200, Some(OTHER_ROLE_ARN)),
-            "case {case:?}: the update addressed by the name must reach the record, \
+            (200, Some(ROLE_ARN)),
+            "case {case:?}: the refused update must not reach the record, \
              got {status} / {after:?}"
         );
 
-        // The policy round-trips through the NAME: put, read back through both forms,
-        // delete, and the group then reports the policy absent.
+        // A policy put addressed by the NAME attaches nothing, and a policy delete
+        // addressed by it removes nothing: the group reports no document throughout.
         let (status, put) = call_in(
             &router,
             &region,
@@ -405,30 +405,25 @@ async fn a_group_name_addresses_the_group_on_every_identifier_operation() {
         )
         .await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: a policy put addressed by the name must succeed, \
+            (status, error_code(&put).as_str(), message(&put)),
+            (404, RESOURCE_NOT_FOUND, GROUP_ABSENT.to_string()),
+            "case {case:?}: a policy put addressed by the name must be refused, \
              got {status} / {put:?}"
         );
-        for (form, identifier) in [("the name", &by_name), ("the ARN", &by_arn)] {
-            let (status, stored) = call_in(
-                &router,
-                &region,
-                "GET",
-                &format!("/investigationGroups/{identifier}/policy"),
-                None,
-            )
-            .await;
-            assert_eq!(
-                (
-                    status,
-                    stored.get("policy").and_then(Value::as_str),
-                    stored.get("investigationGroupArn").and_then(Value::as_str)
-                ),
-                (200, Some(POLICY), Some(arn.as_str())),
-                "case {case:?}: the stored document must read back through {form}, \
-                 got {status} / {stored:?}"
-            );
-        }
+        let (status, stored) = call_in(
+            &router,
+            &region,
+            "GET",
+            &format!("/investigationGroups/{by_arn}/policy"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&stored).as_str()),
+            (404, RESOURCE_NOT_FOUND),
+            "case {case:?}: the refused put must have attached no document, \
+             got {status} / {stored:?}"
+        );
         let (status, removed) = call_in(
             &router,
             &region,
@@ -438,8 +433,9 @@ async fn a_group_name_addresses_the_group_on_every_identifier_operation() {
         )
         .await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: a policy delete addressed by the name must succeed, \
+            (status, error_code(&removed).as_str(), message(&removed)),
+            (404, RESOURCE_NOT_FOUND, GROUP_ABSENT.to_string()),
+            "case {case:?}: a policy delete addressed by the name must be refused, \
              got {status} / {removed:?}"
         );
         let (status, policy) = call_in(
@@ -453,11 +449,11 @@ async fn a_group_name_addresses_the_group_on_every_identifier_operation() {
         assert_eq!(
             (status, error_code(&policy).as_str()),
             (404, RESOURCE_NOT_FOUND),
-            "case {case:?}: the deleted policy must be gone, got {status} / {policy:?}"
+            "case {case:?}: the group must still carry no policy, got {status} / {policy:?}"
         );
 
-        // And the delete frees the Region's group slot, after which NEITHER form
-        // addresses anything.
+        // And a delete addressed by the NAME removes nothing: the Region still holds the
+        // group and the listing still reports it.
         let (status, deleted) = call_in(
             &router,
             &region,
@@ -467,8 +463,32 @@ async fn a_group_name_addresses_the_group_on_every_identifier_operation() {
         )
         .await;
         assert_eq!(
+            (status, error_code(&deleted).as_str(), message(&deleted)),
+            (404, RESOURCE_NOT_FOUND, GROUP_ABSENT.to_string()),
+            "case {case:?}: a delete addressed by the name must be refused, \
+             got {status} / {deleted:?}"
+        );
+        let remaining = listed(&router, &region).await;
+        assert_eq!(
+            remaining,
+            vec![arn.clone()],
+            "case {case:?}: the refused delete must leave the group in the listing, \
+             got {remaining:?}"
+        );
+
+        // The ARN is what addresses it: the same delete through the ARN is served, after
+        // which NEITHER form addresses anything.
+        let (status, deleted) = call_in(
+            &router,
+            &region,
+            "DELETE",
+            &format!("/investigationGroups/{by_arn}"),
+            None,
+        )
+        .await;
+        assert_eq!(
             status, 200,
-            "case {case:?}: a delete addressed by the name must succeed, \
+            "case {case:?}: a delete addressed by the ARN must succeed, \
              got {status} / {deleted:?}"
         );
         let remaining = listed(&router, &region).await;
@@ -501,26 +521,27 @@ async fn a_group_name_addresses_the_group_on_every_identifier_operation() {
     }
 }
 
-/// An identifier that is neither a stored group's exact ARN nor its name resolves
-/// nothing: every operation reports the group absent and the stored group is untouched.
+/// An identifier that is not a stored group's exact ARN resolves nothing: every
+/// operation reports the group absent and the stored group is untouched.
 ///
-/// Rows span the bare labels that are no group's name at this endpoint (the group's own
+/// Rows span the bare labels the identifier class admits (the group's own name, its own
 /// id, labels nothing carries, the name a group in ANOTHER Region carries), another
 /// Region's group ARN, and ARNs differing from the stored one in exactly one field.
 #[tokio::test]
-async fn an_identifier_that_is_neither_the_groups_arn_nor_its_name_resolves_nothing() {
+async fn an_identifier_that_is_not_the_groups_exact_arn_resolves_nothing() {
     let router = emulator();
     let home = region(0);
     let elsewhere = region(1);
     let name = "addressable-by-its-arn";
     let arn = create_ok(&router, &home, name).await;
     let id = id_of(&arn);
-    // A group of another Region carrying its own distinct name: this endpoint may not
-    // resolve it through either form.
+    // A group of another Region carrying its own distinct name: this endpoint resolves
+    // it through neither form.
     let foreign_name = "owned-by-another-region";
     let foreign_arn = create_ok(&router, &elsewhere, foreign_name).await;
 
     let unresolvable = [
+        ("the group's own name", name.to_string()),
         ("the group's own bare id", id.clone()),
         ("a label nothing carries", "no-such-group".to_string()),
         ("an id-shaped label nothing carries", "A".repeat(16)),
