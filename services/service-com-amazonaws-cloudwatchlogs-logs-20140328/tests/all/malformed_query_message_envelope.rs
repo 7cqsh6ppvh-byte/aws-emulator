@@ -137,9 +137,10 @@ async fn a_submitted_envelope_does_not_displace_the_one_the_response_states() {
         );
 
         // The sentence in front of it is the compiler's diagnostic, quoting the symbol the
-        // compiler stopped on out of the SUBMITTED string, at the place that symbol occupies
-        // there: the line it is on, counted from one, and its position within that line,
-        // counted from zero.
+        // compiler stopped on out of the SUBMITTED string, at the place that symbol occupies in
+        // the query the service COMPILED — the clause this request's log-group and range
+        // parameters stand for and then the submitted text: the line it is on, counted from
+        // one, and its position within that line, counted from zero.
         let symbol = forged
             .split_whitespace()
             .next()
@@ -153,11 +154,11 @@ async fn a_submitted_envelope_does_not_displace_the_one_the_response_states() {
             line,
             "case {case}: the row states the line its forged envelope is on"
         );
-        let position = before
-            .rsplit_once('\n')
-            .map_or(before, |(_, last_line)| last_line)
-            .chars()
-            .count();
+        let compiled = crate::harness::compiled_query(&[GROUP], start, end, &query_string);
+        let compiled_at =
+            crate::harness::compiled_offset(&[GROUP], start, end, &query_string)
+                + before.chars().count();
+        let (_, position) = crate::harness::compiled_place(&compiled, compiled_at);
         assert_eq!(
             crate::harness::without_sdk_envelope(case, &said, REFUSAL_STATUS, MALFORMED_QUERY),
             format!("unexpected symbol found {symbol} at line {line} and position {position}"),

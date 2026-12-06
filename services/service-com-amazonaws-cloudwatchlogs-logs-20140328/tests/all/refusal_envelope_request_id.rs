@@ -261,9 +261,14 @@ async fn a_quoted_symbol_carrying_the_marker_is_reported_as_submitted() {
             "case {case}: expected the refusal status, got {status} with {text}"
         );
         let said = message(case, &body);
-        let position = query_string
+        // The place is a place in the query the service COMPILES — the clause this request's
+        // parameters stand for and then the submitted text — so the clause stands in front of
+        // the symbol the query quoted.
+        let prefix = crate::harness::compiled_prefix(&[GROUP], start, end);
+        let quoted_at = query_string
             .find(symbol)
             .unwrap_or_else(|| panic!("case {case}: the row's query carries {symbol:?}"));
+        let position = prefix.chars().count() + query_string[..quoted_at].chars().count();
         // The clause the message closes with is the service's own; the SENTENCE in front of it
         // is where the submitted symbol is quoted, and the marker inside the quoted symbol is
         // left exactly as it was submitted.
@@ -278,18 +283,18 @@ async fn a_quoted_symbol_carrying_the_marker_is_reported_as_submitted() {
 }
 
 /// The WHOLE message of a query that does not compile: the parser diagnostic — the symbol the
-/// compiler stopped on and the place that symbol occupies in the SUBMITTED query string — and
-/// then the envelope clause every refusal of this service closes with, naming the request this
-/// response answers.
+/// compiler stopped on and the place that symbol occupies in the query the service COMPILED —
+/// and then the envelope clause every refusal of this service closes with, naming the request
+/// this response answers.
 ///
 /// The rows span what the message's variable parts generalise over: where the offending token
 /// sits (so the position moves with it, by exactly as many characters as the token moved), what
 /// the token is (a word, a single character, a token carrying punctuation), which line of a
 /// multi-line query string it is on, and how long the pipeline before it is. The place is read
-/// off the submitted string in each row rather than restated, so a diagnostic that did not read
+/// off the compiled query in each row rather than restated, so a diagnostic that did not read
 /// the query cannot pass.
 #[tokio::test]
-async fn a_relayed_compile_failure_states_the_place_in_the_submitted_query() {
+async fn a_relayed_compile_failure_states_the_place_in_the_compiled_query() {
     let logs = Logs::new();
     const GROUP: &str = "/envelope/diagnostic";
     logs.ok("CreateLogGroup", &json!({"logGroupName": GROUP}))
@@ -355,22 +360,20 @@ async fn a_relayed_compile_failure_states_the_place_in_the_submitted_query() {
             MALFORMED_QUERY,
             "case {case}: expected {MALFORMED_QUERY}, got {text}"
         );
-        // The place, read off the submitted query string: the line the symbol is on, counted
+        // The place, read off the query the service COMPILED — the clause this request's
+        // parameters stand for and then the submitted text: the line the symbol is on, counted
         // from one, and its character position within that line, counted from zero.
-        let at = query_string
+        let prefix = crate::harness::compiled_prefix(&[GROUP], start, end);
+        let symbol_at = query_string
             .find(symbol)
             .unwrap_or_else(|| panic!("case {case}: the row's query carries {symbol:?}"));
-        let before = &query_string[..at];
+        let compiled = format!("{prefix}{query_string}");
+        let at = prefix.chars().count() + query_string[..symbol_at].chars().count();
+        let (said_line, position) = crate::harness::compiled_place(&compiled, at);
         assert_eq!(
-            before.matches('\n').count() + 1,
-            line,
+            said_line, line,
             "case {case}: the row states the line its symbol is on"
         );
-        let position = before
-            .rsplit_once('\n')
-            .map_or(before, |(_, last_line)| last_line)
-            .chars()
-            .count();
         let said = message(case, &body);
         assert_eq!(
             crate::harness::without_sdk_envelope(case, &said, REFUSAL_STATUS, MALFORMED_QUERY),
@@ -385,13 +388,13 @@ async fn a_relayed_compile_failure_states_the_place_in_the_submitted_query() {
             "case {case}: expected the clause stating the reported id, got {text}"
         );
         // "Details about this error are displayed in a QueryCompileError object": the detail
-        // locates the same text, as the character range it occupies in the submitted string.
+        // locates the same text, as the character range it occupies in the compiled query.
         let location = &body["queryCompileError"]["location"];
         let span = (
             location["startCharOffset"].as_i64(),
             location["endCharOffset"].as_i64(),
         );
-        let first = i64::try_from(query_string[..at].chars().count()).unwrap_or(i64::MAX);
+        let first = i64::try_from(at).unwrap_or(i64::MAX);
         assert_eq!(
             span,
             (

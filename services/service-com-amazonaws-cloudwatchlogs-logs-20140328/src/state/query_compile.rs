@@ -120,12 +120,6 @@ pub struct CompiledQuery {
 }
 
 impl CompiledQuery {
-    /// Whether the query selects the log groups to search itself: "Or the queryString must
-    /// include a SOURCE command to select log groups for the query" (`StartQuery`).
-    pub fn selects_its_own_sources(&self) -> bool {
-        self.commands.iter().any(|command| command == SOURCE)
-    }
-
     /// Whether the query reports the ANOMALOUS patterns of its window, which is what the
     /// `anomaly` command does — so the window it is asked over is judged against the log data
     /// the groups hold for it, the anomalous patterns of a window being the ones that stand out
@@ -219,6 +213,15 @@ struct Stage {
 /// This is the whole of the `MalformedQueryException` decision for a Logs Insights QL query
 /// string: a query this answers `Ok` for is accepted, and one it answers `Err` for is
 /// refused with the failure's message and location in the `QueryCompileError`.
+///
+/// The compiler reads the WHOLE pipeline: a stage it cannot read does not stop it, because it
+/// resynchronises at the stage separator that closes that stage and reads the stages after it
+/// too. What a refusal states is therefore the LAST fault it found, so a query broken in more
+/// than one place is reported at the last of them — recorded behaviour, and the reason a
+/// refusal points a caller at the end of its pipeline rather than at the first stage it has
+/// already read past. A stage that does not compile contributes no command and no field to
+/// what the pipeline carries, so the stages after it are read as continuing the pipeline the
+/// readable stages built.
 pub fn compile(query: &str) -> Result<CompiledQuery, QueryCompileFailure> {
     let stages = split_pipeline(query);
     if stages.is_empty() {
@@ -230,7 +233,28 @@ pub fn compile(query: &str) -> Result<CompiledQuery, QueryCompileFailure> {
         });
     }
     let mut compiled = CompiledQuery::default();
+    let mut last_failure: Option<QueryCompileFailure> = None;
     for stage in &stages {
+        if let Err(failure) = compile_stage(&mut compiled, query, stage) {
+            last_failure = Some(failure);
+        }
+    }
+    match last_failure {
+        Some(failure) => Err(failure),
+        None => Ok(compiled),
+    }
+}
+
+/// Read ONE stage of the pipeline into `compiled`, or answer why that stage does not compile.
+///
+/// Every rule this module judges a stage by is here; which stage's fault a refusal STATES is
+/// [`compile`]'s, the stages being read one after another.
+fn compile_stage(
+    compiled: &mut CompiledQuery,
+    query: &str,
+    stage: &Stage,
+) -> Result<(), QueryCompileFailure> {
+    {
         let trimmed = stage.text.trim();
         if trimmed.is_empty() {
             // A stage with no command in it is the compiler running out of input where a
@@ -255,30 +279,20 @@ pub fn compile(query: &str) -> Result<CompiledQuery, QueryCompileFailure> {
         let arguments = &trimmed[command.len()..];
         let arguments_offset = command_offset + command.chars().count();
         if !COMMANDS.contains(&lowercased.as_str()) {
-            // A query is a PIPELINE of commands, and the compiler stops on the first symbol
-            // that cannot continue the pipeline it has read. A query whose OPENING word is no
-            // command leaves it with no command read at all, so a stage separator standing in
-            // that opening stage is a symbol the query cannot carry — there is nothing before
-            // it for the pipeline to continue from — and that separator is where the compiler
-            // stops. A query that opens with a command IS reading a pipeline, so a later word
-            // that is no command is what it stops on, whether that word opens its own stage or
-            // follows a separator inside one ([`unseparated_command`]).
-            if compiled.commands.is_empty() {
-                if let Some((separator, _, _)) = unseparated_pipe(arguments, arguments_offset) {
-                    return Err(QueryCompileFailure {
-                        message: "The query does not open with a query command.".to_string(),
-                        refusal: None,
-                        start_char_offset: separator,
-                        end_char_offset: separator + 1,
-                    });
-                }
-            }
-            return Err(QueryCompileFailure {
-                message: format!("The command {command} is not a valid query command."),
-                refusal: None,
-                start_char_offset: command_offset,
-                end_char_offset: command_offset + command.chars().count(),
-            });
+            // A query is a PIPELINE of commands, and a stage whose word is no command of the
+            // language is a stage the compiler cannot read. It reads ON from the separator all
+            // the same, and this stage may hold separators the split never cut at — a `|`
+            // followed by another word that is no command either, or by nothing at all — so
+            // the fault STATED is the last of them and the command word only when it is the
+            // last fault the stage holds ([`unseparated_command`], [`compile`]).
+            return Err(unseparated_command(arguments, arguments_offset).unwrap_or(
+                QueryCompileFailure {
+                    message: format!("The command {command} is not a valid query command."),
+                    refusal: None,
+                    start_char_offset: command_offset,
+                    end_char_offset: command_offset + command.chars().count(),
+                },
+            ));
         }
         // A `|` left INSIDE a stage separates this command from a word that is no command of
         // the query language — the split above only separates stages at a command — so the
@@ -390,7 +404,7 @@ pub fn compile(query: &str) -> Result<CompiledQuery, QueryCompileFailure> {
         });
         compiled.commands.push(lowercased);
     }
-    Ok(compiled)
+    Ok(())
 }
 
 /// The commands that take an OPERAND, each spelled as [`COMMANDS`] spells it.
@@ -643,53 +657,76 @@ pub fn split_stages(query: &str, commands: &[&str]) -> Vec<CompiledStage> {
         .collect()
 }
 
-/// The `|` a stage still holds, and the word after it, when that word is no command of the
-/// language — the only way a `|` survives [`split_pipeline`].
+/// The LAST fault a stage still holds after a `|` the split never cut at: the word that
+/// follows such a separator when it is no command of the language — the only way a `|`
+/// survives [`split_pipeline`] — or the end of the query when nothing follows it.
+///
+/// A stage may hold several of them, and the compiler reads on from each separator, so what it
+/// answers is the last fault the stage holds and not the first ([`compile`]).
 fn unseparated_command(arguments: &str, arguments_offset: usize) -> Option<QueryCompileFailure> {
-    let (_, word_at, word) = unseparated_pipe(arguments, arguments_offset)?;
-    let end_of_arguments = arguments_offset + arguments.chars().count();
-    let (start, end) = if word.is_empty() {
-        // Nothing follows the separator: the compiler ran out of input where a command was
-        // required, so it stopped at the end of what it had read (see the empty-stage branch
-        // of `compile`).
-        (end_of_arguments, end_of_arguments)
-    } else {
-        (word_at, word_at + word.chars().count())
-    };
-    Some(QueryCompileFailure {
-        message: if word.is_empty() {
-            "The query has an empty command.".to_string()
+    let characters: Vec<char> = arguments.chars().collect();
+    let end_of_arguments = arguments_offset + characters.len();
+    let mut last: Option<QueryCompileFailure> = None;
+    let mut read = 0usize;
+    loop {
+        let Some((_, word_at, word)) = unseparated_pipe(&characters, arguments_offset, read)
+        else {
+            return last;
+        };
+        let (start, end) = if word.is_empty() {
+            // Nothing follows the separator: the compiler ran out of input where a command was
+            // required, so it stopped at the end of what it had read (see the empty-stage
+            // branch of `compile`).
+            (end_of_arguments, end_of_arguments)
         } else {
-            format!("The command {word} is not a valid query command.")
-        },
-        refusal: None,
-        start_char_offset: start,
-        end_char_offset: end,
-    })
+            (word_at, word_at + word.chars().count())
+        };
+        last = Some(QueryCompileFailure {
+            message: if word.is_empty() {
+                "The query has an empty command.".to_string()
+            } else {
+                format!("The command {word} is not a valid query command.")
+            },
+            refusal: None,
+            start_char_offset: start,
+            end_char_offset: end,
+        });
+        if word.is_empty() {
+            // The stage ended there, so it holds no later separator to read on to.
+            return last;
+        }
+        read = end.saturating_sub(arguments_offset);
+    }
 }
 
-/// The first `|` of `arguments` that separates no stage — its character offset, the offset of
-/// the word that follows it and that word — or `None` when the stage holds no such separator.
+/// The first `|` AT OR AFTER the character `from` of `characters` that separates no stage — its
+/// character offset, the offset of the word that follows it and that word — or `None` when the
+/// stage holds no such separator from there on.
 ///
-/// The offsets are absolute, counted from `arguments_offset`. The word is empty when nothing
-/// but blank space follows the separator.
+/// The offsets are absolute, counted from `arguments_offset`; `characters` is the stage's
+/// argument text, read once by the caller so a stage holding several separators is scanned once
+/// over ([`unseparated_command`]). The word is empty when nothing but blank space follows the
+/// separator.
 ///
 /// A `|` inside a regular-expression literal is part of that expression, so the scan skips a
 /// `/…/` literal; a `/` with no closing `/` in the same stage is a division operator rather
 /// than the start of one. So is a `|` inside a quoted string.
-fn unseparated_pipe(arguments: &str, arguments_offset: usize) -> Option<(usize, usize, String)> {
-    let characters: Vec<char> = arguments.chars().collect();
-    let mut index = 0usize;
+fn unseparated_pipe(
+    characters: &[char],
+    arguments_offset: usize,
+    from: usize,
+) -> Option<(usize, usize, String)> {
+    let mut index = from;
     while index < characters.len() {
         let character = characters[index];
         if character == '"' || character == '\'' {
-            let (literal, next) = scan_quoted(&characters, index, character);
+            let (literal, next) = scan_quoted(characters, index, character);
             let _ = literal;
             index = next;
             continue;
         }
         if character == '/' {
-            if let Some(close) = closing_slash(&characters, index) {
+            if let Some(close) = closing_slash(characters, index) {
                 index = close + 1;
                 continue;
             }

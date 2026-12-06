@@ -273,7 +273,12 @@ async fn a_lookup_is_resolved_against_the_accounts_tables() {
             location["startCharOffset"].as_i64(),
             location["endCharOffset"].as_i64(),
         );
-        let length = i64::try_from(query_string.chars().count()).unwrap_or(i64::MAX);
+        let length = i64::try_from(
+            crate::harness::compiled_query(&[GROUP], window.0, window.1, &query_string)
+                .chars()
+                .count(),
+        )
+        .unwrap_or(i64::MAX);
         assert!(
             start_offset.is_some_and(|start| (0..=length).contains(&start))
                 && end_offset.is_some_and(|end| (0..=length).contains(&end))

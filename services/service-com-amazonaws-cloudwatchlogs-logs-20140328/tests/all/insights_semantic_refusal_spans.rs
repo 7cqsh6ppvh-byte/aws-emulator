@@ -12,7 +12,9 @@
 //! the COMMAND that declares it again (the command word through the last character of what it
 //! acts on), reported as `Ephemeral field is already defined: <field>`. The modelled detail
 //! carries the same place as `QueryCompileErrorLocation`, where the second offset is ONE PAST
-//! the last character.
+//! the last character. Both are places in the query the service COMPILED — the `SOURCE` clause
+//! the request's log-group and range parameters stand for and then the submitted text — so the
+//! span moves along with that clause.
 //!
 //! The tables span what the rule generalises over: how long the name is, where in the pipeline
 //! the clause stands, which command carries it, whether the call takes no argument, one, several
@@ -90,13 +92,22 @@ async fn refused(
     )
 }
 
-/// The character span `clause` occupies in `query_string`: its first and its last character,
-/// found at the clause's own place in the submitted text.
-fn span(case: &str, query_string: &str, clause: &str) -> (usize, usize) {
+/// The character span `clause` occupies in the query the service COMPILED for `query_string`:
+/// its first and its last character, found at the clause's own place in the submitted text and
+/// moved along by the clause the request's log-group and range parameters stand for
+/// ([`crate::harness::compiled_query`]).
+fn span(
+    case: &str,
+    group: &str,
+    window: (i64, i64),
+    query_string: &str,
+    clause: &str,
+) -> (usize, usize) {
     let at = query_string
         .find(clause)
         .unwrap_or_else(|| panic!("case {case:?}: the row's query carries {clause:?}"));
-    let start = query_string[..at].chars().count();
+    let start = crate::harness::compiled_offset(&[group], window.0, window.1, query_string)
+        + query_string[..at].chars().count();
     (start, start + clause.chars().count() - 1)
 }
 
@@ -173,7 +184,7 @@ async fn an_unknown_function_call_is_refused_with_the_span_of_the_whole_call() {
 
     for (case, query_string, name, clause) in &cases {
         let (sentence, location) = refused(&logs, case, GROUP, window, query_string).await;
-        let (start, last) = span(case, query_string, clause);
+        let (start, last) = span(case, GROUP, window, query_string, clause);
         assert_eq!(
             sentence,
             format!("{UNRECOGNIZED_FUNCTION}{name} ([{start},{last}])"),
@@ -245,7 +256,8 @@ async fn a_redefined_ephemeral_field_is_refused_with_the_span_of_the_clause() {
         let at = query_string
             .rfind(clause)
             .unwrap_or_else(|| panic!("case {case:?}: the row's query carries {clause:?}"));
-        let start = query_string[..at].chars().count();
+        let start = crate::harness::compiled_offset(&[GROUP], window.0, window.1, query_string)
+            + query_string[..at].chars().count();
         let last = start + clause.chars().count() - 1;
         assert_eq!(
             sentence,

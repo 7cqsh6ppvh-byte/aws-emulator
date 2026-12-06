@@ -362,6 +362,89 @@ pub fn without_worded_sdk_envelope(case: &str, worded: &str, status: u16, code: 
         .to_string()
 }
 
+/// The `SOURCE` command a `StartQuery` request's log-group and time-range PARAMETERS stand
+/// for, through to the stage separator that joins it to the submitted pipeline.
+///
+/// CloudWatch Logs Insights names the log groups to read and the range to read them over
+/// INSIDE a query, so a request that names them as parameters states the query those
+/// parameters stand for — `SOURCE "<name>"[, "<name>"] START=<ms> END=<ms> | ` and then the
+/// submitted text, which is the query the service COMPILES and the text `DescribeQueries`
+/// reports. The range is written in the epoch MILLISECONDS that command's arguments carry,
+/// while `StartQuery`'s own range is "epoch time, the number of seconds since January 1,
+/// 1970" and is inclusive, so the end covers the whole of the second it names.
+///
+/// Written out here rather than read from the crate, so a service that compiles some other
+/// text fails every suite that asserts where a refusal points.
+pub fn compiled_prefix(log_group_names: &[&str], start_time_secs: i64, end_time_secs: i64) -> String {
+    if log_group_names.is_empty() {
+        return String::new();
+    }
+    let sources: Vec<String> = log_group_names
+        .iter()
+        .map(|name| format!("\"{name}\""))
+        .collect();
+    format!(
+        "SOURCE {} START={} END={} | ",
+        sources.join(", "),
+        start_time_secs * 1_000,
+        end_time_secs * 1_000 + 999,
+    )
+}
+
+/// The query the service COMPILES for such a request: the clause its parameters stand for
+/// ([`compiled_prefix`]) and then the submitted query string — and the submitted string ALONE
+/// when that string selects its own log groups, which leaves the parameters nothing to stand
+/// in for ("Or the queryString must include a SOURCE command to select log groups for the
+/// query", `StartQuery`).
+pub fn compiled_query(
+    log_group_names: &[&str],
+    start_time_secs: i64,
+    end_time_secs: i64,
+    query_string: &str,
+) -> String {
+    let selects_its_own = query_string.split('|').any(|stage| {
+        stage.split_whitespace().next().is_some_and(|command| {
+            command.eq_ignore_ascii_case("source") || command.eq_ignore_ascii_case("search")
+        })
+    });
+    if selects_its_own {
+        return query_string.to_string();
+    }
+    format!(
+        "{}{query_string}",
+        compiled_prefix(log_group_names, start_time_secs, end_time_secs)
+    )
+}
+
+/// How many characters the compiled query puts IN FRONT of the submitted string
+/// ([`compiled_query`]) — what every offset a diagnostic states for a place in the submitted
+/// text is moved along by.
+pub fn compiled_offset(
+    log_group_names: &[&str],
+    start_time_secs: i64,
+    end_time_secs: i64,
+    query_string: &str,
+) -> usize {
+    compiled_query(log_group_names, start_time_secs, end_time_secs, query_string)
+        .chars()
+        .count()
+        - query_string.chars().count()
+}
+
+/// The place the compiler's diagnostic states for the character at the CHARACTER offset
+/// `offset` of the text it compiled: the line it is on, counted from one, and its position
+/// within that line, counted from zero — the way a parser states a place.
+pub fn compiled_place(compiled: &str, offset: usize) -> (usize, usize) {
+    let before: String = compiled.chars().take(offset).collect();
+    let line = before.matches('\n').count() + 1;
+    let position = before
+        .rsplit_once('\n')
+        .map_or(before.as_str(), |(_, last)| last)
+        .chars()
+        .count();
+    (line, position)
+}
+
 /// Whether `value` is written in the canonical hyphenated UUID form AWS renders a generated
 /// resource id — and every request id — in: five lowercase-hexadecimal groups of 8-4-4-4-12
 /// characters.

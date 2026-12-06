@@ -586,19 +586,21 @@ async fn a_query_that_does_not_compile_is_refused_with_the_parsers_diagnostic() 
         );
         // The symbol the compiler stopped on is its LAST occurrence in each row's query
         // string (for the redefinition row the first one is the definition), so the line
-        // and position below are read off the query rather than restated per row.
+        // and position below are read off the query rather than restated per row — in the
+        // query the service COMPILED, which is the clause this request's log-group and range
+        // parameters stand for and then the submitted text.
+        let compiled = crate::harness::compiled_query(&[GROUP], now_secs - 3_600, now_secs, query_string);
+        let compiled_at =
+            crate::harness::compiled_offset(&[GROUP], now_secs - 3_600, now_secs, query_string);
         match query_string.rfind(symbol) {
             // The place is the symbol's own line, counted from one, and its character
             // position within that line, counted from zero — the way a parser reports one —
             // so a diagnostic that did not read the query cannot state it.
             Some(byte) => {
-                let before = &query_string[..byte];
-                let line = before.matches('\n').count() + 1;
-                let position = before
-                    .rsplit_once('\n')
-                    .map_or(before, |(_, last_line)| last_line)
-                    .chars()
-                    .count();
+                let (line, position) = crate::harness::compiled_place(
+                    &compiled,
+                    compiled_at + query_string[..byte].chars().count(),
+                );
                 assert_eq!(
                     said,
                     format!(
@@ -618,8 +620,8 @@ async fn a_query_that_does_not_compile_is_refused_with_the_parsers_diagnostic() 
                         panic!("case {case}: expected {opening:?} and a position, got {said:?}")
                     });
                 assert!(
-                    position <= query_string.chars().count(),
-                    "case {case}: the position is inside the submitted string, got {said:?}"
+                    position <= compiled.chars().count(),
+                    "case {case}: the position is inside the compiled query, got {said:?}"
                 );
             }
         }
@@ -634,7 +636,7 @@ async fn a_query_that_does_not_compile_is_refused_with_the_parsers_diagnostic() 
             start.is_some()
                 && end.is_some()
                 && start <= end
-                && end.unwrap_or_default() <= query_string.chars().count() as i64,
+                && end.unwrap_or_default() <= compiled.chars().count() as i64,
             "case {case}: the compile error locates the text at fault inside the query, got \
              {body}"
         );

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end tests for the CloudWatch Logs query refusals that state a RULE rather than the
-//! symbol the compiler stopped on, and for the one symbol-shaped refusal that names a stage
-//! separator.
+//! symbol the compiler stopped on, and for the symbol-shaped refusal of a query whose stages
+//! name no command at all.
 //!
 //! Three rules, each pinned over a table of inputs rather than one recorded request:
 //!
@@ -19,10 +19,14 @@
 //!   this service prints where a span of the text at fault would stand, which this class
 //!   carries none of. A command that only READS such a field declares nothing and is admitted,
 //!   and the modelled detail still locates the name inside the query;
-//! * a query whose OPENING word is no command of the language has no command read when it
-//!   reaches a stage separator that separates nothing, so that separator is the symbol the
-//!   diagnostic names; where the pipeline did open with a command, the diagnostic names the
-//!   WORD that is no command.
+//! * a query whose stage is no command of the language does not stop the compiler there: it
+//!   reads on from the stage separator, so the diagnostic names the LAST fault the query holds
+//!   — the word after the last separator the split left inside a stage, and the stage's own
+//!   command word only when no separator follows it.
+//!
+//! Every place and span a refusal states is a place in the query the service COMPILED — the
+//! `SOURCE` command the request's log-group and range parameters stand for, then the submitted
+//! text — so each row reads its expected offsets off that query.
 //!
 //! Every message is the COMPILER's own text and nothing else: the clause an AWS SDK writes
 //! when it renders an exception is the client's, not this service's, and is absent from the
@@ -108,16 +112,16 @@ async fn refused_with(logs: &Logs, case: &str, group: &str, window: (i64, i64), 
     )
 }
 
-/// The place a diagnostic states for the character at `offset` of `query`: the line, counted
-/// from one, and the character position within that line, counted from zero — read off the
-/// query here rather than from the service, so a diagnostic that did not read the query cannot
-/// state it.
+/// The place a diagnostic states for the character at `offset` of the COMPILED query: the
+/// line, counted from one, and the character position within that line, counted from zero —
+/// read off the query here rather than from the service, so a diagnostic that did not read the
+/// query cannot state it.
 fn place(query: &str, offset: usize) -> (usize, usize) {
-    let before = &query[..offset];
+    let before: String = query.chars().take(offset).collect();
     let line = before.matches('\n').count() + 1;
     let position = before
         .rsplit_once('\n')
-        .map_or(before, |(_, last)| last)
+        .map_or(before.as_str(), |(_, last)| last)
         .chars()
         .count();
     (line, position)
@@ -228,10 +232,14 @@ async fn a_regex_literal_that_does_not_compile_is_refused_with_the_compile_failu
             "case {case}: expected the compile failure of {read:?}, got {said:?}"
         );
         // "Details about this error are displayed in a QueryCompileError object": the detail
-        // locates the literal inside the submitted query.
-        let at = query
-            .find(literal)
-            .unwrap_or_else(|| panic!("case {case}: the row carries the literal {literal:?}"));
+        // locates the literal inside the query the service COMPILED — the clause this
+        // request's log-group and range parameters stand for and then the submitted text.
+        let at = crate::harness::compiled_offset(&[GROUP], window.0, window.1, query)
+            + query[..query
+                .find(literal)
+                .unwrap_or_else(|| panic!("case {case}: the row carries the literal {literal:?}"))]
+                .chars()
+                .count();
         let location = &body["queryCompileError"]["location"];
         assert_eq!(
             (
@@ -407,9 +415,14 @@ async fn an_ephemeral_field_the_pipeline_already_carries_is_refused_by_the_rule(
 
     for (case, query, field, clause) in &cases {
         let (said, body) = refused_with(&logs, case, GROUP, window, query).await;
-        let at = query
-            .rfind(clause.as_str())
-            .unwrap_or_else(|| panic!("case {case}: the row carries the clause {clause:?}"));
+        // The span is a span of the query the service COMPILED, so the clause's own place in
+        // the submitted text is moved along by the clause its parameters stand for.
+        let at = crate::harness::compiled_offset(&[GROUP], window.0, window.1, query)
+            + query[..query
+                .rfind(clause.as_str())
+                .unwrap_or_else(|| panic!("case {case}: the row carries the clause {clause:?}"))]
+                .chars()
+                .count();
         let last = at + clause.chars().count() - 1;
         assert_eq!(
             said,
@@ -490,11 +503,12 @@ async fn a_stage_that_only_reads_a_parsed_field_is_admitted() {
     }
 }
 
-/// A query whose OPENING word is no command of the language is refused at the stage separator
-/// that separates nothing, and a query that opened with a command is refused at the word that
-/// is no command.
+/// A stage the compiler cannot read does not stop it: it reads on from the stage separator,
+/// so what the diagnostic names is the LAST fault the query holds — the word after the last
+/// separator the split left inside a stage, and the stage's own command word only when the
+/// stage holds no separator after it.
 #[tokio::test]
-async fn a_query_that_opens_with_no_command_is_refused_at_its_stage_separator() {
+async fn a_query_the_compiler_cannot_read_is_refused_at_the_last_fault_it_holds() {
     let logs = Logs::new();
     const GROUP: &str = "/compile-rules/opening";
     let window = group_with_window(&logs, GROUP).await;
@@ -504,32 +518,40 @@ async fn a_query_that_opens_with_no_command_is_refused_at_its_stage_separator() 
     // from a fixed string cannot pass.
     let cases: Vec<(&str, &str, &str, &str)> = vec![
         (
-            "an opening stage that is no command, and a separator that separates nothing",
+            "an opening stage that is no command, and a separator the split left inside it",
             "this is not | a valid query",
-            "|",
-            "| a valid query",
+            "a",
+            "a valid query",
         ),
         (
             "the separator further along the opening stage",
             "nonsense words of no language here | nor here",
-            "|",
-            "| nor here",
+            "nor",
+            "nor here",
         ),
         (
             // `||` is the OR operator of the language's expressions, not a stage separator, so
-            // the symbol is the single `|` after it.
+            // the fault is the word after the single `|` that follows it.
             "an OR operator before the separator",
             "nonsense || other | more nonsense",
-            "|",
-            "| more nonsense",
+            "more",
+            "more nonsense",
         ),
         (
             // A query string carries newlines as readily as a console does, and the place is
             // the LINE the symbol is on and its position within that line.
             "the separator on a line of its own",
             "nonsense words\n| nor these",
-            "|",
-            "| nor these",
+            "nor",
+            "nor these",
+        ),
+        (
+            // Three stages, none of them a command: the compiler reads through all of them and
+            // states the last fault.
+            "a third stage that is no command either",
+            "this is not valid | insights syntax | nor this",
+            "nor",
+            "nor this",
         ),
         (
             // No separator at all: there is nothing but the opening word to stop on.
@@ -556,10 +578,16 @@ async fn a_query_that_opens_with_no_command_is_refused_at_its_stage_separator() 
 
     for (case, query, symbol, opened) in &cases {
         let (said, _) = refused_with(&logs, case, GROUP, window, query).await;
-        let at = query
-            .find(opened)
-            .unwrap_or_else(|| panic!("case {case}: the row carries the text {opened:?}"));
-        let (line, position) = place(query, at);
+        // The place is a place in the query the service COMPILED: the clause this request's
+        // log-group and range parameters stand for and then the submitted text.
+        let compiled = crate::harness::compiled_query(&[GROUP], window.0, window.1, query);
+        let at = crate::harness::compiled_offset(&[GROUP], window.0, window.1, query)
+            + query[..query
+                .find(opened)
+                .unwrap_or_else(|| panic!("case {case}: the row carries the text {opened:?}"))]
+                .chars()
+                .count();
+        let (line, position) = place(&compiled, at);
         assert_eq!(
             said,
             format!("unexpected symbol found {symbol} at line {line} and position {position}"),

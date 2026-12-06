@@ -196,27 +196,30 @@ fn invalid_parameter(message: String) -> StartQueryError {
 /// QueryCompileError object."
 ///
 /// The message is the service's PARSER DIAGNOSTIC, not a fixed sentence: it names the symbol
-/// the compiler stopped on and where in the submitted string that symbol sits, which is the
+/// the compiler stopped on and where in the query it compiled that symbol sits, which is the
 /// whole value of the refusal — a caller has to be able to tell WHERE the query is wrong, and
 /// two different faults in two different queries cannot read alike. Both variable parts come
 /// from the request: the symbol is the text the compiler stopped on, taken out of the query
-/// string itself, and the position is that text's place in it. A fault the compiler states a
-/// RULE for states that rule instead, and either way the text is the COMPILER's
-/// ([`unexpected_symbol_message`]), stated inside the envelope this service relays a query
-/// refusal in ([`malformed_query_refusal`]). The accompanying
-/// `QueryCompileError` carries the compiler's own account of WHAT is wrong plus the character
-/// range it stopped in, which is the structure the model declares for the detail.
+/// itself, and the place is that text's place in it ([`unexpected_symbol_at`]). A fault the
+/// compiler states a RULE for states that rule instead, and either way the text is the
+/// COMPILER's, stated inside the envelope this service relays a query refusal in
+/// ([`malformed_query_refusal`]). The accompanying `QueryCompileError` carries the compiler's
+/// own account of WHAT is wrong plus the character range it stopped in, which is the structure
+/// the model declares for the detail — the same range, in the same text, the sentence points
+/// at.
+///
+/// `query` is the query that was COMPILED: for a request that names its log groups as
+/// parameters, the clause they stand for and then the submitted string
+/// ([`statement_prefix`]), which is the text every offset the compiler reported is an offset
+/// into.
 fn malformed_query(
     query: &str,
     failure: &crate::state::query_compile::QueryCompileFailure,
 ) -> StartQueryError {
     StartQueryErrorModeled::MalformedQueryException(MalformedQueryException {
-        message: Some(malformed_query_refusal(
-            &failure
-                .refusal
-                .clone()
-                .unwrap_or_else(|| unexpected_symbol_message(query, failure)),
-        )),
+        message: Some(malformed_query_refusal(&failure.refusal.clone().unwrap_or_else(
+            || unexpected_symbol_at(query, failure.start_char_offset, failure.end_char_offset),
+        ))),
         query_compile_error: Some(QueryCompileError {
             message: Some(failure.message.clone()),
             location: Some(QueryCompileErrorLocation {
@@ -247,7 +250,7 @@ fn malformed_query_refusal(body: &str) -> String {
 }
 
 /// The diagnostic a query that does not compile is refused with: the symbol the compiler
-/// stopped on, and where in the submitted query string that symbol sits.
+/// stopped on, and where in the query it compiled that symbol sits.
 ///
 /// It is the whole of the SENTENCE such a refusal states, which the envelope clause follows
 /// ([`malformed_query_refusal`]). The
@@ -260,21 +263,12 @@ fn malformed_query_refusal(body: &str) -> String {
 ///
 /// The symbol is the text the failure spans, read out of `query` — so it is the caller's own
 /// token and never a word of this emulator's. A span that holds no text is the end of the
-/// query string, where the compiler ran out of input with a command or an argument still
-/// owed, and that is reported as [`END_OF_QUERY_SYMBOL`]. A query string may carry newlines
-/// (`QueryString` bounds only its length), so the place is stated the way a parser states
-/// one: the LINE the symbol is on, counted from one, and its character position WITHIN that
-/// line, counted from zero.
-fn unexpected_symbol_message(
-    query: &str,
-    failure: &crate::state::query_compile::QueryCompileFailure,
-) -> String {
-    unexpected_symbol_at(query, failure.start_char_offset, failure.end_char_offset)
-}
-
-/// That same diagnostic for a span the caller states itself, in CHARACTER offsets into
-/// `query` — for a compile failure this operation finds rather than one the compiler
-/// reported ([`log_groups_unnamed`]), so both read as one diagnostic.
+/// query, where the compiler ran out of input with a command or an argument still owed, and
+/// that is reported as [`END_OF_QUERY_SYMBOL`]. A query may carry newlines (`QueryString`
+/// bounds only its length), so the place is stated the way a parser states one: the LINE the
+/// symbol is on, counted from one, and its character position WITHIN that line, counted from
+/// zero — both in the text that was COMPILED, which for a request naming its log groups as
+/// parameters opens with the clause they stand for ([`statement_prefix`]).
 fn unexpected_symbol_at(query: &str, start_char_offset: usize, end_char_offset: usize) -> String {
     let symbol: String = query
         .chars()
@@ -312,6 +306,84 @@ fn line_and_position(query: &str, offset: usize) -> (usize, usize) {
 /// What the diagnostic names as the symbol when the compiler stopped at the END of the query
 /// string: there is no text there to name, and the fault is that the query ended.
 const END_OF_QUERY_SYMBOL: &str = "<EOF>";
+
+/// The log groups a request names as PARAMETERS: one entry per group, each resolved to the
+/// name the store keys it by and paired with the identifier the request named it by.
+///
+/// The three members that may name them are read in the order `StartQuery` documents them, and
+/// a group named twice over — by its name and by its ARN, or twice the same way — is one group,
+/// identified by the FIRST form that named it ([`crate::state::QueryRecord::log_group_identifiers`],
+/// which is what `ListLogGroupsForQuery` reports).
+#[derive(Debug)]
+struct NamedLogGroups {
+    /// The name of each group, in the order the request first named it.
+    names: Vec<String>,
+    /// The identifier each of those groups was named by, as the request wrote it.
+    identifiers: Vec<String>,
+}
+
+/// Read the log groups this request's parameters name ([`NamedLogGroups`]), refusing a list
+/// longer than one query may read.
+///
+/// "You can include up to 50 log groups" (`StartQuery$logGroupNames`,
+/// `StartQuery$logGroupIdentifiers`) — the one bound the model states nowhere, so the list is
+/// judged against it HERE, before anything reads the list: the clause these parameters stand
+/// for is written from this result ([`statement_prefix`]) and so is the query that is compiled,
+/// so neither is ever built from a list longer than a query may name.
+fn parameter_log_groups(input: &StartQueryInput) -> Result<NamedLogGroups, StartQueryError> {
+    let identifiers: Vec<String> = input
+        .log_group_name
+        .clone()
+        .map(|name| vec![name])
+        .or_else(|| input.log_group_names.clone())
+        .or_else(|| input.log_group_identifiers.clone())
+        .unwrap_or_default();
+    if identifiers.len() > crate::state::MAX_QUERY_LOG_GROUPS {
+        return Err(invalid_parameter(format!(
+            "A query can include up to {} log groups.",
+            crate::state::MAX_QUERY_LOG_GROUPS
+        )));
+    }
+    let mut named = NamedLogGroups {
+        names: Vec::with_capacity(identifiers.len()),
+        identifiers: Vec::with_capacity(identifiers.len()),
+    };
+    for identifier in &identifiers {
+        let name = crate::state::log_group_name_from_identifier(identifier).to_string();
+        if !named.names.contains(&name) {
+            named.names.push(name);
+            named.identifiers.push(identifier.clone());
+        }
+    }
+    Ok(named)
+}
+
+/// The text the submitted query string is COMPILED as the rest of: the `SOURCE` command this
+/// request's log-group and time-range PARAMETERS stand for, through to the stage separator
+/// that joins it to the pipeline ([`crate::state::parameter_source_clause`]).
+///
+/// CloudWatch Logs Insights names the log groups to read and the range to read them over
+/// inside a query, so a request naming them as parameters states the query those parameters
+/// stand for — the same text this service stores and reports for a query it accepts
+/// ([`crate::state::QueryRecord::set_effective_query_string`], written from the same resolved
+/// names) — and what is compiled is that whole query. A place the compiler reports is therefore
+/// a place in it, which is what makes the place a client reads out of a refusal the place of
+/// the symbol in the query the service ran the compiler over.
+///
+/// Empty for a query string that selects its OWN log groups, which has no parameter standing
+/// in for a command it already carries, and for a request that names them nowhere, which has
+/// no clause to state: either way the query compiled is the submitted string alone.
+fn statement_prefix(
+    query_string: &str,
+    named: &NamedLogGroups,
+    start_time_secs: i64,
+    end_time_secs: i64,
+) -> String {
+    if crate::state::query_admission::pipeline_selects_its_own_sources(query_string) {
+        return String::new();
+    }
+    crate::state::parameter_source_clause(&named.names, start_time_secs, end_time_secs)
+}
 
 /// The three members a request may name the log groups to query by, in the order
 /// `StartQuery`'s own documentation lists them ("Either exactly one of the following
@@ -567,10 +639,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .query_language
             .clone()
             .unwrap_or_else(|| crate::state::DEFAULT_QUERY_LANGUAGE.to_string());
+        // The log groups this request's PARAMETERS name, resolved once and bounded once
+        // ([`parameter_log_groups`]): the query the request states carries the clause they
+        // stand for, so the list is judged against the quota before anything — the clause, the
+        // compiler, the store — is handed it.
+        let named_log_groups = parameter_log_groups(&input)?;
+        // The query this request STATES: CloudWatch Logs Insights names the log groups to read
+        // and the range to read them over inside a query, so a request that names them as
+        // parameters states the query those parameters stand for — the clause they stand for,
+        // then the submitted pipeline ([`statement_prefix`]). That whole query is what the
+        // compiler reads, so a submitted stage continues the pipeline that clause opens and
+        // every place a compile failure reports is a place in it.
+        let statement = format!(
+            "{}{}",
+            statement_prefix(
+                &input.query_string,
+                &named_log_groups,
+                input.start_time,
+                input.end_time
+            ),
+            input.query_string
+        );
         let compiled = if query_language == crate::state::DEFAULT_QUERY_LANGUAGE {
             Some(
-                crate::state::query_compile::compile(&input.query_string)
-                    .map_err(|failure| malformed_query(&input.query_string, &failure))?,
+                crate::state::query_compile::compile(&statement)
+                    .map_err(|failure| malformed_query(&statement, &failure))?,
             )
         } else {
             // The OpenSearch languages have grammars of their own, so a query string in one of
@@ -649,20 +742,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(query_results_key_unusable(message));
         }
 
-        // Whether the submitted query string NAMES the log groups it reads itself, which is the
+        // Whether the SUBMITTED query string names the log groups it reads itself, which is the
         // second of the two forms `StartQuery` documents ("Or the queryString must include a
         // SOURCE command to select log groups for the query"). A statement of the SQL query
-        // language names them in its own source clause, so it always does.
+        // language names them in its own source clause, so it always does; both pipelined
+        // languages open the pipeline with the command that names them, so for those it is a
+        // question about the submitted text — which is also the text the clause a parameter
+        // stands for is or is not prepended to ([`statement_prefix`]).
         let selects_own_sources = sql
-            || compiled
-                .as_ref()
-                .is_some_and(crate::state::query_compile::CompiledQuery::selects_its_own_sources)
-            // PPL opens its pipeline with the command that names them, which is the same
-            // second form: the log groups are named in the query string.
-            || (compiled.is_none()
-                && crate::state::query_admission::pipeline_selects_its_own_sources(
-                    &input.query_string,
-                ));
+            || crate::state::query_admission::pipeline_selects_its_own_sources(
+                &input.query_string,
+            );
 
         // "The ARN of the user who ran the query" (`QueryInfo$userIdentity`): the principal
         // the request was signed for, read the way every other decision of this service reads
@@ -726,36 +816,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if named_members.is_empty() && !selects_own_sources {
                 return Err(log_groups_unnamed(&input.query_string));
             }
-            let identifiers: Vec<String> = input
-                .log_group_name
-                .clone()
-                .map(|name| vec![name])
-                .or_else(|| input.log_group_names.clone())
-                .or_else(|| input.log_group_identifiers.clone())
-                .unwrap_or_default();
-            // "You can include up to 50 log groups" (`logGroupNames`, `logGroupIdentifiers`).
-            if identifiers.len() > crate::state::MAX_QUERY_LOG_GROUPS {
-                return Err(invalid_parameter(format!(
-                    "A query can include up to {} log groups.",
-                    crate::state::MAX_QUERY_LOG_GROUPS
-                )));
-            }
-            let mut names: Vec<String> = Vec::with_capacity(identifiers.len());
-            // The identifier each of those groups was named by, kept as the request wrote it:
-            // one entry per group, so a group named twice over — by its name and by its ARN,
-            // or twice the same way — is identified by the FIRST form that named it.
-            let mut named_by: Vec<String> = Vec::with_capacity(identifiers.len());
-            for identifier in &identifiers {
-                let name = crate::state::log_group_name_from_identifier(identifier).to_string();
-                if !store.log_groups.contains_key(&name) {
-                    return Err(log_group_not_found(&name));
-                }
-                if !names.contains(&name) {
-                    names.push(name);
-                    named_by.push(identifier.clone());
+            // The groups the parameters named, resolved and bounded before the query was
+            // compiled ([`parameter_log_groups`]) — the same reading the clause the compiled
+            // query opens with is written from, so the two cannot name different log groups.
+            // Each has to be a log group this account holds.
+            for name in &named_log_groups.names {
+                if !store.log_groups.contains_key(name) {
+                    return Err(log_group_not_found(name));
                 }
             }
-            (names, named_by)
+            (
+                named_log_groups.names.clone(),
+                named_log_groups.identifiers.clone(),
+            )
         };
 
         // A query in one of the OpenSearch languages reads log groups of ONE log class, so a

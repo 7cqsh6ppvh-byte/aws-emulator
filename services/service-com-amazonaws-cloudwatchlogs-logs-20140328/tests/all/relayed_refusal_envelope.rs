@@ -62,10 +62,10 @@ const ENVELOPE_OPENING: &str = " (Service: AWSLogs; Status Code: ";
 /// What the sentence in front of the envelope has to be: the whole text where a row can state
 /// it, or the text it opens with where the rest of it is the compiler's own rendering of a
 /// fault (an expression's compile error, a span) that this suite does not pin.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Sentence {
     /// The sentence, in full.
-    Exact(&'static str),
+    Exact(String),
     /// What the sentence opens with.
     Opening(&'static str),
 }
@@ -144,6 +144,12 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
     logs.ok("CreateLogGroup", &json!({"logGroupName": GROUP}))
         .await;
     let (start, end) = window();
+    // What the service COMPILES for a request that names its log groups as parameters: the
+    // `SOURCE` command they stand for and then the submitted pipeline — so the place a
+    // diagnostic states is a place in THAT text.
+    let compiled_at = crate::harness::compiled_prefix(&[GROUP], start, end)
+        .chars()
+        .count();
 
     // (case, the request, the class it is refused under, the sentence its envelope follows,
     // whether the refusal carries the modelled compile-error detail)
@@ -157,13 +163,18 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
                 "queryString": "fields @message | abc",
             }),
             MALFORMED_QUERY,
-            // "fields @message | " is 18 characters, so the unknown command opens there.
-            Sentence::Exact("unexpected symbol found abc at line 1 and position 18"),
+            // "fields @message | " is 18 characters, so the unknown command opens there — 18
+            // characters into the submitted text, which the compiled clause stands in front of.
+            Sentence::Exact(format!(
+                "unexpected symbol found abc at line 1 and position {}",
+                compiled_at + 18
+            )),
             Detail::Compiled,
         ),
         (
             // The same fault further down a query string written over several lines: the place
-            // is the line the symbol is on and its position WITHIN that line.
+            // is the line the symbol is on and its position WITHIN that line, and the compiled
+            // clause is all on the first line, so a fault on a later line keeps its own place.
             "the same fault on a later line of a multi-line query string",
             json!({
                 "logGroupName": GROUP,
@@ -172,7 +183,7 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
                 "queryString": "fields @message\n| sort @timestamp\n| abc",
             }),
             MALFORMED_QUERY,
-            Sentence::Exact("unexpected symbol found abc at line 3 and position 2"),
+            Sentence::Exact("unexpected symbol found abc at line 3 and position 2".to_string()),
             Detail::Compiled,
         ),
         (
@@ -185,12 +196,16 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             }),
             MALFORMED_QUERY,
             // The compiler ran out of input at the end of a 22-character query string.
-            Sentence::Exact("unexpected symbol found <EOF> at line 1 and position 22"),
+            Sentence::Exact(format!(
+                "unexpected symbol found <EOF> at line 1 and position {}",
+                compiled_at + 22
+            )),
             Detail::Compiled,
         ),
         (
             // No member names the log groups, so the query string is read as the snippet that
-            // has to select them, and the compiler stops on its opening symbol.
+            // has to select them, and the compiler stops on its opening symbol. Nothing stands
+            // in front of it: there is no parameter for a clause to stand for.
             "a query that selects its log groups nowhere",
             json!({
                 "startTime": start,
@@ -200,7 +215,8 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             MALFORMED_QUERY,
             Sentence::Exact(
                 "Invalid syntax while using query definition snippets: unexpected symbol found \
-                 fields at line 1 and position 0",
+                 fields at line 1 and position 0"
+                    .to_string(),
             ),
             Detail::Compiled,
         ),

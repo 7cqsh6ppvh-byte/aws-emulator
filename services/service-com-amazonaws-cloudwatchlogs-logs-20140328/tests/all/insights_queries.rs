@@ -208,7 +208,10 @@ async fn a_query_string_that_does_not_compile_is_refused_as_malformed() {
              ({expected_detail:?}), got {body}"
         );
         // "Details about this error are displayed in a QueryCompileError object": the
-        // location is part of that detail, so a client can point at the text at fault.
+        // location is part of that detail, so a client can point at the text at fault — in
+        // the query the service COMPILED, which is the clause the request's parameters stand
+        // for and then the submitted text ([`crate::harness::compiled_query`]).
+        let compiled = crate::harness::compiled_query(&[GROUP], start_time, end_time, query_string);
         let location = &body["queryCompileError"]["location"];
         let (start_offset, end_offset) = (
             location["startCharOffset"].as_i64(),
@@ -218,7 +221,7 @@ async fn a_query_string_that_does_not_compile_is_refused_as_malformed() {
             start_offset.is_some()
                 && end_offset.is_some()
                 && start_offset <= end_offset
-                && end_offset.unwrap_or_default() <= query_string.chars().count() as i64,
+                && end_offset.unwrap_or_default() <= compiled.chars().count() as i64,
             "case {case:?}: the compile error locates the text at fault inside the query, got \
              {body}"
         );

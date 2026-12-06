@@ -79,17 +79,16 @@ fn diagnostic(case: &str, body: &Value) -> String {
     crate::harness::without_sdk_envelope(case, &message(case, body), 400, MALFORMED)
 }
 
-/// The place a parser states for the end of `query`: the line it ran out on, counted from
-/// one, and the character position within that line — read off the query string here rather
-/// than from the service, so a diagnostic that did not read the query cannot state it.
-fn end_of_input_place(query: &str) -> (usize, usize) {
-    let line = query.matches('\n').count() + 1;
-    let position = query
-        .rsplit_once('\n')
-        .map_or(query, |(_, last)| last)
-        .chars()
-        .count();
-    (line, position)
+/// The place a parser states for the end of the query the service COMPILED for `query`: the
+/// line it ran out on, counted from one, and the character position within that line.
+///
+/// The compiled query is the clause the request's log-group and range parameters stand for and
+/// then the submitted string ([`crate::harness::compiled_query`]), so the place is read off
+/// THAT text — here rather than from the service, so a diagnostic that did not read the query
+/// cannot state it.
+fn end_of_input_place(window: (i64, i64), group: &str, query: &str) -> (usize, usize) {
+    let compiled = crate::harness::compiled_query(&[group], window.0, window.1, query);
+    crate::harness::compiled_place(&compiled, compiled.chars().count())
 }
 
 /// Every command the language writes with an operand is refused when the query ends before
@@ -158,16 +157,21 @@ async fn a_command_the_query_ends_before_the_operand_of_is_refused_at_the_end_of
             body.get("queryId").is_none(),
             "case {case}: a refused query mints no queryId, got {body}"
         );
-        let (line, position) = end_of_input_place(query_string);
+        let (line, position) = end_of_input_place(window, GROUP, query_string);
         assert_eq!(
             diagnostic(case, &body),
             format!("unexpected symbol found {END_OF_INPUT} at line {line} and position {position}"),
             "case {case}: expected the end-of-input diagnostic for {query_string:?}, got {body}"
         );
         // "Details about this error are displayed in a QueryCompileError object": the detail
-        // locates the place the compiler stopped, which is the end of the string.
+        // locates the place the compiler stopped, which is the end of the compiled query.
         let location = &body["queryCompileError"]["location"];
-        let characters = i64::try_from(query_string.chars().count()).unwrap_or(i64::MAX);
+        let characters = i64::try_from(
+            crate::harness::compiled_query(&[GROUP], window.0, window.1, query_string)
+                .chars()
+                .count(),
+        )
+        .unwrap_or(i64::MAX);
         assert_eq!(
             (
                 location["startCharOffset"].as_i64(),
@@ -246,12 +250,14 @@ async fn a_command_with_no_operand_mid_pipeline_names_the_symbol_that_stands_the
             "case {case}: expected {MALFORMED}, got {code} with {body}"
         );
         // The separator that follows the operand-less command, read off the query string here
-        // rather than restated per row.
+        // rather than restated per row — and moved along by the clause the compiled query puts
+        // in front of the submitted text.
         let after = query_string
             .find(command)
             .map(|at| at + command.len())
             .unwrap_or_else(|| panic!("case {case}: the row carries the command {command:?}"));
-        let at = after
+        let at = crate::harness::compiled_offset(&[GROUP], window.0, window.1, query_string)
+            + after
             + query_string[after..]
                 .find('|')
                 .unwrap_or_else(|| panic!("case {case}: the row carries a stage separator"));

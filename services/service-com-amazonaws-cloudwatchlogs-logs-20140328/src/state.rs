@@ -1566,17 +1566,11 @@ impl QueryRecord {
             return;
         }
         let mut effective = String::new();
-        if !selects_own_sources && !self.log_group_names.is_empty() {
-            let sources: Vec<String> = self
-                .log_group_names
-                .iter()
-                .map(|name| format!("{QUOTED_SOURCE_NAME}{name}{QUOTED_SOURCE_NAME}"))
-                .collect();
-            effective.push_str(&format!(
-                "{EFFECTIVE_SOURCE_COMMAND} {} {EFFECTIVE_SOURCE_START}{} {EFFECTIVE_SOURCE_END}{} {STAGE_SEPARATOR} ",
-                sources.join(", "),
-                source_range_start_ms(self.start_time_secs),
-                source_range_end_ms(self.end_time_secs),
+        if !selects_own_sources {
+            effective.push_str(&parameter_source_clause(
+                &self.log_group_names,
+                self.start_time_secs,
+                self.end_time_secs,
             ));
         }
         effective.push_str(&self.query_string);
@@ -1695,6 +1689,39 @@ fn source_range_end_ms(end_time_secs: i64) -> i64 {
 /// another, in the order that you list them, like a pipeline" — the pipe every stage of a
 /// query string is split on ([`query_compile`]).
 const STAGE_SEPARATOR: &str = "|";
+
+/// The `SOURCE` command the log-group and time-range PARAMETERS of a Logs Insights QL query
+/// stand for, through to the stage separator that joins it to the submitted pipeline.
+///
+/// CloudWatch Logs Insights names the log groups to read and the range to read them over
+/// INSIDE a query, so a request that names them as parameters states a query that OPENS with
+/// this command — which is both the text this service stores and reports for the query
+/// ([`QueryRecord::set_effective_query_string`]) and the text the submitted pipeline is
+/// COMPILED as the rest of, so a place in the compiled query is a place in this clause
+/// followed by the submitted string.
+///
+/// Empty when no parameter names a log group: there is then no command for the parameters to
+/// stand for, and the query is the submitted string alone.
+pub fn parameter_source_clause(
+    log_group_names: &[String],
+    start_time_secs: i64,
+    end_time_secs: i64,
+) -> String {
+    if log_group_names.is_empty() {
+        return String::new();
+    }
+    let sources: Vec<String> = log_group_names
+        .iter()
+        .map(|name| format!("{QUOTED_SOURCE_NAME}{name}{QUOTED_SOURCE_NAME}"))
+        .collect();
+    format!(
+        "{EFFECTIVE_SOURCE_COMMAND} {} {EFFECTIVE_SOURCE_START}{} {EFFECTIVE_SOURCE_END}{} \
+         {STAGE_SEPARATOR} ",
+        sources.join(", "),
+        source_range_start_ms(start_time_secs),
+        source_range_end_ms(end_time_secs),
+    )
+}
 
 /// The Logs Insights QL command that bounds how many rows a query returns, which is the
 /// command `StartQuery$limit` ("The maximum number of log events to return from the query")
