@@ -12,7 +12,7 @@
 //! `@idempotent` with an `@idempotencyToken` `ClientToken`, so a replay of the same
 //! token returns the first outcome instead of refusing a second time; a request that
 //! omits the token gets a service-provided one
-//! ([`crate::state::mint_client_token`]).
+//! ([`crate::state::effective_client_token`]).
 //!
 //! Idempotent in the full sense: "nothing configured" is the state this operation is
 //! asked for, so a Delete in a Region with no preferences SUCCEEDS (200, echoing the
@@ -172,20 +172,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `ClientToken` is `@idempotencyToken`: the service provides one when the
-        // caller does not, and the response reports whichever value was used. Its
-        // modeled `@length(1, 64)` was already enforced by the framework's boundary
-        // walk before this handler ran, so the value here is inside that bound.
+        // `ClientToken` is `@idempotencyToken`: the service provides one when the caller
+        // does not, and the response reports whichever value was used. WHEN the service
+        // provides it is decided by the state API
+        // (`crate::state::effective_client_token`), not here, because both mutating
+        // operations must share one policy.
         //
         // BOUNDED STATE: the outcome recorded under this token lives in a store capped
         // at `crate::state::MAX_IDEMPOTENCY_OUTCOMES` with FIFO eviction (see
         // `ComAmazonawsSsmguiconnectSsmguiconnectState::record_outcome`), so a caller
-        // sending a fresh token per request cannot grow process-lifetime state. The cap
-        // is applied by the state API this handler writes through, not here, because
-        // both mutating operations must share one policy.
-        let client_token = input
-            .client_token
-            .unwrap_or_else(crate::state::mint_client_token);
+        // sending a fresh token per request cannot grow process-lifetime state. That cap
+        // is applied by the same state API this handler writes through, for the same
+        // reason.
+        let client_token = crate::state::effective_client_token(input.client_token);
 
         // PER REGION: the record this call removes, and the idempotency outcome it
         // records, both belong to the Region the request was signed for — the scope the

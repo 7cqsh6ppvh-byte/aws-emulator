@@ -2847,3 +2847,156 @@ async fn every_response_site_reports_a_stored_record_identically() {
         );
     }
 }
+
+/// The `@idempotencyToken` default is ONE rule, owned by `crate::state`: the token a
+/// mutating call is served under is the caller's own value when the request carried one
+/// and a service-minted value when it did not — and both mutating operations decide it
+/// through the same accessor
+/// (`service..::state::effective_client_token`), so neither can drift from the other.
+///
+/// Each row drives the rule through `UpdateConnectionRecordingPreferences` and through
+/// `DeleteConnectionRecordingPreferences` — the two sites that used to apply the default
+/// themselves — and through the shared accessor directly, asserting all three answer the
+/// row the same way. Rows differ along what the rule generalises over: whether the member
+/// is present at all, and, when it is, the value's length at both ends of the modelled
+/// `@length(1, 64)` and its character makeup (a mixed value, and one shaped exactly like
+/// a minted token, which must still be reported as the caller's).
+#[tokio::test]
+async fn the_idempotency_token_default_is_applied_in_one_place_for_both_mutating_operations() {
+    use service_com_amazonaws_ssmguiconnect_ssmguiconnect::state::effective_client_token;
+
+    // The longest `ClientToken` the modelled `@length(1, 64)` admits.
+    let longest_token = "t".repeat(64);
+
+    // (case, the token both calls carry — `None` omits the member)
+    let cases: [(&str, Option<&str>); 5] = [
+        ("the member omitted", None),
+        ("the shortest value @length(1, 64) admits", Some("t")),
+        (
+            "the longest value @length(1, 64) admits",
+            Some(longest_token.as_str()),
+        ),
+        (
+            "a mixed caller value",
+            Some("Caller.Token_42-for-both-operations"),
+        ),
+        (
+            "a caller value shaped like a minted one",
+            Some("0123456789abcdef0123456789abcdef"),
+        ),
+    ];
+
+    for (case, supplied) in cases {
+        // The shared accessor, on this row: the caller's value verbatim, or a minted one
+        // inside the member's modelled bound.
+        let effective = effective_client_token(supplied.map(str::to_string));
+        match supplied {
+            Some(token) => assert_eq!(
+                effective, token,
+                "case {case:?}: the shared accessor must answer the caller's own value, got \
+                 {effective:?}"
+            ),
+            None => assert!(
+                (1..=64).contains(&effective.chars().count()),
+                "case {case:?}: the shared accessor must mint inside @length(1, 64), got \
+                 {effective:?}"
+            ),
+        }
+
+        // One store per row, so the tokens a row sends are new in it.
+        let router = enrolled_router().await;
+
+        let mut update_body = serde_json::json!({
+            "ConnectionRecordingPreferences":
+                preferences("123456789012", "rdp-recordings", KEY_ARN),
+        });
+        if let Some(token) = supplied {
+            update_body["ClientToken"] = serde_json::json!(token);
+        }
+        let (status, written) =
+            call(&router, "UpdateConnectionRecordingPreferences", update_body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the Update to answer 200, got {status} with {written:?}"
+        );
+        let update_token = written["ClientToken"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the Update to report a ClientToken, got {written:?}")
+            })
+            .to_string();
+
+        // The record the Update wrote is filed under the effective token, so the reader
+        // reports it too — the same decision, read back out of state.
+        let (status, read) = call(
+            &router,
+            "GetConnectionRecordingPreferences",
+            serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the Get to answer 200, got {status} with {read:?}"
+        );
+        assert_eq!(
+            read["ClientToken"].as_str(),
+            Some(update_token.as_str()),
+            "case {case:?}: expected the recorded token to be the effective one \
+             ({update_token:?}), got {read:?}"
+        );
+
+        let mut delete_body = serde_json::json!({});
+        if let Some(token) = supplied {
+            delete_body["ClientToken"] = serde_json::json!(token);
+        }
+        let (status, deleted) =
+            call(&router, "DeleteConnectionRecordingPreferences", delete_body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the Delete to answer 200, got {status} with {deleted:?}"
+        );
+        let delete_token = deleted["ClientToken"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected the Delete to report a ClientToken, got {deleted:?}"
+                )
+            })
+            .to_string();
+
+        match supplied {
+            // A caller that sent a value gets that value back from BOTH operations.
+            Some(token) => {
+                assert_eq!(
+                    update_token, token,
+                    "case {case:?}: expected the Update to report the caller's own token, got \
+                     {written:?}"
+                );
+                assert_eq!(
+                    delete_token, token,
+                    "case {case:?}: expected the Delete to report the caller's own token, got \
+                     {deleted:?}"
+                );
+            }
+            // A caller that sent none gets a minted value from BOTH operations, inside
+            // the member's modelled bound, and the two calls are not handed the same one.
+            None => {
+                for (operation, token) in [
+                    ("UpdateConnectionRecordingPreferences", &update_token),
+                    ("DeleteConnectionRecordingPreferences", &delete_token),
+                ] {
+                    assert!(
+                        (1..=64).contains(&token.chars().count()),
+                        "case {case:?}: {operation} must report a minted token inside \
+                         @length(1, 64), got {token:?}"
+                    );
+                }
+                assert_ne!(
+                    update_token, delete_token,
+                    "case {case:?}: each minted token must be its own value, got \
+                     {update_token:?} from both operations"
+                );
+            }
+        }
+    }
+}

@@ -41,6 +41,9 @@
 //!   every record here is held under.
 //! * [`mint_client_token`] — the service-provided value for an `@idempotencyToken`
 //!   member the caller left unset.
+//! * [`effective_client_token`] — WHEN that value is provided, i.e. the one place the
+//!   `@idempotencyToken` default is applied, so both mutating operations answer and key
+//!   a call under the same token the same way.
 //! * [`idempotency_key`] — how an `@idempotent` call's outcome is keyed, which the
 //!   handler that LOOKS a replay up and the store that RECORDS the outcome both derive
 //!   here and nowhere else ([`IdempotencyKey`] admits no other constructor).
@@ -806,6 +809,27 @@ pub fn mint_client_token() -> String {
         let _ = write!(token, "{:016x}", hasher.finish());
     }
     token
+}
+
+/// The `ClientToken` a call carrying an `@idempotencyToken` member is served under: the
+/// caller's own value when the request sent one, and a freshly minted one
+/// ([`mint_client_token`]) when it did not.
+///
+/// The one place the `@idempotencyToken` default is APPLIED, as [`mint_client_token`] is
+/// the one place the value is made: the member is optional on the wire, and a service
+/// that models it this way provides a value for a caller that omitted it. Every mutating
+/// operation of this service reaches its token through here and nowhere else, so the
+/// token a response reports and the token [`idempotency_key`] is derived from are decided
+/// once — a later change to the rule (minting for a token that carries no content,
+/// normalising the value before it becomes part of a key) takes effect for every one of
+/// them or for none.
+///
+/// The modeled `@length(1, 64)` on the member is enforced by the framework's boundary
+/// walk before a handler runs, so a value arriving here is already inside that bound, and
+/// a minted one is 32 characters.
+#[must_use]
+pub fn effective_client_token(client_token: Option<String>) -> String {
+    client_token.unwrap_or_else(mint_client_token)
 }
 
 /// Emit the structured access record for one call to this service.
