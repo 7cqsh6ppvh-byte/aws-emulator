@@ -34,6 +34,12 @@
 //!   minimum timeout is 1 second, the maximum is 120 seconds" — [`ORIGIN_TIMEOUT_SECONDS`]), so a
 //!   value outside that range is a timeout no origin could be reached under and is refused with
 //!   the error the model declares for that member ([`origin_timeout_refusal`]);
+//! * an origin's CONNECTION members document the values they admit the same way — "the minimum
+//!   number is 1, the maximum is 3" for `Origin$ConnectionAttempts`
+//!   ([`ORIGIN_CONNECTION_ATTEMPTS`]) and "the minimum timeout is 1 second, the maximum is 10
+//!   seconds" for `Origin$ConnectionTimeout` ([`ORIGIN_CONNECTION_TIMEOUT_SECONDS`]) — so a
+//!   value outside either names no connection CloudFront would make to that origin
+//!   ([`origin_connection_refusal`]);
 //! * `OriginGroupFailoverCriteria$StatusCodes` are the statuses that "will trigger CloudFront to
 //!   failover to the second origin", and the service fails over on the statuses
 //!   [`ORIGIN_GROUP_FAILOVER_STATUS_CODES`] names — a criteria naming any other describes a
@@ -279,6 +285,9 @@ pub fn config_member_refusal(config: &DistributionConfig) -> Option<ConfigMember
         return Some(refusal);
     }
     if let Some(refusal) = origin_timeout_refusal(config) {
+        return Some(refusal);
+    }
+    if let Some(refusal) = origin_connection_refusal(config) {
         return Some(refusal);
     }
     if let Some(refusal) = origin_group_status_code_refusal(config) {
@@ -556,6 +565,99 @@ fn origin_timeout_refusal(config: &DistributionConfig) -> Option<ConfigMemberRef
 /// ([`ORIGIN_TIMEOUT_SECONDS`]).
 fn outside_origin_timeouts(seconds: i32) -> bool {
     !ORIGIN_TIMEOUT_SECONDS.contains(&seconds)
+}
+
+/// The times CloudFront attempts to connect to one origin.
+///
+/// `Origin$ConnectionAttempts` states the range itself: "The number of times that CloudFront
+/// attempts to connect to the origin. The minimum number is 1, the maximum is 3, and the
+/// default (if you don't specify otherwise) is 3" — so the bound is the member's own
+/// documentation rather than a figure chosen here, and the default
+/// ([`super::DEFAULT_CONNECTION_ATTEMPTS`]) is the top of it.
+pub const ORIGIN_CONNECTION_ATTEMPTS: std::ops::RangeInclusive<i32> = 1..=3;
+
+/// The seconds CloudFront waits for a connection to one origin to be established.
+///
+/// `Origin$ConnectionTimeout` states the range itself: "The number of seconds that CloudFront
+/// waits when trying to establish a connection to the origin. The minimum timeout is 1 second,
+/// the maximum is 10 seconds, and the default (if you don't specify otherwise) is 10 seconds"
+/// — the same reading [`ORIGIN_CONNECTION_ATTEMPTS`] takes of its member, and the default
+/// ([`super::DEFAULT_CONNECTION_TIMEOUT`]) is the top of it.
+pub const ORIGIN_CONNECTION_TIMEOUT_SECONDS: std::ops::RangeInclusive<i32> = 1..=10;
+
+/// The name CloudFront's refusal of `Origin$ConnectionAttempts` carries, as the service words
+/// the member in that sentence.
+pub const ORIGIN_CONNECTION_ATTEMPTS_PARAMETER: &str = "Origin connection attempts";
+
+/// The name CloudFront's refusal of `Origin$ConnectionTimeout` carries, worded the way
+/// [`ORIGIN_CONNECTION_ATTEMPTS_PARAMETER`] is.
+pub const ORIGIN_CONNECTION_TIMEOUT_PARAMETER: &str = "Origin connection timeout";
+
+/// The sentence CloudFront refuses one of an origin's CONNECTION members outside the values its
+/// member admits with: fixed text around the name of the member and the range the member
+/// documents, and nothing of the value the request carried.
+///
+/// Recorded behaviour, and ONE template for both members, so neither of them words the same
+/// condition differently. The bounds in the sentence are read from the range itself
+/// ([`ORIGIN_CONNECTION_ATTEMPTS`], [`ORIGIN_CONNECTION_TIMEOUT_SECONDS`]), which is the one the
+/// member's own documentation states. The two spaces before `out of range` are the service's own
+/// spacing, as recorded — do not tidy them away, the sentence is compared verbatim.
+pub fn origin_connection_out_of_range_message(
+    parameter: &str,
+    admitted: &std::ops::RangeInclusive<i32>,
+) -> String {
+    format!(
+        "The parameter {parameter}  out of range: [{},{}].",
+        admitted.start(),
+        admitted.end()
+    )
+}
+
+/// The refusal the first origin of `config` whose connection attempts or connection timeout is
+/// outside the values that member admits carries, or `None` when every origin states values
+/// inside them.
+///
+/// The two members belong to the ORIGIN rather than to a kind of origin configuration, so they
+/// are read for every origin a configuration states, whichever kind it describes, and in the
+/// order the shape declares them. The condition is served as the `InvalidArgument` every
+/// distribution-writing operation models, naming the member and the range it admits
+/// ([`origin_connection_out_of_range_message`]).
+///
+/// A NEGATIVE connection timeout is answered before this rule is reached, by the span rule
+/// ([`duration_member_refusal`]) over the duration members that one enumerates — the same
+/// precedence [`origin_timeout_refusal`] documents for an origin's response timeout — because
+/// the seconds a connection is waited for are a duration first. The attempts are a COUNT rather
+/// than a span, so every value outside the range the member documents, a negative one included,
+/// is answered here.
+fn origin_connection_refusal(config: &DistributionConfig) -> Option<ConfigMemberRefusal> {
+    for origin in &config.origins.items {
+        for (stated, parameter, admitted) in [
+            (
+                origin.connection_attempts,
+                ORIGIN_CONNECTION_ATTEMPTS_PARAMETER,
+                ORIGIN_CONNECTION_ATTEMPTS,
+            ),
+            (
+                origin.connection_timeout,
+                ORIGIN_CONNECTION_TIMEOUT_PARAMETER,
+                ORIGIN_CONNECTION_TIMEOUT_SECONDS,
+            ),
+        ] {
+            let Some(value) = stated else {
+                continue;
+            };
+            if !admitted.contains(&value) {
+                return Some(ConfigMemberRefusal::InvalidArgument(
+                    crate::ops::types::InvalidArgument {
+                        message: Some(origin_connection_out_of_range_message(
+                            parameter, &admitted,
+                        )),
+                    },
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// The HTTP statuses an origin group FAILS OVER on.
