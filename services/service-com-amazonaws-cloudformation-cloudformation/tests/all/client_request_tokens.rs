@@ -286,17 +286,24 @@ async fn a_token_names_one_operation_on_one_stack() {
              {deleted}"
         );
 
-        // While that deletion is IN FLIGHT: its own token is the retry the member
-        // documents, and gets the no-op success a delete already under way answers; a token
-        // one of the stack's other operations claimed is still the duplicate submission.
+        // That deletion is CONCLUDED: a deletion is complete as soon as the resources it
+        // takes down are gone (`DELETION_CONCLUSION_DELAY`), and this stack's template
+        // declares none, so the name holds no stack by the time the next call is made. Both
+        // calls below are therefore the no-op success a delete naming no live stack is —
+        // there is no operation of a stack left for a token to collide with, which is the
+        // one thing that could refuse them.
         let (status, retried) = delete_stack(&router, name, Some(&deleting)).await;
         assert_eq!(
             status, 200,
             "case {label:?}: the deletion retried under its own token must be accepted, got \
              {status}: {retried}"
         );
-        let (status, refused) = delete_stack(&router, name, Some(&fresh)).await;
-        assert_already_used(label, &fresh, status, &refused);
+        let (status, again) = delete_stack(&router, name, Some(&fresh)).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: a delete of a name the Region holds no stack under is a success \
+             whatever token it carries, got {status}: {again}"
+        );
     }
 }
 

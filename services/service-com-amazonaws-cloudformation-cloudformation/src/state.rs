@@ -552,13 +552,42 @@ pub use stack_identifier::{
     refuse_malformed_identifier, STACK_IDENTIFIER_PATTERN, STACK_NAME_OR_ID_PATH, STACK_NAME_PATH,
 };
 
-/// How long after the call that starts it a stack's terminal status becomes due.
+/// How long after the call that starts it a record this service keeps the whole of itself is
+/// due its next status: a stack's deployment, the change set it processes, the stack-set
+/// operation it rolls out, the refactor it executes, the type registration it carries out.
 ///
-/// Chosen (CloudFormation's real stack operations take as long as the resources do, so
-/// there is no documented value to honour): long enough that a caller acting straight
-/// after a create, update or delete observes the `*_IN_PROGRESS` status and the state
-/// errors that go with it, short enough that a test can wait for it.
+/// Chosen (CloudFormation's real stack operations take as long as the resources do, so there
+/// is no documented value to honour): long enough that a caller acting straight after a
+/// create or an update observes the `*_IN_PROGRESS` status and the state errors that go with
+/// it, short enough that a test can wait for it. It is also the span one stack operation's
+/// walk over its resources is laid out inside ([`timeline`]) — the span across which a client
+/// polling `DescribeStackEvents` reads that operation's resources coming up a level of the
+/// dependency graph at a time.
+///
+/// A DELETION is not held for it: see [`DELETION_CONCLUSION_DELAY`].
 pub const STATUS_TRANSITION_DELAY: Duration = Duration::from_millis(500);
+
+/// How long after the resources it takes down are gone a DELETION's terminal status becomes
+/// due.
+///
+/// ZERO: what a deletion owes is the removal of the stack's resources in the services that
+/// own them, and nothing else. The walk that asks for those removals holds the operation open
+/// while it runs ([`StoredStack::carrying_out_its_deployment`]), a resource whose owning
+/// service has accepted the delete without having carried it out holds it open until that
+/// service no longer holds the resource ([`stabilising::Awaited::Gone`]), and a resource the
+/// teardown has not been able to ask about yet holds it open too
+/// ([`StoredStack::owes_a_teardown`]) — so a deletion is reported `DELETE_IN_PROGRESS` for
+/// exactly as long as something it deletes is still there.
+///
+/// Once they are gone there is nothing left for a further span to report: a deleted stack
+/// publishes no outputs, reports no resources, and is not even resolvable by name. Holding it
+/// `DELETE_IN_PROGRESS` past the removal shows a client nothing it could not already see — it
+/// COSTS that client a whole poll interval, because a span shorter than the interval a client
+/// polls a teardown on is not a state it observes: it reads the deletion in progress once and
+/// its conclusion one interval later, however long ago the last resource went. An estate torn
+/// down stack by stack pays that interval per stack, so a tool driving the teardown takes a
+/// multiple of its own poll period over a teardown that is already done.
+pub const DELETION_CONCLUSION_DELAY: Duration = Duration::ZERO;
 
 /// The longest this emulator holds ONE stack operation open waiting for ANOTHER SERVICE of
 /// this emulator to report a resource ready, or gone.

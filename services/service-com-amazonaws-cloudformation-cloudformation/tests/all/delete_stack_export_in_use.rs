@@ -24,13 +24,11 @@
 //! it is restored to. A stack nothing imports is the control row: its deletion is not
 //! blocked and completes.
 
-use std::time::Instant;
-
 use service_com_amazonaws_cloudformation_cloudformation::state::status;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{call, member, router, wait_for_the_transition, xml_text, xml_texts};
-use crate::stack_lifecycle::{deploy, describe_stack, expected_status};
+use crate::stack_lifecycle::{deploy, describe_stack};
 
 /// The reason a cancelled deletion carries, as AWS words it: the fixed text around the
 /// export and the stack that still imports it, ending with its period. Written out here
@@ -243,7 +241,6 @@ async fn a_delete_blocked_by_a_live_importer_is_canceled_and_the_stack_stays_hea
         );
 
         // The CALL is accepted: no error is modelled for a cross-stack reference.
-        let started = Instant::now();
         let (code, body) = call(
             &router,
             "DeleteStack",
@@ -256,13 +253,14 @@ async fn a_delete_blocked_by_a_live_importer_is_canceled_and_the_stack_stays_hea
             row.case
         );
 
-        // The deletion was STARTED: a caller reading straight after the call sees the
-        // attempt (or, having lost the race to the clock, the status it was restored to).
+        // The deletion was STARTED and then CANCELLED: what a deletion is held open by is
+        // the resources it takes down, and this one takes none down at all, so a caller
+        // reading straight after the call already sees the status the stack was restored to.
+        // The attempt itself is on the event stream, asserted below.
         let (reading, _) = stack_status(&router, row.case, exporter).await;
-        let expected_now = expected_status(started, status::DELETE_IN_PROGRESS, held_status);
         assert_eq!(
-            reading, expected_now,
-            "case {:?}: expected {expected_now} right after the accepted delete, got \
+            reading, held_status,
+            "case {:?}: expected {held_status} right after the cancelled delete, got \
              {reading:?}",
             row.case
         );

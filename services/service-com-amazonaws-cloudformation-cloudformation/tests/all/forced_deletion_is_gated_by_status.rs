@@ -211,14 +211,15 @@ async fn only_a_failed_deletion_takes_the_forced_deletion_mode() {
                      {deleted}",
                     row.case, row.seeded
                 );
-                // Accepted means the deletion really STARTED, not that the call answered:
-                // the stack reports the deletion in flight and then goes, so its name
-                // stops resolving.
+                // Accepted means the deletion really went THROUGH, not that the call
+                // answered: a deletion is complete as soon as the resources it takes down
+                // are gone, so the stack reports the deletion concluded by its id and its
+                // name stops resolving.
                 let (_, in_flight) = describe_stack(&router, &stack_id).await;
                 assert_eq!(
                     xml_text(&in_flight, "StackStatus").as_deref(),
-                    Some(status::DELETE_IN_PROGRESS),
-                    "case {:?}: expected the accepted deletion to be under way, got \
+                    Some(status::DELETE_COMPLETE),
+                    "case {:?}: expected the accepted deletion to have gone through, got \
                      {in_flight}",
                     row.case
                 );

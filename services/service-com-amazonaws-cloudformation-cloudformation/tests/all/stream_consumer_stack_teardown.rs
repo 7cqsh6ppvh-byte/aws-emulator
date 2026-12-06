@@ -839,6 +839,10 @@ async fn the_deletion_removes_what_an_identity_still_holds_whatever_put_it_there
             "case {case:?}: expected the deployment to complete, got {described}"
         );
         let name = output(case, &described, "IdentityName");
+        // The stack's own id, read while the NAME still resolves: a deletion is complete as
+        // soon as the resources it takes down are gone, so a deleted stack is addressed by
+        // its id ("if the stack has been deleted, you must specify the unique stack ID").
+        let stack_id = xml_text(&described, "StackId").unwrap_or_default();
 
         // What a client puts on the identity itself, through IAM's own wire.
         if matches!(put_there, PutThere::AnInlinePolicy | PutThere::Both) {
@@ -897,8 +901,6 @@ async fn the_deletion_removes_what_an_identity_still_holds_whatever_put_it_there
             status_code, 200,
             "case {case:?}: expected HTTP 200 from DeleteStack, got {status_code} {body}"
         );
-        let (_, described) = describe_stack(&router, &stack).await;
-        let stack_id = xml_text(&described, "StackId").unwrap_or_default();
         let described = settled(case, &router, &stack_id).await;
         let (_, events) = call(
             &router,
@@ -991,14 +993,16 @@ async fn an_embedded_policy_is_removed_before_the_role_whatever_the_ids_sort_as(
         "case {case:?}: expected the deployment to complete, got {described}"
     );
     let role = output(case, &described, "RoleName");
+    // The stack's own id, read while the NAME still resolves: a deletion is complete as soon
+    // as the resources it takes down are gone, so a deleted stack is addressed by its id
+    // ("if the stack has been deleted, you must specify the unique stack ID").
+    let stack_id = xml_text(&described, "StackId").unwrap_or_default();
 
     let (status_code, body) = call(&router, "DeleteStack", &[member("StackName", stack)]).await;
     assert_eq!(
         status_code, 200,
         "case {case:?}: expected HTTP 200 from DeleteStack, got {status_code} {body}"
     );
-    let (_, described) = describe_stack(&router, stack).await;
-    let stack_id = xml_text(&described, "StackId").unwrap_or_default();
     let described = settled(case, &router, &stack_id).await;
     let (_, events) = call(
         &router,

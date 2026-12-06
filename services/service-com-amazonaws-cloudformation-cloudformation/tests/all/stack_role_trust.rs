@@ -471,9 +471,9 @@ async fn every_stack_operation_taking_a_role_arn_refuses_one_cloudformation_cann
     );
     let reported = described(&router, stack_name).await;
     assert_eq!(
-        reported.as_ref().map(|(stack_status, _)| stack_status.as_str()),
-        Some(status::DELETE_IN_PROGRESS),
-        "the accepted delete must start the deletion, got {reported:?}"
+        reported, None,
+        "the accepted delete must take the stack down (a deletion is complete as soon as the \
+         resources it takes down are gone), so this name must hold no stack, got {reported:?}"
     );
 }
 

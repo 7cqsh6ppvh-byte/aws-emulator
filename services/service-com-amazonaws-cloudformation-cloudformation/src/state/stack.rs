@@ -2415,8 +2415,18 @@ impl StoredStack {
         // Everything the operation did happened before it concluded, so whatever its walk
         // still owed is recorded now — ahead of the stack's own terminal event, and never
         // later than the last instant the walk itself computed.
+        // ...and never later than THIS instant: the walk is laid out inside a span of
+        // [`super::STATUS_TRANSITION_DELAY`] while an operation whose conclusion was due
+        // sooner concludes sooner — a deletion is due its terminal status as soon as the
+        // resources are gone ([`super::DELETION_CONCLUSION_DELAY`]) — so what the walk still
+        // owed is compressed into the span the operation really took
+        // ([`timeline::Timeline::compress_into`]) rather than stamped at an instant the clock
+        // has not reached. The bound is `now` and the walk's own end, so a record of the walk
+        // can still carry the instant the walk computed for it past the instant the operation
+        // became DUE; the terminal event that follows is appended after it either way, which
+        // is the order the stream reports ([`Self::record_event`]).
         let walk_ends_at = self.resource_walk_ends_at().unwrap_or(due_at);
-        self.flush_resource_timeline(due_at.max(walk_ends_at));
+        self.flush_resource_timeline(now.min(due_at.max(walk_ends_at)));
         // The operation is completing, so its barriers belong to nothing from here on.
         // They are kept until exactly this point, so what the operation had created stays
         // reported for the whole of it rather than disappearing between the releasing
@@ -2719,11 +2729,17 @@ impl StoredStack {
 impl StoredStack {
     /// Start a stack operation: move the stack to its `*_IN_PROGRESS` status, record the
     /// opening event, and make the terminal status due one [`STATUS_TRANSITION_DELAY`]
-    /// from now.
+    /// from now — or, for a DELETION, as soon as the resources it takes down are gone
+    /// ([`DELETION_CONCLUSION_DELAY`]).
     ///
     /// A create or update whose template declares a wait condition is due its terminal
     /// status only once the signals arrive: [`Self::opening_barriers`] is what records
-    /// that, and [`Self::settle`] holds the transition back while one is unsatisfied.
+    /// that, and [`Self::settle`] holds the transition back while one is unsatisfied. A
+    /// deletion is held the same way by every resource of it that is still there: the walk
+    /// that asks for the removals ([`Self::carrying_out_its_deployment`]), the resources a
+    /// service has accepted the delete of without having carried it out
+    /// ([`stabilising::Awaited::Gone`]), and the ones the teardown has not been able to ask
+    /// about yet ([`Self::owes_a_teardown`]).
     pub fn begin_transition(
         &mut self,
         now: SystemTime,
@@ -2777,7 +2793,16 @@ impl StoredStack {
             // `Self::fail_transition` is what records a failure of this operation.
             status_reason: None,
             started_at: now,
-            due_at: now + STATUS_TRANSITION_DELAY,
+            // A DELETION is due its terminal status as soon as the resources it takes down
+            // are gone, and the holds above are what say they are
+            // ([`DELETION_CONCLUSION_DELAY`]); every other operation is owed the span its
+            // walk over the resources is laid out inside ([`STATUS_TRANSITION_DELAY`]).
+            due_at: now
+                + if in_progress == status::DELETE_IN_PROGRESS {
+                    DELETION_CONCLUSION_DELAY
+                } else {
+                    STATUS_TRANSITION_DELAY
+                },
             operation_id,
             client_request_token,
             // The operation that opens a transition says itself whether it still has work

@@ -197,8 +197,9 @@ async fn a_delete_is_refused_while_an_update_is_in_flight() {
     let deleting = status_of(&router, &stack_id).await;
     assert_eq!(
         deleting,
-        status::DELETE_IN_PROGRESS,
-        "case \"once the update concluded\": expected the deletion to have started, got \
+        status::DELETE_COMPLETE,
+        "case \"once the update concluded\": expected the deletion to have gone through — a \
+         deletion is complete as soon as the resources it takes down are gone — got \
          {deleting:?}"
     );
 }

@@ -407,6 +407,10 @@ async fn a_stacks_documentation_and_gateway_responses_are_created_in_api_gateway
     );
 
     let outputs = outputs_of(&described);
+    // The stack's own id, read while the NAME still resolves: a deletion is complete as soon
+    // as the resources it takes down are gone, so a deleted stack is addressed by its id ("if
+    // the stack has been deleted, you must specify the unique stack ID").
+    let stack_id = opt_element(&described, "StackId").unwrap_or_default();
     let published = |name: &str| -> String {
         outputs.get(name).cloned().unwrap_or_else(|| {
             panic!("case {case:?}: the stack published no {name} output in {described}")
@@ -607,7 +611,7 @@ async fn a_stacks_documentation_and_gateway_responses_are_created_in_api_gateway
     let deadline = Instant::now() + TERMINAL_DEADLINE;
     loop {
         let (_, events) =
-            cloudformation(&router, "DescribeStackEvents", &[("StackName", stack)]).await;
+            cloudformation(&router, "DescribeStackEvents", &[("StackName", &stack_id)]).await;
         if elements(&events, "ResourceStatus").contains(&DELETE_COMPLETE.to_string()) {
             break;
         }

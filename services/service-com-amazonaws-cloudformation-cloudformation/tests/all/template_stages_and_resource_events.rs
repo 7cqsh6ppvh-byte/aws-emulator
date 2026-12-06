@@ -1559,11 +1559,9 @@ async fn an_update_and_a_delete_report_events_only_for_the_resources_they_act_on
         );
     }
 
-    let (status, body) = call(&router, "DeleteStack", &[member("StackName", "churn")]).await;
-    assert_eq!(
-        status, 200,
-        "case \"a delete\": expected DeleteStack to succeed, got {status} {body}"
-    );
+    // The stack's id, read while the NAME still resolves: a deletion is complete as soon as
+    // the resources it takes down are gone, so a deleted stack is addressed by its id ("if
+    // the stack has been deleted, you must specify the unique stack ID").
     let stack_id = {
         let (_, body) = call(
             &router,
@@ -1573,6 +1571,11 @@ async fn an_update_and_a_delete_report_events_only_for_the_resources_they_act_on
         .await;
         xml_text(&body, "StackId").expect("the stack's id")
     };
+    let (status, body) = call(&router, "DeleteStack", &[member("StackName", "churn")]).await;
+    assert_eq!(
+        status, 200,
+        "case \"a delete\": expected DeleteStack to succeed, got {status} {body}"
+    );
     wait_for_the_transition().await;
 
     let events = describe_stack_events(&router, &stack_id).await;

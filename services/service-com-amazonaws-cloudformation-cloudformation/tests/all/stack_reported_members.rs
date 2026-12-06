@@ -186,7 +186,12 @@ async fn every_stack_reports_the_members_cloudformation_always_reports() {
 #[tokio::test]
 async fn the_last_operation_follows_the_stack_through_update_and_delete() {
     let router = router();
-    create_stack(&router, "tracked", r#"{"Description":"v1"}"#, &[]).await;
+    let (_, created) = create_stack(&router, "tracked", r#"{"Description":"v1"}"#, &[]).await;
+    // The deleted stack is read by its STACK ID below: "if the stack has been deleted, you
+    // must specify the unique stack ID" (`DescribeStacksInput$StackName`), and a deletion is
+    // complete as soon as the resources it takes down are gone, so the name stops resolving
+    // as soon as the call that deletes it has answered.
+    let stack_id = xml_text(&created, "StackId").expect("a stack id");
     wait_for_the_transition().await;
 
     // One row per stack operation that carries an `OperationId`, in the order a stack
@@ -224,7 +229,7 @@ async fn the_last_operation_follows_the_stack_through_update_and_delete() {
             status, 200,
             "case {action:?}: the operation must be accepted, got {status} {body}"
         );
-        let (status, described) = describe_stack(&router, "tracked").await;
+        let (status, described) = describe_stack(&router, &stack_id).await;
         assert_eq!(
             status, 200,
             "case {action:?}: expected DescribeStacks to succeed, got {status} {described}"
