@@ -169,20 +169,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // to this Region's listing, so a token another Region's endpoint minted names no
         // position here. The refusal itself is worded by the service rather than here, so
         // both listings state that one rule in one sentence.
-        let scope = crate::state::cursor_scope_connectors(&region);
-        let after = crate::state::decode_cursor(&scope, input.next_token.as_deref())
-            .map_err(unminted_pagination_token)?;
-
+        //
+        // What tells a token this store issued from one a caller assembled is the
+        // authenticator over its cursor, under the secret the store holds — so the store is
+        // reached first. `PageTokenKey` is `Copy`, so the key comes off it before the
+        // records this page reports are borrowed.
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
         let mut store = state.lock();
         // The only write a report may make: the transition the clock already owes.
         store.settle(now);
 
+        let token_key = store.page_token_key();
+        let scope = crate::state::cursor_scope_connectors(&region);
+        let after = crate::state::decode_cursor(&token_key, &scope, input.next_token.as_deref())
+            .map_err(unminted_pagination_token)?;
+
         let ordered: Vec<(String, ConnectorSummary)> = store
             .connectors_in(&region)
             .map(|(arn, connector)| (arn.clone(), connector.to_summary()))
             .collect();
-        let page = crate::state::page_of(&scope, ordered, after.as_deref(), input.max_results);
+        let page = crate::state::page_of(
+            &token_key,
+            &scope,
+            ordered,
+            after.as_deref(),
+            input.max_results,
+        );
 
         Ok(ListConnectorsOutput {
             connectors: Some(page.items),

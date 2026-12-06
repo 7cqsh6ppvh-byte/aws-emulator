@@ -543,9 +543,25 @@ pub struct ComAmazonawsPcaconnectorscepPcaconnectorscepState {
     /// `CreateChallenge`'s (Region, `ClientToken`) -> the challenge ARN it created, reached
     /// through the same two helpers.
     pub challenge_tokens: IdempotencyTable,
+    /// The secret THIS store's page cursors are authenticated under, drawn from the system's
+    /// randomness when the store is created and never reported ([`PageTokenKey`], whose own
+    /// `Debug` renders nothing of it, so this struct's derived one cannot leak it).
+    ///
+    /// Private, and handed out only by [`Self::page_token_key`]: a cursor is only a position
+    /// in one of this service's listings because this key authenticates it, so nothing but
+    /// the listings themselves has a reason to reach it.
+    page_token_key: PageTokenKey,
 }
 
 impl ComAmazonawsPcaconnectorscepPcaconnectorscepState {
+    /// The secret this store authenticates its page cursors under.
+    ///
+    /// Handed out by value — [`PageTokenKey`] is `Copy` — so a listing takes the key off the
+    /// store and goes on to borrow the records it is about to report in the same call.
+    pub fn page_token_key(&self) -> PageTokenKey {
+        self.page_token_key
+    }
+
     /// Materialise everything the clock already owes: each connector's status transition or
     /// completed teardown, and the expiry of every `ClientToken` past its five-minute window.
     ///
@@ -1160,10 +1176,11 @@ pub fn resource_cannot_be_in_state_message(status: &str, resource_arn: &str) -> 
 /// error channel, as both tagging writes lift
 /// [`ComAmazonawsPcaconnectorscepPcaconnectorscepState::tag_write_refusal`].
 ///
-/// One sentence covers every way a token can fail, because a cursor is self-describing and
-/// carries the scope of the listing that minted it ([`decode_cursor`]): a token this service
-/// never minted at all, and a token minted by the other listing, by another Region's endpoint
-/// or for another connector, all name no position here and are refused the same way.
+/// One sentence covers every way a token can fail, because what makes a value a position at
+/// all is the authenticator this store computed over it ([`decode_cursor`]): a token this
+/// service never minted, one another store minted, and one minted by the other listing, by
+/// another Region's endpoint or for another connector all name no position here and are
+/// refused the same way.
 pub fn unminted_pagination_token_message(_failure: MalformedCursor) -> String {
     "Invalid pagination token: it was not issued by this service".to_string()
 }
@@ -1728,12 +1745,20 @@ pub struct Page<T> {
 #[derive(Debug, Clone, Copy)]
 pub struct MalformedCursor;
 
-/// Prefix the cursor plaintext carries, so a token this service never minted cannot decode
-/// into a usable position.
-const CURSOR_PREFIX: &str = "pca-connector-scep-after:";
+/// The secret ONE store authenticates its page cursors under, drawn from the system's
+/// randomness when the store is created and never reported, and the width of the
+/// authenticator a minted token carries ahead of its cursor.
+///
+/// Re-exported from the workspace's one reading of a page token rather than spelled here, so
+/// both listings of this service tell a cursor they ISSUED from one a caller assembled the
+/// same way every other service's listings do. `AUTHENTICATOR_BYTES` is public for the same
+/// reason it is public there: a test can build a value with the SHAPE of a minted token —
+/// the case only the authenticator can refuse — without restating the width.
+pub use ::service_common::page_tokens::{PageTokenKey, AUTHENTICATOR_BYTES};
 
-/// Separates the cursor's scope from the key it names. A newline cannot occur in a scope or
-/// in an ARN, so the split is unambiguous.
+/// Separates the digest of the cursor's scope from the key it names inside the cursor
+/// plaintext. A newline occurs neither in a hexadecimal digest nor in an ARN, so the split is
+/// unambiguous.
 const CURSOR_SEPARATOR: char = '\n';
 
 /// Padding appended when the hex cursor does not fill whole four-character groups, so the
@@ -1759,31 +1784,70 @@ pub fn cursor_scope_challenges(connector_arn: &str) -> String {
     format!("challenges/{connector_arn}")
 }
 
-/// Encode the resume cursor that follows the record keyed `key` within `scope`.
+/// Encode the resume cursor that follows the record keyed `key` within `scope`, authenticated
+/// under the secret `token_key` holds.
 ///
-/// Opaque to the caller and matching `NextToken`'s own pattern
+/// The position a continuation token names travels INSIDE it — nothing is kept on the side to
+/// look up — so what tells a token THIS store issued from one a caller assembled is the
+/// authenticator over the cursor, computed under a secret the store drew from the system's
+/// randomness and never reveals ([`PageTokenKey::mint`]). A caller can read the cursor (a
+/// continuation token is opaque, not confidential) and cannot produce the authenticator for a
+/// cursor of its own, so a value it builds names no position at all ([`decode_cursor`]).
+///
+/// The scope travels as its DIGEST rather than verbatim
+/// ([`::service_common::page_tokens::scope_digest`]): a scope is built out of the request's
+/// own text — a connector ARN is `@length(5, 200)` — so carried whole it would make the size
+/// of the value this service hands out a function of the request that asked for it, and a
+/// token the member it comes back on (`NextToken`, `@length(1, 1000)`) can no longer hold is
+/// a page the caller could never fetch. Digested, the scope is one fixed width whatever it
+/// holds, and it still identifies the sequence exactly: nothing reads a scope back OUT of a
+/// cursor, and [`decode_cursor`] only compares the digest a token carries with the digest of
+/// the scope of the read replaying it.
+///
+/// The rendering is hex, so the value matches `NextToken`'s own pattern
 /// (`^(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-]{2}==|[A-Za-z0-9_-]{3}=)?$`): hex characters are
 /// all in that alphabet, and a hex string's length is always even, so it either fills whole
 /// four-character groups or leaves two — which the pattern's `{2}==` tail accepts. The cursor
 /// names a POSITION in the key ordering rather than an offset, so resuming never repeats or
 /// skips a record when one is created or deleted between pages.
 ///
-/// It is self-describing — scope included — so a listing validates a token by decoding it
-/// and never has to record the tokens it issued, which matters because a listing is a
-/// reporting operation: remembering an issued token would make a read mutate state.
-pub fn encode_cursor(scope: &str, key: &str) -> String {
-    let encoded = ::hex::encode(format!("{CURSOR_PREFIX}{scope}{CURSOR_SEPARATOR}{key}"));
-    if encoded.len() % 4 == 0 {
+/// A listing therefore records nothing about the tokens it issued, which matters because a
+/// listing is a reporting operation: remembering an issued token would make a read mutate
+/// state.
+pub fn encode_cursor(token_key: &PageTokenKey, scope: &str, key: &str) -> String {
+    let encoded = ::hex::encode(token_key.mint(&cursor_plaintext(scope, key)));
+    if encoded.len().is_multiple_of(4) {
         encoded
     } else {
         format!("{encoded}{CURSOR_PADDING}")
     }
 }
 
-/// Decode a cursor minted by [`encode_cursor`] for the SAME `scope`; `None` starts at the
-/// beginning. A token of another scope is a [`MalformedCursor`], not a position, which every
-/// listing words through [`unminted_pagination_token_message`].
+/// The plaintext a cursor of `scope` authenticates: the scope's digest, then the key the page
+/// ran to. Written by [`encode_cursor`] and read back by [`decode_cursor`] through this one
+/// spelling, so the two cannot disagree about where the key begins.
+fn cursor_plaintext(scope: &str, key: &str) -> String {
+    format!(
+        "{}{CURSOR_SEPARATOR}{key}",
+        ::service_common::page_tokens::scope_digest(scope)
+    )
+}
+
+/// Decode a cursor THIS store minted for the SAME `scope`; `None` starts at the beginning.
+///
+/// Every other value is a [`MalformedCursor`] rather than a position — which every listing
+/// words through [`unminted_pagination_token_message`] — and that is what a caller gets for a
+/// token that is not hex, one too short to carry an authenticator, one whose authenticator
+/// this store's secret does not verify (a hand-assembled token included, however exactly it
+/// has an issued token's shape, and a token another store minted — another emulator process,
+/// a restarted one), one minted under another scope (the sibling listing's, another Region's
+/// endpoint's, another connector's, told apart by the digest the plaintext carries), and one
+/// whose key is empty or carries the separator.
+///
+/// A token naming a key the sequence no longer holds IS one this listing issued, and resumes
+/// after that key: a record deleted between two pages must not break the page after it.
 pub fn decode_cursor(
+    token_key: &PageTokenKey,
     scope: &str,
     next_token: Option<&str>,
 ) -> Result<Option<String>, MalformedCursor> {
@@ -1793,21 +1857,24 @@ pub fn decode_cursor(
     // Hex never contains `=`, so stripping the padding cannot remove cursor content.
     let body = token.strip_suffix(CURSOR_PADDING).unwrap_or(token);
     let bytes = ::hex::decode(body).map_err(|_| MalformedCursor)?;
-    let text = String::from_utf8(bytes).map_err(|_| MalformedCursor)?;
-    let body = text.strip_prefix(CURSOR_PREFIX).ok_or(MalformedCursor)?;
-    let (token_scope, key) = body.split_once(CURSOR_SEPARATOR).ok_or(MalformedCursor)?;
-    if token_scope != scope {
+    let plaintext = token_key.cursor_of(&bytes).ok_or(MalformedCursor)?;
+    let key = plaintext
+        .strip_prefix(&cursor_plaintext(scope, ""))
+        .ok_or(MalformedCursor)?;
+    if key.is_empty() || key.contains(CURSOR_SEPARATOR) {
         return Err(MalformedCursor);
     }
     Ok(Some(key.to_string()))
 }
 
 /// Take the page of `ordered` (sorted by key) that follows `after`, at most `max_results`
-/// long. The cursor it mints carries `scope`, so it only resumes the listing that issued it.
+/// long. The cursor it mints carries `scope` and is authenticated under `token_key`, so it
+/// only resumes the listing that issued it ([`encode_cursor`]).
 ///
 /// `MaxResults` is `@range(1, 1000)`, so the boundary validator has already refused anything
 /// outside it; an absent one takes a full page.
 pub fn page_of<T>(
+    token_key: &PageTokenKey,
     scope: &str,
     ordered: impl IntoIterator<Item = (String, T)>,
     after: Option<&str>,
@@ -1839,7 +1906,7 @@ pub fn page_of<T>(
     }
     Page {
         items,
-        next_token: more_follow.then(|| encode_cursor(scope, &last_key)),
+        next_token: more_follow.then(|| encode_cursor(token_key, scope, &last_key)),
     }
 }
 
