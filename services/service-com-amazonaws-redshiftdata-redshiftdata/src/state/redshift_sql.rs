@@ -885,12 +885,13 @@ impl VisitorMut for Rewriter<'_> {
             return ControlFlow::Continue(());
         }
         // A value of a warehouse type the engine does not carry — a geometric
-        // type or the currency type — is constructed by the implementation
-        // registered for that type ([`warehouse_types`]), so a cast to one of
-        // those types is that constructor rather than the engine's cast. Read
-        // FIRST, for that reason. (A TYPED LITERAL of one of them was already
-        // re-spelled as the same call, before this statement was parsed: see
-        // [`respell_typed_literals`].)
+        // type, the currency type or the semi-structured type — is constructed
+        // by the implementation registered for that type
+        // ([`super::warehouse_types`], [`super::semi_structured`]), so a cast
+        // to one of those types is that constructor rather than the engine's
+        // cast. Read FIRST, for that reason. (A TYPED LITERAL of one of them was
+        // already re-spelled as the same call, before this statement was
+        // parsed: see [`respell_typed_literals`].)
         if let Some(rewritten) = constructed_warehouse_value(expr) {
             *expr = rewritten;
             self.changed = true;

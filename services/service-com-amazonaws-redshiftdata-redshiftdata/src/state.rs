@@ -171,6 +171,10 @@ pub mod batch_progress;
 /// the currency type — implemented and registered on every connection.
 pub mod warehouse_types;
 
+/// The warehouse's SEMI-STRUCTURED type, implemented and registered on every
+/// connection beside those, and the JSON text a value of it is reported as.
+pub mod semi_structured;
+
 /// The EventBridge event a statement whose submission asked for one publishes
 /// when it stops.
 pub mod statement_events;
@@ -1310,6 +1314,10 @@ impl Database {
         // them and for the same reason: a statement naming one of these types
         // finds an implementation of it rather than an unknown function.
         warehouse_types::install(&connection)?;
+        // The semi-structured type, installed for the same reason and with one
+        // of its own: the affinity the engine reads this type's name as would
+        // turn a cast of a character string into a number.
+        semi_structured::install(&connection)?;
 
         Ok(Self {
             connection,
@@ -3272,12 +3280,22 @@ fn value_bytes(value: rusqlite::types::ValueRef<'_>) -> usize {
 /// number cannot carry that scale, and rendering it would round-trip the value
 /// through binary floating point, so `doubleValue` is for the APPROXIMATE
 /// numeric types (`REAL`, `DOUBLE PRECISION`) alone. The exact INTEGER types
-/// keep their own member, `longValue`, which loses nothing.
+/// keep their own member, `longValue`, which loses nothing. A SEMI-STRUCTURED
+/// column is reported under `stringValue` carrying the value's JSON text
+/// ([`semi_structured`]), which is the form the warehouse prints such a value
+/// in and the only member the union has for it.
 fn field_from(value: rusqlite::types::ValueRef<'_>, column_type: Option<&ColumnType>) -> Field {
     use rusqlite::types::ValueRef;
     if let Some(column_type) = column_type.filter(|column_type| column_type.is_exact_numeric()) {
         if let Some(rendered) = exact_numeric(value, column_type.declared_scale()) {
             return Field::stringValue(rendered);
+        }
+    }
+    // A SEMI-STRUCTURED column carries its value's JSON text, which the union
+    // has no member of its own for ([`semi_structured`]).
+    if column_type.is_some_and(ColumnType::is_semi_structured) {
+        if let Some(json) = semi_structured::json_text(value) {
+            return Field::stringValue(json);
         }
     }
     match value {

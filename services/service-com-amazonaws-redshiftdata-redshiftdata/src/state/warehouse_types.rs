@@ -228,16 +228,23 @@ fn too_long(type_name: &str) -> String {
     )
 }
 
-/// The warehouse type `name` spells — a geometric type or the currency type —
-/// whatever case it is written in, or `None` for a name that is neither.
+/// The warehouse type `name` spells — a geometric type, the currency type or
+/// the semi-structured type — whatever case it is written in, or `None` for a
+/// name that is none of them.
 ///
 /// It is the one place a type NAME is resolved: the dialect reader asks it
 /// which casts and typed literals name a type the engine does not carry
 /// ([`super::redshift_sql`]), and the column projection asks it which
-/// constructor call produces a column of one ([`super::column_origins`]).
+/// constructor call produces a column of one ([`super::column_origins`]). The
+/// semi-structured type is implemented beside this module
+/// ([`super::semi_structured`]) and resolved here with the others, so every one
+/// of them is read the same way.
 pub fn type_named(name: &str) -> Option<&'static str> {
     if let Some(kind) = GeometricType::named(name) {
         return Some(kind.type_name());
+    }
+    if let Some(semi_structured) = super::semi_structured::type_named(name) {
+        return Some(semi_structured);
     }
     name.eq_ignore_ascii_case(MONEY_TYPE_NAME)
         .then_some(MONEY_TYPE_NAME)

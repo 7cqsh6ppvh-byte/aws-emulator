@@ -109,12 +109,25 @@ pub(super) const CURRENCY_TYPE_NAMES: &[&str] = &[warehouse_types::MONEY_TYPE_NA
 /// `ColumnMetadata.isCaseSensitive` reports.
 pub(super) const CASE_SENSITIVE_TYPE_NAMES: &[&str] = &["bpchar", "varchar", "super"];
 
+/// The type names [`ColumnType`] reports for a SEMI-STRUCTURED column, whose
+/// values are reported as their own JSON text ([`semi_structured`]): the
+/// warehouse's `SUPER`, the one type the Amazon Redshift *Data types* chapter
+/// publishes for semi-structured data.
+pub(super) const SEMI_STRUCTURED_TYPE_NAMES: &[&str] = &[semi_structured::SUPER_TYPE_NAME];
+
 impl ColumnType {
     /// Whether this column is an EXACT-numeric one, whose values are reported
     /// as decimal text so that neither the declared scale nor an exact digit is
     /// lost to binary floating point.
     pub(super) fn is_exact_numeric(&self) -> bool {
         EXACT_NUMERIC_TYPE_NAMES.contains(&self.name.as_str())
+    }
+
+    /// Whether this column is a SEMI-STRUCTURED one, whose values are reported
+    /// as the JSON text the warehouse prints them in rather than through a
+    /// member chosen from what the engine stored.
+    pub(super) fn is_semi_structured(&self) -> bool {
+        SEMI_STRUCTURED_TYPE_NAMES.contains(&self.name.as_str())
     }
 
     /// How many digits this column declares after the decimal point, held to
