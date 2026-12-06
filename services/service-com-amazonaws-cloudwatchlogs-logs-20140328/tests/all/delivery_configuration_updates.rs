@@ -75,6 +75,26 @@ const LONGEST_DELIMITER: &str = "|||||";
 /// 128)`.
 const MAX_RECORD_FIELDS: usize = 128;
 
+/// The record fields a delivery of these log groups' Insights query logs may name: "the allowed
+/// fields that a caller can use in the recordFields parameter" of the template that governs
+/// them, in the published order. Source: `DescribeConfigurationTemplates` for service `logs`,
+/// logType `INSIGHTS_QUERY_LOGS`, resourceType `log-group`. A selection may name no others.
+const PUBLISHED_RECORD_FIELDS: [&str; 13] = [
+    "eventTimestamp",
+    "accountId",
+    "queryId",
+    "queryLanguage",
+    "queryString",
+    "status",
+    "logGroups",
+    "startTime",
+    "endTime",
+    "recordsScanned",
+    "recordsMatched",
+    "bytesScanned",
+    "executionDurationMillis",
+];
+
 /// A delivery source over one log group of this account, as `PutDeliverySource` creates one.
 async fn delivery_source(logs: &Logs, name: &str, group: &str) {
     logs.ok("CreateLogGroup", &json!({"logGroupName": group}))
@@ -155,7 +175,7 @@ async fn an_update_changes_the_members_it_names_and_only_those() {
     // tag set, so a case that names one member can show the other two — and the tags — are
     // still what the create left.
     let created_configuration = json!({
-        "recordFields": ["@timestamp", "@message"],
+        "recordFields": ["eventTimestamp", "queryId", "queryString"],
         "fieldDelimiter": ",",
         "s3DeliveryConfiguration": {
             "suffixPath": "AWSLogs/{account-id}/{service}/{region}",
@@ -164,9 +184,11 @@ async fn an_update_changes_the_members_it_names_and_only_those() {
         "tags": {"env": "prod", "team": "logs"},
     });
 
-    // The longest record-field list the member admits, each entry a `FieldHeader` (1..64).
-    let longest_record_fields: Vec<String> = (0..MAX_RECORD_FIELDS)
-        .map(|index| format!("field_{index}"))
+    // Every record field the governing template publishes, which is the longest selection it
+    // admits: a selection may name only fields that template publishes.
+    let every_published_field: Vec<String> = PUBLISHED_RECORD_FIELDS
+        .iter()
+        .map(|field| (*field).to_string())
         .collect();
 
     // (case, the members this update names)
@@ -177,7 +199,7 @@ async fn an_update_changes_the_members_it_names_and_only_those() {
         ),
         (
             "record fields only",
-            json!({"recordFields": ["@timestamp", "@message", "@logStream"]}),
+            json!({"recordFields": ["eventTimestamp", "queryId", "queryString", "status"]}),
         ),
         (
             // `RecordFields` is `@length(min: 0)`: the empty list is a list the caller named,
@@ -186,8 +208,8 @@ async fn an_update_changes_the_members_it_names_and_only_those() {
             json!({"recordFields": []}),
         ),
         (
-            "as many record fields as the member admits",
-            json!({"recordFields": longest_record_fields}),
+            "every record field the governing template publishes",
+            json!({"recordFields": every_published_field}),
         ),
         (
             // `FieldDelimiter` is `@length(min: 0, max: 5)`: both published bounds.
@@ -212,7 +234,7 @@ async fn an_update_changes_the_members_it_names_and_only_those() {
         (
             "all three configuration members at once",
             json!({
-                "recordFields": ["@message"],
+                "recordFields": ["queryString"],
                 "fieldDelimiter": "\t",
                 "s3DeliveryConfiguration": {
                     "suffixPath": "AWSLogs/{account-id}",
@@ -331,7 +353,7 @@ async fn an_update_naming_a_delivery_this_account_does_not_hold_is_refused() {
         &logs,
         "waf_logs",
         &destination,
-        &json!({"recordFields": ["@timestamp", "@message"], "fieldDelimiter": ","}),
+        &json!({"recordFields": ["eventTimestamp", "queryId"], "fieldDelimiter": ","}),
     )
     .await;
     let untouched = fetched(&logs, &id, "the delivery the refusals must not touch").await;

@@ -656,14 +656,15 @@ async fn a_repeated_record_field_is_refused_by_the_create_and_the_update() {
     }
 
     // The same selection with its fields DISTINCT is accepted, so the refusals above are
-    // about the repetition.
+    // about the repetition. The fields are ones the governing template publishes as allowed,
+    // which is the other rule a selection is held to.
     let created = logs
         .ok(
             "CreateDelivery",
             &json!({
                 "deliverySourceName": "clause-source",
                 "deliveryDestinationArn": &destination_arn,
-                "recordFields": ["@timestamp", "@message"],
+                "recordFields": ["eventTimestamp", "queryString"],
             }),
         )
         .await;
@@ -677,7 +678,7 @@ async fn a_repeated_record_field_is_refused_by_the_create_and_the_update() {
     let (code, message) = logs
         .refusal(
             "UpdateDeliveryConfiguration",
-            &json!({"id": &id, "recordFields": ["@message", "@message"]}),
+            &json!({"id": &id, "recordFields": ["queryString", "queryString"]}),
         )
         .await;
     assert_eq!(

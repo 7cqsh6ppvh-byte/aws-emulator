@@ -61,12 +61,13 @@ const GENERIC_RESOURCE_VARIABLE: &str = "resource_id";
 /// The record an Amazon S3 bucket's server access logs are vended as, field by field in the
 /// published order: the schema the line is written to and the bucket it belongs to, then the
 /// request itself — who made it, what it asked for, how it was answered, what it moved, how long
-/// it took, and the connection it arrived over.
+/// it took, and the connection it arrived over — and last the Region the bucket that was read
+/// lives in.
 ///
 /// This is the vocabulary the catalogue publishes for this log type (recorded AWS behaviour: the
 /// model enumerates no template's contents), which is what a delivery of these logs carries when
 /// its create names no field list.
-const VENDED_SERVER_ACCESS_RECORD: [&str; 28] = [
+const VENDED_SERVER_ACCESS_RECORD: [&str; 29] = [
     "schema_version_id",
     "bucket_arn",
     "bucket_name",
@@ -95,6 +96,7 @@ const VENDED_SERVER_ACCESS_RECORD: [&str; 28] = [
     "tls_version",
     "access_point_arn",
     "acl_required",
+    "source_region",
 ];
 
 /// The column names of the server access log FILES Amazon S3 writes into a bucket itself, as the

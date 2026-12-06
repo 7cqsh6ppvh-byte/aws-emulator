@@ -127,7 +127,11 @@ async fn a_created_delivery_is_the_one_both_readers_report() {
             "vpc-flow-logs",
             &s3_destination,
             json!({
-                "recordFields": ["event_timestamp", "log_stream", "message"],
+                // The fields the template that governs the source's log type publishes as
+                // allowed ("the allowed fields that a caller can use in the recordFields
+                // parameter"), in the published order — here the Insights query logs every
+                // source of this suite is created over: a selection may name no others.
+                "recordFields": ["eventTimestamp", "queryId", "queryString", "status"],
                 // `FieldDelimiter` is `len 0..5`: the maximum.
                 "fieldDelimiter": "|||||",
                 "s3DeliveryConfiguration": {

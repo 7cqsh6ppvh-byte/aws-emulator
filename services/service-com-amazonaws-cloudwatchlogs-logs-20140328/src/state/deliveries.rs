@@ -125,6 +125,12 @@ impl DeliveryRecord {
     /// no prefix at all. `recordFields` is left unreported when no template governs the
     /// delivery: which fields its records carry is published by the sending service, and
     /// nothing published says.
+    ///
+    /// A suffix path the configuration states EMPTY states no prefix rather than a prefix of
+    /// no characters: `DeliverySuffixPath` is `@length(min: 1)`, so the empty string is not one
+    /// of its values, and a delivery configured with it delivers under the layout its sender
+    /// publishes — which is what every reader of the delivery reports, the create answering
+    /// the layout the request stated ([`crate::ops`]).
     pub fn resolve_configuration(
         &mut self,
         template: Option<&crate::ops::types::ConfigurationTemplate>,
@@ -156,6 +162,13 @@ impl DeliveryRecord {
                 configured
                     .as_ref()
                     .and_then(|configured| configured.suffix_path.clone())
+                    // An EMPTY prefix is not a value `DeliverySuffixPath` admits
+                    // (`@length(min: 1)`), so a configuration stating one states no prefix at
+                    // all: the delivery delivers under the layout its sender publishes, the
+                    // same as one that left the member out. That is what a reader of the
+                    // delivery is told the object layout is, and it keeps the stored value one
+                    // the member itself admits.
+                    .filter(|suffix_path| !suffix_path.is_empty())
                     .or_else(|| object_layout.and_then(|published| published.suffix_path.clone()))
                     .unwrap_or_default(),
             ),

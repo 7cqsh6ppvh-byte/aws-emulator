@@ -326,7 +326,9 @@ async fn an_unconfigured_delivery_reports_its_senders_published_defaults() {
 }
 
 /// A suffix path a delivery states is the caller's, and it is the only thing that displaces the
-/// published default — on a delivery to any kind of destination.
+/// published default — on a delivery to any kind of destination. The EMPTY path is the one
+/// exception: it is not a value the member admits, so the create restates it and the delivery
+/// still delivers under — and is read back carrying — the published default.
 #[tokio::test]
 async fn a_stated_suffix_path_displaces_the_published_default() {
     let logs = Logs::new();
@@ -337,19 +339,28 @@ async fn a_stated_suffix_path_displaces_the_published_default() {
     provision_source(&logs, &sender).await;
     let published_layout = published_object_layout(&logs, &sender).await;
 
-    // (case, the suffix path the create states): a path written in the variables the sender
-    // publishes, one written in none of them, the EMPTY path — which is the lower end of the
-    // bound the service publishes for the member, the layout that writes delivered objects at
-    // the destination's root — and the longest one the member admits
+    // (case, the suffix path the create states, whether the delivery is READ BACK under it): a
+    // path written in the variables the sender publishes, one written in none of them, the
+    // EMPTY path — which the create answers as stated, while the delivery it created delivers
+    // under the published default, because `DeliverySuffixPath` is `@length(min: 1)` and the
+    // empty string is not one of its values — and the longest one the member admits
     // (`S3DeliveryConfiguration$suffixPath` is published `@length(min: 0, max: 256)`).
-    let stated: [(&str, String); 4] = [
-        ("a path in the sender's own variables", "{accountid}/{region}/{yyyy}/".to_string()),
-        ("a path with no variable at all", "flat-prefix/".to_string()),
-        ("the destination's root, stated as the empty path", String::new()),
-        ("the longest path the member admits", "p".repeat(256)),
+    let stated: [(&str, String, bool); 4] = [
+        (
+            "a path in the sender's own variables",
+            "{accountid}/{region}/{yyyy}/".to_string(),
+            true,
+        ),
+        ("a path with no variable at all", "flat-prefix/".to_string(), true),
+        (
+            "the destination's root, stated as the empty path",
+            String::new(),
+            false,
+        ),
+        ("the longest path the member admits", "p".repeat(256), true),
     ];
 
-    for (index, (case, suffix_path)) in stated.into_iter().enumerate() {
+    for (index, (case, suffix_path, stored_as_stated)) in stated.into_iter().enumerate() {
         let destination = &DESTINATIONS[index % DESTINATIONS.len()];
         let name = format!("stated-{index}");
         let destination_arn = provision_destination(&logs, &name, destination).await;
@@ -370,7 +381,7 @@ async fn a_stated_suffix_path_displaces_the_published_default() {
         assert_eq!(
             reported.as_deref(),
             Some(suffix_path.as_str()),
-            "case {case}: the stated suffix path is the delivery's, got {created}"
+            "case {case}: the stated suffix path is the one the create answers, got {created}"
         );
         // The member the request left unstated inside the layout is still the published default.
         assert_eq!(
@@ -380,9 +391,30 @@ async fn a_stated_suffix_path_displaces_the_published_default() {
         );
         let id = created["id"].as_str().expect("a created delivery has an id");
         let fetched = delivery(&logs.ok(GET, &json!({"id": id})).await, case);
+        if stored_as_stated {
+            // The stated path IS the delivery's, so the read reports exactly the delivery the
+            // create reported, member for member.
+            assert_eq!(
+                fetched, created,
+                "case {case}: {GET} reports the delivery the create reported"
+            );
+            continue;
+        }
+        // The EMPTY path states no prefix, so it is the one member the read reports
+        // differently: the published default instead of what the create restated. Everything
+        // else about the delivery still round-trips.
+        let expected = published_layout.get("suffixPath").cloned();
         assert_eq!(
-            fetched, created,
-            "case {case}: {GET} reports the delivery the create reported"
+            fetched["s3DeliveryConfiguration"].get("suffixPath").cloned(),
+            expected,
+            "case {case}: expected the delivery to be read back under {expected:?}, got {fetched}"
+        );
+        let mut without_prefix = fetched.clone();
+        without_prefix["s3DeliveryConfiguration"]["suffixPath"] = json!(suffix_path);
+        assert_eq!(
+            without_prefix, created,
+            "case {case}: the suffix path is the ONLY member the read reports differently, got \
+             {fetched}"
         );
     }
 }

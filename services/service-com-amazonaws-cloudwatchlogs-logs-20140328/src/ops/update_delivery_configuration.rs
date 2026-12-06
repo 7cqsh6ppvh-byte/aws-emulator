@@ -273,6 +273,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // "The allowed fields that a caller can use in the recordFields parameter" are the
+        // fields the governing template publishes, so a selection naming one the log type does
+        // not carry asks for a record this delivery will never write: the call is refused and
+        // the delivery keeps the fields it had ([`crate::state::invalid_record_fields_message`])
+        // — the same rule the create holds a selection to.
+        if let Some(message) = input
+            .record_fields
+            .as_deref()
+            .and_then(|record_fields| {
+                crate::state::invalid_record_fields_message(record_fields, template.as_ref())
+            })
+        {
+            return Err(
+                UpdateDeliveryConfigurationErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // "This string allows re-configuring the S3 object prefix": the suffix path is held to
         // the bound the service PUBLISHES for one, whose lower end is an EMPTY path
         // ([`crate::state::delivery_suffix_path_refusal`]) — the same bound the create holds a

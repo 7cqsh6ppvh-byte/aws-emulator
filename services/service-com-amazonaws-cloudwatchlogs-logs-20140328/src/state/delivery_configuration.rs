@@ -129,6 +129,45 @@ pub fn record_fields_selection_unsupported(
         })
 }
 
+/// The whole message a `recordFields` selection naming a field the log type does not carry is
+/// refused with ([`invalid_record_fields_message`]).
+///
+/// Fixed text for that error class: it names neither the field that is not carried nor the
+/// member it arrived on, so every selection naming one is refused identically.
+pub const INVALID_RECORD_FIELDS_MESSAGE: &str = "Provided invalid record fields";
+
+/// Why a `recordFields` selection is refused for naming a field that is not one of the log
+/// type's own, or `None` for a selection every one of whose fields the log type carries.
+///
+/// `RecordField$name` is "the name to use when specifying this record field in a
+/// `CreateDelivery` or `UpdateDeliveryConfiguration` operation" and a template's
+/// `allowedFields` are "the allowed fields that a caller CAN use in the recordFields
+/// parameter": the record a delivery writes is the SENDER'S, so the fields a selection may
+/// name are the ones the template that governs the delivery publishes, and a name that is not
+/// among them names no field of these logs — the delivery is refused rather than created
+/// carrying a field nothing will ever deliver.
+///
+/// A delivery the catalogue publishes no template for is not judged: nothing published says
+/// which fields its records carry, so there is no basis to call one of them invalid.
+///
+/// Shared by the create and the configuration update, so a selection the create refuses
+/// cannot be stored by the update.
+pub fn invalid_record_fields_message(
+    record_fields: &[String],
+    template: Option<&crate::ops::types::ConfigurationTemplate>,
+) -> Option<String> {
+    let allowed = template?.allowed_fields.as_ref()?;
+    let carried = |field: &String| {
+        allowed
+            .iter()
+            .any(|allowed| allowed.name.as_ref() == Some(field))
+    };
+    record_fields
+        .iter()
+        .any(|field| !carried(field))
+        .then(|| INVALID_RECORD_FIELDS_MESSAGE.to_string())
+}
+
 /// The whole message a `recordFields` selection naming one field TWICE is refused with:
 /// fixed text for the class, naming neither the repeated field nor the member it arrived on.
 pub const REPEATED_RECORD_FIELDS_MESSAGE: &str = "Provided record fields contain duplicates";

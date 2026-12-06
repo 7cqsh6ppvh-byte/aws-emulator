@@ -285,7 +285,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `status` is judged against the set this service publishes for it above, and
         // `queryLanguage` is judged against nothing: the live service admits a language
         // outside the enum's value set at this filter (`skip_validation` on
-        // `DescribeQueriesInput`), and one it does not recognise narrows nothing.
+        // `DescribeQueriesInput`), and one it does not recognise narrows nothing — it is also
+        // the language such a listing reports its queries under (below).
         let matching: Vec<&crate::state::QueryRecord> = store
             .queries
             .values()
@@ -358,7 +359,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(DescribeQueriesOutput {
             queries: Some(
                 page.iter()
-                    .map(|query| query.reported())
+                    .map(|query| {
+                        let mut reported = query.reported();
+                        // Every query reports the language it was STARTED with
+                        // ([`crate::state::QueryRecord::query_language`]) — except under a
+                        // listing of a language this service does not RECOGNISE, which narrows
+                        // nothing (above) and reports the queries it lists as the language it
+                        // was asked for. Recorded AWS behaviour, and the only case this
+                        // decides: a listing of a language the enum DOES declare has already
+                        // narrowed to the queries of exactly that language, so there the two
+                        // are the same value. One recorded query, started in Logs Insights QL,
+                        // is reported under `CWLI` by the listings of each declared language
+                        // and under the undeclared language a later listing asks for.
+                        if let Some(language) = input
+                            .query_language
+                            .as_deref()
+                            .filter(|asked| {
+                                !crate::ops::types::QUERY_LANGUAGE_VALUES.contains(asked)
+                            })
+                        {
+                            reported.query_language = Some(language.to_string());
+                        }
+                        reported
+                    })
                     .collect::<Vec<QueryInfo>>(),
             ),
             next_token,

@@ -744,10 +744,11 @@ const INSIGHTS_QUERY_FIELDS: &[TemplateField] = &[
 /// The record opens with the schema the line is written to and the bucket it belongs to — its
 /// ARN, its name, the instant of the request and the account owning the bucket — then carries
 /// the request itself: who made it, what it asked for, how it was answered, how much it moved
-/// and how long it took, and the connection it arrived over. The bucket's owner, the bucket and
-/// the instant are MANDATORY, because a record that drops any of them does not say which
-/// bucket was read when. The record's own ingestion timestamp opens the allowed fields and is
-/// allowed without being delivered by default, as it is for every sender that publishes one
+/// and how long it took, and the connection it arrived over, and closes with the Region the
+/// bucket that was read lives in. The bucket's owner, the bucket and the instant are MANDATORY,
+/// because a record that drops any of them does not say which bucket was read when. The
+/// record's own ingestion timestamp opens the allowed fields and is allowed without being
+/// delivered by default, as it is for every sender that publishes one
 /// ([`FIELDS_NOT_DELIVERED_BY_DEFAULT`]).
 ///
 /// The names and their order are the catalogue's own published data (recorded AWS behaviour:
@@ -782,6 +783,7 @@ const S3_SERVER_ACCESS_FIELDS: &[TemplateField] = &[
     ("tls_version", false),
     ("access_point_arn", false),
     ("acl_required", false),
+    ("source_region", false),
 ];
 
 /// The record schema of a Security Hub finding log: ONE mandatory field carrying the finding

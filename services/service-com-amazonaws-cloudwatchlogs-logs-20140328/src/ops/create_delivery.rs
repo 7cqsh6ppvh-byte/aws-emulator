@@ -437,6 +437,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // "The allowed fields that a caller can use in the recordFields parameter" are the
+        // fields the governing template publishes, so a selection naming one the log type does
+        // not carry asks for a record this delivery will never write and is refused rather
+        // than stored ([`crate::state::invalid_record_fields_message`]) — the same rule
+        // `UpdateDeliveryConfiguration` holds a selection to.
+        if let Some(message) = input
+            .record_fields
+            .as_deref()
+            .and_then(|record_fields| {
+                crate::state::invalid_record_fields_message(record_fields, template.as_ref())
+            })
+        {
+            return Err(CreateDeliveryErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // "Use CreateDelivery to create a delivery by pairing exactly one delivery source and
         // one delivery destination": the PAIR is what identifies a delivery, so a create
         // naming a pair the account already holds has nothing left to create. The call is
@@ -521,13 +541,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.ensure_delivery_validation_stream(&region, resource);
         }
 
-        Ok(CreateDeliveryOutput {
-            // "A structure that contains information about the delivery that you just
-            // created" — read back out of the store, so what this call reports is what
-            // `GetDelivery` and `DescribeDeliveries` report afterwards.
-            delivery: store
-                .delivery(&region, &id)
-                .map(crate::state::DeliveryRecord::reported),
-        })
+        // "A structure that contains information about the delivery that you just created" —
+        // read back out of the store, so what this call reports is what `GetDelivery` and
+        // `DescribeDeliveries` report afterwards.
+        let mut created = store
+            .delivery(&region, &id)
+            .map(crate::state::DeliveryRecord::reported);
+        // With one exception, which is about the delivery THIS CALL created rather than about
+        // the delivery that was stored: the create RESTATES the suffix path the request stated.
+        // A request stating the EMPTY path states no prefix, so the delivery is stored — and
+        // read back by every reader afterwards — under the layout its sender publishes
+        // ([`crate::state::DeliveryRecord::resolve_configuration`]); recorded AWS behaviour is
+        // that the create nonetheless answers the path the request carried, and the reader that
+        // follows it answers the published default.
+        if let Some(stated) = input
+            .s3_delivery_configuration
+            .as_ref()
+            .and_then(|configured| configured.suffix_path.clone())
+        {
+            if let Some(layout) = created
+                .as_mut()
+                .and_then(|delivery| delivery.s3_delivery_configuration.as_mut())
+            {
+                layout.suffix_path = Some(stated);
+            }
+        }
+
+        Ok(CreateDeliveryOutput { delivery: created })
     }
 }
