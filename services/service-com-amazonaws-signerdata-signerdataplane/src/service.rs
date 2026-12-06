@@ -69,13 +69,6 @@ use std::sync::Arc;
 
 use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 
-/// The first `/`-separated segment of `path`, or `None` for a path with no non-empty
-/// first segment (`"/"`, `""`).
-fn first_path_segment(path: &str) -> Option<&str> {
-    let segment = path.trim_start_matches('/').split('/').next()?;
-    (!segment.is_empty()).then_some(segment)
-}
-
 /// This service's endpoint prefix, as the model gives it (`data-signer`) — distinct
 /// from its SigV4 signing name (`signer`), which the generated identity carries.
 ///
@@ -83,28 +76,6 @@ fn first_path_segment(path: &str) -> Option<&str> {
 /// service claims is stated once, at [`Service::can_handle`] below — the code that reads
 /// this constant — so an editor has one statement of that rule to read and to change.
 pub const ENDPOINT_PREFIX: &str = "data-signer";
-
-/// Whether `parts` addresses a path inside `path_segments` — the model-derived first URI
-/// path segments this service declares (`crate::ROUTE_PATH_SEGMENTS`).
-///
-/// This mirrors the framework's own discriminator,
-/// `emulator_server::can_handle_based_on_route_key_and_path`, which the generated
-/// `can_handle` entry point uses. The framework helper takes a whole buffered
-/// `http::Request`, which the `Service::can_handle` seam below does not receive, so the
-/// rule is applied here over `Parts` instead of called. It is kept identical, including
-/// both edge cases: an EMPTY list means the model published no usable discriminator and
-/// is "no constraint", and the framework's own `ROOT_PATH_SEGMENT` sentinel is how a
-/// service that must answer `POST /` claims the root path without claiming every path.
-/// Matching is EXACT segment equality, deliberately never a prefix test.
-fn claims_modeled_path(parts: &http::request::Parts, path_segments: &[&str]) -> bool {
-    if path_segments.is_empty() {
-        return true;
-    }
-    match first_path_segment(parts.uri.path()) {
-        Some(segment) => path_segments.contains(&segment),
-        None => path_segments.contains(&emulator_server::ROOT_PATH_SEGMENT),
-    }
-}
 
 /// The `com-amazonaws-signerdata-signerdataplane` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -154,11 +125,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn can_handle(&self, parts: &http::request::Parts) -> bool {
         // Claim a request whose resolved routing key names THIS service's ENDPOINT,
         // which the model gives as `data-signer` while the SigV4 signing name is
-        // `signer`. The router resolves the key from the credential scope first and
-        // falls back to the `Host` label, so `data-signer` is the key of a request
-        // addressed at this service's own endpoint host
-        // (`data-signer.<region>.amazonaws.com`) that carries no credential scope —
-        // exactly the traffic this endpoint answers alone.
+        // `signer`. The router resolves that key from the SigV4 credential scope
+        // first and falls back to the `Host` label, so BOTH a request signed for
+        // this endpoint and one addressed at this service's own endpoint host
+        // (`data-signer.<region>.amazonaws.com`) resolve to it.
+        //
+        // WHICH service serves a request is the whole of what this seam decides;
+        // whether its CALLER may make it is decided afterwards and elsewhere. The
+        // router authenticates the request it has routed against the auth schemes
+        // the MODEL declares for the operation it named, through the authenticators
+        // the emulator registers around it — no service inspects a signature
+        // itself, and being claimed here grants a caller nothing.
         //
         // The signing name itself is SHARED with AWS Signer
         // (`services/service-com-amazonaws-signer-wallabyservice`, endpoint `signer`),
@@ -171,9 +148,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // `500 AmbiguousService` for all of it.
         //
         // The claim is also narrowed to this service's own modeled URI path space
-        // (`/revocations`, see `claims_modeled_path`), so a request addressed at this
-        // endpoint on a path this model does not publish reaches the router's own
-        // `404 UnknownService` rather than this service.
+        // (`/revocations`), read through the SHARED
+        // `service_common::claims_modeled_path` — the one home of that reading, which
+        // mirrors the framework's own discriminator including both of its edge cases —
+        // so a request addressed at this endpoint on a path this model does not publish
+        // reaches the router's own `404 UnknownService` rather than this service.
         //
         // This is the ONE statement of the rule, and
         // `core/router/tests/all/signer_data_plane_endpoint_claim.rs` asks the code for
@@ -181,7 +160,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // request" can be asked at all.
         match smithy_server_runtime::resolve_route_key(parts) {
             Some(key) if key == ENDPOINT_PREFIX => {
-                claims_modeled_path(parts, crate::ROUTE_PATH_SEGMENTS)
+                service_common::claims_modeled_path(parts, crate::ROUTE_PATH_SEGMENTS)
             }
             _ => false,
         }
