@@ -56,9 +56,9 @@ use std::sync::Arc;
 use ::serde_json::{json, Map, Value};
 use aws_smithy_runtime_api::http::Response as RtResponse;
 
-use crate::state::analysis::IndexAnalysis;
+use crate::state::analysis::{IndexAnalysis, NESTED_TYPE};
 
-use super::{error, scalar_text, Terms, PARSING_EXCEPTION};
+use super::{error, scalar_text, sub_documents, Terms, PARSING_EXCEPTION};
 
 /// How many aggregations one request may name.
 ///
@@ -167,6 +167,11 @@ enum Kind {
     /// maximum, the average and the sum of the field's values in ONE section — the same
     /// reading the single-value metrics take, reported together.
     Stats,
+    /// `nested`: "a special single bucket aggregation that enables aggregating nested
+    /// documents" — the sub-documents of the `nested` field at this path
+    /// ([`sub_documents`]), which its own section is computed over and whose number is its
+    /// `doc_count`.
+    Nested { path: String },
 }
 
 /// WHICH reading a `terms` aggregation orders its buckets by, and in which direction.
@@ -216,6 +221,11 @@ const MAX: &str = "max";
 const SUM: &str = "sum";
 const AVG: &str = "avg";
 const STATS: &str = "stats";
+const NESTED: &str = "nested";
+
+/// The member a `nested` aggregation names the object field whose sub-documents it
+/// summarises under — the path, rather than the [`FIELD`] every other aggregation reads.
+const NESTED_PATH: &str = "path";
 
 /// What one aggregation has observed of the documents the scan has reached so far.
 #[derive(Debug, Clone, Default)]
@@ -323,11 +333,26 @@ impl Aggregations {
         let mut opened = self.opened;
         let mut read = self.read;
         for requested in &mut self.requested {
-            requested.consider(terms, source, &mut opened, &mut read)?;
+            requested.consider(terms, source, None, &mut opened, &mut read)?;
         }
         self.opened = opened;
         self.read = read;
         Ok(())
+    }
+
+    /// The path of the first `nested` aggregation these name that the index whose mappings are
+    /// `analysis` maps as no `nested` field, or `None` where every one of them names such a
+    /// field.
+    ///
+    /// Such an aggregation summarises the SUB-DOCUMENTS of one `nested` field, so a path the
+    /// index keeps no sub-documents for is one it cannot be computed over at all: it is
+    /// refused rather than reported with a `doc_count` of zero, which would say the
+    /// sub-documents are empty. Asked per index, for the reason [`Self::without_doc_values`]
+    /// is.
+    pub(super) fn unmapped_nested_path(&self, analysis: &IndexAnalysis) -> Option<String> {
+        self.requested
+            .iter()
+            .find_map(|requested| requested.unmapped_nested_path(analysis))
     }
 
     /// What the aggregations report over the documents the scan selected.
@@ -352,6 +377,19 @@ impl Requested {
             .find_map(|sub| sub.without_doc_values(analysis))
     }
 
+    /// The path of the first `nested` aggregation this one or one of its sub-aggregations
+    /// names that `analysis` maps as no `nested` field.
+    fn unmapped_nested_path(&self, analysis: &IndexAnalysis) -> Option<String> {
+        if let Kind::Nested { path } = &self.kind {
+            if analysis.mapped_type(path) != Some(NESTED_TYPE) {
+                return Some(path.clone());
+            }
+        }
+        self.subs
+            .iter()
+            .find_map(|sub| sub.unmapped_nested_path(analysis))
+    }
+
     /// Read one document's values for this aggregation's field into it.
     ///
     /// `opened` carries how many buckets the whole request has opened and `read` how many
@@ -368,9 +406,34 @@ impl Requested {
         &mut self,
         terms: &Terms<'_>,
         source: &Value,
+        within: Option<&str>,
         opened: &mut usize,
         read: &mut usize,
     ) -> Result<(), Box<RtResponse>> {
+        // A `nested` aggregation reads no value of its own: it opens its ONE bucket over the
+        // sub-documents of the field it names and its section is computed over each of them,
+        // which is what makes the values of one sub-object a reading of their own.
+        if let Kind::Nested { path } = &self.kind {
+            let held = sub_documents(source, path);
+            *read = read.saturating_add(held.len().max(1));
+            if *read > MAX_VALUES_READ {
+                return Err(too_many_values());
+            }
+            for sub_document in held {
+                self.observed.values = self.observed.values.saturating_add(1);
+                for sub in &mut self.subs {
+                    sub.consider(terms, &sub_document, Some(path), opened, read)?;
+                }
+            }
+            return Ok(());
+        }
+        // A field under a `nested` object belongs to sub-documents of its own, so an
+        // aggregation of the document itself reads no value of it — only one inside the
+        // `nested` aggregation naming that path does, exactly as a clause of the query does
+        // ([`super::selection`]).
+        if terms.nested_path(&self.field).as_deref() != within {
+            return Ok(());
+        }
         let held_values = terms.held(source, &self.field);
         // Charged BEFORE the values are walked, and at every level, so no reading past the
         // budget is performed whatever the section's shape: a level that recurses charges the
@@ -425,7 +488,7 @@ impl Requested {
             // — a bucket is a subset of the selected documents, and its sub-aggregations are
             // that subset's summaries.
             for sub in &mut bucket.subs {
-                sub.consider(terms, source, opened, read)?;
+                sub.consider(terms, source, within, opened, read)?;
             }
         }
         Ok(())
@@ -499,6 +562,17 @@ impl Requested {
                 "avg": number(self.observed.average()),
                 "sum": number(Some(self.observed.sum)),
             }),
+            // ONE bucket, holding the sub-documents of the field it names: its `doc_count`
+            // counts THOSE documents rather than the ones the query selected, and its own
+            // section is what each of them was read into.
+            Kind::Nested { .. } => {
+                let mut reported = Map::new();
+                reported.insert("doc_count".to_string(), json!(self.observed.values));
+                for sub in &self.subs {
+                    reported.insert(sub.name.clone(), sub.reported());
+                }
+                Value::Object(reported)
+            }
         }
     }
 
@@ -513,7 +587,7 @@ impl Requested {
             Kind::Max => self.observed.greatest,
             Kind::Sum => Some(self.observed.sum),
             Kind::Avg => self.observed.average(),
-            Kind::Terms { .. } | Kind::Stats => None,
+            Kind::Terms { .. } | Kind::Stats | Kind::Nested { .. } => None,
         }
     }
 
@@ -660,7 +734,10 @@ fn one(
     };
     let empty = Map::new();
     let options = options.as_object().unwrap_or(&empty);
-    let bucketing = named.as_str() == TERMS;
+    // Which types open a BUCKET, the subset of the documents a section under them is computed
+    // over: a `terms` opens one per distinct value, and a `nested` opens the one its field's
+    // sub-documents fall in.
+    let bucketing = matches!(named.as_str(), TERMS | NESTED);
     // The sub-aggregations come first, because the ORDER a bucket aggregation may be read in
     // can name one of them: an order path is checked against the section this aggregation
     // really carries.
@@ -688,20 +765,42 @@ fn one(
         SUM => Kind::Sum,
         AVG => Kind::Avg,
         STATS => Kind::Stats,
+        NESTED => {
+            let Some(path) = options
+                .get(NESTED_PATH)
+                .and_then(Value::as_str)
+                .filter(|path| !path.is_empty())
+            else {
+                return Err(unreadable(&format!(
+                    "[{named}] aggregation [{name}] must name the [{NESTED_PATH}] it reads"
+                )));
+            };
+            Kind::Nested {
+                path: path.to_string(),
+            }
+        }
         other => return Err(unreadable(&format!("Unknown aggregation type [{other}]"))),
     };
-    let Some(field) = options
-        .get(FIELD)
-        .and_then(Value::as_str)
-        .filter(|field| !field.is_empty())
-    else {
-        return Err(unreadable(&format!(
-            "[{named}] aggregation [{name}] must name the [field] it reads"
-        )));
+    let field = match &kind {
+        // A `nested` aggregation reads no field of its own: what it names is the PATH whose
+        // sub-documents its section is computed over.
+        Kind::Nested { path } => path.clone(),
+        _ => {
+            let Some(field) = options
+                .get(FIELD)
+                .and_then(Value::as_str)
+                .filter(|field| !field.is_empty())
+            else {
+                return Err(unreadable(&format!(
+                    "[{named}] aggregation [{name}] must name the [field] it reads"
+                )));
+            };
+            field.to_string()
+        }
     };
     Ok(Requested {
         name: name.to_string(),
-        field: field.to_string(),
+        field,
         kind,
         meta,
         subs,

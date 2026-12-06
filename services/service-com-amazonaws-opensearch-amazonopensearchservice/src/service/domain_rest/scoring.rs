@@ -174,12 +174,15 @@ impl Scoring {
     ) -> f64 {
         match select {
             // A clause that states no term of its own holds or does not: every document it
-            // selects is equally relevant to it.
+            // selects is equally relevant to it. A `nested` is weighed that way too: what it
+            // states is that ONE sub-document of a field satisfies the clause under it, and
+            // the terms of that sub-document are not the document's own.
             Selector::All
             | Selector::Exists { .. }
             | Selector::Range { .. }
             | Selector::Ids(_)
             | Selector::Prefix { .. }
+            | Selector::Nested { .. }
             | Selector::AnyField { .. } => {
                 if !select.matches(id, source, terms) {
                     return 0.0;

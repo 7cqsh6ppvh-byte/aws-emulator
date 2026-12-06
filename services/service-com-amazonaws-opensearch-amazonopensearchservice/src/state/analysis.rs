@@ -725,6 +725,13 @@ const ANALYZED_FIELD_TYPES: [&str; 3] = ["text", "match_only_text", "search_as_y
 /// with: "set fielddata=true on [<field>] in order to load field data".
 const FIELDDATA_SETTING: &str = "fielddata";
 
+/// The mapped type whose sub-objects are kept APART from one another: a `nested` field's
+/// sub-objects are each indexed as a document of their own, so which values came from the
+/// same sub-object is preserved and a clause of the top-level query reads none of them
+/// ([`IndexAnalysis::nested_path`]). Every other object type is FLATTENED: its sub-objects'
+/// leaves are multi-valued fields of the document that holds them.
+pub const NESTED_TYPE: &str = "nested";
+
 /// The member a field's mapping bounds the length of the values it indexes with: "strings
 /// longer than the `ignore_above` setting will not be indexed".
 const IGNORE_ABOVE_SETTING: &str = "ignore_above";
@@ -774,24 +781,55 @@ pub fn dynamic_keyword_values(held: Vec<Value>) -> Vec<Value> {
 }
 
 /// The scalar values a document holds at the dotted path `field`, which may address a member
-/// of a nested object and may hold an array of values.
+/// of an object nested in it and may hold an array of values.
 ///
 /// The path is read as the document's own members, which is what every reader of a document's
 /// values addresses it by ([`IndexAnalysis::held`] reads a MAPPED field's path through the
 /// mappings first and then lands here).
+///
+/// An ARRAY standing at any step of the path is walked ELEMENT-WISE ([`members`]): a document
+/// holding an array of objects at `tickets` holds the `assignee` of every one of them at
+/// `tickets.assignee`, with nothing recording which of them each value came from. That is what
+/// the engine does at index time — the leaves of an object field's sub-objects are indexed as
+/// multi-valued fields of the document that holds them — and it is why a conjunction of two
+/// such leaves selects a document whose values came from DIFFERENT sub-objects, the
+/// cross-matching a `nested` mapping exists to prevent ([`IndexAnalysis::nested_path`]).
+///
+/// The values this reads are bounded by the document itself, which every write is held to
+/// ([`super::ingest::MAX_DOCUMENT_BYTES`]).
 #[must_use]
 pub fn values_at(source: &Value, field: &str) -> Vec<Value> {
-    let mut node = source;
+    let mut nodes: Vec<&Value> = vec![source];
     for segment in field.split('.') {
-        match node.get(segment) {
-            Some(next) => node = next,
-            None => return Vec::new(),
+        let held: Vec<&Value> = members(nodes)
+            .into_iter()
+            .filter_map(|node| node.get(segment))
+            .collect();
+        if held.is_empty() {
+            return Vec::new();
+        }
+        nodes = held;
+    }
+    members(nodes).into_iter().cloned().collect()
+}
+
+/// `nodes` with every array among them replaced by the elements OF that array, to whatever
+/// depth they nest: an array is not a value a field holds, it is how a field holds more than
+/// one of them, so the values at a field are the scalars and objects its arrays hold.
+///
+/// Iterative rather than recursive, so an array nested as deeply as a document allows costs no
+/// stack, and in document order, which is the order a field's values are indexed in.
+fn members(nodes: Vec<&Value>) -> Vec<&Value> {
+    let mut pending: Vec<&Value> = nodes;
+    pending.reverse();
+    let mut held: Vec<&Value> = Vec::new();
+    while let Some(node) = pending.pop() {
+        match node {
+            Value::Array(elements) => pending.extend(elements.iter().rev()),
+            other => held.push(other),
         }
     }
-    match node {
-        Value::Array(elements) => elements.clone(),
-        other => vec![other.clone()],
-    }
+    held
 }
 
 /// The analyzers, filters and tokenizers an index's `analysis` settings DEFINE, plus its
@@ -1266,6 +1304,32 @@ impl IndexAnalysis {
         let (parent, sub) = field.rsplit_once('.')?;
         (sub == DYNAMIC_KEYWORD_FIELD && !parent.is_empty() && self.field(parent).is_none())
             .then_some(parent)
+    }
+
+    /// The path of the innermost `nested` object field the field `field` sits under — the
+    /// field itself where IT is mapped as one — or `None` where no step of its path is mapped
+    /// as one.
+    ///
+    /// A `nested` object "keeps each object in the array independent of the others": its
+    /// sub-objects are indexed as documents of their own rather than flattened into the
+    /// document holding them ([`values_at`]), so the top-level query reads none of their
+    /// values and only a `nested` clause naming this path asks a question of them. That is the
+    /// whole difference between the two object mappings, and it is stated here once so every
+    /// clause, sort key and aggregation reads it the same way.
+    #[must_use]
+    pub fn nested_path(&self, field: &str) -> Option<String> {
+        let mut path = String::new();
+        let mut innermost: Option<String> = None;
+        for segment in field.split('.') {
+            if !path.is_empty() {
+                path.push('.');
+            }
+            path.push_str(segment);
+            if self.mapped_type(&path) == Some(NESTED_TYPE) {
+                innermost = Some(path.clone());
+            }
+        }
+        innermost
     }
 
     /// The TYPE the mappings map `field` as, or `None` where they map no such field or give

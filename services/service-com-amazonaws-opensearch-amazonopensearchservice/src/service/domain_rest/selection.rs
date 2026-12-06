@@ -39,6 +39,27 @@ const MAX_KNN_NEIGHBOURS: usize = 10_000;
 /// The member an `exists` names the field it asks about in.
 const EXISTS_FIELD: &str = "field";
 
+/// The member a `nested` clause names the object field whose SUB-DOCUMENTS it asks its
+/// question of, and the members it carries beside that path and the query itself: how the
+/// matching sub-documents' scores are combined, whether a path the index maps as no `nested`
+/// field is answered rather than refused, and the weight and name of the clause — none of
+/// which changes WHICH documents it selects.
+const NESTED_PATH: &str = "path";
+const NESTED_MEMBERS: [&str; 6] = [
+    NESTED_PATH,
+    QUERY_MEMBER,
+    "score_mode",
+    "ignore_unmapped",
+    "boost",
+    "_name",
+];
+
+/// How many sub-documents of ONE `nested` field one such clause is asked of: the engine's own
+/// ceiling on how many an object field may hold (`index.mapping.nested_objects.limit`, which
+/// "defaults to 10000"), so the work one clause costs per document is a constant rather than a
+/// number the document a caller wrote chose.
+const MAX_NESTED_OBJECTS: usize = 10_000;
+
 /// The members a `range` may carry: the four bounds it states, and the weight it gives its
 /// own clause, which changes nothing about which documents it selects.
 const RANGE_MEMBERS: [&str; 5] = ["gt", "gte", "lt", "lte", "boost"];
@@ -183,20 +204,50 @@ pub(super) enum Selector {
     None_(Vec<Selector>),
     /// Any one of these selects the document.
     Any(Vec<Selector>),
+    /// ONE sub-document of the `nested` field at this path satisfies this clause: what a
+    /// `nested` clause asks.
+    ///
+    /// A `nested` object's sub-objects are indexed as documents of their own rather than
+    /// flattened into the document holding them
+    /// ([`state::analysis::IndexAnalysis::nested_path`]), so the clause under this one is
+    /// asked of each of those sub-documents SEPARATELY — which is what makes a conjunction of
+    /// two of their leaves select only a document where one sub-object carries both values,
+    /// while the same conjunction over a flattened `object` field selects one whose values
+    /// came from different sub-objects.
+    Nested { path: String, clause: Box<Selector> },
 }
 
 impl Selector {
     /// Whether this selector selects the document `id`/`source`, as the index's own
     /// analysis chain turns that document's text into terms (`terms`).
     pub(super) fn matches(&self, id: &str, source: &Value, terms: &Terms) -> bool {
+        self.selects(id, source, terms, None)
+    }
+
+    /// Whether it selects it, asked `within` the `nested` path whose ONE sub-document `source`
+    /// stands for — `None` for the document itself, which is what the top-level query asks of.
+    ///
+    /// The path is what decides which fields the clause can read at all: a field under a
+    /// `nested` object belongs to sub-documents of its own, so a clause of the top-level query
+    /// reads no value of it ([`isolated`]) and only the clause under a `nested` naming that
+    /// path does.
+    fn selects(&self, id: &str, source: &Value, terms: &Terms, within: Option<&str>) -> bool {
         match self {
             Self::All => true,
-            Self::Equals { field, values } => equals(terms, source, field, values),
-            Self::Exists { field } => terms
-                .held(source, field)
-                .iter()
-                .any(|held| !held.is_null()),
+            Self::Equals { field, values } => {
+                !isolated(terms, field, within) && equals(terms, source, field, values)
+            }
+            Self::Exists { field } => {
+                !isolated(terms, field, within)
+                    && terms
+                        .held(source, field)
+                        .iter()
+                        .any(|held| !held.is_null())
+            }
             Self::Range { field, bounds } => {
+                if isolated(terms, field, within) {
+                    return false;
+                }
                 let kind = terms.mapped_type(field);
                 terms.held(source, field).iter().any(|held| {
                     Comparable::of(kind, held).is_some_and(|held| {
@@ -215,6 +266,9 @@ impl Selector {
                 text,
                 phrase,
             } => {
+                if isolated(terms, field, within) {
+                    return false;
+                }
                 // A field the index holds its values WHOLE for is not analyzed, so the
                 // clause is the equality a `term` on it would be.
                 let Some(wanted) = terms.query(field, text) else {
@@ -243,6 +297,9 @@ impl Selector {
                 text,
                 case_insensitive,
             } => {
+                if isolated(terms, field, within) {
+                    return false;
+                }
                 let wanted = folded(text, *case_insensitive);
                 indexed_terms(terms, source, field)
                     .iter()
@@ -251,17 +308,25 @@ impl Selector {
             // A document is a candidate neighbour where it holds a vector of the dimension
             // the clause asks about; which of the candidates are answered is what `k` and
             // the distance decide ([`super::scoring`]).
-            Self::Knn { field, vector, .. } => vector_at(terms, source, field)
-                .is_some_and(|held| held.len() == vector.len()),
+            Self::Knn { field, vector, .. } => {
+                !isolated(terms, field, within)
+                    && vector_at(terms, source, field)
+                        .is_some_and(|held| held.len() == vector.len())
+            }
             Self::All_(clauses) => clauses
                 .iter()
-                .all(|clause| clause.matches(id, source, terms)),
+                .all(|clause| clause.selects(id, source, terms, within)),
             Self::None_(clauses) => !clauses
                 .iter()
-                .any(|clause| clause.matches(id, source, terms)),
+                .any(|clause| clause.selects(id, source, terms, within)),
             Self::Any(clauses) => clauses
                 .iter()
-                .any(|clause| clause.matches(id, source, terms)),
+                .any(|clause| clause.selects(id, source, terms, within)),
+            // Each sub-document of the named field is asked the clause under this one on its
+            // own, so a document is selected where ONE of them satisfies it whole.
+            Self::Nested { path, clause } => sub_documents(source, path)
+                .iter()
+                .any(|sub| clause.selects(id, sub, terms, Some(path))),
         }
     }
 
@@ -278,6 +343,9 @@ impl Selector {
                     clause.analyzed_clauses(into);
                 }
             }
+            // The clause under a `nested` asks its question of the same index's fields, so
+            // its texts are analyzed with the rest of the query's.
+            Self::Nested { clause, .. } => clause.analyzed_clauses(into),
             Self::All | Self::Equals { .. } | Self::Ids(_) => {}
             // A `range` and an `exists` ask about the VALUE a field holds rather than about
             // the terms its text analyzes to, and an unexpanded pattern names no field. A
@@ -305,6 +373,7 @@ impl Selector {
                     clause.indexed_fields(into);
                 }
             }
+            Self::Nested { clause, .. } => clause.indexed_fields(into),
             _ => {}
         }
     }
@@ -322,6 +391,7 @@ impl Selector {
                 .iter()
                 .filter_map(Self::knn_neighbours)
                 .min(),
+            Self::Nested { clause, .. } => clause.knn_neighbours(),
             _ => None,
         }
     }
@@ -379,6 +449,10 @@ impl Selector {
             Self::All_(clauses) => Ok(Self::All_(expand_each(clauses, budget)?)),
             Self::None_(clauses) => Ok(Self::None_(expand_each(clauses, budget)?)),
             Self::Any(clauses) => Ok(Self::Any(expand_each(clauses, budget)?)),
+            Self::Nested { path, clause } => Ok(Self::Nested {
+                path,
+                clause: Box::new(clause.expanded(fields, budget)?),
+            }),
             other => Ok(other),
         }
     }
@@ -409,6 +483,33 @@ impl Selector {
             Self::All_(clauses) | Self::None_(clauses) | Self::Any(clauses) => clauses
                 .iter()
                 .find_map(|clause| clause.unreadable_bound(analysis)),
+            Self::Nested { clause, .. } => clause.unreadable_bound(analysis),
+            _ => None,
+        }
+    }
+
+    /// The path of the first `nested` clause this selector carries that `analysis` maps as no
+    /// `nested` field, or `None` where every one of them names such a field.
+    ///
+    /// A `nested` clause asks its question of the sub-documents of ONE such field, so a path
+    /// the index keeps no sub-documents for is a question that index cannot be asked at all:
+    /// it is REFUSED rather than answered with no hits, which would say the sub-documents hold
+    /// no matching value. Asked per index, because it is that index's own mappings that decide
+    /// whether the path is a `nested` field — exactly as [`Self::unreadable_bound`] is.
+    pub(super) fn unmapped_nested_path(
+        &self,
+        analysis: &state::analysis::IndexAnalysis,
+    ) -> Option<String> {
+        match self {
+            Self::Nested { path, clause } => {
+                if analysis.mapped_type(path) != Some(state::analysis::NESTED_TYPE) {
+                    return Some(path.clone());
+                }
+                clause.unmapped_nested_path(analysis)
+            }
+            Self::All_(clauses) | Self::None_(clauses) | Self::Any(clauses) => clauses
+                .iter()
+                .find_map(|clause| clause.unmapped_nested_path(analysis)),
             _ => None,
         }
     }
@@ -452,6 +553,7 @@ impl Selector {
                     clause.wanted(terms, into);
                 }
             }
+            Self::Nested { clause, .. } => clause.wanted(terms, into),
         }
     }
 
@@ -479,6 +581,9 @@ impl Selector {
                 .iter()
                 .map(Self::clauses)
                 .fold(0_usize, usize::saturating_add),
+            // A `nested` is a clause the scan asks of every document, and the clause under it
+            // is asked once per sub-document, so both count.
+            Self::Nested { clause, .. } => clause.clauses().saturating_add(1),
         }
     }
 }
@@ -556,6 +661,49 @@ fn equals(terms: &Terms, source: &Value, field: &str, wanted: &[String]) -> bool
         .texts(source, field)
         .iter()
         .any(|held| wanted.iter().any(|wanted| wanted == held))
+}
+
+/// Whether the clause being asked reads NO value of `field`, because that field belongs to the
+/// sub-documents of a `nested` object other than the one being asked
+/// (`within`, `None` for the document itself).
+///
+/// A `nested` object's sub-objects are indexed as documents of their own
+/// ([`state::analysis::IndexAnalysis::nested_path`]), so the top-level query reads none of
+/// their values — a `term` on one of their leaves selects nothing — and the clause under a
+/// `nested` naming that path reads exactly the sub-document it is asked of. Every other object
+/// mapping is flattened into the document holding it, so its leaves ARE fields of that document
+/// and this answers false for them.
+fn isolated(terms: &Terms, field: &str, within: Option<&str>) -> bool {
+    match terms.nested_path(field) {
+        Some(path) => within != Some(path.as_str()),
+        None => false,
+    }
+}
+
+/// The documents the sub-objects of the `nested` field at `path` stand for, in the order the
+/// document holds them.
+///
+/// Each sub-object is a document of its own holding that object's members under the field's own
+/// path, which is what a clause naming `<path>.<leaf>` reads them by: nothing of the document
+/// around it is in it, so a conjunction over two leaves is satisfied only where ONE sub-object
+/// carries both values. The same sub-documents a `nested` AGGREGATION summarises
+/// ([`super::aggregations`]), so both read one statement of what such a field holds. Bounded by
+/// [`MAX_NESTED_OBJECTS`].
+pub(super) fn sub_documents(source: &Value, path: &str) -> Vec<Value> {
+    state::analysis::values_at(source, path)
+        .into_iter()
+        .filter(Value::is_object)
+        .take(MAX_NESTED_OBJECTS)
+        .map(|element| {
+            let mut document = element;
+            for segment in path.split('.').rev() {
+                let mut members = ::serde_json::Map::new();
+                members.insert(segment.to_string(), document);
+                document = Value::Object(members);
+            }
+            document
+        })
+        .collect()
 }
 
 /// One end of a `range`: which side of the bound a value has to be on, and whether the bound
@@ -1042,6 +1190,41 @@ pub(super) fn read_selector(
                     .map(|values| values.iter().map(scalar_text).collect())
                     .unwrap_or_default(),
             ))
+        }
+        // A `nested` asks its question of the SUB-DOCUMENTS of one object field rather than of
+        // the document holding them, which is what the `nested` mapping keeps apart: the
+        // clause under it is asked of each sub-object on its own.
+        "nested" => {
+            if let Some(members) = value.as_object() {
+                if let Some(unsupported) = members
+                    .keys()
+                    .find(|member| !NESTED_MEMBERS.contains(&member.as_str()))
+                {
+                    return Err(unknown_field(name, unsupported, counted.source));
+                }
+            }
+            let Some(path) = value.get(NESTED_PATH).and_then(Value::as_str) else {
+                return Err(Box::new(error(
+                    400,
+                    PARSING_EXCEPTION,
+                    &format!("[{name}] requires '{NESTED_PATH}' field"),
+                )));
+            };
+            let Some(query) = value.get(QUERY_MEMBER) else {
+                return Err(Box::new(error(
+                    400,
+                    PARSING_EXCEPTION,
+                    &format!("[{name}] requires '{QUERY_MEMBER}' field"),
+                )));
+            };
+            Ok(Selector::Nested {
+                path: path.to_string(),
+                clause: Box::new(read_selector(
+                    Some(query),
+                    depth.saturating_add(1),
+                    counted,
+                )?),
+            })
         }
         "bool" => {
             // A `bool` composes the clause lists it is documented to compose, beside the

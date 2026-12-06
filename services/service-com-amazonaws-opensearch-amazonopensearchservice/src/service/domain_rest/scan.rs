@@ -618,6 +618,19 @@ pub(super) fn selected_documents(
                 &unreadable_date(&bound),
             )));
         }
+        // A `nested` clause asks its question of the sub-documents of one `nested` field, so a
+        // path this index maps as no such field is a question it cannot be asked: refused per
+        // shard, exactly as the bound above is, rather than answered with no hits.
+        if let Some(path) = select
+            .unmapped_nested_path(&analysis)
+            .or_else(|| scan.aggregating.unmapped_nested_path(&analysis))
+        {
+            return Err(Box::new(all_shards_failed(
+                &index.index_name,
+                ingest::ILLEGAL_ARGUMENT_EXCEPTION,
+                &format!("[nested] failed to find nested object under path [{path}]"),
+            )));
+        }
         // What the caller may SEE of THIS index, which is its own roles' narrowing of it:
         // the documents the document-level security admits are the only ones the scan
         // considers, and the fields the field-level security hides are not in the document
@@ -1221,6 +1234,13 @@ impl<'a> Terms<'a> {
     /// them.
     pub(super) fn mapped_type(&self, field: &str) -> Option<&str> {
         self.analysis.mapped_type(field)
+    }
+
+    /// The `nested` object field `field` sits under, where the index maps one above it —
+    /// which is what decides whether a clause reads its values at all
+    /// ([`state::analysis::IndexAnalysis::nested_path`]).
+    pub(super) fn nested_path(&self, field: &str) -> Option<String> {
+        self.analysis.nested_path(field)
     }
 
     /// The SIMILARITY the index names for `field`, which is what decides how a matching

@@ -95,3 +95,45 @@ Cause 2 of 2:
 3. PUT /<idx>/_doc/c1 {"case":"c1","tickets":[{"assignee":"alice","state":"open"},{"assignee":"bob","state":"closed"}]} and PUT /<idx>/_doc/c2 {"case":"c2","tickets":[{"assignee":"alice","state":"closed"}]}; POST /<idx>/_refresh.
 4. POST /<idx>/_search {"query":{"bool":{"must":[{"term":{"tickets.assignee":"alice"}},{"term":{"tickets.state":"closed"}}]}},"sort":[{"case":"asc"}]}. Observe hits.total.value = 0; AWS returns both c1 and c2.
 5. Re-replay opensearch.nested-mapping-isolates-sub-documents-from-flattened-object-matching.
+
+## Resolution
+
+Cause 2 of 2 — FIXED. A field path addresses a document's own members, and an array standing
+at any step of that path is now walked element-wise, so the leaves of an `object` field's
+sub-objects are read as multi-valued fields of the document holding them: the conjunction over
+`<field>.<leaf>` selects the document whose values came from different sub-objects as readily
+as the one whose single sub-object carries both. A field mapped `nested` keeps its
+sub-documents apart: the top-level query and a top-level aggregation read none of their leaves,
+and the `nested` query clause and the `nested` aggregation — both added here — ask their
+question of one sub-object at a time, with a path the index maps as no `nested` field refused
+rather than answered empty. `tests/all/object_field_flattening.rs` pins the rule over the array
+shapes, the leaf types, the clause forms, a bucketing and an order, and the replayed check
+`opensearch.nested-mapping-isolates-sub-documents-from-flattened-object-matching` passes.
+
+Cause 1 of 2 — DECLINED, no code change. The rule this control plane follows is already in
+place and already pinned: a resource answered in a non-terminal status reaches its terminal one
+once the ONE span the clock owes it has passed, every read materialises what the clock already
+owed (nothing sleeps), and the span is deliberately not zero so the caller that started the
+work still observes the transient status and the refusals keyed on it —
+`tests/all/clock_owed_readiness.rs` and its `chained_client_waits.rs` child assert the terminal
+status is published on the FIRST read taken past the span, over the domain, a package, an
+association, a VPC endpoint and the change to one, the dissociation that fails and the one that
+removes, and the service-software read; `upgrade_walk_observability.rs`,
+`upgrade_progress_convergence.rs` and `maintenance_walk_observability.rs` do the same for the
+upgrade and maintenance walks (`MAINTENANCE_STEP` is 250 ms, so a whole run falls due inside one
+poll gap).
+
+Making a due move observation-gated instead of span-gated cannot change what the nine checks
+pay: a polling client's FIRST look is taken one round trip after the mutating call, so that look
+is the first observation and the settled status is still only visible on its second look — one
+of its own 10–30 s intervals later. Their sleeps sum to 60–70 s against the harness's 60 s cap,
+so the only emulator behaviour that removes the cost is for the first look to find the resource
+already settled, i.e. a zero-length window. That is the defect filed and fixed as
+20261130T090955Z (five checks: no observable creation window, data-source PENDING and its
+ConflictException, UpdateIndex's DependencyFailureException, RollbackServiceSoftwareUpdate's
+in-progress refusal) and 20261130T024358Z, and `provisioning_is_observable_after_a_create.rs`
+pins against it. The model fixes no duration for any of these lifecycles, and AWS documents
+domain creation as 15–30 minutes, so the emulator's one-interval cost is already far faster than
+the service it emulates: every call in those nine flows answers HTTP 200 with the modelled
+status values in the modelled order, and the replay reports no wrong status, code, message or
+value for any of them.
