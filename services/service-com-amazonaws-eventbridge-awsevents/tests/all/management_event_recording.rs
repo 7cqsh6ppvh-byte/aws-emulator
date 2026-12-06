@@ -149,7 +149,8 @@ struct Audited {
     /// `(JSON pointer, value)` pairs the record's `requestParameters` must hold.
     parameters: Vec<(&'static str, Value)>,
     /// Whether the record carries a `responseElements` document: what a mutating call that
-    /// SUCCEEDED answered. A read and a refusal record none.
+    /// SUCCEEDED answered. A read, a refusal and a call whose modelled output declares no
+    /// member record none.
     answers_elements: bool,
 }
 
@@ -206,7 +207,8 @@ fn rows(bus_arn: &str) -> Vec<Audited> {
                 ("/tags/0/key", json!("owner")),
                 ("/tags/0/value", json!("audit")),
             ],
-            answers_elements: true,
+            // `TagResource`'s modelled output declares no member: the write answered nothing.
+            answers_elements: false,
         },
         Audited {
             case: "the tag read",
@@ -226,7 +228,9 @@ fn rows(bus_arn: &str) -> Vec<Audited> {
             read_only: false,
             error_code: None,
             parameters: vec![("/name", json!(BUS))],
-            answers_elements: true,
+            // `DeleteEventBus`'s modelled output declares no member: the delete answered
+            // nothing.
+            answers_elements: false,
         },
     ]
 }

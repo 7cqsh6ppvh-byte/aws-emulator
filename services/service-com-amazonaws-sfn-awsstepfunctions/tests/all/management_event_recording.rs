@@ -207,6 +207,10 @@ struct Served {
     /// Whether this answer is a SERVED call at all: a request refused before any handler
     /// ran is recorded as nothing.
     recorded: bool,
+    /// Whether the call ANSWERED response data for its record to carry: a reporting call,
+    /// a refusal and an answer with no member in it (an output that declares none, or one
+    /// whose members are all absent) answer none.
+    answers: bool,
 }
 
 /// Assert the facts every record of a served call carries, whatever the call was.
@@ -275,6 +279,7 @@ async fn every_served_call_is_recorded_as_a_management_event() {
             status: 200,
             read_only: true,
             recorded: true,
+            answers: false,
         },
         Served {
             case: "a read of a state machine that was never created",
@@ -283,6 +288,7 @@ async fn every_served_call_is_recorded_as_a_management_event() {
             status: 400,
             read_only: true,
             recorded: true,
+            answers: false,
         },
         Served {
             case: "a listing that names no resource",
@@ -291,6 +297,7 @@ async fn every_served_call_is_recorded_as_a_management_event() {
             status: 200,
             read_only: true,
             recorded: true,
+            answers: false,
         },
         Served {
             case: "a start of an execution",
@@ -303,6 +310,7 @@ async fn every_served_call_is_recorded_as_a_management_event() {
             status: 200,
             read_only: false,
             recorded: true,
+            answers: true,
         },
         Served {
             case: "a read of an activity",
@@ -311,6 +319,7 @@ async fn every_served_call_is_recorded_as_a_management_event() {
             status: 200,
             read_only: true,
             recorded: true,
+            answers: false,
         },
         Served {
             case: "a poll that hands a worker a task",
@@ -319,6 +328,10 @@ async fn every_served_call_is_recorded_as_a_management_event() {
             status: 200,
             read_only: false,
             recorded: true,
+            // No execution of this activity is waiting, so the poll answers the empty
+            // result its model allows ("a taskToken with a null string"): no member at all,
+            // and so nothing of an answer to record.
+            answers: false,
         },
         Served {
             case: "a tag write",
@@ -330,6 +343,8 @@ async fn every_served_call_is_recorded_as_a_management_event() {
             status: 200,
             read_only: false,
             recorded: true,
+            // `TagResource`'s modelled output declares no member: the write answered nothing.
+            answers: false,
         },
         Served {
             case: "a read of the tags that write left",
@@ -338,6 +353,7 @@ async fn every_served_call_is_recorded_as_a_management_event() {
             status: 200,
             read_only: true,
             recorded: true,
+            answers: false,
         },
         Served {
             case: "a task settled with a token no task was ever handed out under",
@@ -346,6 +362,7 @@ async fn every_served_call_is_recorded_as_a_management_event() {
             status: 400,
             read_only: false,
             recorded: true,
+            answers: false,
         },
         Served {
             case: "a stop of an execution that was never started",
@@ -359,6 +376,7 @@ async fn every_served_call_is_recorded_as_a_management_event() {
             status: 400,
             read_only: false,
             recorded: true,
+            answers: false,
         },
         Served {
             case: "a definition validated without a state machine",
@@ -367,6 +385,7 @@ async fn every_served_call_is_recorded_as_a_management_event() {
             status: 200,
             read_only: true,
             recorded: true,
+            answers: false,
         },
         // Refused BEFORE any handler ran: the required `definition` is absent, so the
         // framework's constraint walk answers and no call was served.
@@ -377,6 +396,7 @@ async fn every_served_call_is_recorded_as_a_management_event() {
             status: 400,
             read_only: false,
             recorded: false,
+            answers: false,
         },
         // Nothing of this service's surface at all.
         Served {
@@ -386,6 +406,7 @@ async fn every_served_call_is_recorded_as_a_management_event() {
             status: 0,
             read_only: false,
             recorded: false,
+            answers: false,
         },
     ];
 
@@ -446,9 +467,9 @@ async fn every_served_call_is_recorded_as_a_management_event() {
                 row.case
             );
         }
-        // "responseElements" is what the call ANSWERED with: a reporting call and a failed
-        // call have none.
-        let answers = status == 200 && !row.read_only;
+        // "responseElements" is what the call ANSWERED with: a reporting call, a failed call
+        // and a call that answered no member at all have none.
+        let answers = status == 200 && row.answers;
         assert_eq!(
             event
                 .get("responseElements")

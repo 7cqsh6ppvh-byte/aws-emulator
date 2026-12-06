@@ -263,7 +263,8 @@ struct Row {
     /// dispatched call does, and a call stopped at authorization does not.
     dispatched: bool,
     /// Whether the record carries what the call answered with: a mutating call that
-    /// succeeded does, and nothing else does.
+    /// succeeded and whose modelled output declares members does, and nothing else does — an
+    /// output with no member answers no response data to record.
     answered: bool,
     /// Whether the record names the USER the request addressed by that user's own `sub`:
     /// every call that names a pool and a user the pool holds does, and a call that names
@@ -390,7 +391,9 @@ async fn every_served_call_is_recorded_as_a_management_event_of_this_service() {
             read_only: false,
             error_code: None,
             dispatched: true,
-            answered: true,
+            // `AdminDisableUser`'s modelled output declares no member, so there is nothing
+            // of its answer to record.
+            answered: false,
             names_the_user: true,
         },
         Row {

@@ -362,7 +362,8 @@ async fn every_control_plane_call_is_recorded_as_a_management_event() {
 }
 
 /// RULE: a reporting call records no `responseElements` and a mutating one records what it
-/// answered — CloudTrail reports a read with none.
+/// answered — CloudTrail reports a read with none, and so is a write whose modelled output
+/// declares no member, there being no response data to record.
 #[tokio::test]
 async fn a_read_records_no_response_elements_and_a_write_records_what_it_answered() {
     let aws = Emulator::new();
@@ -372,9 +373,22 @@ async fn a_read_records_no_response_elements_and_a_write_records_what_it_answere
     let rows = [
         ("a read", "DescribeLogGroups", json!({}), false),
         (
-            "a write that answers values",
+            // `PutRetentionPolicy`'s modelled output is `Unit`: the write answered nothing.
+            "a write whose output declares no member",
             "PutRetentionPolicy",
             json!({"logGroupName": GROUP, "retentionInDays": 7}),
+            false,
+        ),
+        (
+            // `PutDeliveryDestination` answers the destination it wrote.
+            "a write that answers values",
+            "PutDeliveryDestination",
+            json!({
+                "name": "audited-answers",
+                "deliveryDestinationConfiguration": {
+                    "destinationResourceArn": "arn:aws:s3:::vended-audited-answers",
+                },
+            }),
             true,
         ),
     ];

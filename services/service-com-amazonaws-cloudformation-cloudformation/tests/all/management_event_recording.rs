@@ -331,8 +331,10 @@ async fn every_served_call_is_recorded_and_an_unimplemented_one_is_not() {
 }
 
 /// RULE: `readOnly` says whether the call only REPORTED state, a reporting call records no
-/// `responseElements` at all while a mutating one records what it answered, and
-/// `requestParameters` reproduces the members the request carried.
+/// `responseElements` at all while a mutating one records what it answered — and neither
+/// does a mutating call whose modelled output declares no member, there being no response
+/// data to record ([`crate::audited_answer_of_a_call_that_returns_nothing`] is that rule's
+/// own suite) — and `requestParameters` reproduces the members the request carried.
 ///
 /// The rows span the kinds of call this service serves — a create, a read, a list, an
 /// update and a delete — so the rule is tested over the class and not over one operation.
@@ -390,7 +392,9 @@ async fn a_read_and_a_write_are_told_apart_by_what_the_record_carries() {
         ("the read of one stack", "DescribeStacks", true, false),
         ("the list", "ListStacks", true, false),
         ("the update", "UpdateStack", false, true),
-        ("the delete", "DeleteStack", false, true),
+        // `DeleteStack`'s modelled output is `Unit`, so the delete answered no response
+        // data and its record carries none.
+        ("the delete", "DeleteStack", false, false),
     ] {
         let event = audited.record_of(case, event_name);
         assert_eq!(

@@ -56,8 +56,10 @@ const TABLE: &str = "audit-items";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Recorded {
     /// A management event: one record in the account's event history, carrying this
-    /// `readOnly`.
-    Management { read_only: bool },
+    /// `readOnly` — and, when `answers`, the data the call returned as its
+    /// `responseElements`. An operation whose modelled output declares no member returns
+    /// none, so its record carries none.
+    Management { read_only: bool, answers: bool },
     /// Nothing in event history at all.
     Nothing,
 }
@@ -190,42 +192,62 @@ async fn a_control_plane_call_is_recorded_in_event_history_and_a_data_plane_call
             "CreateTable",
             create_table_request("audit-second"),
             200,
-            Recorded::Management { read_only: false },
+            Recorded::Management {
+                read_only: false,
+                answers: true,
+            },
         ),
         (
             "the read of one table",
             "DescribeTable",
             json!({"TableName": TABLE}),
             200,
-            Recorded::Management { read_only: true },
+            Recorded::Management {
+                read_only: true,
+                answers: false,
+            },
         ),
         (
             "the list of the Region's tables",
             "ListTables",
             json!({}),
             200,
-            Recorded::Management { read_only: true },
+            Recorded::Management {
+                read_only: true,
+                answers: false,
+            },
         ),
         (
             "the tag write",
             "TagResource",
             json!({"ResourceArn": table_arn, "Tags": [{"Key": "owner", "Value": "audit"}]}),
             200,
-            Recorded::Management { read_only: false },
+            // `TagResource`'s modelled output declares no member: the write answered nothing.
+            Recorded::Management {
+                read_only: false,
+                answers: false,
+            },
         ),
         (
             "the read of that tag set",
             "ListTagsOfResource",
             json!({"ResourceArn": table_arn}),
             200,
-            Recorded::Management { read_only: true },
+            Recorded::Management {
+                read_only: true,
+                answers: false,
+            },
         ),
         (
             "the tag removal",
             "UntagResource",
             json!({"ResourceArn": table_arn, "TagKeys": ["owner"]}),
             200,
-            Recorded::Management { read_only: false },
+            // As `TagResource`: an output with no member to answer with.
+            Recorded::Management {
+                read_only: false,
+                answers: false,
+            },
         ),
         (
             "a configuration write",
@@ -235,14 +257,20 @@ async fn a_control_plane_call_is_recorded_in_event_history_and_a_data_plane_call
                 "TimeToLiveSpecification": {"Enabled": true, "AttributeName": "expires"},
             }),
             200,
-            Recorded::Management { read_only: false },
+            Recorded::Management {
+                read_only: false,
+                answers: true,
+            },
         ),
         (
             "a control-plane read the store refuses",
             "DescribeTable",
             json!({"TableName": "audit-no-such-table"}),
             400,
-            Recorded::Management { read_only: true },
+            Recorded::Management {
+                read_only: true,
+                answers: false,
+            },
         ),
         (
             "a single-item write",
@@ -349,7 +377,7 @@ async fn a_control_plane_call_is_recorded_in_event_history_and_a_data_plane_call
             "case {case:?}: expected HTTP {expected_status}, got {status} with {body}"
         );
         let records = audited.records();
-        let Recorded::Management { read_only } = expected else {
+        let Recorded::Management { read_only, answers } = expected else {
             assert_eq!(
                 records.len(),
                 before,
@@ -396,8 +424,9 @@ async fn a_control_plane_call_is_recorded_in_event_history_and_a_data_plane_call
         let elements = event.get("responseElements").unwrap_or(&Value::Null);
         assert_eq!(
             !elements.is_null(),
-            answered && !*read_only,
-            "case {case:?}: only a served MUTATING call records what it answered, got {event}"
+            answered && *answers,
+            "case {case:?}: only a served call whose output declares members records what it \
+             answered, got {event}"
         );
         if !answered {
             assert_eq!(

@@ -325,7 +325,9 @@ async fn every_served_call_is_recorded_and_an_unimplemented_one_is_not() {
 }
 
 /// RULE: `readOnly` says whether the call only REPORTED state, and a reporting call records
-/// no `responseElements` at all while a mutating one records what it answered.
+/// no `responseElements` at all while a mutating one records what it answered — and so does
+/// a mutating call whose modelled output declares no member, there being no response data to
+/// record.
 ///
 /// The rows span a create, a read of one entity, a listing and a tag write — the kinds of
 /// call whose own semantics decide the flag.
@@ -358,7 +360,9 @@ async fn a_read_and_a_write_are_told_apart_by_what_the_record_carries() {
         ("the create", "CreateUser", false, true),
         ("the read", "GetUser", true, false),
         ("the listing", "ListUsers", true, false),
-        ("the tag write", "TagUser", false, true),
+        // `TagUser`'s modelled output is `Unit`, so the tag write answered no response data
+        // and its record carries none.
+        ("the tag write", "TagUser", false, false),
     ] {
         let event = audited.record_of(case, event_name);
         assert_eq!(

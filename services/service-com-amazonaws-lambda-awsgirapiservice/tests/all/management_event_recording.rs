@@ -114,6 +114,9 @@ struct Row {
     status: u16,
     /// The operation's own semantics, as the record's `readOnly`.
     read_only: bool,
+    /// Whether the operation's modelled output declares members, so a served call of it
+    /// answered response data the record carries: an output with no member answers none.
+    answers: bool,
     /// The fault shape's name for a refused call, `None` for one that was served.
     error_code: Option<&'static str>,
     /// A `(json pointer, value)` the record's `requestParameters` must carry.
@@ -152,6 +155,7 @@ async fn every_control_plane_call_is_recorded_as_a_management_event() {
     let rows = vec![
         Row {
             case: "a create, which is a write under the oldest API date",
+            answers: true,
             operation: "CreateFunction",
             method: "GET",
             uri: String::new(),
@@ -163,6 +167,7 @@ async fn every_control_plane_call_is_recorded_as_a_management_event() {
         },
         Row {
             case: "the read of one function, a REVISED operation",
+            answers: false,
             operation: "GetFunction",
             method: "GET",
             uri: "/2015-03-31/functions/audited".to_string(),
@@ -174,6 +179,7 @@ async fn every_control_plane_call_is_recorded_as_a_management_event() {
         },
         Row {
             case: "the read of one function's configuration, also revised",
+            answers: false,
             operation: "GetFunctionConfiguration",
             method: "GET",
             uri: "/2015-03-31/functions/audited/configuration".to_string(),
@@ -185,6 +191,7 @@ async fn every_control_plane_call_is_recorded_as_a_management_event() {
         },
         Row {
             case: "a read addressing the function by its ARN with a qualifier",
+            answers: false,
             operation: "ListVersionsByFunction",
             method: "GET",
             uri: format!("/2015-03-31/functions/{function_arn}/versions"),
@@ -196,6 +203,7 @@ async fn every_control_plane_call_is_recorded_as_a_management_event() {
         },
         Row {
             case: "a list over the account's functions, which names no resource",
+            answers: false,
             operation: "ListFunctions",
             method: "GET",
             uri: "/2015-03-31/functions".to_string(),
@@ -207,6 +215,7 @@ async fn every_control_plane_call_is_recorded_as_a_management_event() {
         },
         Row {
             case: "a read of the whole account, under an API date of its own",
+            answers: false,
             operation: "GetAccountSettings",
             method: "GET",
             uri: "/2016-08-19/account-settings".to_string(),
@@ -218,6 +227,7 @@ async fn every_control_plane_call_is_recorded_as_a_management_event() {
         },
         Row {
             case: "a publish, which is a write that answers a new version",
+            answers: true,
             operation: "PublishVersion",
             method: "POST",
             uri: "/2015-03-31/functions/audited/versions".to_string(),
@@ -229,6 +239,7 @@ async fn every_control_plane_call_is_recorded_as_a_management_event() {
         },
         Row {
             case: "a grant on the function's policy, a revised write",
+            answers: true,
             operation: "AddPermission",
             method: "POST",
             uri: "/2015-03-31/functions/audited/policy".to_string(),
@@ -244,6 +255,7 @@ async fn every_control_plane_call_is_recorded_as_a_management_event() {
         },
         Row {
             case: "the read of that policy, a revised read",
+            answers: false,
             operation: "GetPolicy",
             method: "GET",
             uri: "/2015-03-31/functions/audited/policy".to_string(),
@@ -254,7 +266,10 @@ async fn every_control_plane_call_is_recorded_as_a_management_event() {
             parameter: Some(("/functionName", json!("audited"))),
         },
         Row {
+            // `TagResource`'s modelled output declares no member, so the write answered
+            // nothing for its record to carry.
             case: "a tagging write, under the tagging API date",
+            answers: false,
             operation: "TagResource",
             method: "POST",
             uri: format!("/2017-03-31/tags/{function_arn}"),
@@ -266,6 +281,7 @@ async fn every_control_plane_call_is_recorded_as_a_management_event() {
         },
         Row {
             case: "the read of those tags",
+            answers: false,
             operation: "ListTags",
             method: "GET",
             uri: format!("/2017-03-31/tags/{function_arn}"),
@@ -277,6 +293,7 @@ async fn every_control_plane_call_is_recorded_as_a_management_event() {
         },
         Row {
             case: "a layer publish, under the layer API date",
+            answers: true,
             operation: "PublishLayerVersion",
             method: "POST",
             uri: "/2018-10-31/layers/audited-layer/versions".to_string(),
@@ -288,6 +305,7 @@ async fn every_control_plane_call_is_recorded_as_a_management_event() {
         },
         Row {
             case: "a read the service REFUSED, which is recorded with its fault",
+            answers: false,
             operation: "GetAlias",
             method: "GET",
             uri: "/2015-03-31/functions/audited/aliases/no-such-alias".to_string(),
@@ -423,10 +441,11 @@ fn assert_recorded(engine: &Arc<engine::InMemoryEngine>, row: &Row, answered: &A
             row.case
         );
     }
-    // What a call ANSWERED is recorded for a write and for nothing else: a read's
-    // `responseElements` is null, and so is a refused call's.
+    // What a call ANSWERED is recorded for a call that answered something and for nothing
+    // else: a read's `responseElements` is null, so is a refused call's, and so is that of a
+    // write whose output declares no member.
     let reported = event.get("responseElements").unwrap_or(&Value::Null);
-    let reports_an_answer = !row.read_only && row.error_code.is_none();
+    let reports_an_answer = row.answers && row.error_code.is_none();
     assert_eq!(
         reported.is_object(),
         reports_an_answer,

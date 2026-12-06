@@ -832,6 +832,24 @@ fn within_record_limit(document: serde_json::Value) -> serde_json::Value {
     }
 }
 
+/// What a record carries as its `responseElements`: the data the call ANSWERED with, and
+/// JSON null for a call that answered none.
+///
+/// The member is filled only from response data the audited call really returned, so a call
+/// that returned none is recorded with it null — a failure, which minted nothing; a
+/// reporting call, which answers no response elements at all; and a call whose output
+/// carries no member, whose projection is a document with nothing in it. A document with no
+/// members is not response data: an empty object is a present, non-null value, and a reader
+/// tells "this call answered nothing" from "this call answered data" by the member being
+/// null. The rule is applied HERE, where every record is rendered, so it holds whatever
+/// recorder built the document.
+fn recorded_response_elements(answered: Option<&serde_json::Value>) -> serde_json::Value {
+    answered
+        .filter(|data| !data.as_object().is_some_and(serde_json::Map::is_empty))
+        .cloned()
+        .unwrap_or(serde_json::Value::Null)
+}
+
 /// The error code and message an outcome carries: `(None, None)` for a success.
 ///
 /// Read off the operation's own error channel, so the code a record carries is the FAULT
@@ -1189,7 +1207,8 @@ pub struct ServedApiCall {
     /// [`recorded_request_parameters`] answers for one stopped at authorization.
     pub request_parameters: serde_json::Value,
     /// The response's values, as the event's `responseElements`; `None` for a call that
-    /// failed or that returns nothing.
+    /// failed or that returns nothing. A document with no members is no response data
+    /// either, and is recorded as none ([`recorded_response_elements`]).
     pub response_elements: Option<serde_json::Value>,
     /// The facts the SERVING service reports about the call beside its parameters, as the
     /// event's `additionalEventData` — what CloudTrail carries there for the services that
@@ -1492,9 +1511,7 @@ impl ManagementEvent {
         }
         event.insert(
             "responseElements".to_string(),
-            call.response_elements
-                .clone()
-                .unwrap_or(serde_json::Value::Null),
+            recorded_response_elements(call.response_elements.as_ref()),
         );
         // What the serving service reports about the call beside its parameters. Written
         // only when there is some: a record of a call whose service reports none carries no

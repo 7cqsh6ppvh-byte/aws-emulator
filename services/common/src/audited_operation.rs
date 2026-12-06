@@ -634,12 +634,14 @@ pub trait AuditedService: Send + Sync + 'static {
     ///
     /// The default is CloudTrail's own rule — the output of a mutating call that succeeded,
     /// and nothing for a read or for a call that failed ([`RecordedAnswer::answered`] is
-    /// already `None` for those).
+    /// already `None` for those). An output that declares no member answered nothing to
+    /// report, and the record carries no `responseElements` for it rather than an empty
+    /// document: that holds for every recorder, so it is applied where a record is rendered
+    /// ([`crate::management_events::ServedApiCall::response_elements`]) rather than here.
     ///
     /// A service overrides it for what its own answers are: one whose failure is a DOCUMENT
     /// its clients read the refusal out of records that document, because it is what the call
-    /// answered; and one whose successful answer declares no member at all answered nothing
-    /// to report, so its record carries no `responseElements` rather than an empty one.
+    /// answered.
     fn recorded_answer(&self, answer: RecordedAnswer<'_>) -> Option<serde_json::Value> {
         answer.answered
     }
