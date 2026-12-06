@@ -36,3 +36,34 @@ Actual: AssertionError (check line 83): "the first container must stay RUNNING f
 2. RegisterJobDefinition with command ["sh","-c","echo BEGIN=$MARKER; sleep $HOLD; echo DONE=$MARKER"], vcpu=1, memory=2048, awslogs to that group.
 3. SubmitJob with containerOverrides.environment MARKER=FIRST, HOLD=150; poll DescribeJobs until status=RUNNING.
 4. Keep polling DescribeJobs every 5s: the job reports SUCCEEDED within ~20s of RUNNING instead of staying RUNNING for ~150s.
+
+## Resolution note
+
+The collapsed window is gone, and what it was is not a timer in this service at all. A job AWS
+Batch orchestrates with Amazon ECS is moved by its TASK: the job's own clock only keeps the READS
+of that task coming, and the terminal status is written from the task whose essential container
+exited (`state/ecs_task.rs`), while the program itself — with the environment the submit bound
+into the container, `containerOverrides.environment` included — is performed by the Amazon ECS
+container session, which SPENDS the waits that program names. What the recorded timeline hit was
+the CEILING that session puts on one named wait: it was capped at eight spans of a task's work, a
+width a client watching the container hold its slot over several reads can reach, so the container
+was reported gone while that client was still watching. The cap is ten spans since
+`20261119T120645Z-batch-logs-queued-jobs-are-never-dispatched-a.md` was resolved, so the window
+now outlasts the sampling window such a client watches it across, and it is ORDERED by the seconds
+the submit handed the program rather than being a span of this service's own.
+
+`core/router/tests/all/batch_running_window_follows_its_commanded_duration.rs` pins that over a
+table, end to end across Batch, Amazon ECS, Amazon VPC and CloudWatch Logs on one engine: ONE job
+definition, jobs differing only in the seconds their `containerOverrides.environment` hands the
+program, and a fifth whose program ends on a non-zero status after the same wait. Every row is
+observed RUNNING; the job commanded the shortest wait is already terminal in the one read that
+still finds the longest one running; each row's reported `startedAt`/`stoppedAt` window and the
+distance between its container's own two log lines are strictly ordered by the seconds it was
+commanded; and the terminal status and `exitCode` are the ones its program ended with. Nothing in
+it asserts on elapsed time: the lengths are the instants the SERVICE reports, compared with each
+other.
+
+What remains of the replayed check is its 60-second harness budget rather than this window: that
+scenario serialises two such containers, each of which has to be observable across a sampling
+window of its own, and it is filed and owned separately as
+`20261203T014434Z-batch-logs-the-maxvcpus-capacity-cap-scenario-reaches.md`.
