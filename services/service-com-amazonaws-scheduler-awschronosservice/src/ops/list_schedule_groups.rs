@@ -158,12 +158,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // AWS decides authorization at the IAM layer, ahead of the service looking at
         // what the request asks for: this listing is served only where the calling
         // principal's own policies allow it `scheduler:ListScheduleGroups`
-        // (`crate::state::caller_authorization`). A listing is about the ACCOUNT rather
-        // than about one group, so the resource it is judged on is the one IAM writes for
-        // a request that addresses no single resource of its own.
-        if let Some(message) =
-            crate::state::caller_denial(&*self.engine, ctx, Self::NAME, crate::state::ANY_RESOURCE)
-        {
+        // (`crate::state::caller_authorization`). A listing addresses no single group, so
+        // the resource it is judged on is the ARN of the resource type it is about with
+        // every id segment wildcarded — the ARN IAM writes for such a request, whatever
+        // name prefix the request filters the answer by.
+        if let Some(message) = crate::state::caller_denial(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::every_schedule_group_arn(&region),
+        ) {
             return Err(crate::scaffolded::Scaffolded::access_denied(message));
         }
 

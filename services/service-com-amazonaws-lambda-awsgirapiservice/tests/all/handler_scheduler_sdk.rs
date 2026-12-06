@@ -531,7 +531,8 @@ fn refused_rows() -> Vec<Refused> {
 
 /// The rows a third invocation makes once the role's grant is withdrawn: the action each one
 /// performs, and the resource IAM judges it on — one addressing a schedule, one addressing a
-/// whole group's resource, and one addressing nothing of its own, which is where IAM writes `*`.
+/// whole group's resource, and one addressing nothing of its own, which is where IAM writes the
+/// wildcarded ARN of the resource type that listing is about.
 fn withheld_rows() -> Vec<Refused> {
     vec![
         Refused {
@@ -557,7 +558,7 @@ fn withheld_rows() -> Vec<Refused> {
             parameters: json!({ "GroupName": GROUP }),
             code: ACCESS_DENIED,
             status: 403,
-            names: vec![denial_sentence("ListSchedules", "*")],
+            names: vec![denial_sentence("ListSchedules", &schedule_arn("*", "*"))],
         },
         Refused {
             case: "a read the execution role is no longer granted",

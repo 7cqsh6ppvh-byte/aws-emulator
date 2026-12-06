@@ -32,7 +32,9 @@
 //!
 //! Which ELEMENTS a document must carry is the grammar above; which VALUES those elements
 //! may declare is the reading beside it ([`identity_policy_value_defect`]) — the policy
-//! versions that exist, the two effects a statement may state, and, for an IDENTITY-based
+//! versions that exist, the two effects a statement may state, the vendor every action and
+//! every condition key is prefaced by ([`prefaced_by_vendor`], asked of a RESOURCE-based
+//! document through [`states_unprefaced_action_or_condition`]), and, for an IDENTITY-based
 //! document, whose statements name the resources their actions apply to, resources named by
 //! ARN or by the wildcard. The two are applied together by a service that STORES a policy,
 //! because IAM refuses a document breaking either.
@@ -589,6 +591,95 @@ fn element_names_no_action(element: &::serde_json::Value) -> bool {
     }
 }
 
+/// The sentence AWS words the refusal of a document naming an action, or holding a
+/// condition under a key, that names no service with: entirely fixed text, carrying nothing
+/// of the submitted document.
+pub const ACTION_WITHOUT_VENDOR_MESSAGE: &str =
+    "Actions/Conditions must be prefaced by a vendor, e.g., iam, sdb, ec2, etc.";
+
+/// Whether `value` — one action, or one condition key — is PREFACED BY A VENDOR: the
+/// vendor the action or the key belongs to, written before a colon (`iam:ListRoles`,
+/// `aws:SourceIp`, `s3:ExistingObjectTag/project`).
+///
+/// Every action the IAM policy language reads is prefaced by the service that publishes it,
+/// and so is every condition key, because the same name is published by more than one
+/// service: a bare operation name therefore names the action of no service at all, whichever
+/// service's API the document is written through.
+///
+/// What is read is the PREFACE and nothing else. The characters of the vendor are not
+/// judged, because what prefaces a value is not always a plain service namespace: an action's
+/// namespace may carry the wildcards the language admits (`s3*:Get*`) and is read
+/// case-insensitively (`KMS:Decrypt`), and a condition key of a federated grant is prefaced
+/// by the identity provider it is about, which is a host and may carry a path
+/// (`accounts.google.com:aud`). Neither is what follows the colon judged: whether the
+/// vendor publishes that action or key is its own catalogue, not the language's.
+///
+/// The wildcard an action element may name in place of one service's action
+/// ([`ANY_ACTION`]) is not read here: it names every action rather than one, so it is the
+/// caller's clause (see [`names_unprefaced_action_or_condition`]), not this one's.
+#[must_use]
+pub fn prefaced_by_vendor(value: &str) -> bool {
+    value
+        .split_once(':')
+        .is_some_and(|(vendor, _)| !vendor.is_empty())
+}
+
+/// Whether one statement names an action, or holds its grant under a condition key, that is
+/// not prefaced by a vendor ([`prefaced_by_vendor`]).
+///
+/// Both action spellings are read ([`ACTION_ELEMENTS`]), because a statement's complement
+/// names actions too, and the wildcard is admitted wherever an action is named
+/// ([`ANY_ACTION`]). The condition keys are the names INSIDE each condition operator: the
+/// operator itself is the language's own vocabulary (and a qualified one, `ForAllValues:…`,
+/// is written with a colon of its own), so only the keys it compares are held to the rule.
+fn names_unprefaced_action_or_condition(statement: &::serde_json::Value) -> bool {
+    let unprefaced_action = ACTION_ELEMENTS
+        .into_iter()
+        .filter_map(|key| statement.get(key))
+        .flat_map(element_values)
+        .any(|action| action != ANY_ACTION && !prefaced_by_vendor(&action));
+    unprefaced_action
+        || condition_keys(statement)
+            .into_iter()
+            .any(|key| !prefaced_by_vendor(key))
+}
+
+/// The condition keys one statement holds its grant under: the member names inside each
+/// operator of its condition block, in the order they are written. Empty for a statement
+/// that holds no condition, and for one whose condition block is not an object of operators.
+fn condition_keys(statement: &::serde_json::Value) -> Vec<&str> {
+    statement
+        .get(CONDITION_ELEMENT)
+        .and_then(::serde_json::Value::as_object)
+        .map(|operators| {
+            operators
+                .values()
+                .filter_map(::serde_json::Value::as_object)
+                .flat_map(|compared| compared.keys().map(String::as_str))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether any statement of `text` — an IAM JSON policy document of either kind — names an
+/// action, or holds its grant under a condition key, that is not prefaced by a vendor.
+///
+/// The rule holds of every document the IAM policy parser reads, so a service storing a
+/// RESOURCE-based document (a role's trust policy) asks it here, while one storing an
+/// identity-based document gets the same reading as a clause of the value reading beside it
+/// ([`PolicyValueDefect::UnprefacedActionOrCondition`]). A text that is no policy at all
+/// names no action to read and is reported as `false`: that it is not a policy is the
+/// grammar's answer, not this one's.
+#[must_use]
+pub fn states_unprefaced_action_or_condition(text: &str) -> bool {
+    let Ok(document) = ::serde_json::from_str::<::serde_json::Value>(text) else {
+        return false;
+    };
+    statements(&document)
+        .into_iter()
+        .any(names_unprefaced_action_or_condition)
+}
+
 /// The one value an IAM resource element may name BESIDE an ARN: the wildcard that stands
 /// for every resource, which the IAM policy language admits wherever a resource is named.
 pub const ANY_RESOURCE: &str = "*";
@@ -636,6 +727,10 @@ pub enum PolicyValueDefect {
     /// ([`ARN_PREFIX`]) nor [`ANY_RESOURCE`], so it names no resource. The value is carried
     /// as submitted, because IAM's sentence for this clause names it.
     NonResourceValue(String),
+    /// A statement names an action, or holds its grant under a condition key, that is not
+    /// prefaced by a vendor ([`prefaced_by_vendor`]) — a bare operation name, which names
+    /// the action of no service. Fixed text, naming nothing of the document.
+    UnprefacedActionOrCondition,
 }
 
 impl PolicyValueDefect {
@@ -652,6 +747,7 @@ impl PolicyValueDefect {
             Self::NonResourceValue(value) => {
                 format!("Resource {value} must be in ARN format or \"{ANY_RESOURCE}\".")
             }
+            Self::UnprefacedActionOrCondition => ACTION_WITHOUT_VENDOR_MESSAGE.to_string(),
         }
     }
 }
@@ -662,8 +758,9 @@ impl PolicyValueDefect {
 /// A member documented as a policy document carries a document in the IAM JSON policy
 /// language, and the language defines which values its elements may take: the policy
 /// versions that exist ([`POLICY_VERSIONS`]), the two effects a statement may state
-/// ([`POLICY_EFFECTS`]) and — for an identity-based policy, whose statements name the
-/// resources their actions apply to — resources named by ARN or by the wildcard
+/// ([`POLICY_EFFECTS`]), actions and condition keys prefaced by the vendor whose action or
+/// key each is ([`prefaced_by_vendor`]) and — for an identity-based policy, whose statements
+/// name the resources their actions apply to — resources named by ARN or by the wildcard
 /// ([`ANY_RESOURCE`]). A document that declares a value outside one of those describes no
 /// permission IAM could enforce, so the operation taking it is refused rather than storing
 /// it.
@@ -688,7 +785,7 @@ pub fn identity_policy_value_defect(text: &str) -> Option<PolicyValueDefect> {
 
 /// The clause one statement of an identity-based policy declares a value outside.
 ///
-/// The two clauses read here are about what the statement DECLARES, which is why neither
+/// The clauses read here are about what the statement DECLARES, which is why none of them
 /// is the grammar's reading of the same element: a statement declaring NO effect is left to
 /// the grammar ([`PolicyDefect::MissingEffect`]) rather than reported here, and a resource
 /// element is read admitting the wildcard the language admits, where
@@ -714,6 +811,15 @@ fn identity_statement_value_defect(statement: &::serde_json::Value) -> Option<Po
                 },
             );
         }
+    }
+    // Every action the statement names, and every condition key it holds its grant under,
+    // names the SERVICE whose action or key it is: the policy language reads that vendor
+    // prefix before anything about the value that follows it, so a bare operation name names
+    // the action of no service and the document describes a grant IAM could not enforce. The
+    // actions are read before the resources because the language states a statement's
+    // actions before the resources they apply to.
+    if names_unprefaced_action_or_condition(statement) {
+        return Some(PolicyValueDefect::UnprefacedActionOrCondition);
     }
     // The resource elements are read through the one walk of them this module already
     // owns, so which spellings name a resource is stated once.
@@ -2171,7 +2277,144 @@ mod tests {
         }
     }
 
-    /// Each clause's sentence: fixed text for the two that carry nothing of the document,
+    /// RULE: every action a policy document names, and every condition key it holds a grant
+    /// under, is prefaced by the vendor whose action or key it is.
+    #[test]
+    fn an_action_or_condition_key_naming_no_vendor_is_refused() {
+        /// A statement of an identity-based policy, as a client sends it.
+        fn identity(statement: &str) -> String {
+            format!("{{\"Version\":\"2012-10-17\",\"Statement\":[{statement}]}}")
+        }
+
+        // The rows differ along what the rule generalises over: which element carries the
+        // offending value (either action spelling, or a condition key), the form that element
+        // takes (a string or a list), which position in a list or in a two-statement document
+        // the value sits at, and which vendor spelling prefaces an accepted value.
+        let rows: [(&str, String, bool); 17] = [
+            (
+                "a prefaced action",
+                identity("{\"Effect\":\"Allow\",\"Action\":\"scheduler:ListSchedules\",\"Resource\":\"*\"}"),
+                false,
+            ),
+            (
+                "a hyphenated vendor",
+                identity("{\"Effect\":\"Allow\",\"Action\":\"s3-object-lambda:GetObject\",\"Resource\":\"*\"}"),
+                false,
+            ),
+            (
+                "a vendor carrying a digit",
+                identity("{\"Effect\":\"Allow\",\"Action\":\"s3:Get*\",\"Resource\":\"*\"}"),
+                false,
+            ),
+            (
+                "the wildcard that names every action",
+                identity("{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}"),
+                false,
+            ),
+            (
+                "a prefaced condition key",
+                identity(
+                    "{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":\"*\",\
+                     \"Condition\":{\"StringEquals\":{\"aws:PrincipalTag/team\":\"ops\"}}}",
+                ),
+                false,
+            ),
+            (
+                "a vendor spelled in another case",
+                identity("{\"Effect\":\"Allow\",\"Action\":\"KMS:Decrypt\",\"Resource\":\"*\"}"),
+                false,
+            ),
+            (
+                "a vendor carrying the wildcard the language admits",
+                identity("{\"Effect\":\"Allow\",\"Action\":\"ssm-*:Get*\",\"Resource\":\"*\"}"),
+                false,
+            ),
+            (
+                "a condition key prefaced by a federated provider",
+                identity(
+                    "{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":\"*\",\
+                     \"Condition\":{\"StringEquals\":{\"accounts.google.com:aud\":\"a\"}}}",
+                ),
+                false,
+            ),
+            (
+                "a bare operation name",
+                identity("{\"Effect\":\"Allow\",\"Action\":\"ListSchedules\",\"Resource\":\"*\"}"),
+                true,
+            ),
+            (
+                "the second value of an action list",
+                identity("{\"Effect\":\"Allow\",\"Action\":[\"scheduler:ListSchedules\",\"GetSchedule\"],\"Resource\":\"*\"}"),
+                true,
+            ),
+            (
+                "a bare name in the complement spelling",
+                identity("{\"Effect\":\"Deny\",\"NotAction\":\"ListSchedules\",\"Resource\":\"*\"}"),
+                true,
+            ),
+            (
+                "the second statement's action",
+                "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":\"*\"},\
+                 {\"Effect\":\"Allow\",\"Action\":\"GetObject\",\"Resource\":\"*\"}]}"
+                    .to_string(),
+                true,
+            ),
+            (
+                "an action prefaced by nothing at all",
+                identity("{\"Effect\":\"Allow\",\"Action\":\":ListSchedules\",\"Resource\":\"*\"}"),
+                true,
+            ),
+            (
+                "a condition key naming no vendor",
+                identity(
+                    "{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":\"*\",\
+                     \"Condition\":{\"StringEquals\":{\"PrincipalTag/team\":\"ops\"}}}",
+                ),
+                true,
+            ),
+            (
+                "the second key of a condition operator",
+                identity(
+                    "{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":\"*\",\
+                     \"Condition\":{\"StringEquals\":{\"aws:username\":\"a\",\"username\":\"b\"}}}",
+                ),
+                true,
+            ),
+            (
+                "a text that is no policy at all",
+                "not json".to_string(),
+                false,
+            ),
+            // A document breaking this clause AND the resource clause: the actions are read
+            // first, because the language states a statement's actions before the resources
+            // they apply to, so the vendor sentence is the one such a document is refused with.
+            (
+                "a bare action beside a resource that is no ARN",
+                identity("{\"Effect\":\"Allow\",\"Action\":\"ListSchedules\",\"Resource\":\"things/*\"}"),
+                true,
+            ),
+        ];
+
+        for (case, document, unprefaced) in rows {
+            let expected =
+                unprefaced.then_some(PolicyValueDefect::UnprefacedActionOrCondition);
+            let defect = identity_policy_value_defect(&document);
+            assert_eq!(
+                defect, expected,
+                "case {case:?}: expected {expected:?}, got {defect:?} for {document}"
+            );
+            // The same reading a service storing a RESOURCE-based document asks, which is
+            // the same rule read off the same statements.
+            let stated = states_unprefaced_action_or_condition(&document);
+            assert_eq!(
+                stated, unprefaced,
+                "case {case:?}: expected states_unprefaced_action_or_condition == {unprefaced}, \
+                 got {stated} for {document}"
+            );
+        }
+    }
+
+    /// Each clause's sentence: fixed text for the clauses that carry nothing of the document,
     /// and the submitted value for the one that names it.
     #[test]
     fn each_clause_is_worded_with_its_own_sentence() {
@@ -2195,6 +2438,12 @@ mod tests {
                 "a resource that is no ARN",
                 PolicyValueDefect::NonResourceValue("things/*".to_string()),
                 "Resource things/* must be in ARN format or \"*\".".to_string(),
+            ),
+            (
+                "an action that names no vendor",
+                PolicyValueDefect::UnprefacedActionOrCondition,
+                "Actions/Conditions must be prefaced by a vendor, e.g., iam, sdb, ec2, etc."
+                    .to_string(),
             ),
         ] {
             let message = defect.message();

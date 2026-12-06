@@ -507,6 +507,40 @@ async fn at_status(
     }
 }
 
+/// Look at one task until its first container reports `detail` in what it says about itself,
+/// and answer the record it reported it in.
+///
+/// The detail a container leaves about its own run is written when that run ENDS, and the run
+/// is performed beside the task rather than inside the call that placed it — the task is
+/// reported running while its container's program runs — so a reader that stopped at the
+/// task's status would be asking about a run that has not finished. This waits for the
+/// CONDITION the assertions are about, under the same deadline every other wait in this suite
+/// uses.
+async fn at_container_detail(
+    router: &MultiServiceRouter,
+    case: &str,
+    task_arn: &str,
+    detail: &str,
+) -> Value {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let task = describe(router, case, task_arn).await;
+        let reported = task
+            .pointer("/containers/0/reason")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if reported.contains(detail) {
+            return task;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the container to report {detail:?} about its run, it \
+             reported {reported:?}: {task}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// What the create of a container running the row's image comes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Expected {
@@ -684,22 +718,15 @@ async fn an_image_whose_program_is_not_in_it_stops_the_task_before_it_starts() {
                 );
                 // What the program the IMAGE declared then did is the container's own outcome:
                 // this emulator performs no program of that name, so the container produced
-                // none and says so where it reports additional detail about itself.
-                let detail = task
-                    .pointer("/containers/0/reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                assert!(
-                    detail.contains(program),
-                    "case {case:?}: expected the container to name the program its image \
-                     declared ({program}) in what it reports about itself, got {task}"
-                );
+                // none and says so where it reports additional detail about itself. That run
+                // is performed beside the running task, so the wait ends on the detail itself.
+                let ran = at_container_detail(&router, case, task_arn, program).await;
                 assert_eq!(
-                    task.pointer("/containers/0/imageDigest")
+                    ran.pointer("/containers/0/imageDigest")
                         .and_then(Value::as_str),
                     Some(digest.as_str()),
                     "case {case:?}: the container reports the digest the registry resolved \
-                     ({digest}), got {task}"
+                     ({digest}), got {ran}"
                 );
             }
         }

@@ -25,8 +25,10 @@
 //! The resource is the ARN the REQUEST addresses, built from the request alone, so the decision
 //! does not depend on whether that resource exists — which is also what keeps a refused call
 //! from telling an unauthorized caller what the account holds. A request that addresses no
-//! single resource of its own — a listing, whose answer is about the account — is judged
-//! against [`ANY_RESOURCE`], as IAM writes the resource of such a request.
+//! single resource of its own — a LISTING, whose answer is about every resource of one type —
+//! is judged on the ARN of that type with every id segment wildcarded
+//! ([`every_schedule_arn`], [`every_schedule_group_arn`]), as IAM writes the resource of such
+//! a request.
 //!
 //! This is the identity-based decision ALONE, which is the whole decision for a control-plane
 //! call of this service: no resource of EventBridge Scheduler carries a resource-based policy.
@@ -42,16 +44,37 @@ use super::caller_identity::{identity_denial, request_caller};
 /// of every action in "Actions defined by Amazon EventBridge Scheduler".
 pub const ACTION_PREFIX: &str = "scheduler";
 
-/// How IAM writes the resource of a request that addresses no single resource of its own —
-/// a listing, which is about the account rather than about one schedule.
-pub const ANY_RESOURCE: &str = "*";
+/// The label an ARN names EVERY resource of its type with: the wildcard the IAM policy
+/// language reads inside an ARN wherever an id segment stands.
+const EVERY: &str = "*";
+
+/// `arn:aws:scheduler:<region>:<account>:schedule/*/*` — every schedule the account holds in
+/// the region the request was signed for.
+///
+/// A LIST request addresses no single resource, so the ARN IAM judges it on is the one of the
+/// resource TYPE the action is published against — "Actions defined by Amazon EventBridge
+/// Scheduler" publishes the listing of schedules against the `schedule` type — with every id
+/// segment the type's ARN carries wildcarded. It is that ARN the refusal names, not the bare
+/// wildcard: a listing is about one type of resource rather than about anything at all.
+#[must_use]
+pub fn every_schedule_arn(region: &str) -> String {
+    super::schedule_arn(region, EVERY, EVERY)
+}
+
+/// `arn:aws:scheduler:<region>:<account>:schedule-group/*` — every schedule group the account
+/// holds in the region the request was signed for, which is the resource the listing of
+/// groups is judged on, read exactly as [`every_schedule_arn`] is.
+#[must_use]
+pub fn every_schedule_group_arn(region: &str) -> String {
+    super::schedule_group_arn(region, EVERY)
+}
 
 /// Why this caller may not make this request, or `None` when it may.
 ///
 /// `operation` is the operation's own name ([`::smithy_server_runtime::Operation::NAME`]), which
 /// names the action `scheduler:<OperationName>` this service publishes for it; `resource` is
-/// the ARN the request ADDRESSES, or [`ANY_RESOURCE`] for a request that addresses no single
-/// resource.
+/// the ARN the request ADDRESSES, or the wildcarded ARN of the resource type a listing is
+/// about ([`every_schedule_arn`]).
 ///
 /// Call it BEFORE this service's store is locked and before anything is resolved, so a refused
 /// call changes nothing and tells an unauthorized caller nothing about what the account holds.
@@ -237,7 +260,7 @@ mod tests {
             ),
         ];
         for (case, caller, permitted) in rows {
-            let answered = denial(&caller, &action, ANY_RESOURCE);
+            let answered = denial(&caller, &action, &every_schedule_arn("us-west-2"));
             assert_eq!(
                 answered.is_none(),
                 permitted,

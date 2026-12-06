@@ -93,7 +93,7 @@ pub mod invocation;
 pub mod pass_role;
 pub mod schedule_metrics;
 
-pub use caller_authorization::{caller_denial, ANY_RESOURCE};
+pub use caller_authorization::{caller_denial, every_schedule_arn, every_schedule_group_arn};
 pub use client_token::{missing_client_token_refusal, MISSING_CLIENT_TOKEN_REFUSAL};
 pub use dead_letter::RETRY_INTERVAL;
 pub(crate) use ecs_tags::ecs_tags_violation;

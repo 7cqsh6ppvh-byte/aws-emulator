@@ -15,11 +15,18 @@
 //! The rows span the class rather than one operation: there is one per operation this service
 //! binds (`smithy_query(query="digest")` lists twelve), so they differ along the action the
 //! request performs, the method and URI it is bound to, and the resource IAM judges it on — a
-//! schedule, a schedule group, the ARN a tagging request carries, and the `*` IAM writes for a
-//! listing, which addresses the account rather than one resource. Each row is driven three
+//! schedule, a schedule group, the ARN a tagging request carries, and the wildcarded ARN of a
+//! resource type IAM writes for a listing, which addresses every resource of that type rather
+//! than one. Each row is driven three
 //! times: by a caller whose documents DENY that one action, by a caller whose documents say
 //! nothing about this service at all, and by a caller granted every action of it — the two IAM
 //! reasons a refusal can rest on, and the grant that lifts both.
+//!
+//! A second table takes the two LISTINGS against the grants that do and do not cover them,
+//! because a listing is the one request whose resource is not an ARN the request itself
+//! carries: the vendor an action is prefaced by decides which service's grant applies, and the
+//! ARN the listing is judged on is the wildcarded one of the resource type it is about, so a
+//! grant scoped to one resource of that type does not cover it.
 //!
 //! The sibling suite `crate::pass_role_authorization` covers the other permission a request may
 //! need: the pass of a target's execution role, which is an action on a different resource.
@@ -47,8 +54,19 @@ const ACCESS_DENIED_STATUS: u16 = 403;
 /// The namespace this service publishes its IAM actions under.
 const ACTION_PREFIX: &str = "scheduler";
 
-/// How IAM writes the resource of a request that addresses no single resource of its own.
-const ANY_RESOURCE: &str = "*";
+/// How IAM writes the resource of a request that addresses no single resource of its own: the
+/// ARN of the resource TYPE the listing is about, with every id segment wildcarded.
+fn every_schedule_arn() -> String {
+    format!("arn:aws:scheduler:{REGION}:{}:schedule/*/*", account_id())
+}
+
+/// The same reading for the listing of schedule GROUPS.
+fn every_schedule_group_arn() -> String {
+    format!(
+        "arn:aws:scheduler:{REGION}:{}:schedule-group/*",
+        account_id()
+    )
+}
 
 /// The estate every row stands on: a schedule group, a schedule inside it, and the role those
 /// schedules name as their execution role.
@@ -405,13 +423,13 @@ fn rows() -> Vec<Row> {
             resource: schedule_arn(SCHEDULE),
         },
         Row {
-            // A listing addresses the account rather than one schedule, which is where IAM
-            // writes `*`.
+            // A listing addresses no single schedule, which is where IAM writes the ARN of
+            // the resource type with every id segment wildcarded.
             operation: "ListSchedules",
             method: "GET",
             uri: format!("/schedules?ScheduleGroup={GROUP}"),
             body: None,
-            resource: ANY_RESOURCE.to_string(),
+            resource: every_schedule_arn(),
         },
         Row {
             operation: "CreateScheduleGroup",
@@ -442,7 +460,7 @@ fn rows() -> Vec<Row> {
             method: "GET",
             uri: "/schedule-groups".to_string(),
             body: None,
-            resource: ANY_RESOURCE.to_string(),
+            resource: every_schedule_group_arn(),
         },
         Row {
             // A tagging request addresses the resource by the ARN it carries, so that ARN is
@@ -590,6 +608,164 @@ async fn every_operation_is_judged_on_its_own_action_and_resource() {
             status, 200,
             "case {case:?}: expected HTTP 200 once the action is granted, got {status} with \
              {body}"
+        );
+    }
+}
+
+/// One listing, the single grant in force on the caller that asks for it, and whether that
+/// grant covers it.
+struct ListingRow {
+    case: &'static str,
+    /// The operation's own name, which names the action it performs under this service's
+    /// namespace.
+    operation: &'static str,
+    uri: &'static str,
+    /// The resource IAM judges the listing on, which its refusal names.
+    resource: String,
+    /// The action the caller's one grant allows, as the document writes it.
+    granted_action: String,
+    /// The resource that grant is scoped to.
+    granted_resource: String,
+    served: bool,
+}
+
+/// The grants that do and do not cover each of this service's two listings.
+///
+/// The rows differ along what the rule generalises over: which listing is asked for, the
+/// VENDOR the granted action is prefaced by (this service's, another service's), the width the
+/// grant is written at (one action, the whole namespace, another action of the same namespace)
+/// and the resource it is scoped to (the type's wildcarded ARN, every resource, one resource
+/// of that type).
+fn listing_rows() -> Vec<ListingRow> {
+    let every_schedule = every_schedule_arn();
+    let every_group = every_schedule_group_arn();
+    let one_group_schedules = format!(
+        "arn:aws:scheduler:{REGION}:{}:schedule/{GROUP}/*",
+        account_id()
+    );
+    let schedules = |case, granted_action: String, granted_resource: String, served| ListingRow {
+        case,
+        operation: "ListSchedules",
+        uri: "/schedules",
+        resource: every_schedule.clone(),
+        granted_action,
+        granted_resource,
+        served,
+    };
+    let groups = |case, granted_action: String, granted_resource: String, served| ListingRow {
+        case,
+        operation: "ListScheduleGroups",
+        uri: "/schedule-groups",
+        resource: every_group.clone(),
+        granted_action,
+        granted_resource,
+        served,
+    };
+    vec![
+        schedules(
+            "this service's own action on every schedule of the account",
+            format!("{ACTION_PREFIX}:ListSchedules"),
+            every_schedule.clone(),
+            true,
+        ),
+        schedules(
+            "this service's whole namespace on every resource",
+            format!("{ACTION_PREFIX}:*"),
+            "*".to_string(),
+            true,
+        ),
+        schedules(
+            // The same action NAME, prefaced by another vendor: it is another service's
+            // action, so it grants nothing of this one.
+            "the same action name under another vendor",
+            "events:ListSchedules".to_string(),
+            "*".to_string(),
+            false,
+        ),
+        schedules(
+            "another action of this service's namespace",
+            format!("{ACTION_PREFIX}:GetSchedule"),
+            "*".to_string(),
+            false,
+        ),
+        schedules(
+            // The listing is about every schedule of the account, so a grant scoped to the
+            // schedules of ONE group does not cover it.
+            "this action scoped to one group's schedules",
+            format!("{ACTION_PREFIX}:ListSchedules"),
+            one_group_schedules,
+            false,
+        ),
+        groups(
+            "this service's own action on every group of the account",
+            format!("{ACTION_PREFIX}:ListScheduleGroups"),
+            every_group.clone(),
+            true,
+        ),
+        groups(
+            "the same action name under another vendor",
+            "events:ListScheduleGroups".to_string(),
+            "*".to_string(),
+            false,
+        ),
+        groups(
+            "this action scoped to one group",
+            format!("{ACTION_PREFIX}:ListScheduleGroups"),
+            group_arn(),
+            false,
+        ),
+    ]
+}
+
+/// RULE: a listing is served only where a grant of this service's OWN `scheduler:<Operation>`
+/// action covers the wildcarded ARN of the resource type the listing is about — the resource
+/// IAM judges a request that addresses no single resource on, and the one its refusal names.
+#[tokio::test]
+async fn a_listing_is_judged_on_every_resource_of_the_type_it_lists() {
+    for row in listing_rows() {
+        let case = row.case;
+        let action = format!("{ACTION_PREFIX}:{}", row.operation);
+        // A fresh emulator per row: the row's own grant is the only document in force.
+        let router = emulator();
+        let granting = document(vec![json!({
+            "Effect": "Allow",
+            "Action": row.granted_action,
+            "Resource": row.granted_resource,
+        })]);
+        let (key, principal) = given_user(&router, case, "listing-author", &granting).await;
+        let (status, body) = scheduler_as(&router, &key, "GET", row.uri, None).await;
+        if row.served {
+            assert_eq!(
+                status, 200,
+                "case {case:?} on {}: expected HTTP 200 for a grant that covers the listing, \
+                 got {status} with {body}",
+                row.operation
+            );
+            continue;
+        }
+        assert_eq!(
+            status, ACCESS_DENIED_STATUS,
+            "case {case:?} on {}: expected HTTP {ACCESS_DENIED_STATUS} for a grant that does \
+             not cover the listing, got {status} with {body}",
+            row.operation
+        );
+        assert_eq!(
+            error_code(&body),
+            ACCESS_DENIED,
+            "case {case:?} on {}: expected {ACCESS_DENIED}, got {body}",
+            row.operation
+        );
+        assert_eq!(
+            error_message(&body),
+            refusal(
+                &principal,
+                &action,
+                &row.resource,
+                &format!("because no identity-based policy allows the {action} action")
+            ),
+            "case {case:?} on {}: expected the refusal to name this service's action and the \
+             wildcarded ARN of the type it lists, got {body}",
+            row.operation
         );
     }
 }

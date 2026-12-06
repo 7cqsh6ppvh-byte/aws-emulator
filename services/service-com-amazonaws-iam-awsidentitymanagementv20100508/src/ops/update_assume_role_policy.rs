@@ -291,6 +291,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // Every action the document names, and every condition key it holds its grant under,
+        // names the SERVICE whose action or key it is: the policy language reads that vendor
+        // prefix wherever a document names an action, a trust policy included, so a bare
+        // operation name names the action of no service. The reading is the shared one every
+        // service storing an IAM policy document asks
+        // (`::service_common::iam_policy::states_unprefaced_action_or_condition`), the
+        // sentence is the fixed one AWS words it with, and a refused update leaves the
+        // document the role already held.
+        if ::service_common::iam_policy::states_unprefaced_action_or_condition(
+            &input.policy_document,
+        ) {
+            return Err(
+                UpdateAssumeRolePolicyErrorModeled::MalformedPolicyDocumentException(
+                    MalformedPolicyDocumentException {
+                        message: Some(
+                            ::service_common::iam_policy::ACTION_WITHOUT_VENDOR_MESSAGE
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The principals the document names are then read against the FORMS their principal
         // types admit: a value outside them names nobody, so the replacement would state a
         // trust nothing could exercise. The rule is the shared one every writer of this member

@@ -265,6 +265,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Every action the document names, and every condition key it holds its grant under,
+        // names the SERVICE whose action or key it is: the policy language reads that vendor
+        // prefix wherever a document names an action, a trust policy included, so a bare
+        // operation name names the action of no service. The reading is the shared one every
+        // service storing an IAM policy document asks
+        // (`::service_common::iam_policy::states_unprefaced_action_or_condition`), the
+        // sentence is the fixed one AWS words it with, and nothing is created.
+        if ::service_common::iam_policy::states_unprefaced_action_or_condition(
+            &input.assume_role_policy_document,
+        ) {
+            return Err(CreateRoleErrorModeled::MalformedPolicyDocumentException(
+                MalformedPolicyDocumentException {
+                    message: Some(
+                        ::service_common::iam_policy::ACTION_WITHOUT_VENDOR_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
         // A trust policy's statements name the parties the role trusts, and the policy language
         // keys each of them by the TYPE of party it is — so a value outside the forms its type
         // admits names nobody at all and the document states a trust nothing could exercise.
