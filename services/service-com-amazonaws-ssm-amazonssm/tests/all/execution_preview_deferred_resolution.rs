@@ -12,8 +12,8 @@
 //!    name or a runbook VERSION that resolves to nothing is not refused: the start is
 //!    served with a minted `ExecutionPreviewId`, the preview is persisted, and the miss is
 //!    reported by the PREVIEW, which reaches the terminal `Failed` status
-//!    (`ExecutionPreviewStatus` = Pending | InProgress | Success | Failed) stating why, with
-//!    no `ExecutionPreview` to report.
+//!    (`ExecutionPreviewStatus` = Pending | InProgress | Success | Failed) naming the CLASS
+//!    of the failure and stating why, with no `ExecutionPreview` to report.
 //! 2. What is wrong with the REQUEST itself is still refused HTTP 400 /
 //!    `ValidationException`, whether or not the runbook resolves — nothing has to resolve
 //!    for the target members of one request to be judged against each other.
@@ -59,6 +59,15 @@ const NO_RUNBOOK: &str = "Invalid input for field document name, expected valid 
 fn version_missing(name: &str, version: &str) -> String {
     format!("Document {name} version {version} does not exist.")
 }
+
+/// The failure class a preview of a document that does not resolve names: the error Systems
+/// Manager raises when the SSM document doesn't exist
+/// (`smithy_query(query="shape",shape="InvalidDocument")`).
+const INVALID_DOCUMENT: &str = "InvalidDocument";
+
+/// The failure class a preview whose runbook resolved but holds no such version names
+/// (`smithy_query(query="shape",shape="InvalidDocumentVersion")`).
+const INVALID_DOCUMENT_VERSION: &str = "InvalidDocumentVersion";
 
 /// A one-step Automation runbook declaring the parameter `Node`.
 fn runbook_content() -> Value {
@@ -153,10 +162,10 @@ fn work_out(engine: &Arc<engine::InMemoryEngine>) {
 }
 
 /// RULE 1: a start whose runbook or whose version of it resolves to nothing is SERVED, and
-/// the preview it minted ends `Failed` stating why — over every way a runbook fails to
-/// resolve: a name no document carries (three forms the modelled `DocumentName` pattern
-/// admits), a document of another type (two the catalogue publishes and one the account
-/// created), and a version number the runbook does not hold.
+/// the preview it minted ends `Failed` stating the CLASS of the failure and why — over every
+/// way a runbook fails to resolve: a name no document carries (three forms the modelled
+/// `DocumentName` pattern admits), a document of another type (two the catalogue publishes
+/// and one the account created), and a version number the runbook does not hold.
 #[tokio::test]
 async fn a_start_whose_runbook_resolves_to_nothing_is_served_and_the_preview_fails() {
     let (router, engine) = router_with_engine();
@@ -177,52 +186,62 @@ async fn a_start_whose_runbook_resolves_to_nothing_is_served_and_the_preview_fai
     )
     .await;
 
-    // One row per way the preview has nothing to work out: the start's body, and the reason
-    // the failed preview must state.
-    let rows: Vec<(&str, Value, String)> = vec![
+    // One row per way the preview has nothing to work out: the start's body, the reason the
+    // failed preview must state, and the class of the failure it must name — the error code
+    // Systems Manager raises for a document that does not resolve and for a version it does
+    // not hold.
+    let rows: Vec<(&str, Value, String, &str)> = vec![
         (
             "a three-character name no document carries",
             json!({"DocumentName": "abc"}),
             document_missing("abc"),
+            INVALID_DOCUMENT,
         ),
         (
             "a dotted, hyphenated and underscored name no document carries",
             json!({"DocumentName": "no_such.runbook-9"}),
             document_missing("no_such.runbook-9"),
+            INVALID_DOCUMENT,
         ),
         (
             "a long name no document carries",
             json!({"DocumentName": "N".repeat(128)}),
             document_missing(&"N".repeat(128)),
+            INVALID_DOCUMENT,
         ),
         (
             "a published command document, which has no execution to preview",
             json!({"DocumentName": PUBLISHED_COMMAND}),
             NO_RUNBOOK.to_string(),
+            INVALID_DOCUMENT,
         ),
         (
             "a published session document",
             json!({"DocumentName": PUBLISHED_SESSION}),
             NO_RUNBOOK.to_string(),
+            INVALID_DOCUMENT,
         ),
         (
             "a command document the account itself created",
             json!({"DocumentName": "AccountCommand"}),
             NO_RUNBOOK.to_string(),
+            INVALID_DOCUMENT,
         ),
         (
             "a version number the runbook does not hold",
             json!({"DocumentName": "Resolving", "DocumentVersion": "7"}),
             version_missing("Resolving", "7"),
+            INVALID_DOCUMENT_VERSION,
         ),
         (
             "a far larger version number it does not hold either",
             json!({"DocumentName": "Resolving", "DocumentVersion": "4096"}),
             version_missing("Resolving", "4096"),
+            INVALID_DOCUMENT_VERSION,
         ),
     ];
 
-    for (case, body, says) in rows {
+    for (case, body, says, class) in rows {
         let held = stored(&engine);
         let id = started(&router, case, &body).await;
         assert_eq!(
@@ -239,9 +258,10 @@ async fn a_start_whose_runbook_resolves_to_nothing_is_served_and_the_preview_fai
             (
                 pending["Status"].as_str(),
                 pending["StatusMessage"].as_str(),
+                pending["StatusCode"].as_str(),
                 pending["EndedAt"].as_str(),
             ),
-            (Some("Pending"), None, None),
+            (Some("Pending"), None, None, None),
             "case {case:?}: expected a preview nothing has worked out yet, got {pending}"
         );
 
@@ -257,6 +277,11 @@ async fn a_start_whose_runbook_resolves_to_nothing_is_served_and_the_preview_fai
             failed["StatusMessage"].as_str(),
             Some(says.as_str()),
             "case {case:?}: expected the failure to state {says:?}, got {failed}"
+        );
+        assert_eq!(
+            failed["StatusCode"].as_str(),
+            Some(class),
+            "case {case:?}: expected the failure class {class:?}, got {failed}"
         );
         assert_eq!(
             failed["ExecutionPreviewId"].as_str(),
@@ -363,10 +388,12 @@ async fn a_start_that_resolves_still_reaches_success() {
         assert_eq!(
             (
                 reported["Status"].as_str(),
-                reported["StatusMessage"].as_str()
+                reported["StatusMessage"].as_str(),
+                reported["StatusCode"].as_str()
             ),
-            (Some("Success"), None),
-            "case {case:?}: expected the preview to have been worked out, got {reported}"
+            (Some("Success"), None, None),
+            "case {case:?}: expected the preview to have been worked out, with no failure \
+             class to name, got {reported}"
         );
         assert_eq!(
             reported["ExecutionPreview"]["Automation"]["StepPreviews"]["NonMutating"].as_i64(),

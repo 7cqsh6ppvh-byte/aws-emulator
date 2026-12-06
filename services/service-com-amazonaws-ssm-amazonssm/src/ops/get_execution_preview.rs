@@ -172,6 +172,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             execution_preview_id: Some(held.preview_id.clone()),
             status: Some(held.status.clone()),
             status_message: held.status_message.clone(),
+            // The class of the failure that stopped the preview being worked out, which the
+            // clock wrote beside the message when it made the preview due
+            // (`crate::state::execution_previews::ExecutionPreviewRecord::status_code`): a
+            // preview that was worked out failed at nothing, so it carries no class.
+            status_code: held.status_code.clone(),
             ended_at: held.ended_at().map(crate::state::wire_instant),
             execution_preview: held.execution_preview(),
         })

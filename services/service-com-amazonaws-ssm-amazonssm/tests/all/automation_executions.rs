@@ -1242,23 +1242,23 @@ async fn a_rate_controlled_start_runs_one_execution_per_target_value() {
             json!(values),
             "case {case:?}: expected the values the targets resolved to, got {parent}"
         );
-        // A rate-controlled parent walks no step itself, and yet it reports the runbook's
-        // steps as its own: one entry per declared step, in the runbook's order, each
-        // carrying what the children did with that step.
+        // A rate-controlled parent walks no step itself: what it reports is the fan-out —
+        // one `aws:executeAutomation` step per resolved target, named by the target's own
+        // value.
         assert_eq!(
             parent["StepExecutions"]
                 .as_array()
                 .cloned()
                 .unwrap_or_default()
                 .iter()
-                .map(|step| text(step, "StepName"))
-                .collect::<Vec<String>>(),
-            vec![
-                "decide".to_string(),
-                "wait".to_string(),
-                "unrunnable".to_string()
-            ],
-            "case {case:?}: expected the parent to report the runbook's steps, got {parent}"
+                .map(|step| (text(step, "StepName"), text(step, "Action")))
+                .collect::<Vec<(String, String)>>(),
+            values
+                .iter()
+                .map(|value| ((*value).to_string(), "aws:executeAutomation".to_string()))
+                .collect::<Vec<(String, String)>>(),
+            "case {case:?}: expected the parent to report one fan-out step per target, got \
+             {parent}"
         );
 
         // The children: one per value, each naming its parent and bound to its own value.

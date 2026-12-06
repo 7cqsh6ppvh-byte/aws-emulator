@@ -210,7 +210,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The runbook this is a preview OF, or why there is none: a name this endpoint
         // holds no document under is that READ's own miss, worded the way this service
         // words a document miss; a document of another type exists but has no execution to
-        // preview, so there is no Automation runbook of that name.
+        // preview, so there is no Automation runbook of that name. Either miss is the one
+        // failure CLASS Systems Manager raises for a document that does not resolve
+        // (`crate::state::execution_previews::STATUS_CODE_INVALID_DOCUMENT`), which is what
+        // the preview reports beside the sentence.
+        let unresolved_document = |message: String| {
+            crate::state::execution_previews::PreviewFailure::new(
+                crate::state::execution_previews::STATUS_CODE_INVALID_DOCUMENT,
+                message,
+            )
+        };
         let runbook = match held {
             Some(document)
                 if document.document_type
@@ -218,9 +227,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 Ok(document)
             }
-            Some(_) => Err(crate::state::automation::RUNBOOK_NOT_FOUND_MESSAGE.to_string()),
-            None => Err(crate::state::document_not_found_message(
-                &input.document_name,
+            Some(_) => Err(unresolved_document(
+                crate::state::automation::RUNBOOK_NOT_FOUND_MESSAGE.to_string(),
+            )),
+            None => Err(unresolved_document(
+                crate::state::document_not_found_message(&input.document_name),
             )),
         };
         // The version of it this start reads, or why the runbook holds none of that number.
@@ -229,12 +240,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(Clone::clone)
             .and_then(|document| match document.select(requested_version) {
                 Some(version) => Ok((document, version)),
-                None => Err(
+                None => Err(crate::state::execution_previews::PreviewFailure::new(
+                    crate::state::execution_previews::STATUS_CODE_INVALID_DOCUMENT_VERSION,
                     crate::state::automation::runbook_version_not_found_message(
                         &document.name,
                         requested_version,
                     ),
-                ),
+                )),
             });
         // A runbook, or a version of it, that resolves to NOTHING is not a refusal of this
         // start: the start answers with the id of a preview nothing has worked out yet, and
@@ -255,6 +267,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         document_version: requested_version.to_string(),
                         status: crate::state::execution_previews::STATUS_PENDING.to_string(),
                         status_message: None,
+                        status_code: None,
                         started_at: now,
                         ready_at: now + crate::state::execution_previews::COMPLETION_DELAY,
                         computed: crate::state::execution_previews::ComputedPreview::default(),
@@ -330,6 +343,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // (`crate::state::execution_previews::COMPLETION_DELAY`).
             status: crate::state::execution_previews::STATUS_PENDING.to_string(),
             status_message: None,
+            status_code: None,
             started_at: now,
             ready_at: now + crate::state::execution_previews::COMPLETION_DELAY,
             computed,

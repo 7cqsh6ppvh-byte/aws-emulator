@@ -348,6 +348,23 @@ const SESSION_REASON_PATTERN: &str = "^.{1,256}$";
 /// the band is refused for the ceiling AND for this expression.
 const SESSION_FILTER_VALUE_PATTERN: &str = "^.{1,400}$";
 
+/// The id a Session Manager session is addressed by, as the live service publishes it: this
+/// checkout's model bounds `SessionId` by its length alone and declares no expression
+/// (`smithy_query(query="shape",shape="SessionId")`: `length 1..96`), while the service holds
+/// the value to the grammar a session id is spelled with — the alphanumerics and the
+/// punctuation a principal's name and the draw appended to it carry — and publishes that
+/// expression with the whole-value pair it is written in.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-resume-session-id-length-bound` step `task#3`): a `ResumeSession` whose `SessionId` is
+/// EMPTY breaks the floor and this expression at once and is refused with TWO clauses about
+/// that one member, the floor first and the expression second.
+///
+/// Every id this service mints for a session is inside it
+/// (`crate::state::sessions::mint_session_id` draws alphanumerics, `-`, `_`, `.` and `@`), so
+/// no session a caller was handed is refused by it.
+const SESSION_ID_PATTERN: &str = "^[a-zA-Z0-9-_:+@.=,]{1,105}$";
+
 /// The step name a per-node Run Command read asks about, as the live service publishes it for
 /// `GetCommandInvocation`'s own `PluginName` parameter: this checkout's model bounds
 /// `CommandPluginName` by a length FLOOR alone and declares neither a ceiling nor an
@@ -471,6 +488,7 @@ const PUBLISHED_AS_DECLARED: &[&str] = &[
     SESSION_TARGET_PATTERN,
     SESSION_REASON_PATTERN,
     SESSION_FILTER_VALUE_PATTERN,
+    SESSION_ID_PATTERN,
     COMMAND_PLUGIN_NAME_PATTERN,
     COMMAND_FILTER_VALUE_PATTERN,
     MAINTENANCE_WINDOW_ID_PATTERN,
@@ -876,6 +894,21 @@ const SESSION_FILTER_VALUE: &[Constraint] = &[
     Constraint::Pattern(SESSION_FILTER_VALUE_PATTERN),
 ];
 
+/// `com.amazonaws.ssm#SessionId`: the band the model declares for a session's id, then the
+/// grammar the live service publishes for it ([`SESSION_ID_PATTERN`]) — the LENGTH FIRST, the
+/// ceiling before the floor, which is the order every other member of the session plane
+/// stated as a band and an expression states them in ([`CONNECTION_STATUS_TARGET`],
+/// [`SESSION_REASON`], [`SESSION_FILTER_VALUE`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-resume-session-id-length-bound` step `task#3`): an EMPTY `SessionId` is refused with
+/// TWO clauses about that one member, the floor first and the expression second.
+const SESSION_ID: &[Constraint] = &[
+    Constraint::MaxLength(96),
+    Constraint::MinLength(1),
+    Constraint::Pattern(SESSION_ID_PATTERN),
+];
+
 /// `com.amazonaws.ssm#CommandPluginName`: the expression the live service publishes for the
 /// step name ([`COMMAND_PLUGIN_NAME_PATTERN`]), then the band it holds that name to — the
 /// ceiling the model declares none of, and the floor it does. The expression first, which is
@@ -1215,6 +1248,22 @@ const STATED_SHAPES: &[StatedShape] = &[
         members: &["reason"],
         operations: &["StartSession"],
         constraints: SESSION_REASON,
+    },
+    StatedShape {
+        // The one parameter of this model that carries a session's id. The grammar belongs
+        // to the SHAPE — a session id is spelled the same way wherever one is carried — so
+        // the row holds for every member targeting it, in any operation.
+        shapes: &["com.amazonaws.ssm#SessionId"],
+        declared: Declared {
+            pattern: None,
+            min_length: Some(1),
+            max_length: Some(96),
+            min_value: None,
+            max_value: None,
+        },
+        members: &[],
+        operations: &[],
+        constraints: SESSION_ID,
     },
     StatedShape {
         shapes: &["com.amazonaws.ssm#CommandPluginName"],

@@ -70,6 +70,47 @@ pub const STATUS_SUCCESS: &str = "Success";
 /// the reason as its `StatusMessage`.
 pub const STATUS_FAILED: &str = "Failed";
 
+/// The failure class a preview of a runbook this endpoint holds no document for reaches:
+/// the error Systems Manager raises when "the specified SSM document doesn't exist"
+/// (`InvalidDocument`), which is the class of a document that resolves to nothing and of a
+/// document of that name that is no Automation runbook — the same miss either way.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-start-execution-preview-nonexistent-document` step `task#2`): a preview of a document
+/// name nothing holds is reported with this token as its `StatusCode`.
+pub const STATUS_CODE_INVALID_DOCUMENT: &str = "InvalidDocument";
+
+/// The failure class a preview whose runbook resolved but holds no such version reaches: the
+/// error Systems Manager raises when "the document version isn't valid or doesn't exist"
+/// (`InvalidDocumentVersion`).
+pub const STATUS_CODE_INVALID_DOCUMENT_VERSION: &str = "InvalidDocumentVersion";
+
+/// Why a preview could not be worked out: the CLASS of the failure that stopped it and the
+/// sentence that states it.
+///
+/// The class is the error code Systems Manager raises for that failure
+/// ([`STATUS_CODE_INVALID_DOCUMENT`] and its sibling) — a fixed token naming what went
+/// wrong, carrying nothing of the request — and the sentence is what the read reports as the
+/// preview's `StatusMessage`. The two are recorded together so a read cannot report one
+/// without the other.
+#[derive(Debug, Clone)]
+pub struct PreviewFailure {
+    /// The failure class, as the read reports it.
+    pub code: String,
+    /// What went wrong, in the words this service words that miss with.
+    pub message: String,
+}
+
+impl PreviewFailure {
+    /// A failure of class `code` stating `message`.
+    pub fn new(code: &str, message: String) -> Self {
+        Self {
+            code: code.to_string(),
+            message,
+        }
+    }
+}
+
 /// How long after a start the service has the preview worked out: the one transition this
 /// emulator owes a `StartExecutionPreview`, from `Pending` to `Success`. The same span this
 /// service's other asynchronous start owes ([`super::automation::PICKUP_DELAY`]), so a
@@ -177,7 +218,7 @@ pub const NON_MUTATING_ACTIONS: &[&str] = &[
 /// this service does not see, and so are [`IMPACT_UNDETERMINED`] (same reference, same
 /// classification).
 pub const UNDETERMINED_ACTIONS: &[&str] = &[
-    "aws:executeAutomation",
+    super::automation::ACTION_EXECUTE_AUTOMATION,
     "aws:executeScript",
     "aws:executeStateMachine",
     "aws:invokeLambdaFunction",
@@ -618,6 +659,11 @@ pub struct ExecutionPreviewRecord {
     /// (`GetExecutionPreviewResponse$StatusMessage`); `None` while there is nothing
     /// supplemental to report.
     pub status_message: Option<String>,
+    /// The token naming the CLASS of the failure that stopped this preview being worked out
+    /// ([`PreviewFailure::code`]), which the read reports beside the status and the message;
+    /// `None` for a preview that has not failed. Written by the clock, with the message, at
+    /// the instant the preview was due ([`Self::materialize_due`]).
+    pub status_code: Option<String>,
     /// When the start persisted this preview.
     pub started_at: SystemTime,
     /// When the service has the preview worked out ([`COMPLETION_DELAY`]), which is the
@@ -629,8 +675,9 @@ pub struct ExecutionPreviewRecord {
     /// resolved to nothing — or `None` for a preview that was worked out.
     ///
     /// A preview holding one reaches [`STATUS_FAILED`] rather than [`STATUS_SUCCESS`] when
-    /// the clock makes it due, and states this reason as its status message.
-    pub failure: Option<String>,
+    /// the clock makes it due, and states this failure's class and sentence as its status
+    /// code and status message.
+    pub failure: Option<PreviewFailure>,
 }
 
 impl ExecutionPreviewRecord {
@@ -639,7 +686,8 @@ impl ExecutionPreviewRecord {
     /// The ONE transition a start owes: a preview the service has had time to work out is
     /// `Success` from the instant it was DUE, so its `EndedAt` is that instant rather than
     /// whenever a read happened to arrive. A preview there was nothing to work out for
-    /// ([`Self::failure`]) reaches [`STATUS_FAILED`] at that same instant, stating why.
+    /// ([`Self::failure`]) reaches [`STATUS_FAILED`] at that same instant, stating the class
+    /// of the failure that stopped it and why.
     pub fn materialize_due(&mut self, now: SystemTime) {
         if self.status != STATUS_PENDING || now < self.ready_at {
             return;
@@ -647,7 +695,8 @@ impl ExecutionPreviewRecord {
         match &self.failure {
             Some(why) => {
                 self.status = STATUS_FAILED.to_string();
-                self.status_message = Some(why.clone());
+                self.status_message = Some(why.message.clone());
+                self.status_code = Some(why.code.clone());
             }
             None => self.status = STATUS_SUCCESS.to_string(),
         }

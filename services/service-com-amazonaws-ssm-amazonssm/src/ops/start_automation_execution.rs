@@ -458,19 +458,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => token.to_string(),
             None => store.mint_automation_id(),
         };
-        // Every execution holds one step record per step the runbook declares, its own —
-        // the parent of a rate-controlled automation included, which reports those steps as
-        // its children perform them ([`crate::state::automation`]) rather than walking them
-        // itself.
-        let own_steps: Vec<crate::state::automation::StepExecutionRecord> = steps
-            .iter()
-            .map(|definition| {
-                crate::state::automation::StepExecutionRecord::pending(
-                    definition.clone(),
-                    store.mint_automation_id(),
-                )
-            })
-            .collect();
+        // An execution that walks the runbook itself holds one step record per step the
+        // runbook declares. A RATE-CONTROLLED start walks nothing itself: it fans the target
+        // parameter out over the values its targets resolved to, one child execution per
+        // value, so its own step executions are those invocations — one
+        // `aws:executeAutomation` step per target, named by the target's value and carrying
+        // the resolved target parameter bound to it
+        // (`crate::state::automation::StepExecutionRecord::fan_out`) — and each child holds
+        // the runbook's own steps.
+        let own_steps: Vec<crate::state::automation::StepExecutionRecord> =
+            if resolved_target_values.is_empty() {
+                steps
+                    .iter()
+                    .map(|definition| {
+                        crate::state::automation::StepExecutionRecord::pending(
+                            definition.clone(),
+                            store.mint_automation_id(),
+                        )
+                    })
+                    .collect()
+            } else {
+                resolved_target_values
+                    .iter()
+                    .map(|value| {
+                        crate::state::automation::StepExecutionRecord::fan_out(
+                            value,
+                            target_parameter_name,
+                            store.mint_automation_id(),
+                        )
+                    })
+                    .collect()
+            };
         let mut record = crate::state::automation::AutomationExecutionRecord {
             execution_id: execution_id.clone(),
             region: region.clone(),

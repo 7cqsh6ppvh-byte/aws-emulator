@@ -17,7 +17,7 @@
 //! members the start names — rather than the one start a recorded unit happened to make.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -208,8 +208,12 @@ async fn reported(router: &MultiServiceRouter, case: &str, execution_id: &str) -
 }
 
 /// An instant well in the past, which is what the clock is moved to below.
+///
+/// FIXED rather than taken from the clock, so every execution one [`pick_up`] moves is moved
+/// to the SAME instant: a report ordered by start time then reads the executions it released
+/// in their own order rather than in an order decided by how fast the host ran.
 fn long_ago() -> SystemTime {
-    SystemTime::now() - Duration::from_secs(3_600)
+    SystemTime::UNIX_EPOCH
 }
 
 /// Let the clock reach the pickup every execution of the Region is waiting for.
@@ -506,12 +510,14 @@ async fn an_execution_reports_the_error_threshold_it_runs_with() {
     );
 }
 
-/// RULE: a rate-controlled execution reports the runbook's steps as its own step executions
-/// — one entry per step the runbook declares, in the runbook's order, each summarising what
-/// the children have done with that step — beside the summary of the children it started.
+/// RULE: a rate-controlled execution reports the FAN-OUT as its own step executions — one
+/// `aws:executeAutomation` entry per resolved target, named by the target's value and
+/// carrying the resolved target parameter bound to it, each reporting where the child it
+/// invoked stands — beside the summary of the children it started.
 ///
 /// The rows differ along how many target values the start resolves, which is how many
-/// children walk the runbook under the one parent.
+/// children walk the runbook under the one parent, and so how many fan-out steps the parent
+/// reports.
 #[tokio::test]
 async fn a_rate_controlled_execution_reports_the_steps_its_children_walk() {
     let (router, engine) = service();
@@ -537,24 +543,38 @@ async fn a_rate_controlled_execution_reports_the_steps_its_children_walk() {
         )
         .await;
 
-        // Before the service picks anything up: the runbook's steps, in its order, none of
-        // them begun, and one target counted per resolved value.
+        // Before the service picks anything up: one fan-out step per resolved target, in
+        // the order the targets resolved, none of them begun, and one target counted per
+        // resolved value.
         let parent = read(&router, case, &id).await;
         assert_eq!(
             steps(&parent),
-            vec![
-                (
-                    "first".to_string(),
-                    "aws:sleep".to_string(),
+            values
+                .iter()
+                .map(|value| (
+                    (*value).to_string(),
+                    "aws:executeAutomation".to_string(),
                     "Pending".to_string()
-                ),
-                (
-                    "second".to_string(),
-                    "aws:sleep".to_string(),
-                    "Pending".to_string()
-                ),
-            ],
-            "case {case:?}: expected the runbook's steps, none begun, got {parent}"
+                ))
+                .collect::<Vec<(String, String, String)>>(),
+            "case {case:?}: expected one fan-out step per target, none begun, got {parent}"
+        );
+        // "Fully-resolved values passed into the step before execution": the target
+        // parameter bound to that step's own target value.
+        assert_eq!(
+            parent["StepExecutions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|step| step["Inputs"].clone())
+                .collect::<Vec<Value>>(),
+            values
+                .iter()
+                .map(|value| json!({"Node": value}))
+                .collect::<Vec<Value>>(),
+            "case {case:?}: expected each fan-out step to carry its resolved target \
+             parameter, got {parent}"
         );
         assert_eq!(
             parent["TargetsSummary"]["TotalCount"],
@@ -584,12 +604,12 @@ async fn a_rate_controlled_execution_reports_the_steps_its_children_walk() {
                 .into_iter()
                 .map(|(name, _, status)| (name, status))
                 .collect::<Vec<(String, String)>>(),
-            vec![
-                ("first".to_string(), "Success".to_string()),
-                ("second".to_string(), "Success".to_string()),
-            ],
-            "case {case:?}: expected each step to carry what the children did with it, got \
-             {parent}"
+            values
+                .iter()
+                .map(|value| ((*value).to_string(), "Success".to_string()))
+                .collect::<Vec<(String, String)>>(),
+            "case {case:?}: expected each fan-out step to report where its child got to, \
+             got {parent}"
         );
         assert_eq!(
             parent["TargetsSummary"]["SuccessfulCount"],

@@ -17,7 +17,32 @@ pub struct GetExecutionPreviewInput {
     pub execution_preview_id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ssm#GetExecutionPreviewResponse")]
+/// `GetExecutionPreview`'s response, with its schema and codec written out instead of
+/// derived.
+///
+/// WHY: the response Systems Manager really sends for a preview that could not be worked out
+/// carries a top-level `StatusCode` naming the failure class beside the status and the
+/// message, and the on-disk model declares no such member
+/// (`smithy_query(query="shape",shape="GetExecutionPreviewResponse")` reports
+/// `ExecutionPreviewId`, `EndedAt`, `Status`, `StatusMessage` and `ExecutionPreview` and
+/// nothing else), so the model is stale here. `#[smithy_macros::smithy(shape = ...)]` derives
+/// a structure's schema and codec from the model's member list and admits EXACTLY that list —
+/// a Rust field with no member behind it is a compile error — so a member the service reports
+/// and the model omits cannot be declared through the derive at all.
+///
+/// Everything mirrors the macro's output: one `M_<MEMBER>` schema per member (index =
+/// position in the member list), the `SCHEMA` naming them in that order, the
+/// `GET_EXECUTION_PREVIEW_OUTPUT_SCHEMA` alias and the serialize/deserialize pair. The
+/// model's own members keep the indices the model gives them, and the member the model omits
+/// is appended LAST with its shape id in [`RECORDED_NAMESPACE`] rather than in the service's
+/// own, so it can neither claim to be modelled nor collide with a member a later model
+/// refresh may declare — a refresh then only has to move it into place and put the derive
+/// back. It is the same arrangement this crate already makes for the one member a document's
+/// description carries beyond the model's ([`super::document_description_wire`]).
+///
+/// The constraint traits, the `@http` chain and `@jsonName` are deliberately absent, for the
+/// reason the derive's own output would be inert here: the validating walk runs on operation
+/// INPUTS only, and nothing of this structure is bound anywhere but the body.
 #[derive(Debug, Clone, Default)]
 pub struct GetExecutionPreviewOutput {
     pub execution_preview_id: Option<String>,
@@ -25,6 +50,175 @@ pub struct GetExecutionPreviewOutput {
     pub status: Option<String>,
     pub status_message: Option<String>,
     pub execution_preview: Option<ExecutionPreview>,
+    /// `StatusCode`: the token naming the class of the failure that stopped the preview
+    /// being worked out — the member the recorded read carries and the model does not
+    /// declare.
+    pub status_code: Option<String>,
+}
+
+/// The namespace a member the on-disk model does not declare has its own shape id in: NOT
+/// this service's own, so a hand-written member can never be mistaken for a modelled one.
+///
+/// The member schema below takes this constant for its namespace. Its ABSOLUTE id is still
+/// written out as one literal, because a shape id is built in a `const` and the absolute form
+/// cannot be concatenated there — keep the two spellings of the namespace in step.
+const RECORDED_NAMESPACE: &str = "com.amazonaws.ssm.recorded";
+
+#[allow(non_upper_case_globals)]
+impl GetExecutionPreviewOutput {
+    const NAMESPACE: &'static str = "com.amazonaws.ssm";
+
+    pub const M_EXECUTION_PREVIEW_ID: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.ssm#GetExecutionPreviewResponse$ExecutionPreviewId",
+                Self::NAMESPACE,
+                "ExecutionPreviewId",
+            ),
+            ::aws_smithy_schema::ShapeType::String,
+            "ExecutionPreviewId",
+            0,
+        );
+
+    pub const M_ENDED_AT: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.ssm#GetExecutionPreviewResponse$EndedAt",
+                Self::NAMESPACE,
+                "EndedAt",
+            ),
+            ::aws_smithy_schema::ShapeType::Timestamp,
+            "EndedAt",
+            1,
+        );
+
+    pub const M_STATUS: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_member(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.ssm#GetExecutionPreviewResponse$Status",
+            Self::NAMESPACE,
+            "Status",
+        ),
+        ::aws_smithy_schema::ShapeType::String,
+        "Status",
+        2,
+    );
+
+    pub const M_STATUS_MESSAGE: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.ssm#GetExecutionPreviewResponse$StatusMessage",
+                Self::NAMESPACE,
+                "StatusMessage",
+            ),
+            ::aws_smithy_schema::ShapeType::String,
+            "StatusMessage",
+            3,
+        );
+
+    pub const M_EXECUTION_PREVIEW: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.ssm#GetExecutionPreviewResponse$ExecutionPreview",
+                Self::NAMESPACE,
+                "ExecutionPreview",
+            ),
+            ::aws_smithy_schema::ShapeType::Union,
+            "ExecutionPreview",
+            4,
+        );
+
+    /// The member the model does NOT declare, appended after the modelled ones; see
+    /// [`RECORDED_NAMESPACE`].
+    pub const M_STATUS_CODE: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.ssm.recorded#GetExecutionPreviewResponse$StatusCode",
+                RECORDED_NAMESPACE,
+                "StatusCode",
+            ),
+            ::aws_smithy_schema::ShapeType::String,
+            "StatusCode",
+            5,
+        );
+
+    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.ssm#GetExecutionPreviewResponse",
+            Self::NAMESPACE,
+            "GetExecutionPreviewResponse",
+        ),
+        ::aws_smithy_schema::ShapeType::Structure,
+        &[
+            &Self::M_EXECUTION_PREVIEW_ID,
+            &Self::M_ENDED_AT,
+            &Self::M_STATUS,
+            &Self::M_STATUS_MESSAGE,
+            &Self::M_EXECUTION_PREVIEW,
+            &Self::M_STATUS_CODE,
+        ],
+    );
+}
+
+pub static GET_EXECUTION_PREVIEW_OUTPUT_SCHEMA: &::aws_smithy_schema::Schema =
+    &GetExecutionPreviewOutput::SCHEMA;
+
+impl ::aws_smithy_schema::serde::SerializableStruct for GetExecutionPreviewOutput {
+    fn serialize_members(
+        &self,
+        s: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        // Every member of this shape is optional, so each one is written only when the
+        // projection supplied it — the derive's `is_option` split.
+        if let Some(value) = self.execution_preview_id.as_ref() {
+            s.write_string(&Self::M_EXECUTION_PREVIEW_ID, value.as_str())?;
+        }
+        if let Some(value) = self.ended_at.as_ref() {
+            s.write_timestamp(&Self::M_ENDED_AT, value)?;
+        }
+        if let Some(value) = self.status.as_ref() {
+            s.write_string(&Self::M_STATUS, value.as_str())?;
+        }
+        if let Some(value) = self.status_message.as_ref() {
+            s.write_string(&Self::M_STATUS_MESSAGE, value.as_str())?;
+        }
+        if let Some(value) = self.execution_preview.as_ref() {
+            s.write_struct(&Self::M_EXECUTION_PREVIEW, value)?;
+        }
+        if let Some(value) = self.status_code.as_ref() {
+            s.write_string(&Self::M_STATUS_CODE, value.as_str())?;
+        }
+        Ok(())
+    }
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for GetExecutionPreviewOutput {
+    fn deserialize(
+        d: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        let mut out = Self::default();
+        d.read_struct(&Self::SCHEMA, &mut |member, d| {
+            match member.member_index() {
+                Some(0) => {
+                    out.execution_preview_id =
+                        Some(d.read_string(&Self::M_EXECUTION_PREVIEW_ID)?)
+                }
+                Some(1) => out.ended_at = Some(d.read_timestamp(&Self::M_ENDED_AT)?),
+                Some(2) => out.status = Some(d.read_string(&Self::M_STATUS)?),
+                Some(3) => {
+                    out.status_message = Some(d.read_string(&Self::M_STATUS_MESSAGE)?)
+                }
+                Some(4) => {
+                    out.execution_preview = Some(
+                        <ExecutionPreview as ::aws_smithy_schema_server::DeserializableStruct>::deserialize(d)?,
+                    )
+                }
+                Some(5) => out.status_code = Some(d.read_string(&Self::M_STATUS_CODE)?),
+                _ => {}
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.ssm#ExecutionPreview")]

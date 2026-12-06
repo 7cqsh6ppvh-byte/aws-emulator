@@ -295,6 +295,14 @@ pub const ACTION_WAIT_FOR_PROPERTY: &str = "aws:waitForAwsResourceProperty";
 /// because every step inside a loop is a step of this same runbook.
 pub const ACTION_LOOP: &str = "aws:loop";
 
+/// The `aws:executeAutomation` action: it "runs a secondary automation by calling a
+/// secondary runbook" (same reference), which is the action a RATE-CONTROLLED automation
+/// fans its target parameter out with — one such step per target, each invoking the child
+/// execution that runs the runbook for that target
+/// ([`StepExecutionRecord::fan_out`]). Nothing dispatches it from a runbook's own content:
+/// an `aws:executeAutomation` a runbook declares is walked as any other action is.
+pub const ACTION_EXECUTE_AUTOMATION: &str = "aws:executeAutomation";
+
 /// The actions whose work a HOST run performs rather than the walk: the walk resolves the
 /// step's inputs and parks at it ([`Walked::Pending`]), and [`actions`] runs it.
 ///
@@ -736,6 +744,55 @@ impl StepExecutionRecord {
         }
     }
 
+    /// The step execution a RATE-CONTROLLED automation's parent records for ONE of the
+    /// targets it fanned its target parameter out over: the invocation of the child
+    /// execution that runs the runbook for that target.
+    ///
+    /// Such a parent walks no step of the runbook itself — the runbook is walked once per
+    /// target, by the children — so what its own step executions report is the fan-out, not
+    /// the runbook: "the action this step performs" is the one that runs a secondary
+    /// automation ([`ACTION_EXECUTE_AUTOMATION`]), "the name of this execution step" is the
+    /// target's own value, and the step's "fully-resolved values passed into the step before
+    /// execution" (`StepExecution$Inputs`) are the target parameter bound to that value —
+    /// which is the one thing that differs per target
+    /// ([`AutomationExecutionRecord::child`] binds the same value in the child's
+    /// parameters). The inputs are resolved by the FAN-OUT rather than by a walk, so they
+    /// are on the record from the start.
+    ///
+    /// A start that names no target parameter has no parameter to bind, so such a step
+    /// carries no resolved input; the fan-out itself is what the step reports either way.
+    pub fn fan_out(
+        target: &str,
+        target_parameter_name: Option<&str>,
+        step_execution_id: String,
+    ) -> Self {
+        let mut inputs: BTreeMap<String, String> = BTreeMap::new();
+        if let Some(name) = target_parameter_name {
+            inputs.insert(name.to_string(), target.to_string());
+        }
+        Self {
+            inputs,
+            ..Self::pending(
+                runbook::RunbookStep {
+                    name: target.to_string(),
+                    action: ACTION_EXECUTE_AUTOMATION.to_string(),
+                    // The step's DECLARATION is the fan-out's, not a runbook's: nothing
+                    // declared it, so it names no flow member, no window and no output, and
+                    // the values it was resolved with are the ones above.
+                    inputs: Map::new(),
+                    next_step: None,
+                    is_end: None,
+                    on_failure: None,
+                    is_critical: None,
+                    max_attempts: None,
+                    timeout_seconds: None,
+                    outputs: Vec::new(),
+                },
+                step_execution_id,
+            )
+        }
+    }
+
     /// Whether this step execution meets the filter `key` = `values`.
     ///
     /// A filter carries one or more values of its key ("The values of the filter key",
@@ -943,8 +1000,9 @@ pub struct AutomationExecutionRecord {
     /// `AutomationExecution$Outputs` reports ([`Self::projected_outputs`]).
     pub declared_outputs: Vec<String>,
     /// One record per step the runbook declares, in the runbook's own order. A
-    /// rate-controlled parent holds them too, summarising what its children have done with
-    /// each step rather than walking them itself
+    /// rate-controlled parent holds the FAN-OUT instead — one record per resolved target,
+    /// each the invocation of the child that runs the runbook for it
+    /// ([`StepExecutionRecord::fan_out`]) — reporting where that child stands
     /// ([`ComAmazonawsSsmAmazonssmState::summarize_parent_steps`]).
     pub steps: Vec<StepExecutionRecord>,
     /// The step the walk is at, by index into [`Self::steps`]; `None` once the walk has
@@ -1096,6 +1154,13 @@ impl AutomationExecutionRecord {
     /// A name the runbook holds no step of is left out: it names no step the walk could
     /// enter — such a flow member ends the execution instead ([`Self::step_after`]).
     pub fn valid_next_steps(&self, index: usize) -> Vec<String> {
+        // A rate-controlled parent's step executions are the fan-out, one per target
+        // ([`StepExecutionRecord::fan_out`]): the walk never enters one after another — the
+        // targets are run by children, under `MaxConcurrency` — so no such step names a
+        // next step.
+        if !self.children.is_empty() {
+            return Vec::new();
+        }
         let Some(definition) = self.steps.get(index).map(|step| step.definition.clone()) else {
             return Vec::new();
         };
@@ -2365,54 +2430,22 @@ impl AutomationExecutionRecord {
     }
 }
 
-/// What a rate-controlled parent's own record of ONE step reads as, summarised from the
-/// children's records of that step ([`ComAmazonawsSsmAmazonssmState::summarize_parent_steps`]).
+/// What a rate-controlled parent's own record of ONE fan-out step reads as, read off the
+/// child execution that step invoked
+/// ([`ComAmazonawsSsmAmazonssmState::summarize_parent_steps`]).
 #[derive(Debug)]
 struct SummarizedStep {
-    /// The status the children's records of the step add up to
-    /// ([`summarized_step_status`]).
+    /// The child execution's own status, which is this step's: the step is the invocation
+    /// of that child, so it is where the child is.
     status: String,
-    /// When the FIRST child started the step, and `None` while no child has.
+    /// When the service picked the child up, and `None` while the parent has not released
+    /// it: nothing has started the invocation of a target that is still queued.
     started_at: Option<SystemTime>,
-    /// When the LAST child to run the step ended it, and `None` while any child has not
-    /// ended it: the step is finished for the automation only once it is finished for every
-    /// target.
+    /// When the child ended, and `None` while it has not.
     ended_at: Option<SystemTime>,
-}
-
-/// The statuses a step of a rate-controlled automation is summarised as, in the order one
-/// is picked: the FIRST of these any child's record of the step carries is the status the
-/// parent reports for it.
-///
-/// A step the children have not all finished is not finished, and one any child failed or
-/// was stopped at is the step the automation failed at — so a terminal failure outranks
-/// work in flight, which outranks work not yet begun, and `Success` is reported only when
-/// every child succeeded at that step.
-const SUMMARIZED_STEP_STATUSES: &[&str] = &[
-    STATUS_FAILED,
-    STATUS_TIMED_OUT,
-    STATUS_CANCELLED,
-    STATUS_EXITED,
-    STATUS_WAITING,
-    STATUS_IN_PROGRESS,
-    STATUS_PENDING,
-    STATUS_SUCCESS,
-];
-
-/// The status a rate-controlled parent reports for the step its children's records are
-/// `peers` of ([`SUMMARIZED_STEP_STATUSES`]).
-///
-/// A status no row names — one a later model gains — is reported as the first child's own,
-/// so an unknown status is carried rather than replaced.
-fn summarized_step_status<'peer>(peers: &[&'peer StepExecutionRecord]) -> &'peer str {
-    for status in SUMMARIZED_STEP_STATUSES {
-        if let Some(carried) = peers.iter().find(|peer| peer.status == *status) {
-            return carried.status.as_str();
-        }
-    }
-    peers
-        .first()
-        .map_or(STATUS_PENDING, |peer| peer.status.as_str())
+    /// Why the child ended as it did, for one that failed: "if a step failed, this message
+    /// explains why the execution failed" (`StepExecution$FailureMessage`).
+    failure_message: Option<String>,
 }
 
 /// How many of `total` a `MaxConcurrency` or `MaxErrors` value names: "You can specify
@@ -2682,20 +2715,23 @@ impl ComAmazonawsSsmAmazonssmState {
         })
     }
 
-    /// Carry what the children of one rate-controlled execution have done with each step of
-    /// the runbook up to the parent's OWN step executions.
+    /// Carry where each child of one rate-controlled execution stands up to the parent's OWN
+    /// step executions.
     ///
-    /// A rate-controlled parent walks nothing itself — the runbook is walked once per
-    /// target, by the children — and yet the parent reports the runbook's steps as its own
-    /// ([`AutomationExecutionRecord::to_automation_execution`]), so each of its step
-    /// records summarises the children's record of the SAME step: the status is the one
-    /// [`summarized_step_status`] reads off them, the step started when the first child
-    /// started it and ended when the last child that ran it ended.
+    /// A rate-controlled parent walks nothing itself — the runbook is walked once per target,
+    /// by the children — and its own step executions are the FAN-OUT, one invocation per
+    /// target ([`StepExecutionRecord::fan_out`]), so each of its step records reports where
+    /// the child that invocation started stands: the step is at the child's own status, it
+    /// started when the service picked that child up, it ended when the child ended, and it
+    /// carries the message the child failed with.
+    ///
+    /// Each step is matched to its child by the TARGET value, which is the step's own name
+    /// and the child's `Target`, so the two cannot drift apart.
     ///
     /// Materialised rather than projected, so the step report
-    /// (`DescribeAutomationStepExecutions`) and the execution read agree about one step,
-    /// and owed by the CLOCK: it is the same transition of the same children that the
-    /// release above is owed for.
+    /// (`DescribeAutomationStepExecutions`) and the execution read agree about one step, and
+    /// owed by the CLOCK: it is the same transition of the same children that the release
+    /// above is owed for.
     fn summarize_parent_steps(&mut self, key: &(String, String)) {
         let Some(parent) = self.automation_executions.get(key) else {
             return;
@@ -2705,35 +2741,38 @@ impl ComAmazonawsSsmAmazonssmState {
         }
         let region = parent.region.clone();
         let children = parent.children.clone();
-        let positions = parent.steps.len();
-        let summarized: Vec<Option<SummarizedStep>> = (0..positions)
-            .map(|at| {
-                let peers: Vec<&StepExecutionRecord> = children
-                    .iter()
-                    .filter_map(|child_id| self.automation_execution(&region, child_id))
-                    .filter_map(|child| child.steps.get(at))
-                    .collect();
-                (!peers.is_empty()).then(|| SummarizedStep {
-                    status: summarized_step_status(&peers).to_string(),
-                    started_at: peers.iter().filter_map(|peer| peer.started_at).min(),
-                    ended_at: peers
-                        .iter()
-                        .all(|peer| peer.ended_at.is_some())
-                        .then(|| peers.iter().filter_map(|peer| peer.ended_at).max())
-                        .flatten(),
-                })
+        let summarized: BTreeMap<String, SummarizedStep> = children
+            .iter()
+            .filter_map(|child_id| self.automation_execution(&region, child_id))
+            .map(|child| {
+                (
+                    child.target.clone().unwrap_or_default(),
+                    SummarizedStep {
+                        status: child.status.clone(),
+                        // The invocation of a target is under way from the instant the
+                        // service picked its child up, which is the instant the child left
+                        // `Pending`; a target the parent has not released yet has nothing
+                        // started for it.
+                        started_at: (child.status != STATUS_PENDING)
+                            .then_some(child.runnable_at)
+                            .flatten(),
+                        ended_at: child.ended_at,
+                        failure_message: child.failure_message.clone(),
+                    },
+                )
             })
             .collect();
         let Some(parent) = self.automation_executions.get_mut(key) else {
             return;
         };
-        for (step, summary) in parent.steps.iter_mut().zip(summarized) {
-            let Some(summary) = summary else {
+        for step in parent.steps.iter_mut() {
+            let Some(summary) = summarized.get(&step.definition.name) else {
                 continue;
             };
-            step.status = summary.status;
+            step.status = summary.status.clone();
             step.started_at = summary.started_at;
             step.ended_at = summary.ended_at;
+            step.failure_message = summary.failure_message.clone();
         }
     }
 
