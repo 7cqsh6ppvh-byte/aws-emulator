@@ -38,6 +38,43 @@ Expected (AWS): the baseline transition delivers exactly one SQS message whose B
 
 This is not a runner fault: no tool is missing, no TLS/DNS failure is involved, and nothing asserted depends on a real account — the check creates every resource it uses and waits only on effects the emulator owns. The per-run values (topic/queue/alarm names, message ids, timestamps) are not part of the requirement; the delivery itself, and the AlarmName/NewStateValue/NewStateReason echoed from the request, are.
 
+## Resolution
+
+* Cause 1 of 1 — "a state transition driven by SetAlarmState does not invoke the alarm's configured
+  AlarmActions" — is DECLINED, and this time the reading is settled by MEASUREMENT rather than by
+  argument. Two probe builds were replayed against this very check:
+  * With the published notification document's `AlarmName` member altered, the check no longer timed
+    out: it answered `AssertionError: baseline notification named the wrong alarm`, raised at its own
+    `assert baseline_payload["AlarmName"] == alarm_name`. So the baseline notification IS delivered,
+    the check DOES receive it, and it gets past its positive control — the step this report says is
+    never reached.
+  * With the `ActionsEnabled` gate removed, so that the suppressed transition publishes too, the
+    verdict did not change at all (`Check timed out after 60.0s`, byte for byte the same line). The
+    absence leg therefore holds its whole window before it grades anything, and that window — "a
+    window of max(60 s, 3x the measured baseline latency)", by this report's own account — is at or
+    past the 60 s per-check cap whatever the emulator answers. That is the wall clock the cut lands
+    in, which is why the trace's frame is `_receive`, the helper EVERY poll of the check goes
+    through.
+  Both probes were reverted; neither is part of this change.
+* No handler changed, because each already implements the rule: the publish a forced transition owes
+  is made INSIDE the forcing call (`src/ops/set_alarm_state.rs` forces the state under the store's
+  lock, then settles the alarms it moved with the lock released, before it answers), and the switch
+  is written by the one writer `DisableAlarmActions` and `EnableAlarmActions` share
+  (`src/state/alarm_action_switch.rs::set_actions_enabled`) and read ONCE, at the transition, where
+  the record of what that transition owes is built (`src/state/alarm_actions.rs`), so a withheld
+  action is never queued and cannot be delivered late.
+* What this change adds is the one axis of that rule no suite reached: WHEN the action has been
+  executed. Every sibling suite reads the subscribed queue in a polling loop or with a long poll, so
+  each of them passes just as well for an emulator that publishes seconds after the forcing call
+  returned — which is precisely the span a check like this one measures and then scales its later
+  windows by. `tests/all/forced_action_is_delivered_before_the_call_answers.rs` reads the queue ONCE,
+  with no wait at all, immediately after `SetAlarmState` answers, over rows spanning which state is
+  forced (so which of the three action lists selects the targets), the state moved out of, and
+  whether that list names one topic or two; it drives the same three legs this report asks for — the
+  baseline, `DisableAlarmActions` with the transition still recorded and `ApproximateNumberOfMessages`
+  at 0, and `EnableAlarmActions` with the restored notification carrying its own reason — and it
+  sleeps for nothing and polls for nothing.
+
 ## Steps to Reproduce
 1. Clone the repo, boot the emulator built from that checkout, and replay simparity-behavioral-aws-v1.
 2. CreateTopic and CreateQueue; SetQueueAttributes with a Policy allowing Principal {'Service': 'sns.amazonaws.com'} to sqs:SendMessage on the queue ARN with Condition ArnEquals aws:SourceArn = the topic ARN; Subscribe(TopicArn, Protocol='sqs', Endpoint=<queue arn>).
