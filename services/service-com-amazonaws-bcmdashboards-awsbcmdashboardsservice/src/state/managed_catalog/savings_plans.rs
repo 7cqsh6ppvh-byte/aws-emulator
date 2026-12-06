@@ -13,7 +13,12 @@
 //! `savingsPlansCoverage` query rather than a cost one, how each is drawn and the span it is
 //! published across, that a utilization panel is narrowed to the KIND of plan it reports by
 //! the `SAVINGS_PLANS_TYPE` dimension, and the published title and description of the
-//! account-wide coverage panel. Two of its panels are the commitment-utilization panels the
+//! account-wide coverage panel. It also binds each panel of the SageMaker/EC2-Instance pairs
+//! to its own `WidgetId`: the SageMaker utilization panel in full (its published title,
+//! description and the plan kind it is narrowed to) and the SageMaker coverage panel in full
+//! (its published title, description and the one `SERVICE` value it is narrowed to), with the
+//! EC2-Instance utilization and EC2 coverage panels published under the other id of each pair.
+//! Two of its panels are the commitment-utilization panels the
 //! catalog also publishes on the dashboard of the spend they cover, so they are defined once
 //! in [`super::shared_panels`].
 //!
@@ -39,12 +44,12 @@ use super::shared_panels::{compute_savings_plans_utilization, database_savings_p
 /// The published `WidgetId`s of this entry's own panels, from its recorded detail read.
 const WIDGET_ID_TOTAL_COST: &str = "340ae1c358c30fe9d9971a29113bff00";
 const WIDGET_ID_ON_DEMAND_PER_SERVICE: &str = "40d727374c54df419fc4b162a03cfbe7";
-const WIDGET_ID_EC2_COVERAGE: &str = "0e672c5eb0cd76722126002798c54ba7";
+const WIDGET_ID_SAGEMAKER_COVERAGE: &str = "0e672c5eb0cd76722126002798c54ba7";
 const WIDGET_ID_COMMITMENT_TABLE: &str = "347680899500e906f573587c8bc9a9c6";
-const WIDGET_ID_SAGEMAKER_UTILIZATION: &str = "394418214c2967dbb8adc2e0974ea42a";
-const WIDGET_ID_EC2_INSTANCE_UTILIZATION: &str = "3c990530b4b45ba456c93ccf6c0258aa";
+const WIDGET_ID_EC2_INSTANCE_UTILIZATION: &str = "394418214c2967dbb8adc2e0974ea42a";
+const WIDGET_ID_SAGEMAKER_UTILIZATION: &str = "3c990530b4b45ba456c93ccf6c0258aa";
 const WIDGET_ID_COVERAGE: &str = "cd071457df17c5708f88c46d16a30bca";
-const WIDGET_ID_SAGEMAKER_COVERAGE: &str = "e856e20f051f124e39b20bd7982f5c83";
+const WIDGET_ID_EC2_COVERAGE: &str = "e856e20f051f124e39b20bd7982f5c83";
 const WIDGET_ID_UTILIZATION: &str = "fb6d2f8cf6a44118f898249f8b55c962";
 
 /// The eleven panels this entry publishes.
@@ -132,7 +137,7 @@ pub(super) fn widgets() -> Vec<Widget> {
         wide_panel(
             WIDGET_ID_EC2_COVERAGE,
             "EC2 Savings Plans Coverage",
-            "Shows percentage of eligible EC2 usage covered by Savings Plans.",
+            "Shows percentage of eligible EC2 on-demand usage covered by Savings Plans.",
             PANEL_WIDTH_WIDE,
             savings_plans_coverage(
                 trailing_year(),
@@ -143,7 +148,7 @@ pub(super) fn widgets() -> Vec<Widget> {
         wide_panel(
             WIDGET_ID_SAGEMAKER_COVERAGE,
             "SageMaker Savings Plans Coverage",
-            "Shows percentage of eligible SageMaker usage covered by Savings Plans.",
+            "Shows percentage of eligible SageMaker on-demand usage covered by Savings Plans.",
             PANEL_WIDTH_WIDE,
             savings_plans_coverage(
                 trailing_year(),

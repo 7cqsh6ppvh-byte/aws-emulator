@@ -208,19 +208,20 @@ pub(super) fn cost_efficiency(range: DateTimeRange, group_by: &[&str]) -> QueryP
 
 /// A monthly `savingsPlansCoverage` query over `range`, narrowed to `filter`.
 ///
-/// A coverage panel reports the share of the eligible usage a commitment covers, which is
-/// the one reading the query answers: the catalog's coverage panels carry no `metrics` and
-/// group by nothing, so this builder takes no metric and no grouping — the panel is
-/// distinguished by the usage its `filter` narrows to. As everywhere else in the catalog, a
-/// query that groups by nothing carries the EMPTY `groupBy` list rather than no member at
-/// all, which is how the recorded ungrouped panels read back.
+/// A coverage panel reports the share of the eligible usage a commitment covers, which is the
+/// one reading the query answers: the catalog's coverage panels report no metric and group by
+/// nothing, so this builder takes no metric and no grouping — the panel is distinguished by
+/// the usage its `filter` narrows to. Both members are nevertheless PRESENT and EMPTY rather
+/// than absent, which is how the recorded coverage panels read back: `metrics` and `groupBy`
+/// are serialized as `[]`, so a typed consumer reads an empty list where a dropped key would
+/// read as null.
 pub(super) fn savings_plans_coverage(
     range: DateTimeRange,
     filter: Option<Expression>,
 ) -> QueryParameters {
     QueryParameters::savingsPlansCoverage(SavingsPlansCoverageQuery {
         time_range: range,
-        metrics: None,
+        metrics: Some(Vec::new()),
         granularity: Some(GRANULARITY_MONTHLY.to_string()),
         group_by: Some(group_by_dimensions(&[])),
         filter,

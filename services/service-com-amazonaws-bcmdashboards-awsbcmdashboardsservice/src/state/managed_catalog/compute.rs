@@ -3,7 +3,9 @@
 //! The panels the `Compute` entry publishes.
 //!
 //! Recorded here are: the thirteen `WidgetId`s this entry publishes; the `SERVICE` values its
-//! panels narrow the bill to ([`super::scopes::COMPUTE_SERVICES`]); the cost-per-service
+//! panels narrow the bill to ([`super::scopes::COMPUTE_SERVICES`]), and the narrower list its
+//! Savings-Plans-coverage panel carries — the compute services a Savings Plan can cover
+//! ([`super::scopes::SAVINGS_PLANS_COMPUTE_SERVICES`]); the cost-per-service
 //! panel in full — the unblended `STACK` graph grouped by service over the trailing year with
 //! its published title and description; the published title, description and
 //! `PURCHASE_TYPE` grouping of the committed-vs-flexible panel; the published title,
@@ -35,7 +37,7 @@ use super::panels::{
 };
 use super::scopes::{
     COMPUTE_SERVICES, EC2_RUNNING_HOURS_USAGE_TYPE_GROUP, PURCHASE_TYPE_COMMITTED,
-    PURCHASE_TYPE_ON_DEMAND, PURCHASE_TYPE_SAVINGS_PLANS,
+    PURCHASE_TYPE_ON_DEMAND, PURCHASE_TYPE_SAVINGS_PLANS, SAVINGS_PLANS_COMPUTE_SERVICES,
 };
 use super::shared_panels::{
     compute_savings_plans_utilization, ec2_reservation_coverage, ec2_reservation_utilization,
@@ -179,13 +181,21 @@ pub(super) fn widgets() -> Vec<Widget> {
             graph_display(METRIC_AMORTIZED_COST, VISUAL_TYPE_STACK),
         ),
         // The share of the eligible compute spend the Savings Plans cover: a coverage
-        // reading, so it runs the `savingsPlansCoverage` query rather than a cost one.
+        // reading, so it runs the `savingsPlansCoverage` query rather than a cost one, and
+        // it is narrowed to the compute services a Savings Plan can cover rather than to
+        // every compute service this entry reports.
         wide_panel(
             WIDGET_ID_SAVINGS_PLANS_COVERAGE,
             "Compute Savings Plans Coverage",
-            "Shows percentage of eligible compute usage covered by Compute Savings Plans.",
+            "Shows percentage of eligible compute on-demand usage covered by Savings Plans.",
             PANEL_WIDTH_WIDE,
-            savings_plans_coverage(trailing_year(), Some(compute())),
+            savings_plans_coverage(
+                trailing_year(),
+                Some(dimension_filter(
+                    DIMENSION_SERVICE,
+                    &SAVINGS_PLANS_COMPUTE_SERVICES,
+                )),
+            ),
             table_display(),
         ),
         // The commitment panels this entry shares with the dashboards published for the

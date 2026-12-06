@@ -3,7 +3,9 @@
 //! The panels the `Database` entry publishes.
 //!
 //! Recorded here are: the eleven `WidgetId`s this entry publishes; the `SERVICE` values its
-//! panels narrow the bill to ([`super::scopes::DATABASE_SERVICES`]); the cost-per-service
+//! panels narrow the bill to ([`super::scopes::DATABASE_SERVICES`]), and the narrower list its
+//! Savings-Plans-coverage panel carries — the database services a Savings Plan can cover
+//! ([`super::scopes::SAVINGS_PLANS_DATABASE_SERVICES`]); the cost-per-service
 //! panel in full — the unblended `STACK` graph grouped by service over the trailing year with
 //! its published title and description; the published title, description and
 //! `PURCHASE_TYPE` grouping of the committed-vs-flexible panel; the instance-cost panel in
@@ -30,7 +32,9 @@ use super::panels::{
     METRIC_AMORTIZED_COST, METRIC_UNBLENDED_COST, PANEL_WIDTH_WIDE, VISUAL_TYPE_BAR,
     VISUAL_TYPE_STACK,
 };
-use super::scopes::{DATABASE_SERVICES, ELASTICACHE_SERVICE, RDS_SERVICE};
+use super::scopes::{
+    DATABASE_SERVICES, ELASTICACHE_SERVICE, RDS_SERVICE, SAVINGS_PLANS_DATABASE_SERVICES,
+};
 use super::shared_panels::{
     database_savings_plans_utilization, elasticache_reservation_coverage, rds_reservation_coverage,
 };
@@ -131,12 +135,21 @@ pub(super) fn widgets() -> Vec<Widget> {
             ),
             table_display(),
         ),
+        // The share of the eligible database spend the Savings Plans cover, narrowed to the
+        // database services a Savings Plan can cover rather than to every database service
+        // this entry reports.
         wide_panel(
             WIDGET_ID_SAVINGS_PLANS_COVERAGE,
             "Database Savings Plans Coverage",
-            "Shows percentage of eligible database spend covered by Savings Plans.",
+            "Shows percentage of eligible database on-demand usage covered by Savings Plans.",
             PANEL_WIDTH_WIDE,
-            savings_plans_coverage(trailing_year(), Some(databases())),
+            savings_plans_coverage(
+                trailing_year(),
+                Some(dimension_filter(
+                    DIMENSION_SERVICE,
+                    &SAVINGS_PLANS_DATABASE_SERVICES,
+                )),
+            ),
             table_display(),
         ),
         // The commitment panels this entry shares with the dashboards published for the

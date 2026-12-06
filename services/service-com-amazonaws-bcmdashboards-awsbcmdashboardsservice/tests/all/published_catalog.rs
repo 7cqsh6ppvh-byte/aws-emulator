@@ -618,10 +618,47 @@ const EC2_COMPUTE_SERVICE: [&str; 1] = ["Amazon Elastic Compute Cloud - Compute"
 const RDS_SERVICE: [&str; 1] = ["Amazon Relational Database Service"];
 const ELASTICACHE_SERVICE: [&str; 1] = ["Amazon ElastiCache"];
 
+/// The `SERVICE` dimension values the recorded compute Savings-Plans-coverage panel narrows
+/// to, in the order that panel's own filter lists them: the compute services a Savings Plan
+/// can COVER, which is a narrower list than the compute bill the entry reports
+/// ([`COMPUTE_SERVICES`]).
+const SAVINGS_PLANS_COMPUTE_SERVICES: [&str; 5] = [
+    "Amazon Elastic Compute Cloud - Compute",
+    "Amazon EC2 Container Service",
+    "Amazon Elastic Container Service",
+    "Amazon Elastic Container Service for Kubernetes",
+    "AWS Lambda",
+];
+
+/// The `SERVICE` dimension values the recorded database Savings-Plans-coverage panel narrows
+/// to, in the order that panel's own filter lists them: the eligible part of
+/// [`DATABASE_SERVICES`].
+const SAVINGS_PLANS_DATABASE_SERVICES: [&str; 10] = [
+    "Amazon Relational Database Service",
+    "Amazon DynamoDB",
+    "Amazon ElastiCache",
+    "Amazon OpenSearch Service",
+    "Amazon DocumentDB (with MongoDB compatibility)",
+    "Amazon Neptune",
+    "Amazon Keyspaces (for Apache Cassandra)",
+    "Amazon Timestream",
+    "AWS Database Migration Service",
+    "Aurora DSQL",
+];
+
+/// The one `SERVICE` dimension value the recorded Redshift panels of the reservation entry
+/// narrow to, and the one the recorded SageMaker coverage panel narrows to.
+const REDSHIFT_SERVICE: [&str; 1] = ["Amazon Redshift"];
+const SAGEMAKER_SERVICE: [&str; 1] = ["Amazon SageMaker"];
+
 /// The one `SAVINGS_PLANS_TYPE` dimension value each kind of Savings Plan is filed under, as
-/// the recorded utilization panels of the compute and database commitments carry it.
+/// the recorded utilization panels of the compute and database commitments carry it, and as
+/// the recorded SageMaker and EC2-Instance utilization panels of the Savings Plans entry
+/// carry theirs.
 const COMPUTE_SAVINGS_PLANS_TYPE: [&str; 1] = ["ComputeSavingsPlans"];
 const DATABASE_SAVINGS_PLANS_TYPE: [&str; 1] = ["DatabaseSavingsPlans"];
+const SAGEMAKER_SAVINGS_PLANS_TYPE: [&str; 1] = ["SageMakerSavingsPlans"];
+const EC2_INSTANCE_SAVINGS_PLANS_TYPE: [&str; 1] = ["EC2InstanceSavingsPlans"];
 
 /// The `PURCHASE_TYPE` dimension value the recorded on-demand panel narrows to.
 const ON_DEMAND_PURCHASE_TYPE: [&str; 1] = ["On Demand Instances"];
@@ -678,8 +715,11 @@ struct RecordedPanel {
 /// BOTH entries that publish it), the RDS cost and reservation-coverage panels, the database
 /// instance-cost, by-Region and engine-cost panels, the RDS and ElastiCache reservation
 /// panels of the database entry, the compute and database Savings Plans utilization panels,
-/// and the total-cost, on-demand, utilization and coverage panels of the Savings Plans entry.
-const RECORDED_PANELS: [RecordedPanel; 37] = [
+/// the total-cost, on-demand, utilization and coverage panels of the Savings Plans entry, the
+/// Savings-Plans-coverage panels of the compute and database entries, the Redshift cost and
+/// reservation-coverage panels of the reservation entry beside its reserved-cost panel, and
+/// the SageMaker and EC2-Instance commitment panels of the Savings Plans entry.
+const RECORDED_PANELS: [RecordedPanel; 46] = [
     RecordedPanel {
         label: "the overview forecast panel",
         entry: "4dc5619130f2463687fc45e003e4b930",
@@ -1138,7 +1178,8 @@ const RECORDED_PANELS: [RecordedPanel; 37] = [
     RecordedPanel {
         // The record shows this one selecting the coverage query and the table display, in
         // place of a graph over a cost-and-usage query, and reporting the coverage share
-        // itself: no grouping and no metric.
+        // itself: no grouping and no metric — `metrics` and `groupBy` are PRESENT and empty
+        // rather than dropped.
         label: "the Savings Plans coverage panel",
         entry: "7b3c91d4e5f2a0186c4d8e9f1a2b3c4d",
         id: "cd071457df17c5708f88c46d16a30bca",
@@ -1148,12 +1189,12 @@ const RECORDED_PANELS: [RecordedPanel; 37] = [
         ),
         width: Some(4),
         query_member: "savingsPlansCoverage",
-        metrics: None,
+        metrics: Some(&[]),
         granularity: Some("MONTHLY"),
         group_by: Some(&[]),
         range: Some(("-P12M", "P0M")),
         filter: None,
-        absent: &["filter", "metrics"],
+        absent: &["filter"],
         graph: None,
     },
     RecordedPanel {
@@ -1319,6 +1360,174 @@ const RECORDED_PANELS: [RecordedPanel; 37] = [
         filter: None,
         absent: &[],
         graph: Some(("UnblendedCost", Some("BAR"))),
+    },
+    RecordedPanel {
+        // The coverage panel of the compute entry: the record states its published title, the
+        // `savingsPlansCoverage` query it runs with an EMPTY metrics list, and the compute
+        // services a Savings Plan can cover, in the published order.
+        label: "the compute Savings Plans coverage panel",
+        entry: "b0e4f3ab71454cf48a7d148287222f9d",
+        id: "16d66087316cf44454a2efdc86c0e2cf",
+        title: Some("Compute Savings Plans Coverage"),
+        description: None,
+        width: Some(4),
+        query_member: "savingsPlansCoverage",
+        metrics: Some(&[]),
+        granularity: Some("MONTHLY"),
+        group_by: Some(&[]),
+        range: Some(("-P12M", "P0M")),
+        filter: Some(("SERVICE", &SAVINGS_PLANS_COMPUTE_SERVICES)),
+        absent: &[],
+        graph: None,
+    },
+    RecordedPanel {
+        // The same reading on the database entry, narrowed to the database services a
+        // Savings Plan can cover rather than to every database service the entry reports.
+        label: "the database Savings Plans coverage panel",
+        entry: "d2effbcc2dfd44eeb8ebec3f6e83382a",
+        id: "0d5ddc308ef25720bd8562bf4bba82b6",
+        title: Some("Database Savings Plans Coverage"),
+        description: None,
+        width: Some(4),
+        query_member: "savingsPlansCoverage",
+        metrics: Some(&[]),
+        granularity: Some("MONTHLY"),
+        group_by: Some(&[]),
+        range: Some(("-P12M", "P0M")),
+        filter: Some(("SERVICE", &SAVINGS_PLANS_DATABASE_SERVICES)),
+        absent: &[],
+        graph: None,
+    },
+    RecordedPanel {
+        // The data-warehouse cost panel of the reservation entry, published under the id
+        // below: the record states its title, description, grouping and the one `SERVICE`
+        // value it is narrowed to.
+        label: "the Redshift cost-by-instance-type panel",
+        entry: "a8f4e2b1c3d6490ea1b7f5c8d2e94a03",
+        id: "e5c0db177b28e60f14ff86415df385fb",
+        title: Some("Redshift Cost By Instance Type"),
+        description: Some("Monthly unblended Redshift cost by instance type."),
+        width: Some(4),
+        query_member: "costAndUsage",
+        metrics: Some(&["UnblendedCost"]),
+        granularity: Some("MONTHLY"),
+        group_by: Some(&["INSTANCE_TYPE"]),
+        range: Some(("-P12M", "P0M")),
+        filter: Some(("SERVICE", &REDSHIFT_SERVICE)),
+        absent: &[],
+        graph: Some(("UnblendedCost", Some("BAR"))),
+    },
+    RecordedPanel {
+        // The data-warehouse coverage panel of the same entry: a reservation is sold for one
+        // charge, so this one is narrowed to that charge alone.
+        label: "the Redshift reservation-coverage panel",
+        entry: "a8f4e2b1c3d6490ea1b7f5c8d2e94a03",
+        id: "e405c05549af8c0591a81d7d63f10c24",
+        title: Some("Redshift Reservation Coverage"),
+        description: Some(
+            "Shows percentage of eligible Redshift usage covered by Reserved Instances.",
+        ),
+        width: Some(4),
+        query_member: "reservationCoverage",
+        metrics: None,
+        granularity: Some("MONTHLY"),
+        group_by: Some(&[]),
+        range: Some(("-P12M", "P0M")),
+        filter: Some(("SERVICE", &REDSHIFT_SERVICE)),
+        absent: &[],
+        graph: None,
+    },
+    RecordedPanel {
+        // The panel reporting what the reservations themselves cost: the record discloses
+        // that it is drawn as a BAR graph of unblended cost and that it states its scope as a
+        // `SERVICE` filter, so the values it names are not asserted here.
+        label: "the reservation entry's reserved-cost panel",
+        entry: "a8f4e2b1c3d6490ea1b7f5c8d2e94a03",
+        id: "c1cf6a66575e56af84757e176f34bf0e",
+        title: None,
+        description: None,
+        width: Some(4),
+        query_member: "costAndUsage",
+        metrics: Some(&["UnblendedCost"]),
+        granularity: Some("MONTHLY"),
+        group_by: None,
+        range: Some(("-P12M", "P0M")),
+        filter: None,
+        absent: &[],
+        graph: Some(("UnblendedCost", Some("BAR"))),
+    },
+    RecordedPanel {
+        // The SageMaker commitment panels of the Savings Plans entry, each under the id the
+        // catalog publishes it as: a utilization panel is narrowed to the KIND of plan it
+        // reports, and the coverage panel beside it to the usage that plan applies to.
+        label: "the SageMaker Savings Plans utilization panel",
+        entry: "7b3c91d4e5f2a0186c4d8e9f1a2b3c4d",
+        id: "3c990530b4b45ba456c93ccf6c0258aa",
+        title: Some("SageMaker Savings Plans Utilization"),
+        description: Some(
+            "Shows whether purchased SageMaker Savings Plans are being fully used.",
+        ),
+        width: Some(4),
+        query_member: "savingsPlansUtilization",
+        metrics: None,
+        granularity: Some("MONTHLY"),
+        group_by: None,
+        range: Some(("-P12M", "P0M")),
+        filter: Some(("SAVINGS_PLANS_TYPE", &SAGEMAKER_SAVINGS_PLANS_TYPE)),
+        absent: &["metrics"],
+        graph: None,
+    },
+    RecordedPanel {
+        label: "the EC2-Instance Savings Plans utilization panel",
+        entry: "7b3c91d4e5f2a0186c4d8e9f1a2b3c4d",
+        id: "394418214c2967dbb8adc2e0974ea42a",
+        title: Some("EC2 Instance Savings Plans Utilization"),
+        description: None,
+        width: Some(4),
+        query_member: "savingsPlansUtilization",
+        metrics: None,
+        granularity: Some("MONTHLY"),
+        group_by: None,
+        range: Some(("-P12M", "P0M")),
+        filter: Some(("SAVINGS_PLANS_TYPE", &EC2_INSTANCE_SAVINGS_PLANS_TYPE)),
+        absent: &["metrics"],
+        graph: None,
+    },
+    RecordedPanel {
+        label: "the SageMaker Savings Plans coverage panel",
+        entry: "7b3c91d4e5f2a0186c4d8e9f1a2b3c4d",
+        id: "0e672c5eb0cd76722126002798c54ba7",
+        title: Some("SageMaker Savings Plans Coverage"),
+        description: Some(
+            "Shows percentage of eligible SageMaker on-demand usage covered by Savings Plans.",
+        ),
+        width: Some(4),
+        query_member: "savingsPlansCoverage",
+        metrics: Some(&[]),
+        granularity: Some("MONTHLY"),
+        group_by: Some(&[]),
+        range: Some(("-P12M", "P0M")),
+        filter: Some(("SERVICE", &SAGEMAKER_SERVICE)),
+        absent: &[],
+        graph: None,
+    },
+    RecordedPanel {
+        // The EC2 coverage panel is published under the other id of that pair, narrowed to
+        // the EC2 compute charge.
+        label: "the EC2 Savings Plans coverage panel",
+        entry: "7b3c91d4e5f2a0186c4d8e9f1a2b3c4d",
+        id: "e856e20f051f124e39b20bd7982f5c83",
+        title: Some("EC2 Savings Plans Coverage"),
+        description: None,
+        width: Some(4),
+        query_member: "savingsPlansCoverage",
+        metrics: Some(&[]),
+        granularity: Some("MONTHLY"),
+        group_by: Some(&[]),
+        range: Some(("-P12M", "P0M")),
+        filter: Some(("SERVICE", &EC2_COMPUTE_SERVICE)),
+        absent: &[],
+        graph: None,
     },
 ];
 
@@ -1625,8 +1834,10 @@ fn filter_values(query: &Value) -> Option<(String, Vec<String>)> {
 
 /// A coverage panel reports the SHARE of the eligible usage a commitment covers, which is the
 /// one reading its query answers: every `savingsPlansCoverage` panel of the catalog — not
-/// only the recorded one — carries neither `metrics` nor a grouping, whichever entry
-/// publishes it and whatever usage it is narrowed to.
+/// only the recorded one — reports no metric and no grouping, whichever entry publishes it and
+/// whatever usage it is narrowed to. Both members are PRESENT and EMPTY rather than absent, as
+/// the recorded coverage panels read back: a consumer of `metrics` reads an empty list, not
+/// the null a dropped key would give it.
 #[tokio::test]
 async fn every_savings_plans_coverage_panel_reports_the_covered_share_itself() {
     let router = router();
@@ -1640,10 +1851,12 @@ async fn every_savings_plans_coverage_panel_reports_the_covered_share_itself() {
                 continue;
             }
             coverage_panels += 1;
-            assert!(
-                query["metrics"].is_null(),
+            assert_eq!(
+                query["metrics"],
+                json!([]),
                 "case {case}: a coverage panel reports the covered share itself, so it \
-                 carries no metrics, got {}",
+                 carries the empty metrics list rather than a metric or no member at all, got \
+                 {}",
                 query["metrics"]
             );
             let grouping = query["groupBy"].as_array().cloned().unwrap_or_default();
@@ -1744,5 +1957,124 @@ async fn every_commitment_panel_is_scoped_to_the_commitment_it_reports() {
         unfiltered_plan_panels, 1,
         "case the whole catalog: only the account-wide utilization panel reports every plan \
          the account holds, got {unfiltered_plan_panels} unfiltered of {plan_panels}"
+    );
+}
+
+/// Every charge a Savings Plan can cover, across the whole published catalog: the compute and
+/// database services the recorded coverage panels of those entries name, the machine-learning
+/// charge the recorded SageMaker coverage panel names, and the EC2 compute charge.
+///
+/// A commitment covers part of the bill, not all of it, which is why these lists are narrower
+/// than the service families the entries publishing them report ([`COMPUTE_SERVICES`],
+/// [`DATABASE_SERVICES`]).
+const SAVINGS_PLANS_ELIGIBLE_SERVICES: [&[&str]; 4] = [
+    &SAVINGS_PLANS_COMPUTE_SERVICES,
+    &SAVINGS_PLANS_DATABASE_SERVICES,
+    &SAGEMAKER_SERVICE,
+    &EC2_COMPUTE_SERVICE,
+];
+
+/// A `savingsPlansCoverage` panel is scoped to the usage the commitment it reports can COVER,
+/// not to the family of services the dashboard publishing it covers: every such panel of the
+/// catalog is narrowed by the `SERVICE` dimension to Savings-Plans-eligible charges alone (or,
+/// for the one account-wide panel, to nothing at all), so no coverage figure is computed over
+/// usage a Savings Plan cannot apply to.
+#[tokio::test]
+async fn every_savings_plans_coverage_panel_is_narrowed_to_eligible_usage() {
+    let router = router();
+
+    let eligible: BTreeSet<&str> = SAVINGS_PLANS_ELIGIBLE_SERVICES
+        .iter()
+        .flat_map(|services| services.iter().copied())
+        .collect();
+
+    let mut filtered = 0_usize;
+    let mut unfiltered = 0_usize;
+    for (entry, panel) in every_published_panel(&router).await {
+        let (case, configs) = configs_of(entry, &panel);
+        for config in configs {
+            let query = &config["queryParameters"]["savingsPlansCoverage"];
+            if query.is_null() {
+                continue;
+            }
+            match filter_values(query) {
+                None => unfiltered += 1,
+                Some((key, values)) => {
+                    filtered += 1;
+                    assert_eq!(
+                        key, "SERVICE",
+                        "case {case}: a coverage panel is narrowed to the usage its \
+                         commitment covers, got a {key} filter"
+                    );
+                    assert!(
+                        !values.is_empty(),
+                        "case {case}: expected the covered charges, got an empty filter"
+                    );
+                    for value in &values {
+                        assert!(
+                            eligible.contains(value.as_str()),
+                            "case {case}: expected a Savings-Plans-eligible charge from \
+                             {eligible:?}, got {value:?} in {values:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    // The compute, database and Savings Plans entries publish them, so the walk spans more
+    // than the one panel the record spells out, and exactly one — the account-wide panel the
+    // record spells out — is unfiltered, so dropping a scope cannot pass by that branch.
+    assert!(
+        filtered >= 4,
+        "case the whole catalog: expected the published scoped coverage panels, got {filtered}"
+    );
+    assert_eq!(
+        unfiltered, 1,
+        "case the whole catalog: only the account-wide coverage panel reports every eligible \
+         charge, got {unfiltered} unfiltered of {}",
+        filtered + unfiltered
+    );
+}
+
+/// The reservation entry reports the bill of the charges reservations are sold for, so every
+/// `costAndUsage` panel it publishes states its scope as a `SERVICE` filter — the panel
+/// reporting what the reservations themselves cost included — rather than as a reading of the
+/// whole bill or of a purchase type.
+#[tokio::test]
+async fn every_cost_panel_of_the_reservation_entry_is_scoped_by_service() {
+    let router = router();
+
+    // The reservation entry's resource id, from the published catalog above.
+    let entry = PUBLISHED_CATALOG[3].0;
+    let mut cost_panels = 0_usize;
+    for panel in widgets_of(&router, entry).await {
+        let (case, configs) = configs_of(entry, &panel);
+        for config in configs {
+            let query = &config["queryParameters"]["costAndUsage"];
+            if query.is_null() {
+                continue;
+            }
+            cost_panels += 1;
+            let (key, values) = filter_values(query).unwrap_or_else(|| {
+                panic!(
+                    "case {case}: a cost panel of the reservation entry is narrowed to the \
+                     charges reservations are sold for, got no filter"
+                )
+            });
+            assert_eq!(
+                key, "SERVICE",
+                "case {case}: expected a SERVICE filter, got a {key} one naming {values:?}"
+            );
+            assert!(
+                !values.is_empty(),
+                "case {case}: expected the charges this panel reports, got an empty filter"
+            );
+        }
+    }
+    // The entry publishes its EC2, RDS and Redshift cost panels beside its by-Region,
+    // by-tenancy and reserved-cost ones, so this walk spans every kind of cost panel it has.
+    assert!(
+        cost_panels >= 6,
+        "case the reservation entry: expected its published cost panels, got {cost_panels}"
     );
 }

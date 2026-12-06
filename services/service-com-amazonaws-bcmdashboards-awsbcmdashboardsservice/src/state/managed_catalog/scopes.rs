@@ -44,6 +44,36 @@ pub(super) const DATABASE_SERVICES: [&str; 13] = [
     "Oracle Database@AWS",
 ];
 
+/// The compute services a Savings Plan can COVER, in the order the catalog publishes them, as
+/// the recorded compute Savings-Plans-coverage panel's own filter lists them.
+///
+/// A coverage panel is only defined over the usage the commitment it reports can apply to, so
+/// it names those services rather than the whole family of compute services the dashboard
+/// publishing it covers ([`COMPUTE_SERVICES`]).
+pub(super) const SAVINGS_PLANS_COMPUTE_SERVICES: [&str; 5] = [
+    "Amazon Elastic Compute Cloud - Compute",
+    "Amazon EC2 Container Service",
+    "Amazon Elastic Container Service",
+    "Amazon Elastic Container Service for Kubernetes",
+    "AWS Lambda",
+];
+
+/// The database services a Savings Plan can COVER, in the order the catalog publishes them, as
+/// the recorded database Savings-Plans-coverage panel's own filter lists them: the eligible
+/// part of [`DATABASE_SERVICES`].
+pub(super) const SAVINGS_PLANS_DATABASE_SERVICES: [&str; 10] = [
+    "Amazon Relational Database Service",
+    "Amazon DynamoDB",
+    "Amazon ElastiCache",
+    "Amazon OpenSearch Service",
+    "Amazon DocumentDB (with MongoDB compatibility)",
+    "Amazon Neptune",
+    "Amazon Keyspaces (for Apache Cassandra)",
+    "Amazon Timestream",
+    "AWS Database Migration Service",
+    "Aurora DSQL",
+];
+
 /// The `SERVICE` dimension values the EC2 panels narrow to, as the recorded EC2 panels' own
 /// filter lists them: the instances, what they are billed beside, and the registry their
 /// images come from.
@@ -67,6 +97,21 @@ pub(super) const RDS_SERVICE: [&str; 1] = ["Amazon Relational Database Service"]
 /// well, so the catalog reports its coverage and utilization beside the relational one.
 pub(super) const ELASTICACHE_SERVICE: [&str; 1] = ["Amazon ElastiCache"];
 
+/// The data-warehouse charge the recorded Redshift panels of the reservation entry narrow to,
+/// named as a bill spells it: a reservation (a reserved node) is sold for this charge, so the
+/// catalog reports its cost and its coverage beside the EC2 and relational ones.
+pub(super) const REDSHIFT_SERVICE: [&str; 1] = ["Amazon Redshift"];
+
+/// The charges a Reserved Instance is sold for, each named as a bill spells it: the services
+/// the reservation entry publishes a cost or a coverage panel for, which is the scope of its
+/// panel reporting what the reservations themselves cost.
+pub(super) const RESERVABLE_SERVICES: [&str; 4] = [
+    "Amazon Elastic Compute Cloud - Compute",
+    "Amazon Relational Database Service",
+    "Amazon ElastiCache",
+    "Amazon Redshift",
+];
+
 /// The machine-learning service whose own Savings Plans the catalog reports beside the
 /// compute ones, named as a bill spells it.
 pub(super) const SAGEMAKER_SERVICE: [&str; 1] = ["Amazon SageMaker"];
@@ -77,10 +122,9 @@ pub(super) const SAGEMAKER_SERVICE: [&str; 1] = ["Amazon SageMaker"];
 pub(super) const EC2_RUNNING_HOURS_USAGE_TYPE_GROUP: [&str; 1] = ["EC2: Running Hours"];
 
 /// The `PURCHASE_TYPE` dimension values the commitment panels narrow to, as a bill spells
-/// them — on-demand usage as the recorded on-demand panel's own filter carries it, the two
-/// commitments beside it, and both of them together for a panel reporting committed spend.
+/// them — on-demand usage as the recorded on-demand panel's own filter carries it, the
+/// commitment beside it, and both commitments together for a panel reporting committed spend.
 pub(super) const PURCHASE_TYPE_ON_DEMAND: [&str; 1] = ["On Demand Instances"];
-pub(super) const PURCHASE_TYPE_RESERVED_INSTANCES: [&str; 1] = ["Reserved Instances"];
 pub(super) const PURCHASE_TYPE_SAVINGS_PLANS: [&str; 1] = ["Savings Plans"];
 pub(super) const PURCHASE_TYPE_COMMITTED: [&str; 2] = ["Reserved Instances", "Savings Plans"];
 
