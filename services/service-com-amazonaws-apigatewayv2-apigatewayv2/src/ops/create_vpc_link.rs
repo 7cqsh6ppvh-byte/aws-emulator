@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateVpcLink
-//! The subnets a link's elastic network interfaces go in are Amazon EC2's resources, not
-//! this service's, so `SubnetIds` is resolved against EC2 — over the in-process callback,
-//! in [`crate::state::resolve_vpc_link_subnets`] — before a link is minted: a request
-//! naming an id EC2 holds no subnet for, or subnets sitting in more than one VPC, is
-//! refused with the modelled `BadRequestException` and stores nothing.
+//! The subnets a link's elastic network interfaces go in and the security groups those
+//! interfaces carry are Amazon EC2's resources, not this service's, so `SubnetIds` and
+//! `SecurityGroupIds` are resolved against EC2 — over the in-process callback, in
+//! [`crate::state::resolve_vpc_link_network`] — before a link is minted: a request naming
+//! an id EC2 holds no such resource for, subnets sitting in more than one VPC, or a
+//! security group of a VPC other than the one its subnets place the link in, is refused
+//! with the modelled `BadRequestException` and stores nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -190,16 +192,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(message));
         }
 
-        // An id of the right FORM still has to name a subnet the account HAS, and the
-        // link's network interfaces — one per subnet — live in a single VPC, so the list
-        // has to agree on one. Neither fact is this service's: subnets belong to Amazon
-        // EC2, so both are resolved against the service that owns them
-        // ([`crate::state::resolve_vpc_link_subnets`]), in the Region the request was
-        // signed for. Asked BEFORE anything is persisted, and with no store lock held, so
-        // a refused create writes nothing and the hop cannot block a reader.
+        // An id of the right FORM still has to name a resource the account HAS, and the
+        // link's network interfaces — one per subnet, each carrying the groups the create
+        // names — live in a single VPC, so the subnets have to agree on one and every
+        // group has to belong to it. None of those facts is this service's: subnets and
+        // security groups belong to Amazon EC2, so all of them are resolved against the
+        // service that owns them ([`crate::state::resolve_vpc_link_network`]), in the
+        // Region the request was signed for. Asked BEFORE anything is persisted, and with
+        // no store lock held, so a refused create writes nothing and the hop cannot block
+        // a reader.
         let region = crate::state::request_region(ctx.parts());
-        if let Err(message) =
-            crate::state::resolve_vpc_link_subnets(ctx, &region, &input.subnet_ids).await
+        if let Err(message) = crate::state::resolve_vpc_link_network(
+            ctx,
+            &region,
+            &input.subnet_ids,
+            &security_group_ids,
+        )
+        .await
         {
             return Err(bad_request(message));
         }

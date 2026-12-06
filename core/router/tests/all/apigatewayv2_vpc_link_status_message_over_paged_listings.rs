@@ -38,7 +38,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::apigatewayv2_vpc_link_subnets_resolve_in_ec2::{
-    apigateway, ec2_vpc, emulator, VPC_LINKS,
+    apigateway, ec2_security_group, ec2_vpc, emulator, VPC_LINKS,
 };
 use crate::query_wire::form_encode;
 
@@ -113,8 +113,8 @@ struct Row {
     carries_nothing_of: Vec<String>,
 }
 
-/// The rows, written against the subnets EC2 holds.
-fn rows(subnets: &[String]) -> Vec<Row> {
+/// The rows, written against the subnets and security groups EC2 holds.
+fn rows(subnets: &[String], groups: &[String]) -> Vec<Row> {
     // `VpcLink$Name` targets `StringWithLengthBetween1And128`, so this is a link named at
     // the modelled upper bound: the size of a link's own members changes nothing about the
     // sentence for its status.
@@ -130,12 +130,12 @@ fn rows(subnets: &[String]) -> Vec<Row> {
             request: json!({
                 "name": "paged-two-subnets",
                 "subnetIds": [subnets[0], subnets[1]],
-                "securityGroupIds": ["sg-0123456789abcdef0"],
+                "securityGroupIds": [groups[0]],
             }),
             carries_nothing_of: vec![
                 "paged-two-subnets".to_string(),
                 subnets[1].clone(),
-                "sg-0123456789abcdef0".to_string(),
+                groups[0].clone(),
             ],
         },
         Row {
@@ -143,13 +143,13 @@ fn rows(subnets: &[String]) -> Vec<Row> {
             request: json!({
                 "name": "paged-multi-az",
                 "subnetIds": subnets,
-                "securityGroupIds": ["sg-0a1b2c3d", "sg-00112233445566778"],
+                "securityGroupIds": groups,
                 "tags": { "team": "platform", "env": "canary" },
             }),
             carries_nothing_of: vec![
                 "paged-multi-az".to_string(),
                 subnets[2].clone(),
-                "sg-00112233445566778".to_string(),
+                groups[1].clone(),
                 "platform".to_string(),
                 "canary".to_string(),
             ],
@@ -296,13 +296,19 @@ async fn walk(
 async fn a_listed_vpc_link_reports_one_sentence_whatever_page_it_falls_on() {
     let (router, _engine) = emulator();
     let vpc = ec2_vpc(&router, 85, &["us-west-2a", "us-west-2b", "us-west-2c"]).await;
+    // The groups a row's link carries are groups of that same VPC, which is where a link's
+    // interfaces carry them.
+    let groups = vec![
+        ec2_security_group(&router, &vpc.id, "paged-group-0").await,
+        ec2_security_group(&router, &vpc.id, "paged-group-1").await,
+    ];
 
     // Create every row. A link is still being provisioned when its create answers, so the
     // creates also give the sentence for THAT status: one for every link, whatever each
     // link carries.
     let mut links: Vec<Link> = Vec::new();
     let mut pending_sentence: Option<String> = None;
-    for row in rows(&vpc.subnets) {
+    for row in rows(&vpc.subnets, &groups) {
         let case = row.case;
         let created = apigateway(&router, "POST", VPC_LINKS, Some(row.request.clone())).await;
         assert_eq!(

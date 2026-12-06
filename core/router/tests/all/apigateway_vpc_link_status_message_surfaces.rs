@@ -191,9 +191,10 @@ async fn ec2(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)])
     text
 }
 
-/// Three subnets of ONE VPC, minted through EC2's own operations: a link's interfaces all
-/// live in one VPC, so this is the inventory the rows attach to.
-async fn ec2_subnets(router: &MultiServiceRouter) -> Vec<String> {
+/// Three subnets of ONE VPC and two security groups of that same VPC, minted through EC2's
+/// own operations: a link's interfaces all live in one VPC and carry groups of that VPC, so
+/// this is the inventory the rows attach to.
+async fn ec2_network(router: &MultiServiceRouter) -> (Vec<String>, Vec<String>) {
     let vpc = element(
         &ec2(router, "CreateVpc", &[("CidrBlock", "10.90.0.0/16")]).await,
         "vpcId",
@@ -218,7 +219,24 @@ async fn ec2_subnets(router: &MultiServiceRouter) -> Vec<String> {
             "subnetId",
         ));
     }
-    subnets
+    let mut groups = Vec::new();
+    for index in 0..2 {
+        let name = format!("surface-group-{index}");
+        groups.push(element(
+            &ec2(
+                router,
+                "CreateSecurityGroup",
+                &[
+                    ("VpcId", vpc.as_str()),
+                    ("GroupName", name.as_str()),
+                    ("GroupDescription", "a group a described link carries"),
+                ],
+            )
+            .await,
+            "groupId",
+        ));
+    }
+    (subnets, groups)
 }
 
 /// A network-load-balancer ARN of the shape `targetArns` documents ("The ARN of the network
@@ -244,8 +262,8 @@ struct Row {
     carries_nothing_of: Vec<String>,
 }
 
-/// The rows, written against the subnets EC2 holds.
-fn rows(subnets: &[String]) -> Vec<Row> {
+/// The rows, written against the subnets and security groups EC2 holds.
+fn rows(subnets: &[String], groups: &[String]) -> Vec<Row> {
     let longest_name = "n".repeat(128);
     vec![
         Row {
@@ -274,14 +292,14 @@ fn rows(subnets: &[String]) -> Vec<Row> {
             v2_request: json!({
                 "name": "surface-described",
                 "subnetIds": [subnets[0], subnets[1]],
-                "securityGroupIds": ["sg-0123456789abcdef0"],
+                "securityGroupIds": [groups[0]],
             }),
             carries_nothing_of: vec![
                 "surface-described".to_string(),
                 "the private path to the fleet".to_string(),
                 target_arn(2),
                 subnets[1].clone(),
-                "sg-0123456789abcdef0".to_string(),
+                groups[0].clone(),
             ],
         },
         Row {
@@ -294,14 +312,14 @@ fn rows(subnets: &[String]) -> Vec<Row> {
             v2_request: json!({
                 "name": "surface-multi-az",
                 "subnetIds": subnets,
-                "securityGroupIds": ["sg-0a1b2c3d", "sg-00112233445566778"],
+                "securityGroupIds": groups,
                 "tags": { "team": "platform", "env": "canary" },
             }),
             carries_nothing_of: vec![
                 "surface-multi-az".to_string(),
                 target_arn(5),
                 subnets[2].clone(),
-                "sg-00112233445566778".to_string(),
+                groups[1].clone(),
                 "platform".to_string(),
                 "canary".to_string(),
             ],
@@ -548,7 +566,7 @@ fn update_request(surface: &Surface, round: usize) -> Value {
 #[tokio::test]
 async fn both_api_gateway_surfaces_describe_one_vpc_link_status_with_one_sentence() {
     let router = build_router();
-    let subnets = ec2_subnets(&router).await;
+    let (subnets, groups) = ec2_network(&router).await;
     // What the service says when it REFUSES a call about a VPC link: no description of a
     // link's own status may state any of it.
     let refusals = refusal_sentences(&router).await;
@@ -556,7 +574,7 @@ async fn both_api_gateway_surfaces_describe_one_vpc_link_status_with_one_sentenc
     // Every reading of every row on either surface goes in here, so the sentences are held
     // to being one per status ACROSS the rows, the readers and the two surfaces.
     let mut seen = SentencePerStatus::new();
-    for (round, row) in rows(&subnets).into_iter().enumerate() {
+    for (round, row) in rows(&subnets, &groups).into_iter().enumerate() {
         let case = row.case;
         for (surface, request) in [(&REST, &row.rest_request), (&V2, &row.v2_request)] {
             let created = apigw(&router, "POST", surface.collection, Some(request.clone())).await;

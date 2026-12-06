@@ -183,6 +183,24 @@ impl Provisioner {
         {
             return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
         }
+        // The `AWS::ApiGatewayV2::VpcLink` provider maps none of API Gateway v2's own
+        // refusals of the create it makes: a link whose declared security groups belong to a
+        // VPC other than the one its subnets place it in is one, and the plugin reports an
+        // exception it has no mapping for under its class for a service that failed. Recorded
+        // behaviour, read from the reason of the failed resource of a stack declaring such a
+        // link (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+        // `apigatewayv2__cloudformation__ec2.deploy-apigatewayv2-vpclink-mismatched-vpc-\
+        // security-group-rejected`, whose reason closes `HandlerErrorCode:
+        // GeneralServiceException`), and decided — as everywhere here — by the CODE that
+        // service answered rather than by its message, so every refusal it answers under that
+        // code is reported this way whichever network the declaration named. The other
+        // `AWS::ApiGatewayV2::*` providers are not named here: each reports the class its
+        // service's code falls in.
+        if matches!(self, Self::ApiGatewayV2VpcLink)
+            && code == apigatewayv2_vpc_links::APIGATEWAYV2_VPC_LINK_BAD_REQUEST
+        {
+            return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
+        }
         // Each `AWS::AmplifyUIBuilder::*` provider maps none of Amplify UI Builder's
         // validation refusals either — an entity name that service does not accept is one —
         // and the plugin those three providers are written against falls back to its own

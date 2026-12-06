@@ -238,9 +238,10 @@ async fn query_api(
     text
 }
 
-/// Three subnets of ONE VPC, minted through Amazon EC2's own operations: an HTTP-API link's
-/// interfaces all live in one VPC, so this is the inventory those rows attach to.
-async fn ec2_subnets(router: &MultiServiceRouter) -> Vec<String> {
+/// Three subnets of ONE VPC and two security groups of that same VPC, minted through Amazon
+/// EC2's own operations: an HTTP-API link's interfaces all live in one VPC and carry groups
+/// of that VPC, so this is the inventory those rows attach to.
+async fn ec2_network(router: &MultiServiceRouter) -> (Vec<String>, Vec<String>) {
     let vpc = element(
         &query_api(
             router,
@@ -274,7 +275,31 @@ async fn ec2_subnets(router: &MultiServiceRouter) -> Vec<String> {
             "subnetId",
         ));
     }
-    subnets
+    let mut groups = Vec::new();
+    for index in 0..2 {
+        let name = format!("listing-group-{index}");
+        groups.push(element(
+            &query_api(
+                router,
+                "ec2",
+                EC2_API_VERSION,
+                "CreateSecurityGroup",
+                &[
+                    ("VpcId", vpc.as_str()),
+                    ("GroupName", name.as_str()),
+                    ("GroupDescription", "a group a listed link carries"),
+                ],
+            )
+            .await,
+            "groupId",
+        ));
+    }
+    (subnets, groups)
+}
+
+/// The subnets of [`ec2_network`], for a surface whose links name no security group.
+async fn ec2_subnets(router: &MultiServiceRouter) -> Vec<String> {
+    ec2_network(router).await.0
 }
 
 /// A NETWORK load balancer of this account, created through Elastic Load Balancing's own
@@ -731,7 +756,7 @@ async fn a_rest_api_page_describes_each_link_from_its_own_status() {
 #[tokio::test]
 async fn an_http_api_page_describes_each_link_from_its_own_status() {
     let router = build_router();
-    let subnets = ec2_subnets(&router).await;
+    let (subnets, groups) = ec2_network(&router).await;
 
     let rows: Vec<Row> = vec![
         Row {
@@ -746,14 +771,14 @@ async fn an_http_api_page_describes_each_link_from_its_own_status() {
             request: json!({
                 "name": "listing-http-two",
                 "subnetIds": [subnets[0], subnets[1]],
-                "securityGroupIds": ["sg-0123456789abcdef0"],
+                "securityGroupIds": [groups[0]],
             }),
             settles: AVAILABLE,
             described: AVAILABLE_SENTENCE,
             carries_nothing_of: vec![
                 "listing-http-two".to_string(),
                 subnets[1].clone(),
-                "sg-0123456789abcdef0".to_string(),
+                groups[0].clone(),
             ],
         },
         Row {
@@ -761,7 +786,7 @@ async fn an_http_api_page_describes_each_link_from_its_own_status() {
             request: json!({
                 "name": "listing-http-three",
                 "subnetIds": subnets,
-                "securityGroupIds": ["sg-0a1b2c3d", "sg-00112233445566778"],
+                "securityGroupIds": groups,
                 "tags": { "team": "platform", "env": "test" },
             }),
             settles: AVAILABLE,
@@ -769,7 +794,7 @@ async fn an_http_api_page_describes_each_link_from_its_own_status() {
             carries_nothing_of: vec![
                 "listing-http-three".to_string(),
                 subnets[2].clone(),
-                "sg-00112233445566778".to_string(),
+                groups[1].clone(),
                 "platform".to_string(),
             ],
         },

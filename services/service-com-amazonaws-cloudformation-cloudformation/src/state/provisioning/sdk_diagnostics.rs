@@ -1263,7 +1263,8 @@ fn shared_name_service_at(
 ///
 /// The two operations are the DEFINITION calls that provider makes, and only the v2 model
 /// publishes them (the REST plane imports a definition through `ImportRestApi`/`PutRestApi`), so
-/// an operation named here names no other claimant of the shared signing name.
+/// an operation named here names no other claimant of the shared signing name. The VPC LINK's
+/// create is the same: only the v2 model publishes a `CreateVpcLink` bound under that prefix.
 const SDK_SURFACE_PROVIDERS: &[(&str, &str, &str, &str, SdkDiagnostic)] = &[
     (
         crate::state::provisioner::API_GATEWAY_SIGNING_NAME,
@@ -1279,10 +1280,30 @@ const SDK_SURFACE_PROVIDERS: &[(&str, &str, &str, &str, SdkDiagnostic)] = &[
         APIGATEWAYV2_API_SDK_NAME,
         SdkDiagnostic::Proxied,
     ),
+    // The `AWS::ApiGatewayV2::VpcLink` type's provider is another such provider: it reports
+    // the v2 control plane under that same name and words the semicolon-separated PROXIED
+    // shape, where the surface's own entry carries the comma-separated envelope with an
+    // attempt count. Read from the recorded `ResourceStatusReason` of an
+    // `AWS::ApiGatewayV2::VpcLink` whose declared `SecurityGroupIds` belong to a VPC other
+    // than its `SubnetIds` (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `apigatewayv2__cloudformation__ec2.deploy-apigatewayv2-vpclink-mismatched-vpc-\
+    // security-group-rejected`, whose reason quotes `<the service's sentence> (Service:
+    // AmazonApiGatewayV2; Status Code: 400; Error Code: BadRequestException; Request ID: …;
+    // Proxy: null)`). The row is the MINTING call that provider makes, which is the one that
+    // recording fixes the shape from; a call of its that names no operation takes the
+    // surface's own shape.
+    (
+        crate::state::provisioner::API_GATEWAY_SIGNING_NAME,
+        crate::state::provisioner::APIGATEWAYV2_URI_PREFIX,
+        "CreateVpcLink",
+        APIGATEWAYV2_API_SDK_NAME,
+        SdkDiagnostic::Proxied,
+    ),
 ];
 
-/// The name the `AWS::ApiGatewayV2::Api` provider's own SDK client reports the v2 control plane
-/// under, written once so the rows above cannot spell it differently.
+/// The name the `AWS::ApiGatewayV2::Api` and `AWS::ApiGatewayV2::VpcLink` providers' own SDK
+/// clients report the v2 control plane under, written once so the rows above cannot spell it
+/// differently.
 const APIGATEWAYV2_API_SDK_NAME: &str = "AmazonApiGatewayV2";
 
 /// The service name and shape the provider that called `operation` on the surface `uri` names

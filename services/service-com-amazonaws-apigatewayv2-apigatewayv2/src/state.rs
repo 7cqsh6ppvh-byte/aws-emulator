@@ -3839,22 +3839,36 @@ pub fn validate_ec2_resource_ids(
 /// the bound is a handler's to enforce rather than the boundary validator's.
 pub const MAX_VPC_LINK_NAME_LEN: usize = API_NAME_LEN.1;
 
-/// Resolve every subnet a `CreateVpcLink` names against the account's own network — see
-/// [`ec2_subnets::resolve_vpc_link_subnets`], which asks the service that OWNS subnets.
-pub use ec2_subnets::resolve_vpc_link_subnets;
+/// Resolve the network a `CreateVpcLink` names — its subnets and the security groups its
+/// interfaces carry — against the account's own, see
+/// [`ec2_subnets::resolve_vpc_link_network`], which asks the service that OWNS them.
+pub use ec2_subnets::resolve_vpc_link_network;
 
 /// How a refusal names a subnet the account has none of — see
 /// [`ec2_subnets::subnet_does_not_exist_message`].
 pub use ec2_subnets::subnet_does_not_exist_message;
 
+/// How a refusal names a security group the account has none of — see
+/// [`ec2_subnets::security_group_does_not_exist_message`].
+pub use ec2_subnets::security_group_does_not_exist_message;
+
 /// The sentence a create is refused with when its subnets span two VPCs — see
 /// [`ec2_subnets::SUBNETS_NOT_IN_ONE_VPC_MESSAGE`].
 pub use ec2_subnets::SUBNETS_NOT_IN_ONE_VPC_MESSAGE;
+
+/// The sentence a create is refused with when its security groups are not in the VPC its
+/// subnets place the link in — see
+/// [`ec2_subnets::SUBNETS_AND_GROUPS_NOT_IN_ONE_VPC_MESSAGE`].
+pub use ec2_subnets::SUBNETS_AND_GROUPS_NOT_IN_ONE_VPC_MESSAGE;
 
 /// The most distinct subnets one create resolves — see
 /// [`ec2_subnets::MAX_SUBNET_IDS_RESOLVED`], the server-side bound on the work one call
 /// costs.
 pub use ec2_subnets::MAX_SUBNET_IDS_RESOLVED;
+
+/// The most distinct security groups one create resolves — see
+/// [`ec2_subnets::MAX_SECURITY_GROUP_IDS_RESOLVED`].
+pub use ec2_subnets::MAX_SECURITY_GROUP_IDS_RESOLVED;
 
 /// The sentence a VPC link `Name` that carries nothing is refused with.
 ///

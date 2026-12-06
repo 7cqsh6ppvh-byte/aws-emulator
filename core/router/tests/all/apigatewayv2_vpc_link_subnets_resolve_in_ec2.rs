@@ -174,6 +174,29 @@ pub(crate) async fn ec2_vpc(router: &MultiServiceRouter, second_octet: u8, zones
     Vpc { id, subnets }
 }
 
+/// One security group of `vpc_id`, created through EC2's own `CreateSecurityGroup`: the
+/// groups a VPC link carries are applied to the interfaces its subnets put in that VPC, so a
+/// link's groups are groups of the VPC its subnets are in.
+pub(crate) async fn ec2_security_group(
+    router: &MultiServiceRouter,
+    vpc_id: &str,
+    group_name: &str,
+) -> String {
+    element(
+        &ec2(
+            router,
+            "CreateSecurityGroup",
+            &[
+                ("VpcId", vpc_id),
+                ("GroupName", group_name),
+                ("GroupDescription", "a group a VPC link carries"),
+            ],
+        )
+        .await,
+        "groupId",
+    )
+}
+
 /// A `CreateVpcLink` body naming `subnets`.
 pub(crate) fn create_body(name: &str, subnets: &[String]) -> Value {
     json!({ "name": name, "subnetIds": subnets })

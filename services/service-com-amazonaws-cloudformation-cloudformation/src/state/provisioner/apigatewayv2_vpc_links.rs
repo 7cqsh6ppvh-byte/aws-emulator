@@ -71,6 +71,21 @@ const VPC_LINK_PENDING: &str = "PENDING";
 /// (`crate::state::template::replacement_properties` names them for this type).
 const VPC_LINK_NAME: &str = "Name";
 
+/// The one call this provider makes that MINTS the link, named so the refusal a failed
+/// resource reports carries the diagnostic that provider's own SDK client words
+/// ([`crate::state::provisioning::sdk_diagnostics`] keys the shape by the called operation).
+const CREATE_VPC_LINK_OPERATION: &str = "CreateVpcLink";
+
+/// The error code API Gateway v2 refuses a create it found a fault in the REQUEST with: its
+/// `BadRequestException`, "the request is not valid, for example, the input is incomplete or
+/// incorrect" (`smithy_query(query="operation", operation="CreateVpcLink")` declares it at
+/// httpError 400).
+///
+/// Visible to the rest of this service's state because the per-type `HandlerErrorCode` class
+/// this provider files such a refusal under is stated beside the other providers'
+/// ([`super::Provisioner::handler_error_class`]).
+pub(in crate::state) const APIGATEWAYV2_VPC_LINK_BAD_REQUEST: &str = "BadRequestException";
+
 /// The URI that addresses ONE VPC link: the `@httpLabel` the read, the patch and the delete
 /// each bind, over the id API Gateway v2 minted — this resource's physical id.
 fn vpc_link_uri(vpc_link_id: &str) -> String {
@@ -116,16 +131,17 @@ pub(in crate::state) async fn create_apigatewayv2_vpc_link(
     propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
     let request = api_gateway_request(resource, propagated, &[], &[])?;
-    let answered = call_rest_json(
+    let answered = call_rest_json_named(
         ctx,
         API_GATEWAY_SIGNING_NAME,
         region,
+        CREATE_VPC_LINK_OPERATION,
         "POST",
         APIGATEWAYV2_VPC_LINKS_URI,
         Some(&request),
     )
     .await?;
-    vpc_link_created(&answered, "CreateVpcLink")
+    vpc_link_created(&answered, CREATE_VPC_LINK_OPERATION)
 }
 
 /// Apply a changed declaration to the VPC link the stack created, so a client that renames a
