@@ -306,6 +306,50 @@ impl Emulator {
         );
     }
 
+    /// The whole catalog of signing platforms this emulator PUBLISHES, as the control
+    /// plane's own `ListSigningPlatforms` reports it: every page of the listing, walked
+    /// to the end, so a test holds the published ids without writing one of them down.
+    pub(crate) async fn published_platform_ids(&self) -> Vec<String> {
+        let mut ids = Vec::new();
+        let mut next: Option<String> = None;
+        // The listing is bounded (`maxResults` is at most 25 per page), so a catalog
+        // this walk cannot finish inside this many pages means the listing is looping
+        // rather than paging.
+        for page in 1..=32 {
+            let path = match &next {
+                Some(token) => format!("/signing-platforms?nextToken={token}"),
+                None => "/signing-platforms".to_string(),
+            };
+            let (status, body) = self.control_plane("GET", &path, None).await;
+            assert_eq!(
+                status, 200,
+                "case page={page}: listing the published signing platforms must be served, \
+                 got {status} with {body}"
+            );
+            let platforms = body
+                .get("platforms")
+                .and_then(Value::as_array)
+                .unwrap_or_else(|| {
+                    panic!("case page={page}: the listing must carry platforms, got {body}")
+                });
+            for entry in platforms {
+                ids.push(string_member(entry, "platformId", &format!("page={page}")));
+            }
+            next = body
+                .get("nextToken")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            if next.is_none() {
+                assert!(
+                    !ids.is_empty(),
+                    "the emulator must publish at least one signing platform, got {body}"
+                );
+                return ids;
+            }
+        }
+        panic!("the signing-platform listing never reached its last page");
+    }
+
     /// `GetSigningProfile` at the control plane, so a test can read back the profile a
     /// revocation check asked about.
     pub(crate) async fn get_profile(&self, name: &str) -> (u16, Value) {
@@ -980,7 +1024,14 @@ async fn a_missing_required_query_parameter_is_a_validation_error() {
 /// A value outside a constraint the model declares is refused with 400
 /// `ValidationException`. The rows walk each published bound — the `platformId` pattern
 /// `^[a-zA-Z0-9_-]+$` and the `Arn` length range 20..2048 — on the bound itself and one
-/// step past it.
+/// step past it, each row asserting the CLAUSE its refusal carries, so a row written for
+/// one bound cannot be satisfied by a refusal for something else.
+///
+/// The two rows whose `platformId` falls INSIDE the pattern are here for that reason:
+/// they prove the pattern admits the underscore and the digits it declares by earning the
+/// refusal of a DIFFERENT rule — this route's signing-platform catalog, pinned by
+/// `an_unpublished_platform_id_is_refused_alike_at_both_endpoints` — rather than the
+/// pattern's.
 ///
 /// A `signatureTimestamp` that names no instant is NOT one of these: it never becomes a
 /// modelled input, so it is refused by the protocol rather than for a modelled constraint
@@ -1006,49 +1057,86 @@ async fn a_value_outside_a_modelled_constraint_is_a_validation_error() {
     let too_short = "arn:aws:signer:us-e".to_string();
     assert_eq!(too_short.len(), 19, "the too-short ARN must be 19 characters");
 
-    // (description, parameter, value, expected status)
-    let cases: Vec<(&str, &str, String, u16)> = vec![
+    // The clause the framework's own walk writes for a value outside a MODELLED
+    // constraint, which every row below that violates one must be refused for: a row
+    // refused for anything else is not exercising the bound it was written for.
+    let modelled = "failed to satisfy constraint".to_string();
+
+    // (description, parameter, value, expected status, the clause the refusal must carry
+    // — unused by a row the endpoint serves)
+    let cases: Vec<(&str, &str, String, u16, String)> = vec![
         // `platformId` pattern rows. The first carries its space as the `%20` the wire
         // spells it with, so it also proves the value is percent-decoded before the
         // pattern is applied.
-        ("platformId with a space", "platformId", "bad%20id".to_string(), 400),
-        ("platformId with a bang", "platformId", "AWSLambda!".to_string(), 400),
-        ("platformId with a dot", "platformId", "AWSLambda.SHA384".to_string(), 400),
-        ("platformId empty", "platformId", String::new(), 400),
+        ("platformId with a space", "platformId", "bad%20id".to_string(), 400, modelled.clone()),
+        ("platformId with a bang", "platformId", "AWSLambda!".to_string(), 400, modelled.clone()),
+        (
+            "platformId with a dot",
+            "platformId",
+            "AWSLambda.SHA384".to_string(),
+            400,
+            modelled.clone(),
+        ),
+        ("platformId empty", "platformId", String::new(), 400, modelled.clone()),
         // Pattern-valid, including the underscore and digits the pattern admits and the
-        // issue did not cite.
-        ("platformId with an underscore", "platformId", "Notation_OCI_2".to_string(), 200),
-        ("platformId all digits", "platformId", "384".to_string(), 200),
+        // issue did not cite — so the pattern is NOT what refuses these. They name no
+        // platform this service publishes, which the route's own catalog rule refuses by
+        // naming the member and the value; the clause each row expects is what keeps the
+        // two rules apart.
+        (
+            "platformId with an underscore",
+            "platformId",
+            "Notation_OCI_2".to_string(),
+            400,
+            "Invalid platformId: Notation_OCI_2".to_string(),
+        ),
+        (
+            "platformId all digits",
+            "platformId",
+            "384".to_string(),
+            400,
+            "Invalid platformId: 384".to_string(),
+        ),
         // `Arn` length rows, on the maximum and one past it, for both ARN members.
-        ("jobArn one under the minimum length", "jobArn", too_short.clone(), 400),
-        ("jobArn at the maximum length", "jobArn", job_arn_of_length(2048), 200),
+        (
+            "jobArn one under the minimum length",
+            "jobArn",
+            too_short.clone(),
+            400,
+            modelled.clone(),
+        ),
+        ("jobArn at the maximum length", "jobArn", job_arn_of_length(2048), 200, String::new()),
         (
             "jobArn one over the maximum length",
             "jobArn",
             job_arn_of_length(2049),
             400,
+            modelled.clone(),
         ),
         (
             "profileVersionArn one under the minimum length",
             "profileVersionArn",
             too_short.clone(),
             400,
+            modelled.clone(),
         ),
         (
             "profileVersionArn at the maximum length",
             "profileVersionArn",
             profile_version_arn_of_length(2048),
             200,
+            String::new(),
         ),
         (
             "profileVersionArn one over the maximum length",
             "profileVersionArn",
             profile_version_arn_of_length(2049),
             400,
+            modelled.clone(),
         ),
     ];
 
-    for (what, parameter, value, expected_status) in cases {
+    for (what, parameter, value, expected_status, expected_clause) in cases {
         let case = format!("{what} ({parameter}={value:.40?})");
         let request: Vec<(&str, String)> = params(
             base_instant(),
@@ -1079,8 +1167,8 @@ async fn a_value_outside_a_modelled_constraint_is_a_validation_error() {
                 "case {case}: expected ValidationException, got {body}"
             );
             assert!(
-                !message.is_empty(),
-                "case {case}: the error must carry a message, got {body}"
+                message.contains(&expected_clause),
+                "case {case}: expected the refusal to carry {expected_clause:?}, got {message:?}"
             );
         } else {
             assert_eq!(
@@ -1759,6 +1847,272 @@ async fn an_arn_refusal_takes_its_place_in_the_order_the_model_declares_the_memb
         assert!(
             message.contains(named),
             "case {case:?}: the refusal must name {named}, got {message:?}"
+        );
+    }
+}
+
+/// Whether `value` falls inside the character class the member publishes:
+/// `GetRevocationStatusRequest$platformId` is `@pattern("^[a-zA-Z0-9_-]+$")`
+/// (`smithy_query(query="operation", operation="GetRevocationStatus")`). A value outside
+/// it is refused for the PATTERN, which is a different rule
+/// (`a_value_outside_a_modelled_constraint_is_a_validation_error`), so every value the
+/// catalog rows below rest on has to fall inside it.
+fn pattern_admits(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// RULE: a `platformId` inside the class the member publishes that names no platform in
+/// the catalog of signing platforms this service publishes names no platform a signature
+/// could have been produced on, so the read is refused 400 `ValidationException` naming
+/// the member and quoting the value it carried — and refused that way at BOTH endpoints
+/// of the one `/revocations` route, which publishes one contract.
+///
+/// The catalog itself is read off the service's own `ListSigningPlatforms`, so no id is
+/// written down twice. The rows span what the rule generalises over: a published id with
+/// a suffix, one case-folded, one with its last character dropped, digits only, the
+/// underscore the class admits, one character, a lone hyphen, and a value far longer than
+/// any published id.
+#[tokio::test]
+async fn an_unpublished_platform_id_is_refused_alike_at_both_endpoints() {
+    let emulator = Emulator::new();
+    let published = emulator.published_platform_ids().await;
+    let known = published
+        .first()
+        .expect("the emulator publishes at least one signing platform")
+        .clone();
+    assert!(
+        known.is_ascii() && known.len() > 1,
+        "a published platform id is an ASCII identifier the rows below can vary, got \
+         {known:?}"
+    );
+
+    // A profile, a job and a REVOKED signature, so a row this endpoint wrongly served
+    // would answer a non-empty list rather than the empty one an unseeded store gives.
+    let profile = emulator.put_profile("catalog", JOB_PLATFORM).await;
+    let job_id = emulator.start_job(&profile).await;
+    emulator.revoke_signature(&job_id).await;
+    let job = job_arn(&job_id);
+    let hash = certificate_hash("catalog");
+
+    let rows: Vec<(String, String)> = vec![
+        // Built off the catalog itself: a near miss of a published id is no published id.
+        (
+            "a published id with a suffix".to_string(),
+            format!("{known}-2"),
+        ),
+        ("a published id case-folded".to_string(), known.to_lowercase()),
+        (
+            "a published id with its last character dropped".to_string(),
+            known[..known.len() - 1].to_string(),
+        ),
+        // Built off the published character class.
+        ("digits only".to_string(), "384".to_string()),
+        (
+            "the underscore the class admits".to_string(),
+            "Notation_OCI_2".to_string(),
+        ),
+        ("one character".to_string(), "a".to_string()),
+        ("a lone hyphen".to_string(), "-".to_string()),
+        (
+            "far longer than any published id".to_string(),
+            "P".repeat(200),
+        ),
+    ];
+
+    for (what, value) in &rows {
+        let case = format!("{what} (platformId={value:.40?})");
+        assert!(
+            pattern_admits(value),
+            "case {case}: the row's value must fall inside the published character class, \
+             or it would be refused for the pattern instead"
+        );
+        assert!(
+            !published.contains(value),
+            "case {case}: the row's value must name no published platform, but the catalog \
+             publishes it"
+        );
+
+        let request = params(
+            base_instant(),
+            value,
+            &profile.version_arn,
+            &job,
+            std::slice::from_ref(&hash),
+        );
+
+        let (status, error_type, body) = emulator.get_with_error_type(&request).await;
+        assert_eq!(
+            status, 400,
+            "case {case}: expected HTTP 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_type.as_deref(),
+            Some("ValidationException"),
+            "case {case}: expected the modelled ValidationException, got {error_type:?} with \
+             {body}"
+        );
+        let (code, message) = error_of(&body, &case);
+        assert_eq!(
+            message,
+            format!("Invalid platformId: {value}"),
+            "case {case}: expected the refusal to name the member and quote the value the \
+             request carried, got {message:?}"
+        );
+
+        // The other endpoint of the one route answers the identical request identically.
+        let (other_status, other_body) = emulator.get_at_control_plane(&request).await;
+        let (other_code, other_message) = error_of(&other_body, &case);
+        assert_eq!(
+            (other_status, other_code.as_str(), other_message.as_str()),
+            (status, code.as_str(), message.as_str()),
+            "case {case}: both endpoints of the route must refuse one request alike, got \
+             {other_status} with {other_body}"
+        );
+    }
+}
+
+/// Every platform the catalog publishes is SERVED, at both endpoints, with the same
+/// answer: the revocations the control plane recorded on the profile version and the
+/// signing job the request names, which no platform id changes — Signer records a
+/// revocation on a profile or on a job's signature and never on a platform.
+#[tokio::test]
+async fn every_published_platform_id_is_served_alike_at_both_endpoints() {
+    let emulator = Emulator::new();
+    let published = emulator.published_platform_ids().await;
+    let profile = emulator.put_profile("published", JOB_PLATFORM).await;
+    let job_id = emulator.start_job(&profile).await;
+    emulator.revoke_signature(&job_id).await;
+    let job = job_arn(&job_id);
+    let hash = certificate_hash("published");
+
+    // The signature the request names is revoked, so every row's answer is that one
+    // identifier — reported whichever platform the request names.
+    let expected = vec![job.clone()];
+
+    for platform in &published {
+        let case = format!("platformId={platform}");
+        let request = params(
+            base_instant(),
+            platform,
+            &profile.version_arn,
+            &job,
+            std::slice::from_ref(&hash),
+        );
+
+        let (status, body) = emulator.get(&request).await;
+        assert_eq!(
+            revoked_entities(status, &body, &case),
+            expected,
+            "case {case}: a published platform is served the revocations the control plane \
+             recorded, got {body}"
+        );
+
+        let (other_status, other_body) = emulator.get_at_control_plane(&request).await;
+        assert_eq!(
+            revoked_entities(other_status, &other_body, &case),
+            expected,
+            "case {case}: both endpoints of the route must answer one request alike, got \
+             {other_status} with {other_body}"
+        );
+    }
+}
+
+/// RULE: the `platformId` rule takes its place in the order the model declares the
+/// members — after `signatureTimestamp` and before the two ARNs and the certificate
+/// hashes, with the empty-list refusal of `certificateHashes` ahead of it, because an
+/// absent list and an empty one are the same request. A request that miswrites several
+/// values is therefore refused for the same one at either endpoint of the route.
+///
+/// The rows differ along which other member is miswritten beside the unpublished
+/// platform, and therefore which member the refusal names.
+#[tokio::test]
+async fn the_platform_rule_takes_its_place_in_the_order_the_model_declares_the_members() {
+    let emulator = Emulator::new();
+    let unpublished = "Notation_OCI_2";
+    let not_an_arn = "a".repeat(68);
+    let good_profile = profile_version_arn("platform_order");
+    let good_job = job_arn("platform_order");
+    let good_hash = certificate_hash("platform_order");
+    let bad_hash = "not-a-digest".to_string();
+
+    let present = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the present is after the epoch")
+        .as_secs();
+    let future = UNIX_EPOCH + Duration::from_secs(present + 3_600);
+
+    // (case, the timestamp, the profileVersionArn, the jobArn, the certificate hashes,
+    // the text the refusal must carry) — every row carries the unpublished platform.
+    type Row<'a> = (
+        &'static str,
+        SystemTime,
+        &'a str,
+        &'a str,
+        Vec<String>,
+        &'static str,
+    );
+    let rows: Vec<Row<'_>> = vec![
+        (
+            "a future timestamp beside the unpublished platform",
+            future,
+            &good_profile,
+            &good_job,
+            vec![good_hash.clone()],
+            "signatureTimestamp",
+        ),
+        (
+            "an empty certificateHashes beside the unpublished platform",
+            base_instant(),
+            &good_profile,
+            &good_job,
+            Vec::new(),
+            "certificateHashes",
+        ),
+        (
+            "the unpublished platform beside two malformed ARNs",
+            base_instant(),
+            &not_an_arn,
+            &not_an_arn,
+            vec![good_hash.clone()],
+            "Invalid platformId: Notation_OCI_2",
+        ),
+        (
+            "the unpublished platform beside a malformed certificate hash",
+            base_instant(),
+            &good_profile,
+            &good_job,
+            vec![bad_hash.clone()],
+            "Invalid platformId: Notation_OCI_2",
+        ),
+    ];
+
+    for (case, at, profile, job, hashes, named) in rows {
+        let request = params(at, unpublished, profile, job, &hashes);
+        let (status, body) = emulator.get(&request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {body}"
+        );
+        let (code, message) = error_of(&body, case);
+        assert_eq!(
+            code, "ValidationException",
+            "case {case:?}: expected ValidationException, got {body}"
+        );
+        assert!(
+            message.contains(named),
+            "case {case:?}: the refusal must carry {named:?}, got {message:?}"
+        );
+
+        let (other_status, other_body) = emulator.get_at_control_plane(&request).await;
+        let (other_code, other_message) = error_of(&other_body, case);
+        assert_eq!(
+            (other_status, other_code.as_str(), other_message.as_str()),
+            (status, code.as_str(), message.as_str()),
+            "case {case:?}: both endpoints of the route must refuse one request alike, got \
+             {other_status} with {other_body}"
         );
     }
 }

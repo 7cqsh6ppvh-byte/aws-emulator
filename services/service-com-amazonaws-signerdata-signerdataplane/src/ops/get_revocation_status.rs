@@ -12,11 +12,15 @@
 //! The VALUES a request carries are held to this route's published contract before any
 //! record is read, by the rules the control plane owns ([`signer_input_rules`]): a
 //! `signatureTimestamp` the service's present time has not reached names no signature
-//! that can exist, a `profileVersionArn` or `jobArn` that is not an ARN of the kind of
+//! that can exist, a `platformId` outside the catalog of signing platforms AWS Signer
+//! publishes names no platform a signature could have been produced on, a
+//! `profileVersionArn` or `jobArn` that is not an ARN of the kind of
 //! resource its own member names addresses no such resource, and a `certificateHashes`
 //! entry that is not a certificate identifier names no certificate — so a request whose
 //! identifiers are malformed is told so rather than told that nothing it named is
-//! revoked.
+//! revoked. Each of them is judged here exactly as the control plane's endpoint judges
+//! it, and in the same order, so one request is answered one way at either endpoint of
+//! the route.
 //!
 //! ## Shape of an operation
 //!
@@ -232,10 +236,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = signer_input_rules::request_region(ctx.parts());
 
         // Every value this read is held to is judged before any record is read, in
-        // the order the model declares the members — with one exception, noted where it
+        // the order the model declares the members — `signatureTimestamp`, `platformId`,
+        // the two ARNs, then `certificateHashes` — with one exception, noted where it
         // is taken below: a `certificateHashes` that carries nothing is the SAME request
         // as one that omits the parameter, so it earns the required-member refusal,
-        // which the model's own walk would have taken before any of these rules.
+        // which the model's own walk would have taken before any of these rules. That
+        // is the order the control plane's endpoint takes them in too, so a request that
+        // miswrites two values is refused for the same one at either endpoint.
         // `signatureTimestamp` names when the
         // artifact WAS signed, so an instant the service's present time has not reached
         // names no signature that can exist; the rule is one-sided, since nothing here
@@ -257,6 +264,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if input.certificate_hashes.is_empty() {
             return Err(validation(crate::service::missing_list_member_constraint(
                 CERTIFICATE_HASHES_QUERY,
+            )));
+        }
+
+        // `platformId` names the signing platform the signature was produced on, and
+        // AWS Signer publishes the WHOLE set of platforms a signature can be produced
+        // on — the catalog the control plane holds ([`signer_input_rules`]) — so an id
+        // inside the published character class but outside that catalog names no
+        // platform at all, and the read is refused for the value the request carried.
+        // The ANSWER is a refusal of that value rather than a missing resource, since
+        // this read reports nothing about resources, and it is worded by the member that
+        // carried it — the same reading, the same wording and the same place in the
+        // order as at the control plane's endpoint, because a rule of this one route
+        // decided twice could come to admit at one endpoint what it refuses at the
+        // other.
+        if signer_input_rules::signing_platform(&input.platform_id).is_none() {
+            return Err(validation(signer_input_rules::invalid_member_message(
+                PLATFORM_ID_QUERY,
+                &input.platform_id,
             )));
         }
 
@@ -313,8 +338,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every modelled constraint (the `platformId` pattern, the 20..2048 ARN
         // lengths, the required query parameters) has already been refused with a 400
         // before this handler runs, so reaching here means the input satisfies them,
-        // and the rules above mean each identifier addresses a resource of the kind
-        // its member names.
+        // and the rules above mean the `platformId` names a platform Signer publishes
+        // and each identifier addresses a resource of the kind its member names.
+        //
+        // `platformId` is not one of the identifiers looked up: Signer records a
+        // revocation on a signing profile or on a signing job's signature and holds
+        // none on a platform, so no record this reading resolves is keyed by it and no
+        // answer can report it as a revoked entity.
         let revoked_entities = state.lock().revoked_entities(
             &region,
             &input.signature_timestamp,
@@ -342,7 +372,8 @@ fn server_error(message: impl Into<String>) -> GetRevocationStatusError {
 }
 
 /// The modelled 400 for a request this operation cannot act on: a `signatureTimestamp`
-/// the present time has not reached, a `profileVersionArn` or `jobArn` that is no ARN of
+/// the present time has not reached, a `platformId` naming no published signing platform,
+/// a `profileVersionArn` or `jobArn` that is no ARN of
 /// the kind of resource its member names, or a `certificateHashes` carrying nothing, too
 /// many entries, or one that identifies no certificate.
 ///
@@ -367,6 +398,10 @@ const PROFILE_VERSION_ARN_QUERY: &str = "profileVersionArn";
 /// The wire name of the `jobArn` input member, as `@httpQuery` binds it — the name a
 /// refusal of that member states.
 const JOB_ARN_QUERY: &str = "jobArn";
+
+/// The wire name of the `platformId` input member, as `@httpQuery` binds it — the name a
+/// refusal of that member states.
+const PLATFORM_ID_QUERY: &str = "platformId";
 
 /// The `code` member of this operation's 400: the modelled error shape's own
 /// name, which is what a refusal of the request's values reports.
