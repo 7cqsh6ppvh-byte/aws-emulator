@@ -58,7 +58,7 @@
 //!   API Gateway assume it and its own policies have to allow `lambda:InvokeFunction` on the
 //!   function — the rule the PARENT module states for every `AWS` integration, which this
 //!   module only names the action ([`Call::iam_action`]), the resource ([`Call::function_arn`])
-//!   and the refusal ([`access_denied`]) for;
+//!   and what a refusal of it earns ([`invocation_withheld`]) for;
 //! * a `credentials` naming none has it made as API Gateway's own service principal, so what
 //!   admits it is the FUNCTION's resource-based policy — the document `AddPermission` writes —
 //!   read from Lambda itself through the one reading of that grant this tree has
@@ -71,6 +71,20 @@
 //! not invoke must not RUN here, which is why the grant is read BEFORE the invocation; whether
 //! the `uri`'s spelling resolves to a record at all is LAMBDA's own answer to the invocation
 //! that is then issued.
+//!
+//! WHICHEVER record refuses it, a refused invocation is no backend answer. This call is one API
+//! Gateway MAKES rather than a request it carries to a service and hands back whatever that
+//! service answered: a refusal means the function never ran, so the method has nothing for its
+//! integration responses to map and is answered the way every integration this stage could not
+//! perform is — through the api's own `API_CONFIGURATION_ERROR` gateway response, with the
+//! refusal stated as the configuration error of the request's own execution log and in no body
+//! the caller is served ([`invocation_withheld`]). That is the one outcome of the role's own
+//! permissions here, of the function's resource-based policy, and of Lambda's own refusal of the
+//! invocation that was issued — and the same one the proxy type takes from the same records
+//! ([`super::super::lambda_proxy`]). What each states as that error is its own: the DENIAL IAM
+//! worded where the role withheld the call, and the permissions error API Gateway words a
+//! function it cannot invoke with ([`INVALID_PERMISSIONS_REASON`]) where the grant on the
+//! function, or Lambda's own answer, did.
 
 use std::time::Duration;
 
@@ -99,16 +113,6 @@ const LAMBDA_SERVICE_NAME: &str = "AWS Lambda";
 /// The media type the document an invocation answers with is JSON under: `Invoke` carries the
 /// function's own answer as its payload, which is the JSON document the run returned.
 const JSON_CONTENT_TYPE: &str = "application/json";
-
-/// The status Lambda answers an invocation it refuses on permissions with, which is the
-/// refusal a role that may not make this call earns: the AWS common `AccessDeniedException`,
-/// answered by the layer in front of the service's own code, is HTTP 403.
-const ACCESS_DENIED_STATUS: u16 = 403;
-
-/// The member that refusal carries its sentence in: every Lambda error structure spells it
-/// `Message`, which is what the service's own authorization refusal renders
-/// (`::service_com_amazonaws_lambda_awsgirapiservice`'s `AccessDeniedException`).
-const MESSAGE_MEMBER: &str = "Message";
 
 /// The resource type a function's ARN names it under, which an identity-based policy grants
 /// the invocation on: `arn:{partition}:lambda:{region}:{account}:function:{name}`.
@@ -197,33 +201,31 @@ impl Call {
     }
 }
 
-/// What AWS Lambda answers an invocation the integration's role may not make: the AWS common
-/// `AccessDeniedException` envelope — HTTP 403 carrying the sentence IAM words an unauthorized
-/// call with, through the tree's one formatter for it
-/// ([`::service_common::iam_authorization::not_authorized_by_identity_policy`]) — which names
-/// the principal the call would have been made as, the action it asked for, the function it
-/// addressed and the clause closing an implicit deny.
+/// What a method whose integration's role may not make this INVOCATION earns: no backend
+/// answer at all, so the request is answered through the api's own `API_CONFIGURATION_ERROR`
+/// gateway response (`500` with the `Internal server error` sentence, [`unanswered`]) and the
+/// DENIAL is what the stage's execution log states that configuration error as.
+///
+/// The sentence is the one IAM words an unauthorized call with, through the tree's one
+/// formatter for it ([`::service_common::iam_authorization::not_authorized_by_identity_policy`]):
+/// it names the principal the call would have been made as, the action it asked for, the
+/// function it addressed and the clause closing an implicit deny. That is a line of the LOG and
+/// never a body the caller is served — an invocation that was refused ran no function, so there
+/// is nothing an integration response could map and nothing of it to pass through (see the
+/// module docs).
 ///
 /// `principal` is the identity the call would have been made as: a session of the role the
 /// integration names ([`super::acting_principal`]).
-pub(super) fn access_denied(call: &Call, principal: &str) -> Answered {
+pub(super) fn invocation_withheld(call: &Call, principal: &str) -> UnservedIntegration {
     let action = call.iam_action();
-    let body = ::serde_json::json!({
-        MESSAGE_MEMBER: ::service_common::iam_authorization::not_authorized_by_identity_policy(
+    unanswered(
+        &::service_common::iam_authorization::not_authorized_by_identity_policy(
             principal,
             action,
             &call.function_arn(),
             &::service_common::iam_authorization::no_identity_policy_allows(action),
         ),
-    });
-    Answered {
-        status: ACCESS_DENIED_STATUS,
-        content_type: Some(JSON_CONTENT_TYPE.to_string()),
-        body: body.to_string().into_bytes(),
-        // The envelope this module words carries nothing beside its media type, so there is
-        // no backend header for a `responseParameters` mapping to name.
-        ..Answered::default()
-    }
+    )
 }
 
 /// What `integration`'s `uri` addresses when it names AWS Lambda's function-invoking action:
@@ -514,29 +516,30 @@ mod tests {
         }
     }
 
-    /// RULE: a refusal of the integration's role is the one AWS Lambda answers an unauthorized
-    /// call with — HTTP 403 and the sentence IAM words it in, naming the principal, the action
-    /// and the function.
+    /// RULE: an invocation the integration's role may not make is an integration that could
+    /// not be performed — the api's own configuration-error gateway response, with the denial
+    /// IAM worded as the error the execution log states — and not a backend answer to map.
     #[test]
-    fn an_unauthorized_invocation_is_refused_the_way_lambda_words_it() {        const ROLE: &str = "arn:aws:iam::000000000000:role/apigateway-integration";
+    fn an_invocation_that_is_withheld_leaves_no_backend_answer_to_map() {
+        const ROLE: &str = "arn:aws:iam::000000000000:role/apigateway-integration";
         let function = "arn:aws:lambda:us-east-1:000000000000:function:echo";
-        let refused = access_denied(&call(function, "us-east-1"), ROLE);
+        let withheld = invocation_withheld(&call(function, "us-east-1"), ROLE);
         assert_eq!(
-            refused.status, ACCESS_DENIED_STATUS,
-            "expected the status Lambda refuses an unauthorized call with, got {}",
-            refused.status
+            withheld.refusal.response_type(),
+            super::super::API_CONFIGURATION_ERROR.response_type(),
+            "expected the gateway response an integration that could not be performed is \
+             answered through, got {:?}",
+            withheld.refusal.response_type()
         );
-        let document: ::serde_json::Value = ::serde_json::from_slice(&refused.body)
-            .expect("the refusal carries Lambda's own JSON envelope");
-        let message = document[MESSAGE_MEMBER].as_str().unwrap_or_default();
         assert_eq!(
-            message,
+            withheld.reason,
             format!(
                 "User: {ROLE} is not authorized to perform: {INVOKE_FUNCTION_ACTION} on \
                  resource: {function} because no identity-based policy allows the \
                  {INVOKE_FUNCTION_ACTION} action"
             ),
-            "expected the sentence IAM words an authorization failure in, got {message:?}"
+            "expected the sentence IAM words an authorization failure in, got {:?}",
+            withheld.reason
         );
     }
 

@@ -15,13 +15,16 @@
 //! made under it, so that role must let `apigateway.amazonaws.com` assume it and its own
 //! policies must allow `lambda:InvokeFunction` on the function; naming no role has the call
 //! made as API Gateway's own principal, so the FUNCTION's resource-based policy is what admits
-//! it. A role this api cannot assume is an integration that could not be performed at all
-//! (`API_CONFIGURATION_ERROR`, HTTP 500 with `{"message":"Internal server error"}`) and the
-//! function is never invoked; a call the role's policies do not allow is refused by Lambda
-//! with its own `AccessDeniedException` (HTTP 403), which the integration responses then map
-//! like any other backend answer. So the positive and the negative arms of the same api are
-//! told apart: a correctly trusted and granted role serves the handler's answer, and only a
-//! misconfigured one answers 5xx.
+//! it. This call is an INVOCATION API Gateway makes rather than a request it carries to a
+//! service, so neither half of a role that withholds it leaves a backend answer to map: a role
+//! this api cannot assume, and a role whose own policies do not allow `lambda:InvokeFunction` on
+//! the function, are each an integration that could not be performed at all
+//! (`API_CONFIGURATION_ERROR`, HTTP 500 with `{"message": "Internal server error"}`), with the
+//! function never invoked and the refusal stated in the stage's execution log rather than in the
+//! body the client is served — even where the method declares an integration response for the
+//! 4xx class, which a backend answer of that status WOULD have been mapped by. So the positive
+//! and the negative arms of the same api are told apart: a correctly trusted and granted role
+//! serves the handler's answer, and only a misconfigured one answers 5xx.
 //!
 //! Only a cross-service suite can pin this: the function and its run are Lambda's, the roles
 //! and their policies are IAM's, and the api, the stage and the integration are API Gateway's,
@@ -478,8 +481,12 @@ async fn resource(router: &MultiServiceRouter, api: &str, root: &str, part: &str
 
 /// The integration responses every method here declares: the default (no pattern) for the
 /// answer of a run that finished, one whose pattern matches the ERROR a raising run reported,
-/// and one per class of refusal, so what a client sees is what the back end answered rather
-/// than one status for every outcome.
+/// and one per class a backend answer can fall in, so what a client sees is what the back end
+/// answered rather than one status for every outcome.
+///
+/// The 4xx one is also what shows that a withheld INVOCATION is no backend answer: a method
+/// declaring it still answers the api's own configuration error for a role that may not make the
+/// call, because there was no answer of that class to select it with.
 const MAPPED_RESPONSES: &[(&str, Option<&str>)] = &[
     ("200", None),
     ("400", Some(RAISED_MESSAGE_PATTERN)),
@@ -592,10 +599,8 @@ enum Expected {
     /// The handler ran and RAISED, so the integration response whose pattern matches the error
     /// it reported maps the answer.
     Raised,
-    /// Lambda refused the invocation the role asked for, in its own `AccessDeniedException`
-    /// naming the role, the action and the function.
-    Refused,
-    /// The integration could not be performed at all, so the api answers its own
+    /// The integration could not be performed at all — no role this api can assume, or a role
+    /// whose policies do not allow the invocation — so the api answers its own
     /// configuration-error response and the function was never invoked.
     Unperformed,
 }
@@ -675,7 +680,8 @@ async fn a_deployed_method_integrating_a_function_invokes_it_under_the_role_it_n
         ("by-name", ECHO, Some(&allowed), EVENT_TEMPLATE),
         // The same function again, handed an event that asks the handler to raise.
         ("raises", &function, Some(&allowed), RAISING_EVENT_TEMPLATE),
-        // A role whose grant names another function, so this call is refused by Lambda.
+        // A role whose grant names another function, so this call is one the role may not
+        // make and the invocation is never issued.
         ("narrow-grant", &function, Some(&narrow), EVENT_TEMPLATE),
         // A role another service's principal trusts, which this api cannot assume at all.
         ("untrusted-role", &function, Some(&untrusted), EVENT_TEMPLATE),
@@ -729,7 +735,7 @@ async fn a_deployed_method_integrating_a_function_invokes_it_under_the_role_it_n
             case: "a trusted role granted the invocation of another function only",
             route: "/narrow-grant",
             name: "alan",
-            expected: Expected::Refused,
+            expected: Expected::Unperformed,
         },
         Row {
             case: "a role trusted by another service's principal, which this api cannot assume",
@@ -751,15 +757,6 @@ async fn a_deployed_method_integrating_a_function_invokes_it_under_the_role_it_n
             expected: Expected::Unperformed,
         },
     ];
-
-    // The call is made as a SESSION of the role the integration names, never as the role
-    // itself, so that session is the identity Lambda's refusal names: a session ARN carries
-    // the role's own name under the session name API Gateway opens one with, and no path.
-    let narrow_session = format!(
-        "arn:aws:sts::{account}:assumed-role/{role}/BackplaneAssumeRoleSession",
-        account = engine::emulator_account_id(),
-        role = narrow.rsplit('/').next().unwrap_or_default(),
-    );
 
     for row in &rows {
         let answered = invoke(&router, &api, row.route, &json!({ "name": row.name })).await;
@@ -812,28 +809,6 @@ async fn a_deployed_method_integrating_a_function_invokes_it_under_the_role_it_n
                     row.case
                 );
             }
-            Expected::Refused => {
-                assert_eq!(
-                    answered.status, 403,
-                    "case {:?}: expected Lambda's own refusal of the call the role may not \
-                     make, got {} with {text:?}",
-                    row.case, answered.status
-                );
-                assert_eq!(
-                    answered.json()["Message"].as_str(),
-                    Some(
-                        format!(
-                            "User: {narrow_session} is not authorized to perform: \
-                             {INVOKE_ACTION} on resource: {function} because no identity-based \
-                             policy allows the {INVOKE_ACTION} action"
-                        )
-                        .as_str()
-                    ),
-                    "case {:?}: expected the sentence IAM words an authorization failure in, \
-                     got {text:?}",
-                    row.case
-                );
-            }
             Expected::Unperformed => {
                 assert_eq!(
                     answered.status, CONFIGURATION_ERROR_STATUS,
@@ -847,12 +822,17 @@ async fn a_deployed_method_integrating_a_function_invokes_it_under_the_role_it_n
                     row.case
                 );
                 // Nothing of a run reached the client, which is what says the function was
-                // never invoked for this row.
-                assert!(
-                    !text.contains(row.name) && !text.contains("greeting"),
-                    "case {:?}: a refused integration must invoke nothing, got {text:?}",
-                    row.case
-                );
+                // never invoked for this row — and nothing of the refusal either: the sentence
+                // IAM words an unauthorized call with belongs to the execution log, never to a
+                // body a client is served.
+                for withheld in [row.name, "greeting", "not authorized", INVOKE_ACTION] {
+                    assert!(
+                        !text.contains(withheld),
+                        "case {:?}: expected {withheld:?} to stay out of the body of an \
+                         integration that was not performed, got {text:?}",
+                        row.case
+                    );
+                }
             }
         }
     }

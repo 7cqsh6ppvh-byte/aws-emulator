@@ -73,6 +73,16 @@
 //!   api that declares an integration response for the 4xx class answer its caller 403 and
 //!   one that declares none answer through its default.
 //!
+//! That mapping is what a REQUEST this plane carries to a service earns, because the answer it
+//! hands the method is whatever that service answered it. The one call that is not carried is
+//! AWS LAMBDA's function-invoking action, which API Gateway MAKES: a refused invocation ran no
+//! function, so it is no backend answer at all and the method is answered the way every
+//! integration this stage could not perform is — through the api's own
+//! `API_CONFIGURATION_ERROR` gateway response, the same outcome the proxy type takes for the
+//! same records — with the denial stated as the configuration error of the request's execution
+//! log and in no body the caller is served ([`lambda::invocation_withheld`],
+//! [`WithheldCall`]).
+//!
 //! Nothing is refused on evidence this emulator does not have: a `credentials` value
 //! naming no role of this account, an emulator with no IAM mounted, and an enumeration of
 //! the role's policies that could not be read all leave the call to be made, for the
@@ -814,14 +824,16 @@ impl ServiceCall {
     }
 
     /// The refusal the service answers a call the caller may not make with, in that
-    /// service's own error envelope and naming the resource the call addressed.
+    /// service's own error envelope and naming the resource the call addressed — or, for the
+    /// one call this plane does not CARRY to a service, the integration failure a refused
+    /// call earns instead ([`WithheldCall`]).
     ///
     /// `principal` is the identity the call would have been made AS ([`acting_principal`]),
     /// for the service that words its refusal with the principal as IAM does; the services
     /// whose envelope names only the resource do not carry it.
-    fn access_denied(&self, principal: &str) -> Answered {
+    fn withheld(&self, principal: &str) -> WithheldCall {
         match self {
-            Self::Object(object) => Answered {
+            Self::Object(object) => WithheldCall::Refused(Answered {
                 status: ACCESS_DENIED_STATUS,
                 content_type: Some(XML_CONTENT_TYPE.to_string()),
                 body: error_body(
@@ -834,8 +846,8 @@ impl ServiceCall {
                     &format!("/{}/{}", object.bucket, object.key),
                 ),
                 headers: BTreeMap::new(),
-            },
-            Self::Bucket(bucket) => Answered {
+            }),
+            Self::Bucket(bucket) => WithheldCall::Refused(Answered {
                 status: ACCESS_DENIED_STATUS,
                 content_type: Some(XML_CONTENT_TYPE.to_string()),
                 body: error_body(
@@ -848,11 +860,16 @@ impl ServiceCall {
                     &format!("/{}", bucket.bucket),
                 ),
                 headers: BTreeMap::new(),
-            },
-            Self::Queue(queue) => sqs::access_denied(queue),
-            Self::JsonRpc(call) => json_rpc::access_denied(call, principal),
-            Self::Topic(topic) => sns::access_denied(topic, principal),
-            Self::Function(function) => lambda::access_denied(function, principal),
+            }),
+            Self::Queue(queue) => WithheldCall::Refused(sqs::access_denied(queue)),
+            Self::JsonRpc(call) => WithheldCall::Refused(json_rpc::access_denied(call, principal)),
+            Self::Topic(topic) => WithheldCall::Refused(sns::access_denied(topic, principal)),
+            // The one backend whose call is an INVOCATION API Gateway makes rather than a
+            // request it carries: a refused one runs no function, so it leaves no backend
+            // answer to map ([`lambda::invocation_withheld`]).
+            Self::Function(function) => {
+                WithheldCall::Unperformed(lambda::invocation_withheld(function, principal))
+            }
         }
     }
 
@@ -902,6 +919,25 @@ impl Backend {
     }
 }
 
+/// What a call the integration's execution role may not make earns, which is not the same for
+/// every backend this module calls.
+///
+/// A call this plane CARRIES to a service is answered by that service, so its refusal is a
+/// backend answer like any other and this integration's own responses map it. The one call
+/// that is not carried is AWS Lambda's function-invoking action, which API Gateway makes
+/// itself: an invocation that is refused runs no function, so there is no answer to map and the
+/// method's integration simply did not happen (see the module docs).
+#[derive(Debug)]
+enum WithheldCall {
+    /// The service REFUSED the call, in its own error envelope: a backend answer, mapped by
+    /// this integration's own responses like every other ([`ServiceCall::withheld`]).
+    Refused(Answered),
+    /// The call could not be made at all, so there is no backend answer: the integration was
+    /// not performed, and the request is answered through the gateway response that refusal
+    /// names.
+    Unperformed(UnservedIntegration),
+}
+
 /// The INTEGRATION RESPONSE this call earns: the role decides whether the call is made and
 /// the service answers it. MAPPING that answer to the method response is the step after
 /// this one ([`super::integration_response`]), because it is applied once per request rather
@@ -915,9 +951,14 @@ async fn served(
 ) -> Result<Served, UnservedIntegration> {
     let backend = match authorization(ctx, integration, target).await {
         Authorization::Unassumable(reason) => return Err(unanswered(&reason)),
-        Authorization::Withheld => Backend::of(target.access_denied(&acting_principal(
-            integration.credentials.as_deref().unwrap_or_default(),
-        ))),
+        Authorization::Withheld => {
+            match target.withheld(&acting_principal(
+                integration.credentials.as_deref().unwrap_or_default(),
+            )) {
+                WithheldCall::Refused(answered) => Backend::of(answered),
+                WithheldCall::Unperformed(unserved) => return Err(unserved),
+            }
+        }
         Authorization::Admitted => {
             // The call is bounded by the integration's OWN timeout, whatever backend it is
             // made against: `Integration$timeoutInMillis` is how long API Gateway waits for a
@@ -983,8 +1024,9 @@ enum Authorization {
     /// sentence says which role and why, for the log and for the execution log
     /// `TestInvokeMethod` reports.
     Unassumable(String),
-    /// The role may not make this call, so the service refuses it in its own words
-    /// ([`ServiceCall::access_denied`]).
+    /// The role may not make this call, so the service refuses it in its own words — or, for
+    /// the call this plane does not carry to a service, the integration is not performed at
+    /// all ([`ServiceCall::withheld`]).
     Withheld,
 }
 
@@ -1064,7 +1106,8 @@ async fn authorization(
     }
     ::tracing::warn!(
         %action,
-        "the integration's execution role may not make this call, so the service refuses it"
+        "the integration's execution role may not make this call, so it is refused rather than \
+         made"
     );
     Authorization::Withheld
 }
