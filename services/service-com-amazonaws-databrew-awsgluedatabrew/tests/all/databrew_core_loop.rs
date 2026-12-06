@@ -18,8 +18,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::databrew_harness::{
-    create_dataset, create_project, job_outputs, label, s3_input, seed_dataset_and_recipe,
-    Emulator, ARN_PREFIX, CALLER_PRINCIPAL, ROLE_ARN,
+    create_dataset, create_project, job_outputs, label, poll_until_terminal, s3_input,
+    seed_dataset_and_recipe, Emulator, ARN_PREFIX, CALLER_PRINCIPAL, ROLE_ARN,
 };
 
 /// `Source` is the input definition the dataset carries, for every value the model
@@ -515,9 +515,15 @@ async fn the_dataset_recipe_job_and_job_run_loop_is_served_from_state() {
         described.body["StartedBy"]
     );
 
-    // A run id nobody minted resolves nothing.
+    // A run id nobody minted resolves nothing. The id is of the form every DataBrew run
+    // id has — `db_` and 64 hexadecimal characters — so what 404s is the run it addresses
+    // and not the shape of the value.
     let absent_run = emulator
-        .call("GET", "/jobs/demo-job/jobRun/db_000000000000000000000099", None)
+        .call(
+            "GET",
+            &format!("/jobs/demo-job/jobRun/db_{}", "f".repeat(64)),
+            None,
+        )
         .await;
     assert_eq!(
         absent_run.status, 404,
@@ -525,7 +531,9 @@ async fn the_dataset_recipe_job_and_job_run_loop_is_served_from_state() {
         absent_run.status, absent_run.body
     );
 
-    // A second run is a second stored record under its own id.
+    // A second run is a second stored record under its own id. A job runs at most ONE run
+    // at a time, so the second start waits for the first run to reach a terminal state.
+    poll_until_terminal(&emulator, &format!("/jobs/demo-job/jobRun/{run_id}")).await;
     let second = emulator
         .call("POST", "/jobs/demo-job/startJobRun", None)
         .await;
@@ -547,9 +555,12 @@ async fn the_dataset_recipe_job_and_job_run_loop_is_served_from_state() {
         .iter()
         .map(|run| run["RunId"].as_str().unwrap_or_default().to_string())
         .collect();
+    // The listing reports both stored runs, in run-id order: a run id is opaque, so that
+    // order is the ids' own rather than the order the runs were started in.
+    let mut both_ids = vec![run_id.clone(), second_run_id];
+    both_ids.sort();
     assert_eq!(
-        run_ids,
-        vec![run_id.clone(), second_run_id],
+        run_ids, both_ids,
         "expected both stored runs listed in id order, got {run_ids:?}"
     );
 
@@ -635,16 +646,15 @@ async fn the_stores_a_caller_can_grow_are_bounded() {
     );
 
     let mut run_ids = Vec::new();
-    for _ in 0..MAX_RUNS_PER_JOB + 3 {
-        let started = emulator
-            .call("POST", "/jobs/demo-job/startJobRun", None)
-            .await;
-        assert_eq!(
-            started.status, 200,
-            "every StartJobRun must be served, got {} {:?}",
-            started.status, started.body
-        );
-        run_ids.push(started.text("RunId"));
+    // A job runs at most ONE run at a time, so a hundred runs of one job cannot be
+    // STARTED over the wire: `StartJobRun` refuses the second while the first is still in
+    // flight. The window is filled through the very recording `StartJobRun` records a run
+    // through (`record_run`, which is what evicts), and then read back over the wire.
+    let started_at = std::time::SystemTime::now();
+    for nth in 0..MAX_RUNS_PER_JOB + 3 {
+        // Each seeded run starts a millisecond after the one before it, so the oldest run
+        // of the job is the one started first.
+        run_ids.push(emulator.given_run("demo-job", started_at + Duration::from_millis(nth as u64)));
     }
 
     let mut listed_runs = 0;
@@ -1293,9 +1303,11 @@ async fn a_profile_job_create_that_cannot_mint_the_job_stores_nothing() {
     );
 }
 
-/// A run of a profile job is admitted and reports what the work answered: this emulator
-/// computes no data profile, so the run reaches `FAILED` carrying that reason — and the
-/// profile-only members of the job it ran are reported on the run.
+/// A run of a profile job is admitted and reports what the work answered: the dataset of
+/// this job is an object no store holds, so the run reaches `FAILED` carrying the reason
+/// its dataset could not be read — and the profile-only members of the job it ran are
+/// reported on the run. What a run whose dataset IS readable computes and writes is the
+/// subject of `crate::profile_job_run`.
 #[tokio::test]
 async fn a_profile_job_run_reports_what_its_work_answered() {
     let emulator = Emulator::new();
@@ -1358,33 +1370,12 @@ async fn a_profile_job_run_reports_what_its_work_answered() {
         settled.body
     );
     assert!(
-        settled.text("ErrorMessage").contains("data profile"),
-        "case \"run of a profile job\": expected the reason the run was not performed, got {:?}",
+        settled
+            .text("ErrorMessage")
+            .contains("could not be read"),
+        "case \"run of a profile job\": expected the reason the dataset could not be read, got {:?}",
         settled.body["ErrorMessage"]
     );
-}
-
-/// `DescribeJobRun` until the run reports a terminal state, or until a deadline far
-/// larger than the transition's own span passes. The condition is what is waited for;
-/// nothing here asserts on elapsed time.
-async fn poll_until_terminal(
-    emulator: &Emulator,
-    run_uri: &str,
-) -> crate::databrew_harness::Reply {
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        let described = emulator.call("GET", run_uri, None).await;
-        let state = described.text("State");
-        if state == "SUCCEEDED" || state == "FAILED" || state == "TIMEOUT" || state == "STOPPED" {
-            return described;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the run must reach a terminal state, last seen {state:?}"
-        );
-        tokio::task::yield_now().await;
-        std::thread::sleep(Duration::from_millis(50));
-    }
 }
 
 /// The role an updated profile job runs as: a DIFFERENT role from the one its create

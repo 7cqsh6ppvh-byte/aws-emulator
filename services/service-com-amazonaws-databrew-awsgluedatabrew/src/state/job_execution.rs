@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a recipe job RUN does: read the dataset's object out of Amazon S3, apply the
-//! steps of the recipe version the job references, and write the result to each of the
-//! job's outputs.
+//! What a job RUN does: read the dataset's object out of Amazon S3, then — for a recipe
+//! job — apply the steps of the recipe version the job references and write the result to
+//! each of the job's outputs, or — for a profile job — compute the dataset's data profile
+//! and write it to the job's output location.
 //!
-//! `StartJobRun` "runs a DataBrew job" (model: `StartJobRun`), and a recipe job's purpose
-//! is the objects it writes: once a run reports `SUCCEEDED`, the transformed dataset is in
-//! the output's Amazon S3 location. A run is admitted FIRST and executes afterwards —
+//! `StartJobRun` "runs a DataBrew job" (model: `StartJobRun`), and a job's purpose
+//! is the objects it writes: once a run reports `SUCCEEDED`, the transformed dataset, or
+//! the profile of it, is in the output's Amazon S3 location. A run is admitted FIRST and executes afterwards —
 //! `StartJobRun` answers a `RunId` and the run reaches a terminal state on its own — so a
 //! recipe that does not fit its dataset is never a refusal at the door: the run is
 //! admitted, runs, and ends `FAILED` carrying the diagnosis of the step that could not be
@@ -32,7 +33,7 @@
 
 use super::tabular_data::{self, Table, MAX_INPUT_BYTES};
 use super::{ComAmazonawsDatabrewAwsgluedatabrewState, JobRecord, RunOutcome};
-use crate::ops::types::{Output, RecipeStep, S3Location};
+use crate::ops::types::{JobSample, Output, RecipeStep, S3Location};
 
 /// The dataset format a run reads when the dataset names none and its object's name says
 /// nothing either (model: `Dataset$Format` is optional). CSV is the comma-separated
@@ -88,6 +89,19 @@ pub enum RunPlan {
     Unperformable(String),
 }
 
+/// What a PROFILE job's run computes: the sample configuration the job was created with,
+/// which decides how many of the dataset's rows the profile is computed over (model:
+/// `Job$JobSample`).
+///
+/// A run carrying this one profiles its dataset instead of applying recipe steps, so the
+/// two kinds of work are told apart by which artifact the run produces rather than by a
+/// name.
+#[derive(Debug, Clone)]
+pub struct ProfileWork {
+    /// The job's `JobSample`, as `CreateProfileJob`/`UpdateProfileJob` settled it.
+    pub sample: Option<JobSample>,
+}
+
 /// A run that can be attempted: where its input is, what steps to apply, and where the
 /// result goes.
 #[derive(Debug, Clone)]
@@ -106,6 +120,45 @@ pub struct ReadyRun {
     pub steps: Vec<RecipeStep>,
     /// The job's Amazon S3 outputs, each written in full.
     pub outputs: Vec<Output>,
+    /// The profile the run computes, when the job is a PROFILE job; `None` on a recipe
+    /// job, whose artifact is the transformed table.
+    pub profile: Option<ProfileWork>,
+}
+
+/// What performing a run answered: the terminal state its work reached, and — for a run
+/// whose artifact is an object the RUN itself names — the outputs it wrote.
+///
+/// A recipe job's run writes under the output configuration the job reports, so it adds
+/// nothing: `outputs` is `None` and the run reports the job's own outputs. A profile run
+/// writes ONE document whose key it mints per run, so the run reports the object it
+/// actually wrote rather than the prefix the job is configured with.
+#[derive(Debug, Clone)]
+pub struct RunResult {
+    pub outcome: RunOutcome,
+    pub outputs: Option<Vec<Output>>,
+}
+
+impl RunResult {
+    /// The result of a run whose work reported `outcome` and named no output of its own.
+    fn of(outcome: RunOutcome) -> Self {
+        Self {
+            outcome,
+            outputs: None,
+        }
+    }
+
+    /// The result of a run that did not finish its work, carrying the reason as the
+    /// modelled `ErrorMessage`.
+    fn failed(reason: String) -> Self {
+        Self::of(RunOutcome::failed(reason))
+    }
+
+    /// The result of a run that was not performed at all because the `Timeout` its job
+    /// allows is shorter than a run takes (`crate::state::run_cut_off_by_timeout`): it
+    /// wrote nothing, so it reports no output, and the state it is owed is `TIMEOUT`.
+    pub fn timed_out() -> Self {
+        Self::of(RunOutcome::timed_out())
+    }
 }
 
 /// What `job` would run with, read out of `store`.
@@ -119,17 +172,13 @@ pub struct ReadyRun {
 pub fn plan(store: &ComAmazonawsDatabrewAwsgluedatabrewState, job: &JobRecord) -> RunPlan {
     // A run of a PROFILE job produces the dataset's DATA PROFILE — "a job to analyze a
     // dataset, to determine its size, data types, data distribution, and more" (model:
-    // `Job$Type`) — which is a different artifact from the transformed table this module
-    // writes. This emulator computes no data profile, so such a run states that as the
-    // reason it was not performed rather than reporting a success over an object that
-    // holds the dataset instead of a profile of it.
-    if job.job_type == super::PROFILE_JOB_TYPE {
-        return RunPlan::Unperformable(format!(
-            "A run of a {} job computes a data profile of its dataset, which this emulator does \
-             not compute.",
-            super::PROFILE_JOB_TYPE
-        ));
-    }
+    // `Job$Type`) — which is computed from the very rows a recipe job reads and written to
+    // the job's output location as one JSON document ([`super::data_profile`]). Which
+    // artifact the run produces is the only thing the job's type decides here: the
+    // dataset, the outputs and the bounds below are resolved the same way for both kinds.
+    let profile = (job.job_type == super::PROFILE_JOB_TYPE).then(|| ProfileWork {
+        sample: job.job_sample.clone(),
+    });
     // What the job writes is what the run has to produce: an output kind this emulator
     // does not write is stated as the reason the run could not be performed, never passed
     // over on the way to a success nothing backs.
@@ -211,6 +260,7 @@ pub fn plan(store: &ComAmazonawsDatabrewAwsgluedatabrewState, job: &JobRecord) -
         header_row: csv.and_then(|csv| csv.header_row).unwrap_or(true),
         steps,
         outputs: job.outputs.clone(),
+        profile,
     }))
 }
 
@@ -299,8 +349,9 @@ fn input_format_of(format: Option<&str>, key: Option<&str>) -> String {
         })
 }
 
-/// Perform `plan` as the run `run_id`: read the input, apply the steps, write every output
-/// — and answer the terminal state that reached.
+/// Perform `plan` as the run `run_id`: read the input, then either apply the steps and
+/// write every output or compute and write the dataset's profile — and answer what that
+/// work reached ([`RunResult`]).
 ///
 /// Awaited with NO store guard held: the reads and writes go through the in-process
 /// callback, and the outcome is recorded against the run afterwards.
@@ -309,25 +360,38 @@ pub async fn perform(
     region: &str,
     plan: &RunPlan,
     run_id: &str,
-) -> RunOutcome {
+) -> RunResult {
     let run = match plan {
         RunPlan::Ready(run) => run,
-        RunPlan::Unperformable(reason) => return RunOutcome::failed(reason.clone()),
+        RunPlan::Unperformable(reason) => return RunResult::failed(reason.clone()),
     };
     let client = s3_client(ctx, region);
 
     let bytes = match read_object(&client, &run.input).await {
         Ok(bytes) => bytes,
-        Err(reason) => return RunOutcome::failed(reason),
+        Err(reason) => return RunResult::failed(reason),
     };
     let table = match read_table(&bytes, run) {
         Ok(table) => table,
-        Err(reason) => return RunOutcome::failed(reason),
+        Err(reason) => return RunResult::failed(reason),
     };
     let table = match super::recipe_steps::apply_steps(table, &run.steps).await {
         Ok(table) => table,
-        Err(reason) => return RunOutcome::failed(reason),
+        Err(reason) => return RunResult::failed(reason),
     };
+
+    // A PROFILE job's run ANALYZES those rows: its artifact is the one profile document
+    // it writes, not a copy of the table, so it is written here instead of the per-output
+    // part files a recipe job writes.
+    if let Some(profile) = &run.profile {
+        return match write_profile(&client, run, run_id, &table, profile).await {
+            Ok(outputs) => RunResult {
+                outcome: RunOutcome::succeeded(),
+                outputs: Some(outputs),
+            },
+            Err(reason) => RunResult::failed(reason),
+        };
+    }
 
     // How much one run writes in total, across every part of every output: the product
     // neither the part count nor the part size caps on its own.
@@ -335,10 +399,89 @@ pub async fn perform(
     for output in &run.outputs {
         match write_output(&client, run, run_id, &table, output, &mut written).await {
             Ok(()) => {}
-            Err(reason) => return RunOutcome::failed(reason),
+            Err(reason) => return RunResult::failed(reason),
         }
     }
-    RunOutcome::succeeded()
+    RunResult::of(RunOutcome::succeeded())
+}
+
+/// Compute the data profile of `table` and write it to the job's output location, as the
+/// ONE object a profile run produces — and answer the outputs the RUN reports, which name
+/// the object that was written.
+///
+/// The document itself is [`super::data_profile`]'s: every statistic in it is computed
+/// from the rows the run read, narrowed by the job's own sample configuration. It carries
+/// the provenance every object a run writes carries ([`OUTPUT_PROVENANCE_JOB_NAME`] and
+/// [`OUTPUT_PROVENANCE_RUN_ID`]), and its key is minted per RUN
+/// ([`profile_key`]), so successive runs of one job leave one profile each rather than
+/// replacing the previous one.
+async fn write_profile(
+    client: &::aws_sdk_s3::Client,
+    run: &ReadyRun,
+    run_id: &str,
+    table: &Table,
+    profile: &ProfileWork,
+) -> Result<Vec<Output>, String> {
+    // `CreateProfileJob` takes one required `OutputLocation` and records it as the job's
+    // single output (`crate::state::profile_outputs`), and a job with no output at all is
+    // refused before this ([`plan`]), so the location is the first one the job holds.
+    let output = run
+        .outputs
+        .first()
+        .ok_or_else(|| "The job selects no output, so the run has nowhere to write.".to_string())?;
+    let document = super::data_profile::document(&super::data_profile::profile_of(
+        &run.job_name,
+        run_id,
+        table,
+        profile.sample.as_ref(),
+    ))?;
+    let key = profile_key(&output.location, &run.job_name, run_id);
+    client
+        .put_object()
+        .bucket(&output.location.bucket)
+        .key(&key)
+        .metadata(OUTPUT_PROVENANCE_JOB_NAME, &run.job_name)
+        .metadata(OUTPUT_PROVENANCE_RUN_ID, run_id)
+        .body(::aws_sdk_s3::primitives::ByteStream::from(document))
+        .send()
+        .await
+        .map_err(|error| {
+            ::tracing::debug!(
+                bucket = ?output.location.bucket,
+                key = ?key,
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "a DataBrew job run could not write its data profile"
+            );
+            format!(
+                "The job's data profile could not be written to s3://{}/{key}.",
+                output.location.bucket
+            )
+        })?;
+    Ok(recorded_outputs(&[Output {
+        location: S3Location {
+            bucket: output.location.bucket.clone(),
+            key: Some(key),
+            bucket_owner: output.location.bucket_owner.clone(),
+        },
+        format: Some(super::PROFILE_OUTPUT_FORMAT.to_string()),
+        ..Output::default()
+    }]))
+}
+
+/// The key the profile object of one run is written under: the output location's own key,
+/// then the JOB's name, the RUN's id and the JSON extension
+/// (`<prefix><job name>_<run id>.json`).
+///
+/// The location's `Key` is "the location in Amazon S3 where the job writes its output"
+/// (model: `Output$Location`) — a prefix rather than an object name — so the run hangs its
+/// own object off it, exactly as a recipe job's part files hang off theirs
+/// ([`part_key`]). The run id is in the name because each run of a profile job produces a
+/// profile of its own.
+fn profile_key(location: &S3Location, job_name: &str, run_id: &str) -> String {
+    format!(
+        "{}{job_name}_{run_id}.json",
+        location.key.clone().unwrap_or_default()
+    )
 }
 
 /// The bytes of the object `location` names, or the reason the run could not read it.

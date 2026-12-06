@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StopJobRun
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StopJobRun`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StopJobRun::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Stops a particular run of a job: the run the request addresses is resolved, and a run
+//! that is still in flight is moved to `STOPPING` — reaching the terminal `STOPPED` on
+//! the clock, like every other transition a run is owed
+//! ([`crate::state::JobRunRecord::advance_to`]). A run that has already finished is left
+//! exactly as it is: the stop of a finished run changes nothing and still answers the run
+//! id it addressed.
 //!
 //! ## Shape of an operation
 //!
@@ -80,9 +78,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-databrew-awsgluedatabre
 // here — hence the `StopJobRunError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.databrew#StopJobRun")]
+// `InternalServerException` (HTTP 500) is widened in for the reason `StartJobRun` states:
+// the service models it, this operation does not list it, and it is the only honest answer
+// for an engine that holds no state.
+#[smithy_macros::operation_error(
+    "com.amazonaws.databrew#StopJobRun",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum StopJobRunErrorModeled {
+    InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
 }
@@ -136,20 +141,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StopJobRun` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StopJobRunErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StopJobRun"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StopJobRunErrorModeled::InternalServerException(InternalServerException {
+                message: Some("DataBrew is mounted on an engine that holds no state".to_string()),
+            })
+        })?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // A run is addressed by its job's name AND the minted run id, so the lookup
+        // resolves that pair in order and the refusal names the FIRST identifier that
+        // failed to resolve, exactly as `DescribeJobRun`'s does.
+        if !store.jobs.contains_key(&input.name) {
+            return Err(StopJobRunErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::not_found_message_stated_by(
+                        Self::NAME,
+                        "Job",
+                        &input.name,
+                    )),
+                },
+            )
+            .into());
+        }
+        let Some(run) = store
+            .job_runs
+            .get_mut(&(input.name.clone(), input.run_id.clone()))
+        else {
+            return Err(StopJobRunErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::job_run_not_found_message(
+                        &input.name,
+                        &input.run_id,
+                    )),
+                },
+            )
+            .into());
+        };
+        // The transitions the clock already owed this run are materialised first, so the
+        // stop is decided against the state the run is IN at this instant rather than
+        // against the one it was last reported in.
+        run.advance_to(now);
+        // A run that has already finished has nothing to stop: the request is answered
+        // with the run id it addressed, and the run keeps the terminal state, the
+        // `CompletedOn` and the `ExecutionTime` its own work reached.
+        if !crate::state::run_state_is_terminal(&run.state) {
+            run.request_stop(now);
+        }
+
+        Ok(StopJobRunOutput {
+            run_id: run.run_id.clone(),
+        })
     }
 }

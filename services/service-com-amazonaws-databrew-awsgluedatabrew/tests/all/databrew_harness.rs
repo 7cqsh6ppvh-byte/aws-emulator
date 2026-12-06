@@ -273,6 +273,66 @@ impl Emulator {
         }
     }
 
+    /// Record one run of `job` in the very store the handlers serve from, started at
+    /// `started_on`, and answer the id the store minted for it.
+    ///
+    /// The run is recorded through the same `record_run` `StartJobRun` records one
+    /// through, so the retention window and every read resolve it exactly as they resolve
+    /// a started run. For a case that needs MORE runs of one job than can be STARTED (a
+    /// job runs at most one run at a time) or a run whose clock-owed transitions are not
+    /// yet due ([`Emulator::given_run_in_flight`]).
+    pub fn given_run(&self, job: &str, started_on: std::time::SystemTime) -> String {
+        let state = self
+            .engine
+            .state::<service_com_amazonaws_databrew_awsgluedatabrew::ComAmazonawsDatabrewAwsgluedatabrewState>();
+        let mut store = state.lock();
+        let run_id = store.mint_run_id();
+        store.record_run(
+            service_com_amazonaws_databrew_awsgluedatabrew::state::JobRunRecord {
+                run_id: run_id.clone(),
+                job_name: job.to_string(),
+                dataset_name: None,
+                // The non-terminal state a run is returned in.
+                state: "STARTING".to_string(),
+                attempt: 0,
+                execution_time: 0,
+                started_on,
+                started_by: CALLER_PRINCIPAL.to_string(),
+                completed_on: None,
+                error_message: None,
+                outputs: Vec::new(),
+                data_catalog_outputs: Vec::new(),
+                database_outputs: Vec::new(),
+                recipe_reference: None,
+                log_subscription: None,
+                log_group_name: None,
+                timeout: 0,
+                stop_requested_on: None,
+                job_sample: None,
+                profile_configuration: None,
+                validation_configurations: Vec::new(),
+                terminal_outcome: Some(
+                    service_com_amazonaws_databrew_awsgluedatabrew::state::RunOutcome::succeeded(),
+                ),
+            },
+        );
+        run_id
+    }
+
+    /// Record one run of `job` that is still IN FLIGHT, and answer its id: its `StartedOn`
+    /// is far enough ahead that none of the transitions the clock owes it has fallen due.
+    ///
+    /// For a case about what holds while a job has a run in flight — a start refused, a
+    /// stop that has something to stop. A run STARTED over the wire reaches a terminal
+    /// state a fraction of a second later, so a case racing that span would pass or fail
+    /// by how fast the host ran.
+    pub fn given_run_in_flight(&self, job: &str) -> String {
+        self.given_run(
+            job,
+            std::time::SystemTime::now() + std::time::Duration::from_secs(600),
+        )
+    }
+
     /// The keys Amazon S3 holds under `prefix`, in the order `ListObjectsV2` reports
     /// them. The listing is XML, and the keys are read out of the `<Key>` elements the
     /// store answered with.
@@ -344,6 +404,34 @@ impl Default for Emulator {
 /// space, which a URI cannot carry raw.
 pub fn label(name: &str) -> String {
     name.replace(' ', "%20")
+}
+
+/// The `JobRunState` values a run no longer moves out of (model:
+/// `smithy_query(query="shape", shape="JobRunState")` — the other values, `STARTING`,
+/// `RUNNING` and `STOPPING`, are states a run is still moving through).
+pub const TERMINAL_RUN_STATES: [&str; 4] = ["SUCCEEDED", "FAILED", "TIMEOUT", "STOPPED"];
+
+/// `DescribeJobRun` at `run_uri` until the run reports a terminal state, or until a
+/// deadline far larger than the transition's own span passes.
+///
+/// The CONDITION is what is waited for — a run is returned non-terminal and reaches a
+/// terminal state on the clock — so nothing here asserts on elapsed time and no case
+/// depends on how fast the host runs.
+pub async fn poll_until_terminal(emulator: &Emulator, run_uri: &str) -> Reply {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let described = emulator.call("GET", run_uri, None).await;
+        let state = described.text("State");
+        if TERMINAL_RUN_STATES.contains(&state.as_str()) {
+            return described;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the run at {run_uri} must reach a terminal state, last seen {state:?}"
+        );
+        tokio::task::yield_now().await;
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 /// The `Input` of a plain S3-backed dataset.

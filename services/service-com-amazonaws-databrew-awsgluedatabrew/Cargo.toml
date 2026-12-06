@@ -24,8 +24,12 @@ serde_json = { workspace = true }
 # does not keep.
 serde = { workspace = true }
 tracing = { workspace = true }
-# Encodes/decodes the opaque pagination tokens ListDatasets/ListJobRuns hand out.
+# Encodes/decodes the opaque pagination tokens ListDatasets/ListJobRuns hand out, and
+# renders the opaque bytes a minted job-run id carries as lowercase hexadecimal.
 hex = { workspace = true }
+# Draws those bytes from the operating system's randomness, so a minted run id is opaque
+# rather than derived from the job or from a counter.
+rand = "0.9"
 # The Amazon S3 client a recipe job run reads its dataset through and writes its output
 # with, over the in-process callback into this same emulator (no network client feature:
 # the transport is the emulator's own, so no socket is opened and no host is resolved).

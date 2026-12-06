@@ -23,6 +23,9 @@ use crate::ops::types::{
     Sample, ValidationConfiguration,
 };
 
+/// The DATA PROFILE a run of a profile job computes from the rows it read, and the JSON
+/// document it is written as.
+pub mod data_profile;
 /// What a recipe job RUN does: reads the dataset's object, applies the recipe version's
 /// steps and writes the result to the job's outputs.
 pub mod job_execution;
@@ -609,9 +612,80 @@ pub const MAX_JOB_RUNS: usize = 10_000;
 /// observes `STARTING`.
 const RUN_RUNNING_DUE_AFTER: Duration = Duration::from_millis(300);
 
-/// How long after `StartJobRun` a run's terminal `SUCCEEDED` transition falls due.
+/// How long after `StartJobRun` a run's terminal transition falls due.
 /// Chosen for the same reason as [`RUN_RUNNING_DUE_AFTER`].
 const RUN_TERMINAL_DUE_AFTER: Duration = Duration::from_millis(600);
+
+/// How long after `StopJobRun` a stopped run's `STOPPING -> STOPPED` transition falls
+/// due. Chosen for the same reason as [`RUN_RUNNING_DUE_AFTER`]: a stop is reported as
+/// the run "stopping" and reaches `STOPPED` on its own (model: `JobRunState` carries
+/// both), so a caller that reads the run straight after stopping it still observes
+/// `STOPPING`.
+const RUN_STOPPED_DUE_AFTER: Duration = Duration::from_millis(600);
+
+/// How long a DataBrew job run ATTEMPTS to run: the time a run spends acquiring the nodes
+/// it runs on and processing its dataset, as this emulator models a run's own duration.
+///
+/// This is what a job's `Timeout` is measured against — "the job's timeout in minutes. A
+/// job that attempts to run longer than this timeout period ends with a status of
+/// `TIMEOUT`" (model: `CreateProfileJobRequest$Timeout`) — so a job whose `Timeout` is
+/// shorter than this is a job whose run does not finish inside it
+/// ([`JobRunRecord::advance_to`]). The duration is CHOSEN for this emulator (AWS publishes
+/// none for a run) and longer than one minute, the shortest non-zero timeout a client can
+/// ask for, so such a job's run reaches `TIMEOUT` rather than its work's outcome. It is
+/// not how long anything SLEEPS: the clock span above decides when a run's terminal state
+/// is reported.
+const RUN_ATTEMPT_DURATION: Duration = Duration::from_secs(2 * 60);
+
+/// The `Timeout` value that imposes no timeout on a run: the modelled wire default of
+/// `Timeout` is 0 (model: `CreateProfileJobRequest$Timeout`, range min 0) — "no value
+/// given" — and zero minutes is not a period a run can finish inside, so a job carrying it
+/// is one whose runs are not cut off.
+const NO_TIMEOUT: i32 = 0;
+
+/// The message DataBrew answers `StartJobRun`'s `ConflictException` with when the job
+/// already has a run in flight.
+///
+/// A DataBrew job runs at most one run at a time, so a start while the job's run is in a
+/// non-terminal state is refused. The sentence has NO variable part: it names neither the
+/// job nor the run already in flight, so nothing of the request is echoed into it.
+pub const JOB_ALREADY_RUNNING_MESSAGE: &str = "Job is already running.";
+
+/// The `JobRunState` values a run no longer moves out of (model: `JobRunState`, whose
+/// other values — `STARTING`, `RUNNING` and `STOPPING` — are the states a run is still
+/// moving through).
+///
+/// A run in one of these has finished: it is what decides whether a further `StartJobRun`
+/// on the job is admitted ([`ComAmazonawsDatabrewAwsgluedatabrewState::run_in_flight`])
+/// and whether `StopJobRun` has anything to stop.
+const TERMINAL_RUN_STATES: [&str; 4] = ["SUCCEEDED", "FAILED", "TIMEOUT", "STOPPED"];
+
+/// Whether `state` is one a run no longer moves out of ([`TERMINAL_RUN_STATES`]).
+pub fn run_state_is_terminal(state: &str) -> bool {
+    TERMINAL_RUN_STATES.contains(&state)
+}
+
+/// The period a job whose `Timeout` is `timeout` MINUTES allows a run of it to run for,
+/// or `None` when the job imposes no timeout ([`NO_TIMEOUT`]).
+fn timeout_period(timeout: i32) -> Option<Duration> {
+    if timeout == NO_TIMEOUT {
+        return None;
+    }
+    let minutes = u64::try_from(timeout).ok()?;
+    Some(Duration::from_secs(minutes.saturating_mul(60)))
+}
+
+/// Whether a run of a job whose `Timeout` is `timeout` minutes is CUT OFF by that timeout:
+/// the period the job allows is shorter than a run attempts to run
+/// ([`RUN_ATTEMPT_DURATION`]).
+///
+/// One rule, asked in two places: `StartJobRun` asks it before it performs the run, so a
+/// run that the timeout cuts off writes nothing at all, and [`JobRunRecord::advance_to`]
+/// asks it when the run's terminal state falls due, so such a run reports `TIMEOUT` and
+/// the period it was given rather than the outcome of work that was never finished.
+pub fn run_cut_off_by_timeout(timeout: i32) -> bool {
+    timeout_period(timeout).is_some_and(|period| RUN_ATTEMPT_DURATION > period)
+}
 
 /// How long after `StartProjectSession` an opened session's
 /// `PROVISIONING -> ASSIGNED` transition falls due.
@@ -958,6 +1032,12 @@ pub struct JobRunRecord {
     pub recipe_reference: Option<RecipeReference>,
     pub log_subscription: Option<String>,
     pub log_group_name: Option<String>,
+    /// The job's `Timeout` in minutes, copied at start time like every other member of
+    /// the job's shape: "a job that attempts to run longer than this timeout period ends
+    /// with a status of `TIMEOUT`" (model: `CreateProfileJobRequest$Timeout`), so the
+    /// period this run is held to is the one the job carried when it started, whatever
+    /// the job is updated to afterwards.
+    pub timeout: i32,
     /// The profile-only members of the job, copied onto the run for the reason every
     /// other member of the job's shape is: the run reports what it RAN with (model:
     /// `JobRun$JobSample`, `DescribeJobRunResponse$ProfileConfiguration` and
@@ -967,6 +1047,11 @@ pub struct JobRunRecord {
     pub profile_configuration: Option<ProfileConfiguration>,
     /// See [`JobRunRecord::job_sample`].
     pub validation_configurations: Vec<ValidationConfiguration>,
+    /// When a caller asked for this run to be stopped (`StopJobRun`), `None` while none
+    /// has. A stop is reported as the run `STOPPING` and reaches the terminal `STOPPED`
+    /// on the clock, so the instant the stop was asked for is what that transition is
+    /// owed from ([`JobRunRecord::advance_to`]).
+    pub stop_requested_on: Option<SystemTime>,
     /// What the run's WORK answered, recorded when the run was performed and revealed
     /// by [`JobRunRecord::advance_to`] once the terminal transition falls due.
     ///
@@ -1004,6 +1089,28 @@ impl RunOutcome {
             error_message: Some(reason),
         }
     }
+
+    /// The outcome of a run that was still running when its job's `Timeout` period ran
+    /// out: "a job that attempts to run longer than this timeout period ends with a status
+    /// of `TIMEOUT`" (model: `CreateProfileJobRequest$Timeout`).
+    ///
+    /// The state is the diagnosis, so the run reports no `ErrorMessage`: nothing failed,
+    /// the run was cut off.
+    pub fn timed_out() -> Self {
+        Self {
+            state: "TIMEOUT".to_string(),
+            error_message: None,
+        }
+    }
+
+    /// The outcome of a run a caller STOPPED before it reached a state of its own
+    /// (`StopJobRun`).
+    pub fn stopped() -> Self {
+        Self {
+            state: "STOPPED".to_string(),
+            error_message: None,
+        }
+    }
 }
 
 /// The `ErrorMessage` a run reports when its work never reported an outcome at all —
@@ -1027,24 +1134,79 @@ pub struct ComAmazonawsDatabrewAwsgluedatabrewState {
     pub projects: BTreeMap<String, ProjectRecord>,
     /// Job runs by `(JobName, RunId)`, so one job's runs are a contiguous range.
     pub job_runs: BTreeMap<(String, String), JobRunRecord>,
-    /// Monotonic source of the `RunId` values stored in `job_runs`.
-    pub next_run_seq: u64,
 }
 
+/// How many bytes of randomness a minted `RunId` carries: 32 bytes rendered as the 64
+/// lowercase hexadecimal characters a DataBrew run id's variable part is written in.
+const RUN_ID_RANDOM_BYTES: usize = 32;
+
+/// The fixed prefix every DataBrew `RunId` carries, ahead of its 64 hexadecimal
+/// characters.
+const RUN_ID_PREFIX: &str = "db_";
+
+/// How many times [`ComAmazonawsDatabrewAwsgluedatabrewState::mint_run_id`] draws again
+/// when the id it drew is one the store already holds. A 32-byte draw collides with
+/// vanishing probability, so one further attempt is already more than the uniqueness of
+/// the id needs; the loop is bounded so minting cannot spin.
+const RUN_ID_MINT_ATTEMPTS: usize = 8;
+
 impl ComAmazonawsDatabrewAwsgluedatabrewState {
-    /// Mint the next run id. Monotonic and unique within this emulator, and the id
-    /// the run is stored under, so a `DescribeJobRun` with it resolves.
+    /// Mint a run id: the `db_` prefix and 64 lowercase hexadecimal characters, which is
+    /// the form of every DataBrew `RunId` (model: `JobRunId`, len 1..255, states no
+    /// pattern). It is the id the run is stored under, so a `DescribeJobRun` with it
+    /// resolves.
+    ///
+    /// The variable part is drawn from the operating system's randomness through the
+    /// maintained `rand` crate and rendered by the maintained `hex` crate, so an id is
+    /// OPAQUE: it is neither derived from the job, nor sequential, so holding one id tells
+    /// a caller nothing about another run's. An id the store already holds is drawn again
+    /// ([`RUN_ID_MINT_ATTEMPTS`]), so the id handed back is one no run of this emulator is
+    /// stored under.
     pub fn mint_run_id(&mut self) -> String {
-        self.next_run_seq += 1;
-        format!("db_{:024}", self.next_run_seq)
+        let mut minted = String::new();
+        for _ in 0..RUN_ID_MINT_ATTEMPTS {
+            let mut bytes = [0u8; RUN_ID_RANDOM_BYTES];
+            ::rand::RngCore::fill_bytes(&mut ::rand::rng(), &mut bytes);
+            minted = format!("{RUN_ID_PREFIX}{}", ::hex::encode(bytes));
+            if !self.job_runs.keys().any(|(_, run_id)| *run_id == minted) {
+                break;
+            }
+        }
+        minted
+    }
+
+    /// Whether the store holds a run of `job_name` that is still in flight at `now`: a run
+    /// whose state, once the transitions the clock already owes it are materialised, is
+    /// not one a run stops moving out of ([`TERMINAL_RUN_STATES`]).
+    ///
+    /// A DataBrew job runs at most one run at a time, so this is what `StartJobRun` admits
+    /// a start by. The runs of one job are a contiguous range of the map, so the walk is
+    /// bounded by that job's retained runs ([`MAX_RUNS_PER_JOB`]) rather than by the whole
+    /// store.
+    pub fn run_in_flight(&mut self, job_name: &str, now: SystemTime) -> Option<String> {
+        let lower = Bound::Included((job_name.to_string(), String::new()));
+        for (key, run) in self.job_runs.range_mut((lower, Bound::Unbounded)) {
+            // The key orders every run of one job before the next job's, so the first key
+            // of another job ends this job's range.
+            if key.0 != job_name {
+                break;
+            }
+            run.advance_to(now);
+            if !run_state_is_terminal(&run.state) {
+                return Some(run.run_id.clone());
+            }
+        }
+        None
     }
 
     /// Store a run, then evict the oldest runs over [`MAX_RUNS_PER_JOB`] for its job
     /// and over [`MAX_JOB_RUNS`] in total, so a caller that keeps starting runs grows
     /// the store to a fixed ceiling and no further.
     ///
-    /// Run ids are minted monotonically and zero-padded, so the LOWEST id of a job is
-    /// its oldest run and the lowest id overall is the oldest run held.
+    /// A run id is opaque and carries no order ([`Self::mint_run_id`]), so the OLDEST run
+    /// is the one that started first — its `StartedOn` — with the id breaking a tie
+    /// between two runs that started in the same instant, so the eviction is decided by
+    /// one total order rather than by map position.
     pub fn record_run(&mut self, record: JobRunRecord) {
         let job_name = record.job_name.clone();
         self.job_runs
@@ -1057,12 +1219,7 @@ impl ComAmazonawsDatabrewAwsgluedatabrewState {
             self.job_runs.remove(&oldest);
         }
         while self.job_runs.len() > MAX_JOB_RUNS {
-            let Some(oldest) = self
-                .job_runs
-                .keys()
-                .min_by(|left, right| left.1.cmp(&right.1))
-                .cloned()
-            else {
+            let Some(oldest) = self.oldest_run(|_| true) else {
                 break;
             };
             self.job_runs.remove(&oldest);
@@ -1074,13 +1231,23 @@ impl ComAmazonawsDatabrewAwsgluedatabrewState {
         self.job_runs.keys().filter(|key| key.0 == job_name).count()
     }
 
-    /// The key of the oldest retained run of `job_name`; the map is ordered by
-    /// `(JobName, RunId)`, so that is the first key of the job's range.
+    /// The key of the oldest retained run of `job_name`.
     fn oldest_run_of(&self, job_name: &str) -> Option<(String, String)> {
+        self.oldest_run(|key| key.0 == job_name)
+    }
+
+    /// The key of the oldest retained run among those whose key `wanted` admits: the one
+    /// that STARTED first, with the run id breaking a tie.
+    fn oldest_run(&self, wanted: impl Fn(&(String, String)) -> bool) -> Option<(String, String)> {
         self.job_runs
-            .keys()
-            .find(|key| key.0 == job_name)
-            .cloned()
+            .iter()
+            .filter(|(key, _)| wanted(key))
+            .min_by(|(left_key, left), (right_key, right)| {
+                left.started_on
+                    .cmp(&right.started_on)
+                    .then_with(|| left_key.1.cmp(&right_key.1))
+            })
+            .map(|(key, _)| key.clone())
     }
 
     /// One page of the runs of `job_name`, in run-id order, materialising the
@@ -1649,25 +1816,70 @@ impl JobRunRecord {
     /// WHICH it is. A run whose work never reported an outcome reaches `FAILED` carrying
     /// [`UNPERFORMED_RUN_MESSAGE`]: nothing performed it, so there is no success to
     /// report for it.
+    ///
+    /// A run whose job gave it a `Timeout` period shorter than a run attempts to run
+    /// ([`RUN_ATTEMPT_DURATION`]) never gets that far: "a job that attempts to run longer
+    /// than this timeout period ends with a status of `TIMEOUT`" (model:
+    /// `CreateProfileJobRequest$Timeout`), so it ends `TIMEOUT`, having consumed exactly
+    /// the period it was given — which is the duration the job documents, so it is
+    /// reported as the job stated it rather than as the span this emulator took to answer.
     pub fn advance_to(&mut self, now: SystemTime) {
         if self.state == "STARTING" && now >= self.started_on + RUN_RUNNING_DUE_AFTER {
             self.state = "RUNNING".to_string();
         }
         if self.state == "RUNNING" && now >= self.started_on + RUN_TERMINAL_DUE_AFTER {
-            let completed_on = self.started_on + RUN_TERMINAL_DUE_AFTER;
-            let outcome = self
-                .terminal_outcome
-                .clone()
-                .unwrap_or_else(|| RunOutcome::failed(UNPERFORMED_RUN_MESSAGE.to_string()));
-            self.state = outcome.state;
-            self.error_message = outcome.error_message;
-            self.completed_on = Some(completed_on);
-            self.execution_time = completed_on
-                .duration_since(self.started_on)
-                .unwrap_or_default()
-                .as_secs()
-                .min(i32::MAX as u64) as i32;
+            let (outcome, consumed) = match timeout_period(self.timeout) {
+                Some(period) if run_cut_off_by_timeout(self.timeout) => {
+                    (RunOutcome::timed_out(), period)
+                }
+                _ => (
+                    self.terminal_outcome
+                        .clone()
+                        .unwrap_or_else(|| RunOutcome::failed(UNPERFORMED_RUN_MESSAGE.to_string())),
+                    RUN_TERMINAL_DUE_AFTER,
+                ),
+            };
+            let completed_on = self.started_on + consumed;
+            self.complete(outcome, completed_on);
         }
+        // A run a caller asked to stop reaches the terminal `STOPPED` on the clock too,
+        // owed from the instant the stop was asked for rather than from the start.
+        if self.state == "STOPPING" {
+            if let Some(requested) = self.stop_requested_on {
+                if now >= requested + RUN_STOPPED_DUE_AFTER {
+                    self.complete(RunOutcome::stopped(), requested + RUN_STOPPED_DUE_AFTER);
+                }
+            }
+        }
+    }
+
+    /// Record that a caller asked for this run to be stopped at `requested`: the run
+    /// reports `STOPPING` and is owed the terminal `STOPPED`
+    /// ([`RUN_STOPPED_DUE_AFTER`]).
+    ///
+    /// Called ONLY from `StopJobRun` — the operation whose documented effect is to stop a
+    /// run — and only for a run that has not finished: a run already in a terminal state
+    /// keeps the state its own work reached.
+    pub fn request_stop(&mut self, requested: SystemTime) {
+        self.state = "STOPPING".to_string();
+        self.stop_requested_on = Some(requested);
+    }
+
+    /// Record that this run finished at `completed_on` in `outcome`'s state, with the
+    /// `ExecutionTime` that span consumed.
+    ///
+    /// One place settles the three members a finished run reports, so the state a run ends
+    /// in and the duration it reports cannot be set apart from each other — whether the
+    /// run finished its work, was cut off by its timeout, or was stopped by a caller.
+    pub fn complete(&mut self, outcome: RunOutcome, completed_on: SystemTime) {
+        self.state = outcome.state;
+        self.error_message = outcome.error_message;
+        self.completed_on = Some(completed_on);
+        self.execution_time = completed_on
+            .duration_since(self.started_on)
+            .unwrap_or_default()
+            .as_secs()
+            .min(i32::MAX as u64) as i32;
     }
 
     /// This record as the modelled `JobRun` that `ListJobRuns` returns.

@@ -35,7 +35,7 @@
 
 use serde_json::json;
 
-use crate::databrew_harness::{Emulator, ObjectAnswer};
+use crate::databrew_harness::{poll_until_terminal, Emulator, ObjectAnswer};
 
 /// The bucket every case stages its dataset in and writes its output to.
 const BUCKET: &str = "brew-headers";
@@ -368,5 +368,9 @@ async fn two_runs_of_one_job_stamp_their_own_run_ids_on_what_each_wrote() {
             "case {case:?}: the object must name the job that wrote it, got {:?}",
             object.header("x-amz-meta-job_name")
         );
+
+        // A job runs at most ONE run at a time, so the next case's start waits for this
+        // run to reach a terminal state.
+        poll_until_terminal(&emulator, &format!("/jobs/rerun-job/jobRun/{run_id}")).await;
     }
 }
