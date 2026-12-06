@@ -2398,15 +2398,15 @@ const MIN_PAGE_SIZE: i32 = 1;
 /// Worded through [`crate::service::validation::refused`], the one seam this service words a
 /// boundary constraint refusal with, so a declared range applied HERE reads exactly as the
 /// same range applied by the boundary walk: the counted envelope, the clause, the member path,
-/// the requirement sentence and the class's choice about the value half all stay single-homed
-/// and cannot drift between the two layers. A caller therefore cannot tell which layer
-/// applied the range.
+/// the requirement sentence and the value half the clause quotes all stay single-homed and
+/// cannot drift between the two layers. A caller therefore cannot tell which layer applied
+/// the range.
 fn numeric_range_message(path: &str, kind: ViolationKind, submitted: i32) -> String {
     let violation = Violation {
         path: path.to_string(),
         kind,
-        // What the request submitted. The class this seam keys on decides whether the
-        // sentence states it, which is exactly why no wording is spelled here.
+        // What the request submitted, which the clause quotes back — the seam below decides
+        // how, which is exactly why no wording is spelled here.
         value: Some(submitted.to_string()),
         sensitive: false,
     };
