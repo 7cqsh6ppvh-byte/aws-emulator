@@ -8,6 +8,11 @@
 //! differs from the one already stored, so a request that takes nothing off the set writes
 //! nothing at all.
 //!
+//! The other question about a subscription's resources — whether the plan admits the
+//! resources themselves, which for one plan family needs another service's answer
+//! ([`crate::state::resource_eligibility`]) — is not asked on this path; the comment opening
+//! `handle` states why a set a removal leaves behind cannot be one that question refuses.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -162,6 +167,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // Eligibility — whether a resource may be on this subscription's PLAN, the question
+        // that for one plan family needs another service's answer
+        // ([`crate::state::resource_eligibility`]) — is not asked on this path, so this
+        // operation needs no request context of its own.
+        //
+        // That question is about the resources a SET names. Its half that places a resource by
+        // the plan tier answers one resource at a time, so a set that only loses resources
+        // holds no resource it did not hold before. Its other half, the documented pair, is
+        // about which web ACLs the same set names: a distribution is eligible while one of
+        // them fronts it. The multiplicity that family documents is EXACT and is weighed on
+        // the set every writer would leave behind ([`crate::state::plan_resource_removal`],
+        // [`crate::state::plan_resource_addition`], [`crate::state::plan_composition_refusal`]),
+        // so a subscription of it covers one resource of each kind it requires for its whole
+        // life: the removal below can take neither of them off and an addition can put no
+        // second one of either on. A removal therefore leaves the set's eligibility-deciding
+        // content exactly as the gate that admitted it found it, and the only resources it
+        // could refuse are ones this request does not name — which the writer that does ask
+        // the gate does not refuse either ([`crate::state::IneligibleResources::only_named`]),
+        // because what a subscription already covers was admitted when it joined.
         let _ = ctx;
         // The ARN's syntax is checked before the store is reached and before the
         // `If-Match` header and the named resources are weighed: a value that is not a

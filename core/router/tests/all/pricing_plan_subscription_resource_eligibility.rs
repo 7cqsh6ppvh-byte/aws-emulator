@@ -20,6 +20,11 @@
 //! at all are that crate's own `tests/all/subscription_lifecycle.rs`, which mounts it
 //! alone.
 //!
+//! What a later CHANGE to a stored subscription's resources may leave it covering is the
+//! sibling suite `pricing_plan_removal_keeps_the_fronted_pair`'s, which drives this
+//! service's two resource writers over the same three services and reuses the setup calls
+//! below.
+//!
 //! The rows differ along what the rule generalises over: whether the named distribution is
 //! fronted by a web ACL at all, whether the web ACL fronting it is one the request names,
 //! whether CloudFront holds the distribution, where in the request's list the ineligible
@@ -35,12 +40,16 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::cloudfront_oac_s3_origin_edge::{call, Answer, API_VERSION, CLOUDFRONT_HOST, REGION};
 
 /// The account every emulated ARN carries.
-const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
+///
+/// `pub(crate)` for the reason the rest of this suite's setup vocabulary is: the sibling
+/// suite that drives this service's WRITERS over the same three services
+/// (`pricing_plan_removal_keeps_the_fronted_pair`) adds no second copy of any of it.
+pub(crate) const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 
 /// The plan family whose resources carry the documented prerequisite, and a family that
 /// carries none — "The pricing plan family to subscribe to, such as CloudFront", and the
 /// other supported resources the member names ("Amazon Route 53 hosted zones").
-const CLOUDFRONT_FAMILY: &str = "CloudFront";
+pub(crate) const CLOUDFRONT_FAMILY: &str = "CloudFront";
 const ROUTE53_FAMILY: &str = "Route53";
 
 /// The tier the recorded call asks for; `FREE` is "always activated immediately".
@@ -50,17 +59,17 @@ const FREE_TIER: &str = "FREE";
 const SCOPE_CLOUDFRONT: &str = "CLOUDFRONT";
 
 /// The modelled business-rule refusal (`ValidationException`, HTTP 400).
-const VALIDATION_EXCEPTION: &str = "ValidationException";
+pub(crate) const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// The fixed text AWS states a resource-eligibility refusal with; the ineligible ARNs the
 /// request named follow it, and then the full stop.
-const NOT_ELIGIBLE_PREFIX: &str =
+pub(crate) const NOT_ELIGIBLE_PREFIX: &str =
     "The following resources are not eligible for this subscription tier: ";
 
 /// The three services this suite exercises, mounted on one engine exactly as the router
 /// mounts them, with request authentication off: each call carries a credential scope
 /// (which is what routes it and names the Region) without a computed signature.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -81,7 +90,7 @@ fn emulator() -> MultiServiceRouter {
 }
 
 /// `cloudfront:CreateDistribution` over a custom origin, answering `(Id, ARN)`.
-async fn create_distribution(
+pub(crate) async fn create_distribution(
     router: &MultiServiceRouter,
     case: &str,
     caller_reference: &str,
@@ -127,7 +136,12 @@ async fn create_distribution(
 }
 
 /// `cloudfront:AssociateDistributionWebACL`: the web ACL the distribution is fronted by.
-async fn associate_web_acl(router: &MultiServiceRouter, case: &str, id: &str, web_acl_arn: &str) {
+pub(crate) async fn associate_web_acl(
+    router: &MultiServiceRouter,
+    case: &str,
+    id: &str,
+    web_acl_arn: &str,
+) {
     let body = format!(
         "<AssociateDistributionWebACLRequest \
          xmlns=\"http://cloudfront.amazonaws.com/doc/{API_VERSION}/\">\
@@ -153,7 +167,7 @@ async fn associate_web_acl(router: &MultiServiceRouter, case: &str, id: &str, we
 }
 
 /// `wafv2:CreateWebACL` in the `CLOUDFRONT` scope, answering the web ACL's ARN.
-async fn create_web_acl(router: &MultiServiceRouter, case: &str, name: &str) -> String {
+pub(crate) async fn create_web_acl(router: &MultiServiceRouter, case: &str, name: &str) -> String {
     let body = json!({
         "Name": name,
         "Scope": SCOPE_CLOUDFRONT,
@@ -199,30 +213,54 @@ async fn pricing(
     operation: &str,
     body: &Value,
 ) -> (u16, Value, String) {
-    let answered = call(
+    let answered = pricing_call(router, operation, body, None).await;
+    (
+        answered.status,
+        parsed_body(&answered),
+        error_code(&answered),
+    )
+}
+
+/// One Pricing Plan Manager call, optionally carrying the `If-Match` header this service's
+/// mutating operations take their concurrency token in: the WHOLE answer, so a caller that
+/// needs the `ETag` a write handed out can read it.
+pub(crate) async fn pricing_call(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+    if_match: Option<&str>,
+) -> Answer {
+    let mut headers = vec![("content-type", "application/json")];
+    if let Some(token) = if_match {
+        headers.push(("if-match", token));
+    }
+    call(
         router,
         "pricingplanmanager",
         &format!("pricingplanmanager.{REGION}.amazonaws.com"),
         "POST",
         &format!("/v1/{operation}"),
-        &[("content-type", "application/json")],
+        &headers,
         Bytes::from(body.to_string()),
     )
-    .await;
+    .await
+}
+
+/// The error class an answer named in `x-amzn-errortype`, without the namespace or the URI a
+/// restJson1 server may wrap it in; the empty string on a success.
+pub(crate) fn error_code(answered: &Answer) -> String {
     let code = answered.header("x-amzn-errortype");
-    let code = code
-        .split('/')
+    code.split('/')
         .next()
         .unwrap_or(&code)
         .split('#')
         .next_back()
         .unwrap_or(&code)
-        .to_string();
-    (answered.status, parsed_body(&answered), code)
+        .to_string()
 }
 
 /// An answer's body as JSON, or `Null` when it carries none.
-fn parsed_body(answered: &Answer) -> Value {
+pub(crate) fn parsed_body(answered: &Answer) -> Value {
     let text = answered.text();
     if text.is_empty() {
         Value::Null
