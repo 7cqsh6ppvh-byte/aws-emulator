@@ -978,7 +978,7 @@ impl IdentifierProblem {
             }
             Self::ImageNotFound => "Requested image not found",
             Self::ImageTagDoesNotMatchDigest => {
-                "Requested image tag does not match the specified image digest"
+                "Invalid request parameters: given tag does not map to the given digest"
             }
         }
     }

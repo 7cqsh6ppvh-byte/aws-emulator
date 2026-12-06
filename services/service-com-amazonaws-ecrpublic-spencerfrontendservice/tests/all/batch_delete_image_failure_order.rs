@@ -43,7 +43,7 @@ fn reason_for(code: &str) -> &'static str {
         "MissingDigestAndTag" => "Invalid request parameters: both tag and digest cannot be null",
         "ImageNotFound" => "Requested image not found",
         "ImageTagDoesNotMatchDigest" => {
-            "Requested image tag does not match the specified image digest"
+            "Invalid request parameters: given tag does not map to the given digest"
         }
         other => panic!("no reason is stated for the failure code {other:?}"),
     }

@@ -41,8 +41,10 @@ const MISSING_DIGEST_AND_TAG: &str = "MissingDigestAndTag";
 const INVALID_IMAGE_DIGEST: &str = "InvalidImageDigest";
 /// See [`MISSING_DIGEST_AND_TAG`].
 const IMAGE_NOT_FOUND: &str = "ImageNotFound";
-/// See [`MISSING_DIGEST_AND_TAG`].
-const IMAGE_TAG_DOES_NOT_MATCH_DIGEST: &str = "ImageTagDoesNotMatchDigest";
+/// See [`MISSING_DIGEST_AND_TAG`]. Shared with the suite that covers this class over every
+/// pairing of a stored digest with another image's tag (`image_tag_digest_mismatch_reason`),
+/// so the class is spelled in one place.
+pub(crate) const IMAGE_TAG_DOES_NOT_MATCH_DIGEST: &str = "ImageTagDoesNotMatchDigest";
 
 /// The reason reported for a `layerDigests` entry that is not a content digest. Spelled
 /// out literally here, as a client pinned to it spells it, so a change in the service's
@@ -63,9 +65,10 @@ const INVALID_IMAGE_DIGEST_REASON: &str = "Invalid request parameters: image dig
 const IMAGE_NOT_FOUND_REASON: &str = "Requested image not found";
 /// The reason reported for an `imageIds` entry whose two members name different images.
 /// A public registry reports the same classes in the same words
-/// (`service-com-amazonaws-ecrpublic-spencerfrontendservice`).
-const IMAGE_TAG_DOES_NOT_MATCH_DIGEST_REASON: &str =
-    "Requested image tag does not match the specified image digest";
+/// (`service-com-amazonaws-ecrpublic-spencerfrontendservice`). Shared with
+/// `image_tag_digest_mismatch_reason`, so the sentence is spelled in one place.
+pub(crate) const IMAGE_TAG_DOES_NOT_MATCH_DIGEST_REASON: &str =
+    "Invalid request parameters: given tag does not map to the given digest";
 
 /// A Docker image manifest V2 schema 2. The manifests this suite pushes reference no
 /// blob: what is under test is how an unresolvable entry is REPORTED, not the blobs a
@@ -102,7 +105,13 @@ fn layer_reason(code: &str) -> &'static str {
 ///
 /// A value shorter than three characters is skipped: it is too short for "contains" to
 /// say anything about interpolation.
-fn assert_fixed_reason(case: &str, failure: &Value, code: &str, reason: &str, supplied: &[&str]) {
+pub(crate) fn assert_fixed_reason(
+    case: &str,
+    failure: &Value,
+    code: &str,
+    reason: &str,
+    supplied: &[&str],
+) {
     assert_eq!(
         at(failure, "/failureCode"),
         json!(code),
@@ -128,7 +137,7 @@ fn assert_fixed_reason(case: &str, failure: &Value, code: &str, reason: &str, su
 }
 
 /// The failures one answer reported, in the order the batch reports them.
-fn failures(case: &str, answer: &Value) -> Vec<Value> {
+pub(crate) fn failures(case: &str, answer: &Value) -> Vec<Value> {
     answer["failures"]
         .as_array()
         .cloned()
