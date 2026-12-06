@@ -62,8 +62,10 @@
 //! [`ConstraintRefusal`] closes that gap: `override_operation` routes every modelled
 //! operation through it, it asks the framework's OWN boundary walk — read the request
 //! into the operation's input shape, then run the model's constraint traits over what
-//! was read (`aws_smithy_schema_server::constraints::validate`, the same call the
-//! centralized sequence makes) — what the request breaks, and renders those
+//! was read (`service_common::validation`, the one shared collecting walk over the
+//! framework's deserializer and `aws_smithy_schema_server::constraints::validate`, the
+//! same call the centralized sequence makes) — what the request breaks, and renders
+//! those
 //! violations as the modelled `ValidationException`. The rules enforced are therefore
 //! exactly the model's, and the words are the framework's own constraint envelope
 //! (`N validation error(s) detected: <clause>`) with the two enumerated sets this
@@ -71,6 +73,13 @@
 //! (`crate::state::service_violation`). A request the model accepts is delegated,
 //! untouched, to the generated operation in the routing table, so each handler, its
 //! state and its 501 are exactly as before.
+//!
+//! One half of a clause is this service's rather than the framework's: a COLLECTION
+//! member that broke its `@length` is stated as the collection the request carried
+//! (`[<element>, …]`, `{<key>=<value>, …}`), which the walk has no rendering for and
+//! summarises as `<n> items` / `<n> entries` — text no caller sent. The shared walk
+//! collects that rendering beside each violation, so the clause states what was sent
+//! ([`refusal_message_quoting_collections`]).
 //!
 //! One refusal is deliberately NOT answered that way: a `ResourceArn` that is not an
 //! ARN at all, which this API answers with the error code `BadRequestException`.
@@ -90,15 +99,18 @@
 //! of this service passes through rather than per operation.
 
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as RtResponse};
-use aws_smithy_schema::serde::SerdeError;
 use aws_smithy_schema::Schema;
-use aws_smithy_schema_server::constraints::{self, Violation, ViolationKind};
+use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 use aws_smithy_schema_server::envelope;
 use aws_smithy_schema_server::{ProtocolError, ServerProtocol};
 use service_common::no_content_responses::without_content;
+use service_common::validation::SubmittedEcho;
+use service_common::validation_message::{
+    quoting_an_empty_submitted_collection, quoting_the_submitted_collection,
+};
 use smithy_server_runtime::{
-    http, BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationContext, Refusal,
-    Refused, ServerHttpProtocol, Service,
+    http, BoxFuture, ErasedOperation, Operation, OperationContext, Refusal, Refused,
+    ServerHttpProtocol, Service,
 };
 use std::collections::HashMap;
 use std::marker::PhantomData;
@@ -123,6 +135,32 @@ const BAD_REQUEST_EXCEPTION: &str = "BadRequestException";
 
 /// The text that refusal carries.
 const BAD_RESOURCE_ARN_MESSAGE: &str = "Invalid input resource arn: bad syntax";
+
+/// The `@length` maximum of the largest collection this service's model declares
+/// (`LocationConfigurations`, `@length min 1 max 100`).
+const LARGEST_COLLECTION_MAXIMUM: usize = 100;
+
+/// How many members the element shape of that collection declares
+/// (`LocationConfiguration`: `LocationName`, `AlwaysOnCapacity`, `OnDemandCapacity`,
+/// `TargetIdleCapacity`, `MaximumCapacity`, `VpcTransitConfiguration`).
+const WIDEST_ELEMENT_MEMBERS: usize = 6;
+
+/// How many members the widest input shape of this service declares
+/// (`StartStreamSessionInput`).
+const WIDEST_INPUT_MEMBERS: usize = 16;
+
+/// The member positions the request is re-read over when a refusal states the
+/// COLLECTION one of its clauses is about.
+///
+/// A composite value renders only once every one of its children has been visited,
+/// so the ceiling is read off the MODEL rather than off the request: the largest
+/// collection the model declares, one element past its maximum (the smallest list
+/// that breaks the bound), each element with its own members, plus the members of the
+/// input that carries it. Stating it keeps the walk's default (sized for the members
+/// most models declare) from stopping before a collection of this service's own
+/// maximum can be rendered at all.
+const MAX_ECHO_POSITIONS: usize =
+    (LARGEST_COLLECTION_MAXIMUM + 1) * (WIDEST_ELEMENT_MEMBERS + 1) + WIDEST_INPUT_MEMBERS;
 
 /// The `com-amazonaws-gameliftstreams-gameliftstreams` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -416,10 +454,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// `BadRequestException` for, which takes precedence over every other violation in
 /// the same request.
 fn is_bad_resource_arn(violations: &[Violation]) -> bool {
-    violations.iter().any(|violation| {
-        violation.path == crate::state::RESOURCE_ARN_PATH
-            && matches!(violation.kind, ViolationKind::Pattern(_))
-    })
+    violations.iter().any(is_bad_resource_arn_violation)
+}
+
+/// Whether one violation is that refusal, so both refusal paths decide it from the
+/// same predicate.
+fn is_bad_resource_arn_violation(violation: &Violation) -> bool {
+    violation.path == crate::state::RESOURCE_ARN_PATH
+        && matches!(violation.kind, ViolationKind::Pattern(_))
 }
 
 /// How this service words a refusal the model's own constraints produced: the
@@ -427,12 +469,42 @@ fn is_bad_resource_arn(violations: &[Violation]) -> bool {
 /// over the violations as THIS service states them
 /// (`crate::state::service_violation`).
 ///
+/// The FALLBACK path's wording, which has the violations but not the request they
+/// were found in: a clause about a collection states the collection, and the one
+/// collection determined by the walk's own count summary alone is the EMPTY one
+/// ([`quoting_an_empty_submitted_collection`]). Every other collection needs the
+/// request's own elements, which is [`refusal_message_quoting_collections`].
+///
 /// `None` only when there is no violation to state, which is also the one case
 /// neither caller reaches.
 fn refusal_message(violations: &[Violation]) -> Option<String> {
     let stated: Vec<Violation> = violations
         .iter()
         .map(crate::state::service_violation)
+        .map(quoting_an_empty_submitted_collection)
+        .collect();
+    envelope(&stated)
+}
+
+/// [`refusal_message`] for the path that re-read the request: the same envelope over
+/// the same violations, with the value half of a COLLECTION member's `@length` clause
+/// stated as the collection the request carried.
+///
+/// The framework's validating walk has no text rendering for a list or a map, so it
+/// stores its own summary of one — `<n> items`, `<n> entries` — where the clause
+/// quotes a value, and a summary is text no caller ever sent. The echo collected
+/// beside each violation is the collection itself, so the clause states that
+/// ([`quoting_the_submitted_collection`]); a clause about a scalar, and a collection
+/// the echo walk could not render, keep the framework's own text.
+fn refusal_message_quoting_collections(refusing: &[(Violation, SubmittedEcho)]) -> Option<String> {
+    let stated: Vec<Violation> = refusing
+        .iter()
+        .map(|(violation, echo)| {
+            quoting_the_submitted_collection(
+                crate::state::service_violation(violation),
+                echo.clone(),
+            )
+        })
         .collect();
     envelope(&stated)
 }
@@ -523,45 +595,37 @@ impl<Op: Operation> ErasedOperation for ConstraintRefusal<Op> {
 /// on to the generated operation and the framework answers as it always did.
 ///
 /// This is the boundary walk the framework runs, in the framework's order and with
-/// the framework's own code: read the request into the operation's input shape, then
-/// run constraint-trait validation over what was read. Only the ENVELOPE is this
-/// service's.
+/// the framework's own code — read the request into the operation's input shape, then
+/// run constraint-trait validation over what was read — reached through the ONE
+/// shared collecting walk every service that words its own pre-handler refusal uses
+/// (`service_common::validation`), which also hands over how a clause may state the
+/// value each violation is about. Only the ENVELOPE is this service's.
 fn modelled_refusal<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &aws_smithy_runtime_api::http::Request,
 ) -> Option<crate::ops::types::ValidationException> {
-    let input = {
-        let mut deserializer = protocol.deserialize_input(req, Op::INPUT_SCHEMA).ok()?;
-        match <Op::Input as DeserializableStruct>::deserialize(&mut *deserializer) {
-            Ok(input) => input,
-            // A member the shape requires is absent. It is found while READING the
-            // request rather than by walking what was read, but to a caller it is
-            // the same refusal — so it is stated the same way, naming the member and
-            // the rule it broke.
-            Err(SerdeError::MissingMember { member_name }) => {
-                let absent = Violation {
-                    // The validating walk spells a member's path in lowerCamel; the
-                    // codec hands over the Smithy name, so it is cased here to the
-                    // one spelling the clause builder uses.
-                    path: constraints::path::member(&member_name),
-                    kind: ViolationKind::MissingRequiredMember,
-                    value: None,
-                    sensitive: false,
-                };
-                return refusal_message(&[absent]).map(validation_exception);
-            }
-            // Any other codec failure is not a refusal this service rewords.
-            Err(_) => return None,
-        }
-    };
-    let violations = constraints::validate(&input, Op::INPUT_SCHEMA);
-    if violations.is_empty() || is_bad_resource_arn(&violations) {
+    // The lists collected beside the violations state a constraint broken by a list's
+    // ELEMENTS at the list member, which this service does not do: the framework's own
+    // per-element clause is what its recordings show.
+    let (refusing, _lists) =
+        service_common::validation::refusing_violations_with_mapped_echoes_over::<Op>(
+            protocol,
+            req,
+            MAX_ECHO_POSITIONS,
+        );
+    if refusing.is_empty()
+        || refusing
+            .iter()
+            .any(|(violation, _)| is_bad_resource_arn_violation(violation))
+    {
         // A malformed `ResourceArn` is this API's `BadRequestException`, which is no
         // modelled shape of this service: it keeps the framework's envelope through
-        // `override_refusal`, so the request is left to the framework path.
+        // `override_refusal`, so the request is left to the framework path. A request
+        // that breaks no constraint, and a body the codec could not read at all, are
+        // likewise left to the generated operation.
         return None;
     }
-    refusal_message(&violations).map(validation_exception)
+    refusal_message_quoting_collections(&refusing).map(validation_exception)
 }
 
 /// This service's modelled refusal carrying `message` — the one place the boundary's

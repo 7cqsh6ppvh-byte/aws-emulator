@@ -15,7 +15,10 @@
 //! * [`identifier_id`] resolves the model's `Identifier` shape, which accepts either
 //!   a bare resource id or a full ARN for the same resource, and
 //!   [`invalid_resource_arn`] is the refusal an identifier already in ARN form gets
-//!   when that ARN names no resource of the type the operation addresses.
+//!   when that ARN names no resource of the type the operation addresses. That
+//!   refusal's wording is chosen by the class of resource the member names, so a
+//!   class the service words its own way — the stream URLs, see
+//!   [`invalid_stream_url_arn_message`] — has its own builder beside the generic one.
 //! * [`application_arn`] / [`stream_group_arn`] / [`stream_session_arn`] build ARNs
 //!   through `engine::emulator_arn`, so the account segment is the canonical one.
 //! * [`resolved_arn`] / [`resolved_stream_session_arn`] resolve the identifier a
@@ -505,7 +508,9 @@ pub fn identifier_names_resource(identifier: &str, resource_type: &str) -> bool 
 /// `member` is the input member as the MODEL spells it, which is how the message
 /// names it; `resource_type` is the ARN resource type the operation addresses. The
 /// text names the ARN rather than the id even when the request sent a bare id,
-/// because the ARN is what the identifier had to resolve to. It carries no
+/// because the ARN is what the identifier had to resolve to, and which sentence it
+/// states is chosen by the resource class ([`invalid_resource_arn_message`]). It
+/// carries no
 /// internal-id suffix, unlike [`with_internal_id`]: it is a request-validation
 /// refusal, which this service words without one (see [`stream_class_refusal`]).
 pub fn invalid_resource_arn(
@@ -517,8 +522,36 @@ pub fn invalid_resource_arn(
         return None;
     }
     Some(ValidationException {
-        message: format!("'{member}' is not a valid resource ARN of type '{resource_type}'"),
+        message: invalid_resource_arn_message(member, resource_type),
     })
+}
+
+/// The sentence [`invalid_resource_arn`] states, chosen by the CLASS of resource the
+/// member names.
+///
+/// The generic one names the member and the ARN resource type it had to resolve to; a
+/// class this service words its own way states that wording instead, in the one place
+/// both the refusal above and any other caller reach — so the two cannot drift.
+fn invalid_resource_arn_message(member: &str, resource_type: &str) -> String {
+    if resource_type == STREAM_URL_RESOURCE {
+        return invalid_stream_url_arn_message(member);
+    }
+    format!("'{member}' is not a valid resource ARN of type '{resource_type}'")
+}
+
+/// How this service refuses an identifier member that names no stream URL: the member
+/// as the MODEL spells it, unquoted, and the resource named the way the API names it
+/// to a caller rather than by the internal ARN resource-type segment
+/// ([`STREAM_URL_RESOURCE`]).
+///
+/// Recorded behaviour, and the reason this class has a builder of its own beside the
+/// generic template above: `StreamUrlIdentifier` accepts "a stream URL ID or Amazon
+/// Resource Name (ARN)", and a value of some other resource type is refused
+/// `<Member> is not a valid stream URL ARN`. Like every other request-validation
+/// refusal of this service it carries no internal-id suffix (see
+/// [`with_internal_id`]).
+pub fn invalid_stream_url_arn_message(member: &str) -> String {
+    format!("{member} is not a valid stream URL ARN")
 }
 
 /// How the model spells each identifier member [`invalid_resource_arn`] checks, so

@@ -24,7 +24,10 @@
 //!    `'<Member>' is not a valid resource ARN of type '<resource type>'`, not 404
 //!    `ResourceNotFoundException`. A value that CAN name the resource still
 //!    resolves: a bare id or an ARN of that type reads the resource back, or reports
-//!    it missing.
+//!    it missing. The sentence is chosen by the CLASS of resource the member names,
+//!    and one class — the stream URLs — is worded the service's own way, which is why
+//!    no row below carries a stream-URL member: that class is tabled in
+//!    `stream_url_identifier_refusal.rs`.
 //!
 //! The tables below differ along the constraint class (range minimum and maximum,
 //! enum, length, pattern, a required member left out), along the operation and HTTP
