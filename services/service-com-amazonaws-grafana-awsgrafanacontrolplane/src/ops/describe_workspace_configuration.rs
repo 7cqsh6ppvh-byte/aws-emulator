@@ -70,6 +70,9 @@
 //!   exist.
 //! * `ThrottlingException` (HTTP 429) — The request was denied because of request throttling.
 //!   Retry the request.
+//! * `ValidationException` (HTTP 400) — The value of a parameter in the request caused an
+//!   error. Widened onto the error enum through `extra_errors` (see below): this SERVICE
+//!   models the shape, which this operation's own `errors` list does not repeat.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -85,13 +88,24 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-grafana-awsgrafanacontr
 // here — hence the `DescribeWorkspaceConfigurationError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.grafana#DescribeWorkspaceConfiguration")]
+// `ValidationException` — a shape this SERVICE models (`@error client`, `@httpError` 400)
+// that this operation's own `errors` list does not repeat — is widened in through
+// `extra_errors`, as it is on `ListWorkspaces`, whose list repeats it no more than this
+// one's does. It is what this endpoint answers for a `workspaceId` outside the modelled
+// pattern, refused by the layer that reads the request URI ahead of this handler
+// (`crate::service::body_door`), so the channel admits the refusal this operation's own
+// front door states rather than contradicting it.
+#[smithy_macros::operation_error(
+    "com.amazonaws.grafana#DescribeWorkspaceConfiguration",
+    extra_errors = ["ValidationException"]
+)]
 #[derive(Debug)]
 pub enum DescribeWorkspaceConfigurationErrorModeled {
     AccessDeniedException(AccessDeniedException),
     InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     ThrottlingException(ThrottlingException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it

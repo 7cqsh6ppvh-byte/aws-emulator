@@ -15,6 +15,15 @@
 //! member's own constraint, with this service's sentence for a `@pattern`
 //! ([`pattern_refusal`]).
 //!
+//! Both codes belong to the ENDPOINT rather than to the operation a request addressed: a
+//! request is refused by the layer that READ the value, ahead of the code that owns one
+//! operation's errors, and a Smithy operation's own `errors` list is not an exhaustive
+//! statement of what its endpoint answers. [`BAD_REQUEST_EXCEPTION`] is declared nowhere in
+//! this model at all, and [`VALIDATION_EXCEPTION`] is declared by all but two of its
+//! operations — see that constant for which two, and why they are refused with it too. What
+//! IS a fact about the addressed operation is which half a refused value belongs to, which
+//! is the next section.
+//!
 //! # Why the OPERATION decides, and not the member name
 //!
 //! Where a value travelled is a fact about the operation that was addressed, not about the
@@ -41,8 +50,21 @@ use ::smithy_server_runtime::{
 };
 use ::std::sync::Arc;
 
-/// The modelled error code this service's own refusal of a value carries (HTTP 400) — the
-/// one every operation of this model declares, which an SDK unmarshals into a typed error.
+/// The error code this service's own refusal of a value carries (HTTP 400): the
+/// `ValidationException` shape its MODEL declares, which is this endpoint's answer whichever
+/// operation the refused request addressed.
+///
+/// The code is the SERVICE's and is not read off the addressed operation's own `errors`
+/// list, which in this model is not an exhaustive statement of what that operation answers:
+/// two of its twenty-five operations list no `ValidationException`
+/// (`smithy_query(query="digest")`) — `DescribeWorkspaceConfiguration`, whose only declared
+/// client error is `ResourceNotFoundException`, and `ListWorkspaces`, which lists no client
+/// error at all while binding a `maxResults` the model bounds by a `@range` and a `nextToken`
+/// it has to refuse when it issued none. `ListWorkspaces` answers that refusal from the
+/// modelled shape too, which is what the widening recorded on its error channel
+/// (`crate::ops::list_workspaces`) is for; a value refused outside the body is the same
+/// refusal, so it carries this code on those two operations as well, and no wording here is
+/// keyed to which operation was addressed.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// How this service's request validator words a BODY it refused: the unmodelled code and

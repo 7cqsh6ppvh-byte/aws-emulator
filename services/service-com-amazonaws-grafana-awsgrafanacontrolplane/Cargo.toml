@@ -34,6 +34,11 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # resource; `iam_role`: which IAM entity a principal ARN names.
 service-common = { path = "../common" }
 
+[dev-dependencies]
+# Declares one module per `tests/all/<name>.rs`, so a new suite of this crate's one
+# integration-test target is a new file with no declaration to edit.
+automod = { workspace = true }
+
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 
