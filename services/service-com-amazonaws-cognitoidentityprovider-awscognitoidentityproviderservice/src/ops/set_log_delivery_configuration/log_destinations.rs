@@ -12,6 +12,12 @@
 //! that owns the resource holds it, BEFORE anything is stored, and a request naming a
 //! destination that does not resolve is refused with [`INVALID_DESTINATION_MESSAGE`].
 //!
+//! Asking the owning service is the SECOND question. The first is whether the ARN names a
+//! resource that service could hold at all: a value whose resource identifier is outside the
+//! published naming rules for its kind names no resource under any provisioning, so it is
+//! refused for the ARN it is not ([`names_an_unholdable_resource`],
+//! [`invalid_arn_message`]) before anything is asked about it.
+//!
 //! Holding the resource is necessary, not sufficient: a destination resolves only when it
 //! also satisfies what its OWN member documents of the resource. For a log group that is
 //! "The log group must not be encrypted with Key Management Service and must be in the same
@@ -282,6 +288,48 @@ pub(super) fn s3_destination(arn: &str) -> Option<S3Destination<'_>> {
         partition: parsed.partition,
         bucket: parsed.resource,
     })
+}
+
+/// What Amazon Cognito answers for a destination ARN that names no resource the service
+/// owning it could hold: the ARN itself, which is the one thing a caller repairing a
+/// multi-destination collection has to be told.
+///
+/// The fixed text is `Invalid ARN, please check the arn : ` — the space before the colon
+/// included — and the one variable part is the value the request carried at that member.
+pub fn invalid_arn_message(arn: &str) -> String {
+    format!("Invalid ARN, please check the arn : {arn}")
+}
+
+/// The destination ARN `configurations` carries that names no resource its owning service
+/// could hold, or `None` when every destination names a possible one.
+///
+/// A destination ARN is an instruction to export to a named resource of another service, so
+/// a value naming a resource that service could not hold under any provisioning names no
+/// destination at all — and Amazon Cognito reports such a value for the ARN it is
+/// ([`invalid_arn_message`]) rather than as a destination it could not resolve
+/// ([`INVALID_DESTINATION_MESSAGE`]), which is what it answers for an ARN that names a
+/// resource nothing happens to hold.
+///
+/// The one resource identifier read here is the Amazon S3 BUCKET a `BucketArn` names: a
+/// bucket name is bounded by Amazon S3's own published naming rules, which is the tree's
+/// one reading of what such a name has to be
+/// ([`service_common::s3_bucket_name::is_well_formed`]) rather than a rule restated here, and
+/// `S3ArnType` admits (`@length` 3..1024, `smithy_query(query="shape",shape="S3ArnType")`)
+/// many values whose resource field is no bucket name. A value that is not an Amazon S3 ARN
+/// at all, and an ARN of another service in that member, name no bucket either — but what
+/// those name is a question about the MEMBER rather than about the resource's identity, so
+/// each keeps the destination sentence it already earns. Decided from the REQUEST alone, so
+/// it is answered before any owning service is asked anything.
+pub fn names_an_unholdable_resource(configurations: &[LogConfigurationType]) -> Option<&str> {
+    configurations
+        .iter()
+        .filter_map(|configuration| configuration.s3_configuration.as_ref())
+        .filter_map(|s3| s3.bucket_arn.as_deref())
+        .find(|arn| {
+            s3_destination(arn).is_some_and(|destination| {
+                !::service_common::s3_bucket_name::is_well_formed(destination.bucket)
+            })
+        })
 }
 
 /// The Region the client resolving `arn` is pointed at: the Region `arn` itself names, and

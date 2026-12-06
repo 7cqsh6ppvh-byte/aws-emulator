@@ -274,10 +274,16 @@ async fn a_clause_withholds_the_value_of_a_member_the_model_marks_sensitive() {
                 "Username": WELL_FORMED_USERNAME,
                 "UserAttributes": [{ "Name": "email", "Value": "v".repeat(2049) }],
             }),
-            expected_message: one_validation_error(&withheld_clause(
-                "userAttributes.1.member.value",
-                &at_most(2048),
-            )),
+            // The ceiling on an attribute VALUE is a check against the pool's schema rather
+            // than a clause about a member position, so this service states it per ATTRIBUTE
+            // — the attribute the request named and the maximum its value may have, and the
+            // rejected value nowhere (`attribute_write_value_rules.rs` holds that rule's own
+            // rows). The row stays here because the member is a marked one: whichever
+            // sentence refuses it, the submitted value must appear nowhere in the response,
+            // which is what `withheld_value` below asserts.
+            expected_message: "The value of the attribute email must have a length less than \
+                               or equal to 2048 characters"
+                .to_string(),
             withheld_value: Some("v".repeat(2049)),
         },
         Row {

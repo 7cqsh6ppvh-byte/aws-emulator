@@ -122,7 +122,8 @@ use aws_smithy_schema_server::ProtocolError;
 use service_common::openid_discovery::WellKnownDocument;
 use service_common::query_error_envelope::RequestIdEnvelopeDefinition;
 use service_common::validation::{
-    refusing_violations_with_declared_echoes_quoting_up_to, unanchored, SubmittedEcho,
+    refusing_violations_with_declared_echoes_quoting_up_to, submitted_request_leaves, unanchored,
+    SubmittedEcho,
 };
 use service_common::validation_message::{
     envelope_over, in_hashed_enum_order, in_pattern_first_order, quoting_the_submitted_collection,
@@ -147,6 +148,11 @@ mod web_acl;
 /// The PATH a request addresses, read the one way the seams below read it
 /// ([`request_path::of`]).
 mod request_path;
+
+/// A constraint one of a COLLECTION's own elements or values broke, stated at the
+/// collection member with that shape's whole declared set
+/// ([`collection_constraints::stated_clauses`]).
+mod collection_constraints;
 
 /// How a request's integer members are read: at a value the member's modelled integral type
 /// can represent, where the model declares no bound in that direction
@@ -280,6 +286,16 @@ const USER_ATTRIBUTES_MEMBER_PATH: &str = "userAttributes";
 /// list (`smithy_query(query="shape",shape="AttributeType")`: `Value` targets
 /// `AttributeValueType`, `@length` max 2048), as the framework spells a member path.
 const ATTRIBUTE_VALUE_MEMBER_PATH: &str = "value";
+
+/// The validation path segment of the `Name` member beside it, which is the attribute a
+/// submitted pair is a value OF ([`attribute_value_ceiling_sentence`] names it), as the
+/// framework spells a member path.
+const ATTRIBUTE_NAME_MEMBER_PATH: &str = "name";
+
+/// The validation path of the `AllowedOAuthScopes` member the two app-client writes submit
+/// an app client's allowed OAuth scopes in, as the framework spells a member path: see
+/// [`scope_quota_sentence`].
+const ALLOWED_OAUTH_SCOPES_MEMBER_PATH: &str = "allowedOAuthScopes";
 
 /// The operations that collect `ValidationData` — the administrative create and the
 /// self-service registration
@@ -616,13 +632,36 @@ fn submitted_nothing(violation: &Violation) -> bool {
 }
 
 /// The report this endpoint states over `violations`: the framework's own envelope
-/// ([`envelope_over`]) over the clause each violation is stated as ([`stated_clause`]).
+/// ([`envelope_over`]) over the clause each violation is stated as ([`stated_clause`]), or
+/// the clause `grouped` states at the COLLECTION a violation's own element or value belongs
+/// to ([`collection_constraints`]).
+///
+/// An identical clause is stated ONCE: a grouped clause names the member, the whole
+/// collection and the whole set, so however many of a collection's entries the walk
+/// reported, one offending collection is one validation error. Every clause the grouping
+/// does not cover keeps its own place and its own text.
 ///
 /// The one place both of this service's refusal paths render their message, so a request
 /// refused before a handler ran and one refused by the walk behind this file's own wrapper
-/// cannot be worded two ways.
-fn stated_report(violations: &[Violation]) -> Option<String> {
-    let clauses: Vec<String> = violations.iter().map(stated_clause).collect();
+/// cannot be worded two ways — the grouping being empty for the former, which is handed the
+/// violations alone and never the request the collection would be read from.
+fn stated_report(
+    violations: &[Violation],
+    grouped: &::std::collections::HashMap<String, String>,
+) -> Option<String> {
+    // Dedupe through a set rather than by scanning what is already collected, so the cost
+    // stays linear in the clause count.
+    let mut stated: ::std::collections::HashSet<String> = ::std::collections::HashSet::new();
+    let clauses: Vec<String> = violations
+        .iter()
+        .map(|violation| {
+            grouped
+                .get(&violation.path)
+                .cloned()
+                .unwrap_or_else(|| stated_clause(violation))
+        })
+        .filter(|clause| stated.insert(clause.clone()))
+        .collect();
     envelope_over(&clauses)
 }
 
@@ -891,6 +930,114 @@ fn absent_user_pool_id_sentence<'v>(
         .then(|| format!("{USER_POOL_ID_MEMBER} must not be null"))
 }
 
+/// The sentence Amazon Cognito answers a request that asks an app client for more allowed
+/// OAuth scopes than a user pool admits, in place of the constraint report the framework
+/// would render — or `None` where this refusal is not that one.
+///
+/// The number of scopes an app client may be given is a QUOTA of the user pool, and Amazon
+/// Cognito reports a request past it as a quota: the sentence names the limit and nothing
+/// the request carried, where the constraint walk can only state the member position and
+/// quote the whole submitted list back — a message that grows with the request instead of
+/// naming the bound it broke. The limit is taken from the VIOLATION, which carries the
+/// maximum the model declares for the member
+/// (`smithy_query(query="operation",operation="CreateUserPoolClient,UpdateUserPoolClient")`
+/// puts `AllowedOAuthScopes` in `ScopeListType`, `@length` 0..50 on both), so the sentence
+/// cannot drift from the bound that refused the request and no limit is restated here.
+///
+/// Keyed by the MEMBER rather than by the operation: the two app-client writes are the
+/// operations this model binds that member on, and each is held to the same quota.
+///
+/// The sentence is the WHOLE refusal, and only for a request refused for that quota and
+/// nothing else: a request that breaks another member's rule too is a refusal of more than
+/// this sentence reports, so the framework's envelope stands for it — the same boundary
+/// [`domain_name_prose`] draws.
+fn scope_quota_sentence(violations: &[Violation]) -> Option<String> {
+    let quota = violations
+        .iter()
+        .try_fold(None, |stated, violation| match &violation.kind {
+            ViolationKind::MaxLength(limit)
+                if violation.path == ALLOWED_OAUTH_SCOPES_MEMBER_PATH =>
+            {
+                Ok(stated.or(Some(*limit)))
+            }
+            // A violation of another class, or about another member, is a refusal this
+            // sentence does not report.
+            _ => Err(()),
+        });
+    let Ok(Some(limit)) = quota else {
+        return None;
+    };
+    Some(format!(
+        "The limit for user pool total allowed oauth scopes is: {limit}."
+    ))
+}
+
+/// The sentence Amazon Cognito answers a request submitting a user attribute VALUE longer
+/// than an attribute value may be, in place of the constraint report the framework would
+/// render — or `None` where this refusal is not that one.
+///
+/// The ceiling on an attribute value is a check against the pool's SCHEMA rather than a
+/// clause about a member position, so Amazon Cognito states it per ATTRIBUTE: the attribute
+/// the request named beside the rejected value and the maximum that value may have
+/// ([`crate::state::attribute_value_too_long_message`], the one statement of that sentence,
+/// which the attribute UPDATES already answer from their own handler). The maximum is taken
+/// from the VIOLATION, which carries the one the model declares
+/// (`smithy_query(query="shape",shape="AttributeType")`: `Value` targets
+/// `AttributeValueType`), so the sentence cannot drift from the bound that refused the
+/// request; the rejected value is quoted nowhere, a value past a maximum being longer than
+/// the maximum.
+///
+/// The attribute's NAME is a SIBLING of the refused value, which no violation carries, so it
+/// is read off the request the violations were found in
+/// ([`submitted_request_leaves`]) at the position beside the one the clause
+/// names. A request whose name the reading's bounds declined to collect keeps the
+/// framework's own clause, which is the fail-safe direction.
+///
+/// Keyed by the MEMBER rather than by the operation, as every rendering of this file is: the
+/// operations this model binds `UserAttributes` on are the two registrations and the two
+/// attribute updates, and a value past the ceiling is held to the same sentence on each —
+/// the updates reaching it in their handler, which has the pool's schema beside the
+/// submitted pairs ([`served_despite`]), and the registrations here.
+///
+/// The sentence is the WHOLE refusal, and only for a request refused for that ceiling and
+/// nothing else: the schema is judged once the request's own shape is read, so a request
+/// that breaks another member's rule keeps the framework's envelope — the same boundary
+/// [`domain_name_prose`] draws.
+fn attribute_value_ceiling_sentence<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    violations: &[Violation],
+) -> Option<String> {
+    let ceiling = violations.iter().try_fold(None, |stated, violation| {
+        match (&violation.kind, states_a_submitted_attribute_value(
+            &violation.path,
+            USER_ATTRIBUTES_MEMBER_PATH,
+        )) {
+            (ViolationKind::MaxLength(maximum), true) => {
+                Ok(stated.or(Some((violation.path.as_str(), *maximum))))
+            }
+            // A violation of another class, or about another member, is a refusal this
+            // sentence does not report.
+            _ => Err(()),
+        }
+    });
+    let Ok(Some((value_path, maximum))) = ceiling else {
+        return None;
+    };
+    let name_path = format!(
+        "{}{ATTRIBUTE_NAME_MEMBER_PATH}",
+        value_path.strip_suffix(ATTRIBUTE_VALUE_MEMBER_PATH)?
+    );
+    let submitted = submitted_request_leaves::<O>(protocol, req);
+    let (_, name) = submitted
+        .iter()
+        .find(|(path, _)| *path == name_path)?;
+    Some(crate::state::attribute_value_too_long_message(
+        name,
+        usize::try_from(maximum).ok()?,
+    ))
+}
+
 /// Whether `violation` is one this service does NOT refuse on, because Amazon Cognito
 /// SERVES the request that carries it — the handler then answers it from stored state.
 ///
@@ -1103,11 +1250,24 @@ where
             // pattern a whole domain name must match, anchors included. A violation the
             // service serves is no part of the refusal, so it states none of it. A request
             // that names no pool to work on is answered by the null check that pool
-            // resolution opens with, which is ahead of every clause about a member.
-            let prose = absent_user_pool_id_sentence(
-                refusing.iter().map(|(violation, _)| violation),
-            )
-            .or_else(|| domain_name_prose(&refusing));
+            // resolution opens with, which is ahead of every clause about a member; the two
+            // sentences stated in place of a constraint report follow it
+            // ([`scope_quota_sentence`], [`attribute_value_ceiling_sentence`]), each only
+            // for a request refused for that rule and nothing else.
+            let refusing_violations: Vec<Violation> = refusing
+                .iter()
+                .map(|(violation, _)| violation.clone())
+                .collect();
+            let prose = absent_user_pool_id_sentence(refusing_violations.iter())
+                .or_else(|| scope_quota_sentence(&refusing_violations))
+                .or_else(|| {
+                    attribute_value_ceiling_sentence::<O>(
+                        svc.definition().protocol(),
+                        req,
+                        &refusing_violations,
+                    )
+                })
+                .or_else(|| domain_name_prose(&refusing));
             // Stated in the order this endpoint states its clauses
             // ([`in_stated_clause_order`]), which is the order the refusal below reports
             // them in as well, so one request's clauses cannot be ordered one way here and
@@ -1118,7 +1278,13 @@ where
                     .map(|(violation, echo)| quoting_the_submitted_value(violation, echo))
                     .collect::<Vec<Violation>>(),
             );
-            if let Some(message) = prose.or_else(|| stated_report(&refused)) {
+            // A constraint one of a COLLECTION's elements or values broke is stated at that
+            // collection, with the whole set the element or value shape declares
+            // ([`collection_constraints`]) — which needs the request the collection was
+            // carried in, so it is read here rather than in the refusal seam.
+            let grouped =
+                collection_constraints::stated_clauses::<O>(svc.definition().protocol(), req, &refused);
+            if let Some(message) = prose.or_else(|| stated_report(&refused, &grouped)) {
                 // The framework renders the refusal in this service's own envelope; the
                 // one thing it does not state on an awsJson error is the error shape in
                 // `x-amzn-errortype`, which this service answers on EVERY error, so the
@@ -1294,18 +1460,25 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 // quoted two ways and one enum's set cannot be listed two ways; the clause
                 // ORDER is the same one too ([`in_stated_clause_order`]), so a member's
                 // expression is not reported before its bounds here and after them there —
-                // and the sentence a request naming no pool earns is the same one
-                // ([`absent_user_pool_id_sentence`]), so that refusal is not worded one way
-                // here and another there.
-                let message = absent_user_pool_id_sentence(violations.iter()).unwrap_or_else(|| {
-                    let violations: Vec<Violation> = in_stated_clause_order(
-                        &violations
-                            .iter()
-                            .map(requirement_as_stated)
-                            .collect::<Vec<Violation>>(),
-                    );
-                    stated_report(&violations).unwrap_or_else(|| "invalid request".to_string())
-                });
+                // and the sentences a request naming no pool, or asking for more allowed
+                // OAuth scopes than a pool admits, earn are the same ones
+                // ([`absent_user_pool_id_sentence`], [`scope_quota_sentence`]), so neither
+                // refusal is worded one way here and another there. The COLLECTION a
+                // grouped clause quotes is the one thing this seam cannot state: it is
+                // handed the violations alone and never the request, so a clause about a
+                // collection's element keeps the framework's own.
+                let message = absent_user_pool_id_sentence(violations.iter())
+                    .or_else(|| scope_quota_sentence(violations))
+                    .unwrap_or_else(|| {
+                        let violations: Vec<Violation> = in_stated_clause_order(
+                            &violations
+                                .iter()
+                                .map(requirement_as_stated)
+                                .collect::<Vec<Violation>>(),
+                        );
+                        stated_report(&violations, &::std::collections::HashMap::new())
+                            .unwrap_or_else(|| "invalid request".to_string())
+                    });
                 Some(Refused {
                     code: INVALID_PARAMETER_EXCEPTION.to_string(),
                     message,

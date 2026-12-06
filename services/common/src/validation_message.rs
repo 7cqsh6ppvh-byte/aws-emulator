@@ -2427,6 +2427,24 @@ fn element_set_clause(
     ))
 }
 
+/// The clause stated at a COLLECTION member for a constraint its ELEMENTS or its VALUES
+/// broke: `Value '<the collection>' at '<member>' failed to satisfy constraint:
+/// <requirement>`, and with no value at all where the service states none.
+///
+/// `requirement` is the nested set as [`element_set_requirement`],
+/// [`map_value_set_requirement`] or [`map_key_set_requirement`] wrote it.
+///
+/// `pub` for the same reason [`requirement`] and [`envelope_over`] are: a service whose
+/// refusal this module's whole-refusal entry points cannot state — one that words its own
+/// clauses in a PRE-DISPATCH layer, because the order it states them in, the members whose
+/// value it withholds or the prose it answers some of them with are its own — still has to
+/// spell a grouped clause the way every other service spells one, and a clause re-spelled
+/// per crate is how one sentence comes to differ between two services.
+#[must_use]
+pub fn collection_clause(collection: &str, quoted: Option<&str>, requirement: &str) -> String {
+    stated_element_clause(collection, quoted, requirement)
+}
+
 /// The clause stated at `collection` for `requirement`, the nested requirement its elements
 /// have to satisfy: the ONE place a grouped clause is spelled, whether the set came off the
 /// schemas or from the caller.

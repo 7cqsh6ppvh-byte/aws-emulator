@@ -208,6 +208,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request with one unacceptable entry changes nothing at all.
         check_request(&input.log_configurations, &user_pool_tier)?;
 
+        // A destination ARN that names no resource its owning service could hold is
+        // refused for the ARN itself, ahead of resolution: there is no resource to ask
+        // after ([`log_destinations::names_an_unholdable_resource`]).
+        if let Some(arn) = log_destinations::names_an_unholdable_resource(&input.log_configurations)
+        {
+            return Err(invalid_parameter(log_destinations::invalid_arn_message(arn)));
+        }
+
         // A pool exports its logs to resources of OTHER services, so a destination
         // is accepted only once the service that owns it reports holding a resource
         // the pool may export to: what the ARN names, in the account and under the

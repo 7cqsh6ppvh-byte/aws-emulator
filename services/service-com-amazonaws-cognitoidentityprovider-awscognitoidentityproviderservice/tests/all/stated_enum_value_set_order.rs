@@ -14,9 +14,11 @@
 //! The rows differ along what the rule generalises over: which enumerated type failed (two
 //! to ten values; types whose stated order is the declared one and types whose is not),
 //! how its values are spelled (SCREAMING_SNAKE, mixed case and lowercase), which operation
-//! carried it (six), and where in the request the member sits (top level, a list element at
-//! its 1-based index, a structure inside a list, and a structure inside a list at a later
-//! index).
+//! carried it (six), and where in the request the member sits (top level, a scalar element
+//! of a list \u2014 whose clause this service states at the LIST member, with the element shape's
+//! whole set nested inside `Member must satisfy constraint: [ \u2026 ]`
+//! (`element_constraint_refusals.rs`) \u2014 a structure inside a list, and a structure inside a
+//! list at a later index).
 //!
 //! Each row's admissible set is the model's own: it is checked against the model-derived
 //! value list in `ops::types` — generated from
@@ -52,15 +54,24 @@ const OUTSIDE_EVERY_SET: &str = "NOT_A_MODELLED_VALUE";
 /// pool has to exist.
 const POOL_ID: &str = "us-east-1_enumvalueset";
 
-/// One row of the table: the operation, the request, the member the clause names and the
-/// enumerated type the member targets.
+/// One row of the table: the operation, the request, the member the clause names, the value
+/// it quotes and the enumerated type whose set it lists.
 struct Row {
     case: &'static str,
     operation: &'static str,
     body: Value,
     /// The member path the clause states, in the spelling the framework's walk builds
-    /// (lowerCamel members, `<1-based index>.member` for a list step).
+    /// (lowerCamel members, `<1-based index>.member` for a step into a list of STRUCTURES).
+    /// A constraint one of a list's own scalar ELEMENTS broke is stated at the LIST member
+    /// instead, with no position in the path.
     member: &'static str,
+    /// The value the clause quotes: the submitted value for a member the walk reported, and
+    /// the whole submitted LIST for a clause stated at a list member.
+    quoted: &'static str,
+    /// Whether the clause is stated at a list member for a constraint its ELEMENTS broke,
+    /// which nests the element shape's whole set inside `Member must satisfy constraint:
+    /// [ … ]`.
+    over_the_elements: bool,
     /// The admissible values the model declares for the member's type, from
     /// `ops::types`.
     declared: &'static [&'static str],
@@ -79,6 +90,8 @@ fn rows() -> Vec<Row> {
                 "FeedbackValue": OUTSIDE_EVERY_SET,
             }),
             member: "feedbackValue",
+            quoted: OUTSIDE_EVERY_SET,
+            over_the_elements: false,
             declared: FEEDBACK_VALUE_TYPE_VALUES,
         },
         Row {
@@ -92,6 +105,8 @@ fn rows() -> Vec<Row> {
                 "FeedbackValue": OUTSIDE_EVERY_SET,
             }),
             member: "feedbackValue",
+            quoted: OUTSIDE_EVERY_SET,
+            over_the_elements: false,
             declared: FEEDBACK_VALUE_TYPE_VALUES,
         },
         Row {
@@ -102,6 +117,8 @@ fn rows() -> Vec<Row> {
                 "MfaConfiguration": OUTSIDE_EVERY_SET,
             }),
             member: "mfaConfiguration",
+            quoted: OUTSIDE_EVERY_SET,
+            over_the_elements: false,
             declared: USER_POOL_MFA_TYPE_VALUES,
         },
         Row {
@@ -112,6 +129,8 @@ fn rows() -> Vec<Row> {
                 "DeletionProtection": OUTSIDE_EVERY_SET,
             }),
             member: "deletionProtection",
+            quoted: OUTSIDE_EVERY_SET,
+            over_the_elements: false,
             declared: DELETION_PROTECTION_TYPE_VALUES,
         },
         Row {
@@ -121,7 +140,9 @@ fn rows() -> Vec<Row> {
                 "PoolName": "enum-value-set-pool",
                 "AutoVerifiedAttributes": [OUTSIDE_EVERY_SET],
             }),
-            member: "autoVerifiedAttributes.1.member",
+            member: "autoVerifiedAttributes",
+            quoted: "[NOT_A_MODELLED_VALUE]",
+            over_the_elements: true,
             declared: VERIFIED_ATTRIBUTE_TYPE_VALUES,
         },
         Row {
@@ -132,6 +153,8 @@ fn rows() -> Vec<Row> {
                 "Schema": [{ "Name": "nickname", "AttributeDataType": OUTSIDE_EVERY_SET }],
             }),
             member: "schema.1.member.attributeDataType",
+            quoted: OUTSIDE_EVERY_SET,
+            over_the_elements: false,
             declared: ATTRIBUTE_DATA_TYPE_VALUES,
         },
         Row {
@@ -143,6 +166,8 @@ fn rows() -> Vec<Row> {
                 "MessageAction": OUTSIDE_EVERY_SET,
             }),
             member: "messageAction",
+            quoted: OUTSIDE_EVERY_SET,
+            over_the_elements: false,
             declared: MESSAGE_ACTION_TYPE_VALUES,
         },
         Row {
@@ -153,7 +178,9 @@ fn rows() -> Vec<Row> {
                 "Username": "alice",
                 "DesiredDeliveryMediums": ["EMAIL", OUTSIDE_EVERY_SET],
             }),
-            member: "desiredDeliveryMediums.2.member",
+            member: "desiredDeliveryMediums",
+            quoted: "[EMAIL, NOT_A_MODELLED_VALUE]",
+            over_the_elements: true,
             declared: DELIVERY_MEDIUM_TYPE_VALUES,
         },
         Row {
@@ -164,7 +191,9 @@ fn rows() -> Vec<Row> {
                 "ClientName": "enum-value-set-client",
                 "ExplicitAuthFlows": [OUTSIDE_EVERY_SET],
             }),
-            member: "explicitAuthFlows.1.member",
+            member: "explicitAuthFlows",
+            quoted: "[NOT_A_MODELLED_VALUE]",
+            over_the_elements: true,
             declared: EXPLICIT_AUTH_FLOWS_TYPE_VALUES,
         },
         Row {
@@ -176,6 +205,8 @@ fn rows() -> Vec<Row> {
                 "PreventUserExistenceErrors": OUTSIDE_EVERY_SET,
             }),
             member: "preventUserExistenceErrors",
+            quoted: OUTSIDE_EVERY_SET,
+            over_the_elements: false,
             declared: PREVENT_USER_EXISTENCE_ERROR_TYPES_VALUES,
         },
         Row {
@@ -189,6 +220,8 @@ fn rows() -> Vec<Row> {
                 }],
             }),
             member: "logConfigurations.1.member.logLevel",
+            quoted: OUTSIDE_EVERY_SET,
+            over_the_elements: false,
             declared: LOG_LEVEL_VALUES,
         },
     ]
@@ -196,9 +229,12 @@ fn rows() -> Vec<Row> {
 
 /// The values a clause listed, taken out of its `enum value set: [...]` half, or `None`
 /// when the message states no such clause.
+///
+/// Read up to the FIRST `]`, so a set nested inside a clause stated at a collection member
+/// is read exactly as one stated at the member the walk reported.
 fn listed_value_set(message: &str) -> Option<Vec<&str>> {
     let (_, tail) = message.split_once("enum value set: [")?;
-    Some(tail.strip_suffix(']')?.split(", ").collect())
+    Some(tail.split_once(']')?.0.split(", ").collect())
 }
 
 /// Whether two of `declared` fall in one bucket of the table the stated order walks.
@@ -222,6 +258,26 @@ fn one_enum_value_error(member: &str, listed: &str) -> String {
     )
 }
 
+/// The envelope and clause a refusal of ONE broken constraint states, over the value the
+/// clause quoted, the member it named and the requirement it stated.
+fn one_validation_error(quoted: &str, member: &str, requirement: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{quoted}' at '{member}' failed to satisfy \
+         constraint: {requirement}"
+    )
+}
+
+/// The requirement a clause about a member of an enumerated type states.
+fn enum_value_set(listed: &str) -> String {
+    format!("Member must satisfy enum value set: [{listed}]")
+}
+
+/// The requirement a clause stated at a LIST member for a constraint its ELEMENTS broke
+/// states: the element shape's whole declared set, nested inside the element wrapper.
+fn element_enum_value_set(listed: &str) -> String {
+    format!("Member must satisfy constraint: [{}]", enum_value_set(listed))
+}
+
 #[tokio::test]
 async fn an_enum_value_set_is_listed_in_the_order_its_table_is_walked() {
     let router = router();
@@ -241,10 +297,17 @@ async fn an_enum_value_set_is_listed_in_the_order_its_table_is_walked() {
         });
 
         // The whole sentence is the framework's, over the listing the clause carried: the
-        // count, the quoted value, the member path and the requirement's wording.
+        // count, the quoted value, the member path and the requirement's wording — the
+        // listing nested inside the element wrapper where the value that broke the set was
+        // one of a list's own elements, which this service states at the LIST member.
+        let requirement = if row.over_the_elements {
+            element_enum_value_set(&listed.join(", "))
+        } else {
+            enum_value_set(&listed.join(", "))
+        };
         assert_eq!(
             message,
-            one_enum_value_error(row.member, &listed.join(", ")),
+            one_validation_error(row.quoted, row.member, &requirement),
             "case {case:?}: expected the one-error envelope for {:?}, got {message:?}",
             row.member
         );
