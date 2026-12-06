@@ -436,6 +436,17 @@ async fn an_operation_is_held_by_a_resource_its_service_is_still_bringing_up() {
         let up = reported_domain["Created"].as_bool().unwrap_or(false)
             && !reported_domain["Processing"].as_bool().unwrap_or(false);
         samples += 1;
+        // The two reads above are taken one after the other, so the instant the domain's own
+        // span comes due can fall BETWEEN them: the stack read is taken before that instant and
+        // reports the create in progress, while the domain read taken after it reports the
+        // domain up. That pair says nothing about the relation under test, so re-read the stack
+        // AFTER the domain's read and hold the rule to a stack status read no earlier than the
+        // domain status it is compared with.
+        let reported = if up && reported.as_deref() == Some("CREATE_IN_PROGRESS") {
+            reported_status(&router, &stack_id).await
+        } else {
+            reported
+        };
         match reported.as_deref() {
             Some("CREATE_IN_PROGRESS") => assert!(
                 !up,

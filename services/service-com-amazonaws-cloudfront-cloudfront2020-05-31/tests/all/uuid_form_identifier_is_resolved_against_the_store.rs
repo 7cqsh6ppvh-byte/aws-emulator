@@ -10,11 +10,10 @@
 //! `AccessDenied` and no argument error, over an `Id` that is a plain `string` `@httpLabel` with
 //! no `@pattern` and no `@length`), so the MESSAGE is the whole of what tells two conditions
 //! apart — and a value of NEITHER form CloudFront issues an identifier in says nothing that
-//! rules the addressed kind out, so the public key's routes, which read the namespace a value of
-//! the identifier alphabet CLAIMS and the forms the kinds of the other mint are issued in, carry
-//! it through to the STORE and report the key it holds none under as ABSENT. The field-level
-//! encryption profile's routes read the identifier ALPHABET besides, so the same value is the
-//! identifier they report they cannot READ unless it is written in that alphabet.
+//! rules the addressed kind out. The public key's routes read nothing of the value at all and
+//! carry every `Id` through to the STORE, reporting the key it holds none under as ABSENT. The
+//! field-level encryption profile's routes read the identifier ALPHABET first, so the same value
+//! is the identifier they report they cannot READ unless it is written in that alphabet.
 //!
 //! The half of the rule where the value IS of the UUID form is
 //! [`crate::uuid_form_identifier_names_another_kinds_record`]'s, whose records, request helpers
@@ -33,26 +32,9 @@
 
 use crate::distribution_lifecycle::{emulator, is_minted_uuid};
 use crate::uuid_form_identifier_names_another_kinds_record::{
-    address, assert_held_records_survived, assert_refusal, hold, NO_SUCH_PROFILE,
-    NO_SUCH_PUBLIC_KEY, UNREADABLE_IDENTIFIER,
+    address, assert_held_records_survived, assert_refusal, hold, unreadable_or_absent,
+    NO_SUCH_PROFILE, NO_SUCH_PUBLIC_KEY,
 };
-
-/// The sentence the kind behind `code` answers a value that is of NEITHER form CloudFront issues
-/// an identifier in — written outside the alphabet it writes an entity identifier in, while
-/// being no UUID either.
-///
-/// How much of such a value a route reads before it resolves it is that resource kind's own
-/// recorded contract: the field-level encryption profile's routes read whether the value could be
-/// an identifier of this mint at all, so one that could not is the identifier they report they
-/// cannot READ, while the public key's routes read the namespace a value of the alphabet claims
-/// and the forms the kinds of the other mint are issued in, so a value that is neither — these
-/// included — is resolved against the store and reported as the key that is ABSENT.
-fn unreadable_or_absent(code: &str) -> &'static str {
-    match code {
-        "NoSuchPublicKey" => NO_SUCH_PUBLIC_KEY,
-        _ => UNREADABLE_IDENTIFIER,
-    }
-}
 
 /// The sentence the kind behind `code` answers a value it carries through to the store and holds
 /// no record under — the ABSENT record, whichever kind is addressed.

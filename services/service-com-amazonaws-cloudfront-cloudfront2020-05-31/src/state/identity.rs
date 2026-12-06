@@ -1173,7 +1173,7 @@ pub fn is_namespaced_resource_id(value: &str) -> bool {
 /// `@pattern`, no `@length` — so what each route does with the answer is that resource kind's
 /// own recorded contract (see the `path_identifiers` module): a route that refuses an
 /// identifier on its form refuses it only within this alphabet
-/// ([`is_issued_for_another_kind`]), because a value of other characters makes no claim to be an
+/// ([`could_be_an_identifier_of`]), because a value of other characters makes no claim to be an
 /// identifier of this mint at all, while a route that refuses no form at all carries every
 /// value through to the store.
 pub fn is_entity_id_form(value: &str) -> bool {
@@ -1342,7 +1342,7 @@ pub const ENTITY_ID_PREFIX: char = 'E';
 ///
 /// A letter in this set says WHICH namespace the identifier that carries it was issued in; a
 /// letter outside it says nothing about the kind, because CloudFront's namespaces are not
-/// this emulator's mint ([`is_issued_for_another_kind`]).
+/// this emulator's mint ([`claims_another_namespace`]).
 pub const ID_NAMESPACE_LETTERS: [char; 4] = [
     ENTITY_ID_PREFIX,
     PUBLIC_KEY_ID_PREFIX,
@@ -1357,7 +1357,7 @@ pub const ID_NAMESPACE_LETTERS: [char; 4] = [
 /// A value that identifies no namespace of this service says nothing about which kind it
 /// was issued for, so it is carried through to the STORE; one that identifies a namespace
 /// came from that namespace, and whether it could name the addressed kind is then decided by
-/// the namespace itself ([`is_issued_for_another_kind`]) or, where several kinds share one letter,
+/// the namespace itself ([`claims_another_namespace`]) or, where several kinds share one letter,
 /// by the store.
 pub fn identifies_a_namespace(value: &str) -> bool {
     value
@@ -1416,35 +1416,6 @@ pub fn could_be_an_identifier_of(issued_under: Option<char>, value: &str) -> boo
     is_entity_id_form(value) && !claims_another_namespace(issued_under, value)
 }
 
-/// Whether `value` IS an identifier CloudFront issued for a kind of this service OTHER than the
-/// one whose identifiers are minted under `prefix` — the two ways a value is written as one:
-///
-/// * it CLAIMS a namespace of the letter mint that this kind does not own
-///   ([`claims_another_namespace`]): it opens with one of the namespace letters this service
-///   issues identifiers under ([`ID_NAMESPACE_LETTERS`]) and is not written exactly as this
-///   kind's own identifiers are issued — its letter over a body of the issued width. The letter
-///   says WHICH namespace the value was written in, so another kind's letter is another kind's
-///   identifier whatever follows it, and this kind's own letter over a body of another width is
-///   an identifier of this namespace that was never issued whole;
-/// * it is written in the form a kind whose identifiers come from a mint of its OWN is issued in
-///   ([`is_issued_under_another_mint`]).
-///
-/// Such a value names a record of ANOTHER kind, so no record of the addressed kind could ever
-/// answer to it, whichever route is addressed by it — which is the whole of what the public
-/// key's routes read of an identifier before they resolve it
-/// ([`super::unresolved_public_key`]). A value that claims no namespace of this mint at all — a
-/// value of the alphabet under a letter no kind issues under, one carrying lower case or a
-/// separator, a word — goes through to the store, and the record it holds none under is the
-/// record that is ABSENT ([`super::unresolved_field_level_encryption_config`],
-/// [`super::unresolved_field_level_encryption_profile`]) — as does the one value the STORE
-/// settles, a value this account really HOLDS another kind's record under
-/// ([`super::ComAmazonawsCloudfrontCloudfront20200531State::names_another_kinds_record`]), which
-/// names that record on any route addressed by an identifier.
-pub fn is_issued_for_another_kind(prefix: char, value: &str) -> bool {
-    (is_entity_id_form(value) && claims_another_namespace(Some(prefix), value))
-        || is_issued_under_another_mint(value)
-}
-
 /// Whether `value` has the shape of an Anycast static IP list id this service mints
 /// ([`ANYCAST_IP_LIST_ID_PREFIX`] followed by [`ANYCAST_IP_LIST_ID_HEX_LEN`] lowercase hex
 /// digits, the rendering [`ComAmazonawsCloudfrontCloudfront20200531State::allocate_anycast_ip_list_id`]
@@ -1452,9 +1423,9 @@ pub fn is_issued_for_another_kind(prefix: char, value: &str) -> bool {
 ///
 /// The form itself, which is NOT what a route addressed by a list id reads its own identifier
 /// with ([`anycast_ip_list_id_is_resolvable`] is wider, because the width this service mints at
-/// is one width CloudFront writes one in): this is read by a route addressed by ANOTHER kind's
-/// identifier, for which a value written exactly as a list's id is issued was issued for a list
-/// ([`is_issued_under_another_mint`]).
+/// is one width CloudFront writes one in): this says a value was written exactly as this service
+/// issues a list's id, beside the form predicates of its sibling kinds ([`is_vpc_origin_id`],
+/// [`is_trust_store_id`]).
 pub fn is_anycast_ip_list_id(value: &str) -> bool {
     value
         .strip_prefix(ANYCAST_IP_LIST_ID_PREFIX)
@@ -1464,36 +1435,6 @@ pub fn is_anycast_ip_list_id(value: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         })
-}
-
-/// Whether `value` is written exactly as this service ISSUES an identifier for a kind whose
-/// identifiers come from a mint of its OWN rather than from the namespace-LETTER mint
-/// ([`ID_NAMESPACE_LETTERS`]): the UUID form ([`is_minted_uuid`]) a key group, a cache policy,
-/// an origin request policy, a response headers policy, a continuous deployment policy and a
-/// key value store are keyed by; the namespace-LABEL form a distribution tenant, a connection
-/// group, a connection function ([`is_distribution_tenant_id`] and its siblings, over an opaque
-/// body), a VPC origin and a trust store ([`is_vpc_origin_id`], [`is_trust_store_id`], over a
-/// body of the identifier alphabet) carry; and the Anycast static IP list's own form.
-///
-/// Such a value IS an identifier of ANOTHER kind of this service, so no record of a kind issued
-/// under a namespace letter could ever have answered to it: a route addressed by one of those
-/// identifiers reports the identifier it cannot READ for it
-/// ([`super::id_format_invalid_message`]), exactly as it does for a value claiming a namespace
-/// of the letter mint the addressed kind does not own
-/// ([`is_issued_for_another_kind`] reads both).
-///
-/// What this does NOT cover is every value that merely carries lower case or a separator: such a
-/// value is written as no identifier this service issues at all, so nothing about it says it
-/// could not have been issued for the addressed kind and it is resolved against the STORE, where
-/// the record it names none of is the record reported ABSENT.
-pub fn is_issued_under_another_mint(value: &str) -> bool {
-    is_minted_uuid(value)
-        || is_distribution_tenant_id(value)
-        || is_connection_group_id(value)
-        || is_anycast_ip_list_id(value)
-        || is_connection_function_id(value)
-        || is_vpc_origin_id(value)
-        || is_trust_store_id(value)
 }
 
 /// Whether `body` is [`ID_BODY_LEN`] characters of the id alphabet — the body every

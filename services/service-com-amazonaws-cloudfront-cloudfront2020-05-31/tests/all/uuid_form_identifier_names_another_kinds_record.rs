@@ -8,18 +8,19 @@
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,\
 //! DeletePublicKey,GetFieldLevelEncryptionProfile")` reports each kind's not-found error and
 //! `AccessDenied` and no argument error, over an `Id` that is a plain `string` `@httpLabel` with
-//! no `@pattern` and no `@length`), so the MESSAGE is the whole of what tells two conditions
-//! apart, and what decides it is whether the submitted value IS an identifier CloudFront issued
-//! for ANOTHER kind of this service.
+//! no `@pattern` and no `@length`), so HOW MUCH of the submitted value a route reads before it
+//! resolves it is that resource kind's own recorded contract.
 //!
 //! CloudFront issues an identifier in two forms: the prefixed TOKEN, written in decimal digits
 //! and uppercase letters, whose leading character names the kind that issued it, and the UUID its
 //! key groups, its policy kinds and its key value stores are minted with, written in lower-case
-//! hex around separators. A value written exactly as that second form is issued IS an identifier
-//! of one of those kinds, so no public key and no field-level encryption profile could ever have
-//! answered to it: both kinds report the identifier they cannot READ for it — the public key's
-//! routes because the value is another kind's identifier, the profile's because it is written
-//! outside the alphabet an entity identifier is written in besides.
+//! hex around separators. The field-level encryption profile's routes read whether the submitted
+//! value could be an identifier of the alphabet an entity identifier is written in, so a value of
+//! the UUID form is the identifier they report they cannot READ. The PUBLIC KEY's routes read
+//! nothing of the value at all: every `Id` they are addressed by is resolved against the store,
+//! and the key the account holds none under is the key reported ABSENT — a UUID another kind of
+//! this service was really issued included, since it names that kind's record and so names no
+//! public key either.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -29,8 +30,9 @@
 //! * the BODY of the UUID: both extremes of its hex alphabet (all zeros and all `f`s) and a
 //!   mixed one;
 //! * the ADDRESSED KIND: a public key, through every operation addressed by one of its
-//!   identifiers — both readers, the update and the delete — and a field-level encryption
-//!   profile, whose routes read the identifier alphabet besides.
+//!   identifiers — both readers, the update and the delete, each of which resolves the value
+//!   against the store — and a field-level encryption profile, whose routes read the identifier
+//!   alphabet first.
 //!
 //! The BOUNDARY of the form — a value that only looks like a UUID — is
 //! [`crate::uuid_form_identifier_is_resolved_against_the_store`]'s, which drives these same
@@ -61,9 +63,26 @@ pub(crate) const NO_SUCH_PUBLIC_KEY: &str = "The specified CloudFront public key
 pub(crate) const NO_SUCH_PROFILE: &str =
     "The specified field level encryption profile does not exist.";
 
-/// The sentence those codes carry for a value that IS an identifier issued for another kind of
-/// this service, or that could be an identifier of neither form CloudFront issues one in.
+/// The sentence those codes carry for a value that could be an identifier of neither form
+/// CloudFront issues one in, or that was issued for another kind — on the routes whose own
+/// contract reads the identifier's form at all ([`unreadable_or_absent`]).
 pub(crate) const UNREADABLE_IDENTIFIER: &str = "Id format is invalid";
+
+/// The sentence the kind behind `code` answers a value that IS an identifier CloudFront issued
+/// for another of this service's kinds, or that could be an identifier of neither form it issues
+/// one in.
+///
+/// How much of such a value a route reads before it resolves it is that resource kind's own
+/// recorded contract: the field-level encryption profile's routes read whether the value could be
+/// an identifier of this mint at all, so one that could not is the identifier they report they
+/// cannot READ, while the public key's routes read nothing of the value and resolve every `Id`
+/// against the store, reporting the key it holds none under as ABSENT.
+pub(crate) fn unreadable_or_absent(code: &str) -> &'static str {
+    match code {
+        "NoSuchPublicKey" => NO_SUCH_PUBLIC_KEY,
+        _ => UNREADABLE_IDENTIFIER,
+    }
+}
 
 /// The caller reference the records this suite stands up are created under.
 const REFERENCE: &str = "uuid-form-identifier";
@@ -249,11 +268,13 @@ pub(crate) async fn assert_held_records_survived(router: &MultiServiceRouter, he
 }
 
 /// RULE: a value written in the UUID form CloudFront issues identifiers in IS an identifier of
-/// one of the kinds issued in that form, so every route addressed by an identifier of the LETTER
-/// mint reports the identifier it cannot read for it — whichever of that kind's operations is
-/// addressed by it, and whether or not the UUID really names a resource of another kind.
+/// one of the kinds issued in that form, and what each route addressed by an identifier of the
+/// LETTER mint answers for it is its own kind's contract — the field-level encryption profile
+/// reports the identifier it cannot read, while every operation addressed by a public key `Id`
+/// resolves the value against the store and reports the key that is ABSENT, whether or not the
+/// UUID really names a resource of another kind.
 #[tokio::test]
-async fn a_value_of_the_uuid_form_is_the_identifier_a_route_cannot_read() {
+async fn a_value_of_the_uuid_form_earns_the_sentence_its_own_kind_decides() {
     let router = emulator();
     let held = hold(&router).await;
 
@@ -288,7 +309,7 @@ async fn a_value_of_the_uuid_form_is_the_identifier_a_route_cannot_read() {
                 &answer,
                 &format!("{operation} with {case} ({id:?})"),
                 code,
-                UNREADABLE_IDENTIFIER,
+                unreadable_or_absent(code),
                 id,
             );
         }

@@ -63,8 +63,8 @@ use crate::web_acl_association::create as create_distribution_returning_id;
 /// these rows are held to.
 const NO_SUCH_PUBLIC_KEY: &str = "The specified CloudFront public key does not exist.";
 
-/// The sentence the same code carries for a value that IS an identifier CloudFront issued for
-/// another kind of this service, spelled out here for the same reason.
+/// The malformed-argument sentence this service words an identifier it cannot READ with, spelled
+/// out here so the rows below can assert that no public key route reaches for it.
 const UNREADABLE_PUBLIC_KEY_ID: &str = "Id format is invalid";
 
 /// The sentence an `IpCount` outside the documented value set is refused with: it names the
@@ -437,18 +437,16 @@ struct IdRow {
 }
 
 /// Every operation that addresses a public key by `Id` answers `NoSuchPublicKey` (404) for an
-/// `Id` it cannot resolve, under the sentence the value's own form decides: the key reported
-/// ABSENT where the value could be an identifier CloudFront issued for a public key — this kind's
-/// own letter over a body of the issued width, a value of the alphabet claiming no namespace of
-/// this mint, and anything written outside that alphabet, which claims none either — and the
-/// identifier reported UNREADABLE where it could never
-/// be one: a well-formed identifier of another resource kind this service mints (a
-/// distribution, a key group's UUID, a field-level encryption profile or configuration) and the
-/// public key's own namespace at a width no identifier of it is issued at. No refusal touches the
+/// `Id` it cannot resolve, under ONE sentence — the key reported ABSENT — because these routes
+/// read nothing of the submitted value's form before they resolve it: this kind's
+/// own letter over a body of any width, a value of the alphabet claiming any namespace of
+/// this mint or none, anything written outside that alphabet, and a well-formed identifier of
+/// another resource kind this service mints (a
+/// distribution, a key group's UUID, a field-level encryption profile or configuration), which
+/// names that other kind's record and so names no public key here. No refusal touches the
 /// key the account really holds.
 #[tokio::test]
-async fn every_id_the_store_holds_no_public_key_for_is_refused_under_the_sentence_its_form_decides(
-) {
+async fn every_id_the_store_holds_no_public_key_for_is_reported_absent() {
     let router = emulator();
 
     // The one public key the account holds, and the two other namespaces whose ids are MINTED
@@ -505,15 +503,15 @@ async fn every_id_the_store_holds_no_public_key_for_is_refused_under_the_sentenc
         IdRow {
             case: "a distribution id where a public key id belongs",
             id: distribution_id,
-            message: UNREADABLE_PUBLIC_KEY_ID,
+            message: NO_SUCH_PUBLIC_KEY,
         },
         IdRow {
             // A UUID is the form the kinds of this service's OTHER mint are issued in — its key
             // groups and its policy kinds — so a value written as one IS an identifier of one of
-            // them and no public key could ever have answered to it.
+            // them, which names that kind's record and no public key.
             case: "a key group id, which this service draws as a UUID",
             id: group_id,
-            message: UNREADABLE_PUBLIC_KEY_ID,
+            message: NO_SUCH_PUBLIC_KEY,
         },
         IdRow {
             // The prefix is the one this service mints profile ids under
@@ -521,32 +519,32 @@ async fn every_id_the_store_holds_no_public_key_for_is_refused_under_the_sentenc
             // alphabet, as `P280MFCLSYOCVU` is.
             case: "a field-level encryption profile id",
             id: format!("{FIELD_LEVEL_ENCRYPTION_PROFILE_ID_PREFIX}2AAAAAAAAAAAA"),
-            message: UNREADABLE_PUBLIC_KEY_ID,
+            message: NO_SUCH_PUBLIC_KEY,
         },
         IdRow {
             // The sibling field-level encryption CONFIG namespace
             // (`FIELD_LEVEL_ENCRYPTION_CONFIG_ID_PREFIX`).
             case: "a field-level encryption configuration id",
             id: format!("{FIELD_LEVEL_ENCRYPTION_CONFIG_ID_PREFIX}3AAAAAAAAAAAA"),
-            message: UNREADABLE_PUBLIC_KEY_ID,
+            message: NO_SUCH_PUBLIC_KEY,
         },
         IdRow {
             // In the public key namespace (`PUBLIC_KEY_ID_PREFIX`) though narrower than any
-            // identifier of it is issued: the value claims that namespace without being written
-            // as one of its identifiers, so it is the identifier the route cannot read.
+            // identifier of it is issued: no width is a constraint this route may refuse a value
+            // on, so the store is what answers for it.
             case: "the public key prefix with too short a body",
             id: format!("{PUBLIC_KEY_ID_PREFIX}2AAA"),
-            message: UNREADABLE_PUBLIC_KEY_ID,
+            message: NO_SUCH_PUBLIC_KEY,
         },
         IdRow {
             case: "the public key prefix with too long a body",
             id: format!("{PUBLIC_KEY_ID_PREFIX}2AAAAAAAAAAAAAAAAAAA"),
-            message: UNREADABLE_PUBLIC_KEY_ID,
+            message: NO_SUCH_PUBLIC_KEY,
         },
         IdRow {
             case: "the stored id with one character appended",
             id: format!("{known}9"),
-            message: UNREADABLE_PUBLIC_KEY_ID,
+            message: NO_SUCH_PUBLIC_KEY,
         },
         IdRow {
             case: "a public key id of this namespace that was never minted",
@@ -622,6 +620,12 @@ async fn every_id_the_store_holds_no_public_key_for_is_refused_under_the_sentenc
                 message, row.message,
                 "case {:?} ({operation}, Id {:?}): expected {:?}, got {message:?}",
                 row.case, row.id, row.message
+            );
+            assert_ne!(
+                message, UNREADABLE_PUBLIC_KEY_ID,
+                "case {:?} ({operation}, Id {:?}): this route reads nothing of the identifier's \
+                 form, so it may not answer the malformed-argument sentence",
+                row.case, row.id
             );
             assert!(
                 !message.contains(&row.id),

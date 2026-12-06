@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! WHICH submitted value a read-by-identifier refuses on its FORM, over the two kinds whose
-//! recorded answers settle it, end to end over HTTP.
+//! recorded answers settle it — one that reads a form, one that reads none — end to end over
+//! HTTP.
 //!
 //! RULE under test: an operation addressed by a path identifier models ONE not-found code for an
 //! `Id` it cannot resolve (`smithy_query(query="operation",operation="GetPublicKey,\
 //! GetPublicKeyConfig,UpdatePublicKey,DeletePublicKey,GetFieldLevelEncryptionConfig,\
 //! GetFieldLevelEncryptionProfile")` reports each kind's not-found error and `AccessDenied` and
 //! no argument error, over an `Id` that is a plain `string` `@httpLabel` with no `@pattern` and
-//! no `@length`), so the MESSAGE is what tells two conditions apart — and the only thing a
-//! REQUEST says that rules the addressed kind out is that the value IS an identifier CloudFront
+//! no `@length`), so the MESSAGE is what tells two conditions apart — and HOW MUCH of the value
+//! a route reads before it resolves it is the addressed kind's OWN recorded contract. On the
+//! routes that read a value's form at all, the only thing a REQUEST says that rules the addressed
+//! kind out is that the value IS an identifier CloudFront
 //! issued for ANOTHER kind of this service: the identifier alphabet (decimal digits and
 //! uppercase letters) at the width an identifier is issued at, under another kind's namespace
-//! letter. Such a value names that other kind's record, so the route reports the identifier it
+//! letter. Such a value names that other kind's record, so such a route reports the identifier it
 //! cannot READ. EVERY other value is carried through to the STORE, because WHICH identifier of a
 //! kind was ever issued is a property of the store and the width this service mints at is one
 //! width CloudFront writes an identifier in rather than the only one — so the record the store
@@ -26,10 +29,10 @@
 //! are the identifier
 //! they report they cannot read, as is an identifier another kind really HOLDS, which names that
 //! record; the public
-//! key's routes read the NAMESPACE a value of the alphabet claims and the identifier forms of
-//! the kinds this service mints under a UUID or a namespace label, and resolve every other
-//! value against the store — including one written outside the alphabet, which claims no
-//! namespace of this service at all.
+//! key's routes read NOTHING of the value and resolve every `Id` against the store — a value
+//! written outside the alphabet, a UUID another kind of this service is keyed by, and an
+//! identifier another kind really holds a record under included, since the key the account holds
+//! none under is the key that is simply absent.
 //!
 //! The rows span what the rule generalises over — the RELATION the submitted value has to the
 //! namespaces this service issues identifiers in, at the widths it writes them at:
@@ -234,9 +237,9 @@ fn carried_to_the_store(letter: char, issued: usize) -> Vec<(String, String)> {
 
 /// The UUID form CloudFront issues the identifiers of its other kinds in: written in lower-case
 /// hex around separators, so OUTSIDE the alphabet an entity identifier is written in. A value
-/// written exactly as the kinds of that mint are issued IS an identifier of one of them, so
-/// every route addressed by an identifier of the letter mint reports the identifier it cannot
-/// read for it.
+/// written exactly as the kinds of that mint are issued IS an identifier of one of them, so a
+/// route that reads whether the value could be an identifier of the addressed kind at all
+/// reports the identifier it cannot read for it.
 const UUID_FORM: &str = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
 
 /// The namespace letters this service issues an identifier under, each the leading character of
@@ -313,13 +316,13 @@ fn assert_refusal(answer: &Answer, case: &str, code: &str, expected: &str, id: &
     );
 }
 
-/// RULE, on the four operations addressed by a PUBLIC KEY `Id`: only an identifier issued for
-/// another kind of this service is refused on its form — a value of the alphabet claiming a
-/// namespace a public key's identifiers are not issued in, or one written in the form a kind of
-/// another mint is issued in — and every other value, in any characters, is resolved against the
-/// store.
+/// RULE, on the four operations addressed by a PUBLIC KEY `Id`: nothing of the submitted value's
+/// form is read before it is resolved — every value, in any characters, at any width, under any
+/// namespace letter, and an identifier this account really holds another kind's record under
+/// included, is resolved against the store, and the key it holds none under is the key reported
+/// ABSENT.
 #[tokio::test]
-async fn a_public_key_route_refuses_only_another_kinds_identifier() {
+async fn a_public_key_route_resolves_every_identifier_against_the_store() {
     let router = emulator();
     let held = hold(&router).await;
     let letter = held
@@ -332,14 +335,7 @@ async fn a_public_key_route_refuses_only_another_kinds_identifier() {
     let mut rows: Vec<(String, String, &str)> = carried_to_the_store(letter, issued)
         .into_iter()
         .chain(wider_than_issued(letter, issued))
-        .map(|(case, id)| {
-            let expected = if claims_another_namespace(letter, issued, &id) {
-                UNREADABLE_IDENTIFIER
-            } else {
-                NO_SUCH_PUBLIC_KEY
-            };
-            (case, id, expected)
-        })
+        .map(|(case, id)| (case, id, NO_SUCH_PUBLIC_KEY))
         .collect();
     // The recorded probe class: a name a caller writes for a resource of its own, in lower case
     // around separators, which claims no namespace of this service at all.
@@ -356,19 +352,20 @@ async fn a_public_key_route_refuses_only_another_kinds_identifier() {
     rows.push((
         "a UUID, the form CloudFront issues its other kinds' identifiers in".to_string(),
         UUID_FORM.to_string(),
-        UNREADABLE_IDENTIFIER,
+        NO_SUCH_PUBLIC_KEY,
     ));
-    // And the one class the form rules out: an identifier this account really holds for another
-    // kind of this service.
+    // And the class a route that DID read the form would rule out: an identifier this account
+    // really holds for another kind of this service, which these routes still resolve against
+    // the public key store, where it names nothing.
     rows.push((
         "the field-level encryption profile this account holds".to_string(),
         held.profile.clone(),
-        UNREADABLE_IDENTIFIER,
+        NO_SUCH_PUBLIC_KEY,
     ));
     rows.push((
         "the field-level encryption configuration this account holds".to_string(),
         held.config.clone(),
-        UNREADABLE_IDENTIFIER,
+        NO_SUCH_PUBLIC_KEY,
     ));
 
     for (case, id, expected) in &rows {

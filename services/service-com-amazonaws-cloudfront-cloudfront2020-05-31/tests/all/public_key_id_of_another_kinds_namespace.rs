@@ -1,33 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHICH submitted `Id` a public key route reports it cannot READ, over every form this service
-//! issues an identifier for one of its OTHER kinds in, end to end over HTTP.
+//! WHAT a public key route answers a submitted `Id` it cannot resolve, over every form this
+//! service issues an identifier for one of its OTHER kinds in, end to end over HTTP.
 //!
 //! RULE under test: `GetPublicKey`, `GetPublicKeyConfig`, `UpdatePublicKey` and
 //! `DeletePublicKey` model ONE error for an `Id` they cannot resolve — `NoSuchPublicKey` (404),
 //! beside `AccessDenied`, and no argument error at all
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,\
 //! DeletePublicKey")`, over an `Id` that is a plain `string` `@httpLabel` with no `@pattern` and
-//! no `@length`) — so one code and one status carry TWO conditions and the MESSAGE is the whole
-//! of what tells them apart. What decides it, before the store is consulted, is whether the
-//! submitted value IS an identifier CloudFront issued for ANOTHER kind of this service, which a
-//! value says in one of two ways:
-//!
-//! * it is written in the identifier ALPHABET (decimal digits and uppercase letters) and CLAIMS a
-//!   namespace of the letter mint a public key's identifiers are not issued in — another kind's
-//!   namespace letter, or the public key's own letter over a body of a width no identifier of it
-//!   is issued at, which is no whole identifier of that namespace;
-//! * it is written in the form a kind whose identifiers come from a mint of its OWN is issued in:
-//!   the UUID the key groups and the policy kinds are keyed by, the namespace LABEL over an
-//!   opaque body the distribution tenants, connection groups, connection functions, VPC origins
-//!   and trust stores carry, and the Anycast static IP list's own form.
-//!
-//! Every OTHER value is carried through to the STORE and the key it holds none under is the key
-//! reported ABSENT: WHICH identifier of this kind was ever issued is a property of the store, and
-//! a value that claims no namespace of this service says nothing about the kind it was issued
-//! for — so a value of the alphabet under a letter no kind issues under (at any width), one
-//! carrying lower case or a separator, a name, a caller reference and a word of no identifier
-//! shape at all are each the store's to answer for.
+//! no `@length`) — so these routes read NOTHING of the submitted value before they resolve it:
+//! there is no modelled form for a value to break, and WHICH identifier of this kind was ever
+//! issued is a property of the STORE rather than of the value. Every `Id` the account holds no
+//! key under is therefore the key reported ABSENT, under the one 404 and its fixed absent-key
+//! sentence — including an `Id` that IS an identifier CloudFront issued for another kind of this
+//! service, which names that other kind's record and so resolves to no public key here either.
+//! None of these routes ever answers the malformed-argument sentence, which tells a caller its
+//! own identifier handling is broken.
 //!
 //! The rows span what the rule generalises over — the FORM the submitted value is written in,
 //! across every namespace and mint this service issues an identifier in: a live distribution id
@@ -35,11 +23,11 @@
 //! both field-level encryption namespaces, each namespace LABEL this service mints an opaque
 //! identifier under, the Anycast static IP list's form, the public key's own letter at widths no
 //! identifier of it is issued at (one short, one long, the bare letter), another kind's letter at
-//! a width no identifier is issued at, and the values that stay the store's: the issued form
-//! never minted, a letter no kind issues under, lower case, separators, a caller reference and a
-//! bare digit. Each row is driven through all four operations addressed by a public key `Id`, and
-//! the key the account really holds is read back afterwards: these are reporting calls and
-//! refused mutations, so none of them may change what a later caller sees.
+//! a width no identifier is issued at, the issued form never minted, a letter no kind issues
+//! under, lower case, separators, a caller reference and a bare digit. Each row is driven through
+//! all four operations addressed by a public key `Id`, and the key the account really holds is
+//! read back afterwards: these are reporting calls and refused mutations, so none of them may
+//! change what a later caller sees.
 //!
 //! The widths are read off identifiers this test MINTED rather than written out here, so no row
 //! can drift from the form the service issues; the namespace labels and the Anycast form come
@@ -65,8 +53,8 @@ use crate::web_acl_association::create as create_distribution_returning_id;
 /// here rather than read off the crate under test: the WORDING is what these rows are held to.
 const NO_SUCH_PUBLIC_KEY: &str = "The specified CloudFront public key does not exist.";
 
-/// The sentence the same code carries for a value that IS an identifier issued for another kind
-/// of this service, written out here for the same reason.
+/// The malformed-argument sentence this service words an identifier it cannot READ with, written
+/// out here so the rows below can assert that NO public key route ever reaches for it.
 const UNREADABLE_IDENTIFIER: &str = "Id format is invalid";
 
 /// The caller reference and name every record this suite stands up is created under — lower case
@@ -119,7 +107,7 @@ fn opaque_body(width: usize) -> String {
 }
 
 /// The rows every assertion below runs over: `(case, the `Id` submitted, the sentence the one
-/// code carries for it)`.
+/// code carries for it — the absent-key sentence for every form, which is the rule)`.
 ///
 /// `issued` is the width a public key id is written at, read off one this test minted.
 fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) -> Vec<(String, String, &'static str)> {
@@ -130,45 +118,45 @@ fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) 
         (
             "a live distribution id".to_string(),
             distribution_id,
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a live key group id, drawn as a UUID".to_string(),
             group_id,
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         // The other two namespaces of the LETTER mint.
         (
             "a field-level encryption profile id".to_string(),
             format!("{FIELD_LEVEL_ENCRYPTION_PROFILE_ID_PREFIX}{body}"),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a field-level encryption configuration id".to_string(),
             format!("{FIELD_LEVEL_ENCRYPTION_CONFIG_ID_PREFIX}{body}"),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "another kind's letter at a width no identifier is issued at".to_string(),
             format!("E{body}{body}"),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         // The public key's OWN letter at a width no identifier of it is issued at: the value
         // claims this namespace without being written as one of its identifiers.
         (
             "the public key's own letter over a body one character short".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", &body[..body.len() - 1]),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "the public key's own letter over a body one character too long".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{body}7"),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "the public key's own namespace letter with no body at all".to_string(),
             PUBLIC_KEY_ID_PREFIX.to_string(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         // The Anycast static IP list's own form: its label over lower-case hex of the width this
         // service issues one at.
@@ -182,9 +170,9 @@ fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) 
                     .take(ANYCAST_IP_LIST_ID_HEX_LEN)
                     .collect::<String>()
             ),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
-        // Values the STORE is left to answer for: each claims no namespace of this service.
+        // Values that claim no namespace of this service at all.
         (
             "a public key id of this namespace that was never minted".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{body}"),
@@ -224,7 +212,7 @@ fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) 
         rows.push((
             kind.to_string(),
             format!("{label}{opaque}"),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ));
     }
     for (kind, label) in [
@@ -234,17 +222,18 @@ fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) 
         rows.push((
             kind.to_string(),
             format!("{label}{body}"),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ));
     }
     rows
 }
 
 /// RULE: over all four operations addressed by a public key `Id`, the one 404 code carries the
-/// unreadable-identifier sentence for every form this service issues an identifier for another
-/// kind in, and the absent-key sentence for every other value the store holds no key under.
+/// absent-key sentence for EVERY value the store holds no key under — every form this service
+/// issues an identifier for another of its kinds in included — and never the sentence for an
+/// identifier a route cannot read.
 #[tokio::test]
-async fn an_identifier_of_another_kind_is_the_one_a_public_key_route_cannot_read() {
+async fn an_identifier_of_another_kind_is_resolved_against_the_public_key_store() {
     let router = emulator();
 
     // The one key the account holds, plus a distribution and a key group whose ids are MINTED
@@ -336,6 +325,11 @@ async fn an_identifier_of_another_kind_is_the_one_a_public_key_route_cannot_read
             assert_eq!(
                 message, expected,
                 "case {case:?} ({operation}, Id {id:?}): expected {expected:?}, got {message:?}"
+            );
+            assert_ne!(
+                message, UNREADABLE_IDENTIFIER,
+                "case {case:?} ({operation}, Id {id:?}): no public key route reads the \
+                 identifier's form, so none may answer the malformed-argument sentence"
             );
             assert!(
                 !message.contains(id.as_str()),

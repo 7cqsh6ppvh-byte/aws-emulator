@@ -3708,12 +3708,19 @@ pub fn public_key_name_illegal_characters_message() -> String {
 /// public key — so nothing from the request belongs in the text and every path that raises
 /// this code reads the same.
 ///
-/// This is the answer an operation gives an `Id` the store holds no key under once the value
-/// could be an identifier CloudFront issued for a public key at all: an identifier that
-/// ADDRESSES one is read for its form first ([`unresolved_public_key`]), and WHICH identifier of
-/// this kind was ever issued is a property of the STORE rather than of the value. A public key
-/// id borne by a submitted DOCUMENT rather than by the request's path addresses nothing, so it
-/// is resolved against the store alone and reports the absent key whatever its shape.
+/// This is the answer an operation gives EVERY `Id` the store holds no key under. The routes
+/// addressed by a public key `Id` read nothing of the submitted value before they resolve it:
+/// `Id` is a plain `string` `@httpLabel` the model constrains no further (no `@pattern`, no
+/// `@length`) and they model no argument error at all, so there is no modelled form for a value
+/// to break, and WHICH identifier of this kind was ever issued is a property of the STORE rather
+/// than of the value. Their recorded answers report the key that is ABSENT for every identifier
+/// they cannot resolve — including one that IS an identifier CloudFront issued for another of
+/// this service's kinds (a key group's UUID, a distribution's entity id), which names that other
+/// kind's record and therefore resolves to no public key here either — never the identifier a
+/// route cannot READ ([`id_format_invalid_message`]), a malformed-argument sentence that tells a
+/// caller its own identifier handling is broken. A public key id borne by a submitted DOCUMENT
+/// rather than by the request's path addresses nothing, and is resolved against the store the
+/// same way.
 pub fn no_such_public_key() -> crate::ops::types::NoSuchPublicKey {
     crate::ops::types::NoSuchPublicKey {
         message: Some(NO_SUCH_PUBLIC_KEY_MESSAGE.to_string()),

@@ -5,8 +5,10 @@
 //!
 //! The rule under test: an identifier CloudFront issued names exactly ONE record, so a value this
 //! account really holds a record of ANOTHER kind under could never have named the resource a
-//! route is addressed by — and that route reports the identifier it cannot READ ("Id format is
-//! invalid") rather than its own resource as ABSENT. Both sentences travel under the route's one
+//! route is addressed by — and a route whose own recorded contract READS the identifier before it
+//! resolves it reports the identifier it cannot READ ("Id format is invalid") rather than its own
+//! resource as ABSENT, while a route that reads nothing of the value reports its resource absent
+//! for that value as for any other. Both sentences travel under the route's one
 //! modelled not-found code and its 404
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetFieldLevelEncryptionProfile,GetFieldLevelEncryptionProfileConfig,GetFieldLevelEncryptionConfig,GetOriginAccessControl,GetDistribution")`
 //! reports each kind's not-found error and `AccessDenied` and no argument error, over an `Id`
@@ -26,18 +28,19 @@
 //!   distribution — each created through its OWN API in this account and each confirmed live
 //!   through its own reader first, so every crossed value is a working identifier of another kind
 //!   rather than a value made up to look like one;
-//! * the ROUTE addressed: the public key's read, both of the profile's reads, the configuration's
-//!   DOCUMENT read, the origin access control's read — each of which reads the identifier before
-//!   resolving it — beside the two whose own recorded answers read no such claim: the
-//!   configuration's RESOURCE read (`GetFieldLevelEncryption`), which carries every value through
-//!   to the store, and the distribution's read, whose kind shares its namespace letter with three
-//!   others so only the store can answer for a value of that alphabet;
+//! * the ROUTE addressed: both of the profile's reads, the configuration's DOCUMENT read and the
+//!   origin access control's read — each of which reads the identifier before resolving it —
+//!   beside the three whose own recorded answers read no such claim: the public key's read, which
+//!   resolves every `Id` against the store, the configuration's RESOURCE read
+//!   (`GetFieldLevelEncryption`), which carries every value through to the store, and the
+//!   distribution's read, whose kind shares its namespace letter with three others so only the
+//!   store can answer for a value of that alphabet;
 //! * HELD against NOT HELD: beside every crossed identifier, the same identifier with its last
 //!   character changed — the same alphabet, the same width, the same namespace letter, and no
 //!   record of any kind under it — which the origin access control's and the distribution's
 //!   routes report as the resource that is ABSENT, their kind's identifiers coming from the
-//!   namespace that letter marks, as does the configuration's resource read, which reads no form
-//!   at all; the public key's routes and the field-level encryption records' read the value's
+//!   namespace that letter marks, as do the configuration's resource read and the public key's
+//!   read, which read no form at all; the field-level encryption records' routes read the value's
 //!   namespace CLAIM instead, which marks a namespace their own identifiers never come from.
 //!
 //! Every one of these is a reporting call, so the control afterwards reads each of the five
@@ -167,12 +170,13 @@ impl Route {
     ///
     /// Such a value NAMES that record, so no resource of the addressed kind could ever have
     /// answered to it — which is what the routes that read the identifier before resolving it
-    /// report. The two exceptions are each their own route's recorded contract: the
+    /// report. The three exceptions are each their own route's recorded contract: the public
+    /// key's routes read nothing of the value and resolve every `Id` against the store, the
     /// configuration's RESOURCE read carries every value through to the store, and the
     /// distribution's read resolves every value of the identifier alphabet against it.
     fn crossed(self) -> &'static str {
         match self {
-            Self::ConfigResource | Self::Distribution => self.absent(),
+            Self::PublicKey | Self::ConfigResource | Self::Distribution => self.absent(),
             _ => UNREADABLE_IDENTIFIER,
         }
     }
@@ -185,15 +189,14 @@ impl Route {
     /// control's and the distribution's routes resolve such a value against their own store and
     /// report their resource ABSENT, because their kind's identifiers come from the namespace
     /// that letter marks and WHICH identifier of it was ever issued is a property of the store;
-    /// the configuration's RESOURCE read reads no form at all and reports its record absent too.
-    /// The public key's routes and the field-level encryption records' read the value's claim
-    /// instead — the letter marks a namespace their own identifiers never come from — so the
-    /// value is unreadable to them whether or not a record answers to it.
+    /// the configuration's RESOURCE read reads no form at all and reports its record absent too,
+    /// as do the public key's routes, which read nothing of the value either. The field-level
+    /// encryption records' routes read the value's claim instead — the letter marks a namespace
+    /// their own identifiers never come from — so the value is unreadable to them whether or not
+    /// a record answers to it.
     fn unheld(self) -> &'static str {
         match self {
-            Self::PublicKey | Self::Profile | Self::ProfileDocument | Self::ConfigDocument => {
-                UNREADABLE_IDENTIFIER
-            }
+            Self::Profile | Self::ProfileDocument | Self::ConfigDocument => UNREADABLE_IDENTIFIER,
             _ => self.absent(),
         }
     }

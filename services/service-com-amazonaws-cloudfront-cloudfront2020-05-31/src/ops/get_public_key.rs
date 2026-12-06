@@ -140,14 +140,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         let store = state.lock();
 
-        // "The identifier of the public key you are getting": whether the value could be an
-        // identifier CloudFront issued for THIS resource kind decides which of the one code's
-        // two sentences the refusal carries — a value that could never be one is the identifier
-        // this route reports it cannot read, and every other `Id` the account holds no key under
-        // is the key that is absent ([`crate::state::unresolved_public_key`]).
+        // "The identifier of the public key you are getting": the value is resolved against the
+        // store whatever it is written as — the model constrains this label's form in no way — so
+        // every `Id` the account holds no key under is the key that is absent
+        // ([`crate::state::no_such_public_key`]).
         let Some(stored) = store.public_key(&input.id) else {
             return Err(GetPublicKeyErrorModeled::NoSuchPublicKey(
-                crate::state::unresolved_public_key(&input.id),
+                crate::state::no_such_public_key(),
             )
             .into());
         };

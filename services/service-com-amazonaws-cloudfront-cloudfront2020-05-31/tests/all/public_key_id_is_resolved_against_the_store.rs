@@ -5,14 +5,12 @@
 //! RULE under test: the operations that address a public key by `Id` — `GetPublicKey`,
 //! `GetPublicKeyConfig`, `UpdatePublicKey` and `DeletePublicKey`
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,DeletePublicKey")`)
-//! — model one 404 error, `NoSuchPublicKey`, so its MESSAGE is what tells two conditions apart:
-//! a value that IS an identifier CloudFront issued for ANOTHER kind of this service — one of the
-//! identifier alphabet claiming a namespace of the letter mint a public key's identifiers are not
-//! issued in, or one written in the form a kind of another mint is issued in — is the
-//! identifier the route reports it cannot READ, while EVERY other value is resolved against the
-//! STORE and the key it holds none under is the key that is ABSENT, whatever characters it is
-//! written in (`Id` is a plain `string` the model constrains no further). Both sentences
-//! echo nothing the request submitted.
+//! — model one 404 error, `NoSuchPublicKey`, over an `Id` that is a plain `string` the model
+//! constrains no further, so they read NOTHING of the submitted value: EVERY value is resolved
+//! against the STORE and the key it holds none under is the key that is ABSENT, whatever
+//! characters it is written in — an identifier CloudFront really issued for another kind of this
+//! service included, which names that kind's record and so names no public key here. The sentence
+//! echoes nothing the request submitted.
 //!
 //! The rows span what the rule generalises over — a value's RELATION to this service's
 //! identifier namespaces. The point this suite adds to the
@@ -38,12 +36,12 @@ use crate::public_key_lifecycle::{create_key, get_key, pem, Key};
 /// rows are held to.
 const NO_SUCH_PUBLIC_KEY: &str = "The specified CloudFront public key does not exist.";
 
-/// The sentence the same code carries for a value that could never be a public key identifier,
-/// spelled out here for the same reason.
+/// The malformed-argument sentence this service words an identifier it cannot READ with,
+/// spelled out here so every row can assert this route never reaches for it.
 const UNREADABLE_IDENTIFIER: &str = "Id format is invalid";
 
 #[tokio::test]
-async fn a_public_key_id_earns_the_sentence_its_own_form_decides() {
+async fn a_public_key_id_is_resolved_against_the_store_whatever_its_form() {
     let router = emulator();
 
     // The one public key the account holds, and the one key group: both ids are MINTED here
@@ -103,30 +101,28 @@ async fn a_public_key_id_earns_the_sentence_its_own_form_decides() {
     // (case, the `Id` the read is addressed with, the sentence the one code carries) — a live id
     // of another kind, each other
     // namespace this service mints ids in, a value in the public key namespace of no minted
-    // id's width, and ids that could have been public keys CloudFront issued. Where the value
-    // IS an identifier issued for another kind the route says it cannot read it; every other
-    // value is the STORE's to decide, and the key it holds none under earns the absent-key
-    // sentence.
+    // id's width, and ids that could have been public keys CloudFront issued. Every one of them
+    // is the STORE's to decide, and the key it holds none under earns the absent-key sentence.
     let rows: Vec<(&str, String, &str)> = vec![
         (
             "a key group id that really names a key group",
             group_id,
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "the public key prefix with a body of no minted id's width",
             format!("{PUBLIC_KEY_ID_PREFIX}2AA"),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a field-level encryption profile id",
             format!("{FIELD_LEVEL_ENCRYPTION_PROFILE_ID_PREFIX}4AAAAAAAAAAAA"),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a field-level encryption configuration id",
             format!("{FIELD_LEVEL_ENCRYPTION_CONFIG_ID_PREFIX}5AAAAAAAAAAAA"),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a public key id of this namespace that was never minted",
@@ -172,6 +168,11 @@ async fn a_public_key_id_earns_the_sentence_its_own_form_decides() {
         assert_eq!(
             message, *expected,
             "case {case:?} (Id {id:?}): expected {expected:?}, got {message:?}"
+        );
+        assert_ne!(
+            message, UNREADABLE_IDENTIFIER,
+            "case {case:?} (Id {id:?}): this route reads nothing of the identifier's form, so it \
+             may not answer the malformed-argument sentence"
         );
         assert!(
             !message.contains(id.as_str()),

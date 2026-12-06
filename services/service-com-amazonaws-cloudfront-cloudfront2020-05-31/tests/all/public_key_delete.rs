@@ -709,10 +709,9 @@ async fn a_key_a_stored_record_references_cannot_be_deleted() {
     }
 }
 
-/// An `Id` the store holds no public key for is `NoSuchPublicKey` (HTTP 404) — with the
-/// unreadable-identifier sentence for a value that IS an identifier issued for another kind of
-/// this service and the absent-key sentence for every other value — never a 204, which would
-/// claim something was removed.
+/// An `Id` the store holds no public key for is `NoSuchPublicKey` (HTTP 404) carrying the
+/// absent-key sentence — for every value, this route reading nothing of the identifier's form
+/// before it resolves it — never a 204, which would claim something was removed.
 #[tokio::test]
 async fn an_id_no_key_holds_is_refused() {
     let router = emulator();
@@ -722,10 +721,9 @@ async fn an_id_no_key_holds_is_refused() {
     let mut flipped: Vec<char> = known.chars().collect();
     let last = flipped.len() - 1;
     flipped[last] = if flipped[last] == 'A' { 'B' } else { 'A' };
-    // Each row: the case, the `Id` submitted, and the sentence it is refused with — a value
-    // that IS an identifier CloudFront issued for another kind of this service is the
-    // identifier the route reports it cannot READ, while every other value is resolved against
-    // the STORE and the one it holds no key under is the key reported ABSENT.
+    // Each row: the case, the `Id` submitted, and the sentence it is refused with — every value
+    // is resolved against the STORE, an identifier CloudFront issues for another of this
+    // service's kinds included, and the one it holds no key under is the key reported ABSENT.
     let absent: [(&str, String, &str); 7] = [
         (
             "a public key id never minted",
@@ -755,12 +753,12 @@ async fn an_id_no_key_holds_is_refused() {
         (
             "a well-formed distribution id",
             "EDFDVBD6EXAMPL".to_string(),
-            UNREADABLE_IDENTIFIER_MESSAGE,
+            NO_SUCH_PUBLIC_KEY_MESSAGE,
         ),
         (
             "a well-formed key group id",
             "4fbc5e5c-1ee4-4f3b-9e9f-4a2a3b3b7c11".to_string(),
-            UNREADABLE_IDENTIFIER_MESSAGE,
+            NO_SUCH_PUBLIC_KEY_MESSAGE,
         ),
     ];
 
@@ -781,6 +779,11 @@ async fn an_id_no_key_holds_is_refused() {
         assert_eq!(
             message, sentence,
             "case {case:?}: expected {sentence:?} for {candidate:?}, got {message:?}"
+        );
+        assert_ne!(
+            message, UNREADABLE_IDENTIFIER_MESSAGE,
+            "case {case:?}: this route reads nothing of the identifier's form, so {candidate:?} \
+             may not be refused as an identifier it cannot read"
         );
     }
 

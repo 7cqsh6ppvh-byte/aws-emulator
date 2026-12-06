@@ -6,17 +6,15 @@
 //! RULE under test: `GetPublicKey` (`GET /2020-05-31/public-key/{Id}`) and
 //! `GetPublicKeyConfig` (`GET /2020-05-31/public-key/{Id}/config`) answer one 404,
 //! `NoSuchPublicKey`, beside `AccessDenied` and no argument error at all
-//! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig")`), so the
-//! MESSAGE is what tells two conditions apart. EVERY id the account really holds is served from
-//! that key's own
-//! record; every id the account holds no key under is the key reported ABSENT when the value
-//! claims no namespace of this service, because `Id` is a plain `string` the model constrains no
-//! further and WHICH identifier was ever issued is the store's to say; and a value that IS an
-//! identifier CloudFront issued for ANOTHER kind of this service — one of the identifier alphabet
-//! claiming a namespace a public key's identifiers are not issued in, or one written in the form
-//! a kind of another mint is issued in — is the identifier the route reports it cannot
-//! READ, which tells a caller its own identifier handling is broken rather than that a
-//! resource is not there.
+//! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig")`), over an `Id`
+//! that is a plain `string` the model constrains no further. EVERY id the account really holds is
+//! served from that key's own
+//! record; EVERY id the account holds no key under is the key reported ABSENT, whatever the value
+//! is written as, because WHICH identifier was ever issued is the store's to say — an identifier
+//! CloudFront really issued for another kind of this service included, which names that kind's
+//! record and so names no public key. Neither reader answers the malformed-argument sentence,
+//! which tells a caller its own identifier handling is broken rather than that a resource is not
+//! there.
 //!
 //! What this suite adds to its siblings, which drive ONE stored key
 //! ([`crate::public_key_absent_id_one_sentence`],
@@ -25,11 +23,11 @@
 //! shown to resolve against state rather than to answer whatever single record is there. The
 //! rows then vary what the rule generalises over by deriving, from each minted id, the ways a
 //! value can MISS the store — its body digits-only, recased and broken by a separator, beside
-//! values of no CloudFront identifier shape at all, each the absent key — beside the ways it is
-//! another kind's identifier instead: another namespace letter, this kind's own letter at a width
-//! no identifier of it is issued at, and the two forms the kinds of another mint are issued in.
-//! None of them is an id the account holds, and each one earns the sentence its own form
-//! decides from both readers.
+//! values of no CloudFront identifier shape at all — beside the values written as another kind's
+//! identifier instead: another namespace letter, this kind's own letter at a width no identifier
+//! of it is issued at, and the two forms the kinds of another mint are issued in.
+//! None of them is an id the account holds, and each one earns the absent-key sentence from both
+//! readers.
 //!
 //! The wire harness, the configuration writer and the create and read helpers are the crate's
 //! own, reused rather than copied.
@@ -47,8 +45,8 @@ use crate::response_headers_policy_lifecycle::text;
 /// these rows are held to.
 const NO_SUCH_PUBLIC_KEY: &str = "The specified CloudFront public key does not exist.";
 
-/// The sentence that says a caller's own identifier handling is broken, which these routes
-/// answer a value that could never be an identifier issued for a public key.
+/// The malformed-argument sentence that says a caller's own identifier handling is broken, held
+/// here so every row can assert that neither reader reaches for it.
 const UNREADABLE_IDENTIFIER: &str = "Id format is invalid";
 
 /// The one 404 code both readers model for an `Id` they cannot resolve.
@@ -229,12 +227,14 @@ fn near_misses(minted: &str) -> Vec<(String, String)> {
     ]
 }
 
-/// The ways a value stops being an identifier a public key could answer to, derived from a
-/// minted id: it is written in the identifier alphabet under the namespace letter of ANOTHER
-/// kind of this service, which makes it that kind's identifier, or under the public key's own
+/// The ways a value is written as an identifier of ANOTHER kind of this service, derived from a
+/// minted id: it is written in the identifier alphabet under the namespace letter of another
+/// kind, which makes it that kind's identifier, or under the public key's own
 /// letter at a width no identifier of this kind is issued at, which no key was ever issued as:
 /// `(case, value)`.
-fn unreadable_forms(minted: &str) -> Vec<(String, String)> {
+///
+/// These routes read none of that, so each value is resolved against the store like any other.
+fn another_kinds_forms(minted: &str) -> Vec<(String, String)> {
     let (namespace, body) = minted.split_at(1);
     // The namespace letter this service does NOT mint a public key under, so a value carrying it
     // at the issued width is an identifier of that other kind however well-formed its body is.
@@ -278,9 +278,9 @@ fn values_of_no_identifier_shape() -> Vec<(String, String)> {
 /// UUID the key groups and the policy kinds are keyed by, and the namespace label over an opaque
 /// body a distribution tenant carries: `(case, value)`.
 ///
-/// Each one IS an identifier of one of those kinds, so no public key could ever have answered to
-/// it and the route reports the identifier it cannot read, even though neither form is written in
-/// the alphabet an entity identifier is written in.
+/// Each one IS an identifier of one of those kinds, so it names that kind's record and no public
+/// key — and these routes resolve it against their own store like any other value, reporting the
+/// key that is absent.
 fn identifiers_of_another_mint() -> Vec<(String, String)> {
     vec![
         (
@@ -322,11 +322,11 @@ async fn every_minted_id_is_served_from_its_own_record() {
     );
 }
 
-/// RULE: an id the account holds no key under is the key reported ABSENT by both readers, while
-/// a value that IS an identifier issued for another kind of this service earns the
-/// unreadable-identifier sentence — the two sentences the one code carries.
+/// RULE: an id the account holds no key under is the key reported ABSENT by both readers,
+/// whatever the value is written as — an identifier issued for another kind of this service
+/// included — under the one code and its one sentence.
 #[tokio::test]
-async fn every_id_the_account_holds_no_key_under_earns_the_sentence_its_form_decides() {
+async fn every_id_the_account_holds_no_key_under_is_the_key_reported_absent() {
     let router = emulator();
     let stored = seed(&router).await;
     let held: BTreeSet<String> = stored.iter().map(|key| key.id.clone()).collect();
@@ -342,7 +342,7 @@ async fn every_id_the_account_holds_no_key_under_earns_the_sentence_its_form_dec
         .chain(
             identifiers_of_another_mint()
                 .into_iter()
-                .map(|(case, id)| (case, id, UNREADABLE_IDENTIFIER)),
+                .map(|(case, id)| (case, id, NO_SUCH_PUBLIC_KEY)),
         )
         .collect();
     for key in &stored {
@@ -352,9 +352,9 @@ async fn every_id_the_account_holds_no_key_under_earns_the_sentence_its_form_dec
                 .map(|(case, id)| (case, id, NO_SUCH_PUBLIC_KEY)),
         );
         rows.extend(
-            unreadable_forms(&key.id)
+            another_kinds_forms(&key.id)
                 .into_iter()
-                .map(|(case, id)| (case, id, UNREADABLE_IDENTIFIER)),
+                .map(|(case, id)| (case, id, NO_SUCH_PUBLIC_KEY)),
         );
     }
 
@@ -384,6 +384,11 @@ async fn every_id_the_account_holds_no_key_under_earns_the_sentence_its_form_dec
                 message, *expected,
                 "case {case:?} ({reader}, Id {id:?}): expected {expected:?}, got \
                  {message:?}"
+            );
+            assert_ne!(
+                message, UNREADABLE_IDENTIFIER,
+                "case {case:?} ({reader}, Id {id:?}): this reader resolves every id against the \
+                 store, so it may not answer the malformed-argument sentence"
             );
             assert!(
                 !message.contains(id.as_str()),

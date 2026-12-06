@@ -37,12 +37,10 @@
 //!   record and each is the identifier the route reports it cannot READ; that configuration's
 //!   resource read reads no form at all and reports every id it cannot resolve as the
 //!   configuration that is absent ([`super::no_such_field_level_encryption_config`]);
-//! * the PUBLIC KEY routes read ONE of those two things: an identifier ISSUED FOR ANOTHER KIND
-//!   is the identifier they report they cannot read ([`super::is_issued_for_another_kind`]) —
-//!   a value claiming a namespace of the letter mint a public key does not own, or one written
-//!   in the form a kind of another mint is issued in — and every other value, claiming no
-//!   namespace of this service at all, is carried through to the store
-//!   ([`unresolved_public_key`]);
+//! * the PUBLIC KEY routes read NOTHING of the value at all: every `Id` they are addressed by is
+//!   carried through to the store, and the key the account holds none under is the key reported
+//!   ABSENT ([`super::no_such_public_key`]), whatever namespace, mint or alphabet the value is
+//!   written in — an identifier issued for another kind of this service included;
 //! * the ANYCAST STATIC IP LIST reads whether the value is written in a form an identifier of
 //!   that kind could have been issued in — under a namespace label
 //!   ([`super::is_namespaced_resource_id`]), the form its own identifiers carry, or in the
@@ -68,11 +66,12 @@
 //! The same split, for the kinds whose identifier form IS decided by the value alone, is made
 //! by the free functions beside the refusals they answer with:
 //! [`super::unresolved_distribution_id`],
-//! [`super::unresolved_key_group_id`], the public key's
+//! [`super::unresolved_key_group_id`]
 //! and the two field-level encryption records'. A kind whose recorded contract
 //! makes NO such split reads nothing of the value at all and reports the absent resource for
-//! every identifier it cannot resolve, which is what the field-level encryption
-//! configuration's RESOURCE read does
+//! every identifier it cannot resolve, which is what the public key's routes
+//! ([`super::no_such_public_key`]) and the field-level encryption
+//! configuration's RESOURCE read do
 //! ([`super::no_such_field_level_encryption_config`]).
 //!
 //! Nothing here echoes the submitted value: both sentences are fixed text.
@@ -83,57 +82,6 @@ use super::*;
 /// resource by, except the ones that address a resource held UNDER a distribution
 /// (`CreateInvalidation$DistributionId`).
 pub const ADDRESSED_BY_ID: &str = "Id";
-
-/// The modelled `NoSuchPublicKey` (HTTP 404) an operation ADDRESSED by a public key `Id` in its
-/// path answers an `Id` it cannot resolve.
-///
-/// These operations model this one not-found code and no argument error
-/// (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,\
-/// DeletePublicKey")` reports `AccessDenied` and `NoSuchPublicKey` as the only errors covering an
-/// `Id` they cannot resolve), so one code and one status cover two conditions and the MESSAGE is
-/// what tells them apart — decided from the value alone, and therefore before the store is
-/// consulted. These routes read ONE thing of the value, which their recorded answers are what
-/// settles: whether it IS an identifier CloudFront issued for another kind of this service, in
-/// which case it names that other kind's record and the route reports the identifier it cannot
-/// READ ([`id_format_invalid_message`]). A value is written as one in two ways, and the one
-/// reading these routes share ([`is_issued_for_another_kind`]) covers both:
-///
-/// * it CLAIMS a namespace of the letter mint a public key does not own
-///   ([`claims_another_namespace`]) — another kind's namespace letter, or this kind's own letter
-///   over a body of a width no identifier of it is issued at;
-/// * it is written in the form a kind whose identifiers come from a mint of its OWN is issued in
-///   ([`is_issued_under_another_mint`]) — the UUID a key group, a cache policy, an origin request
-///   policy, a response headers policy, a continuous deployment policy and a key value store are
-///   keyed by, the namespace label over an opaque body a distribution tenant, a connection group,
-///   a connection function, a VPC origin and a trust store carry, and the Anycast static IP
-///   list's own form.
-///
-/// EVERY other value is carried through to the store, however it is spelled: `Id` is a plain
-/// `string` `@httpLabel` the model constrains no further (no `@pattern`, no `@length`), WHICH
-/// identifier of this kind was ever issued is a property of the STORE rather than of the value,
-/// and a value that claims no namespace of this mint says nothing about the kind it was issued
-/// for — so a value of the alphabet under a letter no kind issues under, a value carrying lower
-/// case or a separator and a value of no identifier shape at all are each resolved against the
-/// store, and the key it holds none under is the key that is simply ABSENT. This is what the
-/// recorded answers of these routes report: a probe written in lower case around separators and
-/// one of the alphabet written wider than a key's identifier under no namespace letter are each
-/// answered with the absent-key sentence, while a probe carrying the identifier of a CloudFront
-/// resource of another TYPE, and one written under the public key's own letter at a width no
-/// identifier of it is issued at, are answered with the unreadable-identifier sentence.
-///
-/// Only an identifier that ADDRESSES the operation is judged this way: a public key id borne by a
-/// submitted DOCUMENT (a key group's `Items` member, a field-level encryption profile's
-/// `PublicKeyId`) addresses nothing, so it is resolved against the store alone and reports the
-/// absent key whatever its shape ([`no_such_public_key`]).
-pub fn unresolved_public_key(id: &str) -> crate::ops::types::NoSuchPublicKey {
-    if is_issued_for_another_kind(PUBLIC_KEY_ID_PREFIX, id) {
-        crate::ops::types::NoSuchPublicKey {
-            message: Some(id_format_invalid_message(ADDRESSED_BY_ID)),
-        }
-    } else {
-        no_such_public_key()
-    }
-}
 
 impl ComAmazonawsCloudfrontCloudfront20200531State {
     /// The modelled `NoSuchOriginAccessControl` (HTTP 404) an operation ADDRESSED by an origin
@@ -197,8 +145,7 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     /// issued names exactly one — so no profile could ever have answered to it and the route
     /// reports the identifier it cannot READ ([`id_format_invalid_message`]), the same reading
     /// [`Self::unresolved_origin_access_control_id`] gives a value that names another kind's
-    /// record and the public key's routes give an identifier issued for another kind
-    /// ([`unresolved_public_key`]). Every other identifier the store holds no profile under is
+    /// record. Every other identifier the store holds no profile under is
     /// the profile reported ABSENT.
     ///
     /// Reporting either condition reads the store and writes nothing.
