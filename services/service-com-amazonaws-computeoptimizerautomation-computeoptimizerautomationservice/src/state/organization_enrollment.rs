@@ -31,7 +31,7 @@ use service_com_amazonaws_organizations_awsorganizationsv20161128::state as orga
 use super::{
     caller_account_id, canonical_membership,
     ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState,
-    ORGANIZATION_RULE_MODE_NONE_ALLOWED,
+    ORGANIZATION_RULE_MODE_ANY_ALLOWED, ORGANIZATION_RULE_MODE_NONE_ALLOWED,
 };
 use crate::ops::types::{
     OrganizationEnrollmentConfiguration, OrganizationRuleModeSource, OrganizationTarget,
@@ -453,6 +453,13 @@ impl AccountScope {
     /// account is reached through an OU or the organization root", so an
     /// inclusion that only covers it by OU does not cover it, while one that
     /// names it directly does.
+    ///
+    /// The four members and nothing else, so this is answerable from the
+    /// organization alone. Whether an account the scope covers is one the
+    /// selection actually REACHES depends on the stored modes as well — the
+    /// account's own, and that of an included node it is reached through — which
+    /// is the whole resolution
+    /// ([`ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState::scope_reaches_account`]).
     pub fn covers(&self, hierarchy: &OrganizationHierarchy, account_id: &str) -> bool {
         let named_directly = self
             .account_ids
@@ -502,6 +509,42 @@ impl AccountScope {
             .iter()
             .any(|id| id == node_id)
             || hierarchy.account_is_under_any(node_id, &self.excluded_organizational_unit_ids)
+    }
+
+    /// The included OUs or organization roots this scope reaches `account_id`
+    /// THROUGH — the ids whose own standing therefore decides whether the
+    /// selection reaches that account at all
+    /// ([`ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState::scope_reaches_account`]).
+    ///
+    /// `None` when no included node stands between the scope and the account:
+    /// a scope that names the account itself reaches it on its own id, and one
+    /// that names no inclusion at all reaches it as part of the organization,
+    /// neither of them through a node.
+    ///
+    /// Asked only of an account the scope already COVERS ([`Self::covers`]), so
+    /// the exclusions have been applied and a node under an excluded one cannot
+    /// appear here: every account beneath it is excluded.
+    pub fn nodes_reaching_account(
+        &self,
+        hierarchy: &OrganizationHierarchy,
+        account_id: &str,
+    ) -> Option<Vec<&str>> {
+        let named_directly = self
+            .account_ids
+            .as_ref()
+            .is_some_and(|ids| ids.iter().any(|id| id == account_id));
+        if named_directly || self.includes_everything() {
+            return None;
+        }
+        let ancestors = hierarchy.ancestors_of(account_id);
+        Some(
+            self.organizational_unit_ids
+                .iter()
+                .flatten()
+                .filter(|node_id| ancestors.iter().any(|ancestor| ancestor == *node_id))
+                .map(String::as_str)
+                .collect(),
+        )
     }
 
     /// The scope as the page token of a paginated selection digests it: every
@@ -785,6 +828,70 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
                 },
             },
             None => default_rule_mode(),
+        }
+    }
+
+    /// May an organization rule reach the accounts under the INCLUDED OU or
+    /// organization root `node_id`?
+    ///
+    /// The documented requirement on an id a scope INCLUDES: "Each included OU
+    /// or organization root must have an effective organization rule mode of
+    /// `AnyAllowed`"
+    /// (`smithy_query(query="shape",shape="OrganizationConfiguration")`), judged
+    /// by the mode that node is in right now
+    /// ([`Self::effective_rule_mode_for_node`]) — which for a node no
+    /// configuration applies to, directly or from a parent, is None allowed.
+    ///
+    /// It is the NODE's own standing, which the per-account one cannot express
+    /// because an OU has no association ([`Self::may_initiate_in`] reads an
+    /// account's mode). Asked by everything that resolves those four scope
+    /// members: whether a rule may be STORED with the configuration
+    /// ([`Self::may_scope_rule_to`]), and whether a selection reaches an account
+    /// through the node ([`Self::scope_reaches_account`]), so the write path and
+    /// the preview of it cannot disagree about an included node.
+    pub fn may_scope_rule_through_node(
+        &self,
+        hierarchy: &OrganizationHierarchy,
+        node_id: &str,
+    ) -> bool {
+        self.effective_rule_mode_for_node(hierarchy, node_id).mode
+            == ORGANIZATION_RULE_MODE_ANY_ALLOWED
+    }
+
+    /// Does `scope` reach `account_id` right now, as the rule carrying those
+    /// four members would?
+    ///
+    /// [`AccountScope::covers`] resolves the four members themselves — named
+    /// directly, reached through an included OU or organization root, less the
+    /// exclusions, and never the management account through the hierarchy — and
+    /// this adds the half of that resolution only the stored configurations can
+    /// answer: an account reached THROUGH an included node is reached only while
+    /// that node's effective organization rule mode is `AnyAllowed`
+    /// ([`Self::may_scope_rule_through_node`]), because no rule may be scoped to
+    /// a node in any other mode ([`Self::may_scope_rule_to`]), so nothing is ever
+    /// automated there. An account the scope names directly, or a scope naming no
+    /// inclusion at all, stands on the ACCOUNT's own mode instead
+    /// ([`AccountScope::nodes_reaching_account`] answers `None` for both), which
+    /// is the standing every selection over the stored rows is already narrowed
+    /// by ([`Self::retrievable_actions`]).
+    ///
+    /// A READ: it stores nothing, and it is judged per call, so a node whose
+    /// configuration changes moves the accounts beneath it in and out of scope
+    /// without anything being rewritten.
+    pub fn scope_reaches_account(
+        &self,
+        hierarchy: &OrganizationHierarchy,
+        scope: &AccountScope,
+        account_id: &str,
+    ) -> bool {
+        if !scope.covers(hierarchy, account_id) {
+            return false;
+        }
+        match scope.nodes_reaching_account(hierarchy, account_id) {
+            None => true,
+            Some(nodes) => nodes
+                .into_iter()
+                .any(|node_id| self.may_scope_rule_through_node(hierarchy, node_id)),
         }
     }
 

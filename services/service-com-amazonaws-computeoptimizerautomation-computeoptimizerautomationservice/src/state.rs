@@ -1698,7 +1698,9 @@ pub fn preview_result_for(action: &RecommendedAction) -> PreviewResult {
 /// The recommended actions ONE rule-preview request selects, in the order the
 /// store holds them: every action the caller may retrieve
 /// ([`ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState::retrievable_actions`])
-/// that belongs to an account `scope` covers, whose `recommendedActionType` is
+/// that belongs to an account `scope` reaches
+/// ([`ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState::scope_reaches_account`]),
+/// whose `recommendedActionType` is
 /// one of `recommended_action_types`, and that satisfies every condition of
 /// `criteria`.
 ///
@@ -1708,12 +1710,14 @@ pub fn preview_result_for(action: &RecommendedAction) -> PreviewResult {
 /// set — so the selection lives here once. An action that records no
 /// `accountId` belongs to no account, so no scope covers it.
 ///
-/// The scope a request NAMES is narrowed by the accounts the caller actually
+/// The scope a request NAMES is narrowed to the accounts the caller actually
 /// reaches: a preview is what the rule would act on, and a rule is only ever
-/// stored for accounts the caller may automate in
+/// stored for accounts the caller may automate in and through nodes it may scope
+/// a rule to
 /// ([`ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState::may_scope_rule_to`]),
 /// so a scope naming an account whose association has gone previews nothing of
-/// that account.
+/// that account, and one reaching an account through an included OU or
+/// organization root that is not `AnyAllowed` previews nothing of it either.
 pub fn previewed_actions<'store>(
     state: &'store ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState,
     hierarchy: &'store OrganizationHierarchy,
@@ -1742,7 +1746,7 @@ pub fn previewed_actions_positioned<'store>(
             action
                 .account_id
                 .as_deref()
-                .is_some_and(|account_id| scope.covers(hierarchy, account_id))
+                .is_some_and(|account_id| state.scope_reaches_account(hierarchy, scope, account_id))
         })
         .filter(move |(_, action)| {
             action
@@ -3939,10 +3943,7 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
                 .iter()
                 .flatten()
                 .filter(|node_id| !scope.excludes_node(hierarchy, node_id))
-                .all(|node_id| {
-                    self.effective_rule_mode_for_node(hierarchy, node_id).mode
-                        == ORGANIZATION_RULE_MODE_ANY_ALLOWED
-                })
+                .all(|node_id| self.may_scope_rule_through_node(hierarchy, node_id))
     }
 
     /// The stored recommended actions the caller may RETRIEVE right now, in the
