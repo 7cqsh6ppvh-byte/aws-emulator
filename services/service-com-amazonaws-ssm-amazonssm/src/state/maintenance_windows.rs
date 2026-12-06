@@ -33,12 +33,14 @@
 //!
 //! The grammars are read by maintained parsers rather than by a hand-written one: the
 //! workspace's one cron reading ([`::service_common::schedule_expression`], which reads each
-//! field through the `cron` crate and words what a refused body stopped on), `chrono` for an
-//! `at(...)` instant and for the ISO-8601 instants that bound a window, and `chrono-tz`
-//! for the IANA zone a window states its schedule in. A body carrying one of the
-//! wildcards this service's own cron dialect documents and that crate's grammar does not
-//! read (`L`, `W`, `#`) is accepted by the write path and names no instant here, so such
-//! a window is held as asked for rather than opened at an instant guessed for it.
+//! field through the `cron` crate and words what a refused body stopped on), the workspace's
+//! one reading of the cron DIALECT these services' references publish on top of it
+//! ([`::service_common::schedule_expression::cron_dialect`], which reads the `L`, `W` and `#`
+//! wildcards that crate's grammar does not), `chrono` for an `at(...)` instant and for the
+//! ISO-8601 instants that bound a window, and `chrono-tz` for the IANA zone a window states
+//! its schedule in. A body carrying one of the dialect's wildcards is accepted by the write
+//! path and names its instants here, so such a window opens runs at them and reports the next
+//! one exactly as a window on any other schedule does.
 //!
 //! A `cron(...)` body states either the six fields the service's cron-and-rate reference
 //! documents or those six with the SECONDS the parser behind it reads in front of them
@@ -193,10 +195,21 @@ const INSTANT_UTC_DESIGNATOR: &str = "Z";
 /// The offset an instant read in a zone that is not at UTC ends with instead.
 const INSTANT_OFFSET_FORMAT: &str = "%:z";
 
-/// The civil date-and-time form a window's `StartDate`/`EndDate` may state without a zone,
-/// the zone then being the window's own: both are documented "in ISO-8601 Extended format"
-/// (`CreateMaintenanceWindow$StartDate`).
-const CIVIL_DATE_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%S";
+/// The calendar date an ISO-8601 Extended date-time opens with, which is the one component
+/// such a text always states.
+const CIVIL_DATE_FORMAT: &str = "%Y-%m-%d";
+
+/// The forms the TIME OF DAY of an ISO-8601 Extended date-time may take, each the whole of
+/// that part: the hour with its minutes and seconds (carrying a fractional second or not) and
+/// the hour with its minutes. An hour on its own is read beside them ([`civil_date_time`]),
+/// the time of day a date library builds carrying its minutes.
+///
+/// A window's `StartDate` and `EndDate` are documented "in ISO-8601 Extended format"
+/// (`CreateMaintenanceWindow$StartDate`), which states every component down to the one the
+/// text stops at and leaves the finer ones out — so a bound written to the minute, or to the
+/// day, names an instant exactly as one written to the millisecond does, and all of them are
+/// read.
+const CIVIL_TIME_FORMATS: [&str; 3] = ["%H:%M:%S%.f", "%H:%M:%S", "%H:%M"];
 
 /// The zone a schedule is read in when the window names none: the two instants that bound
 /// a window and the schedule itself are then read in UTC, which is the zone an ISO-8601
@@ -396,27 +409,11 @@ pub fn schedule_filter_span(
 ///
 /// Read the way a window's own `StartDate` and `EndDate` are ([`window_instant`]) — ISO-8601
 /// Extended, at UTC when the text carries no offset of its own, since a filter states no zone
-/// — and additionally in the shortest form this service WRITES an execution time in, the one
-/// whose seconds carry nothing ([`INSTANT_MINUTE_FORMAT`]), so a caller can bound a range by
+/// — which admits every form that profile does, the shortest form this service WRITES an
+/// execution time in among them ([`INSTANT_MINUTE_FORMAT`]), so a caller can bound a range by
 /// an instant it was reported.
 fn schedule_filter_instant(value: &str) -> Option<SystemTime> {
-    let value = value.trim();
-    window_instant(value, DEFAULT_ZONE).or_else(|| {
-        seconds_supplied(value).and_then(|stated| window_instant(&stated, DEFAULT_ZONE))
-    })
-}
-
-/// `value` with the zero seconds an instant written only to the minute leaves out supplied,
-/// or `None` when it already states them (or states no time of day at all).
-fn seconds_supplied(value: &str) -> Option<String> {
-    let (date, rest) = value.split_once('T')?;
-    // Where the zone this instant may carry starts: its designator or the sign of its
-    // offset, neither of which stands in the time of day itself.
-    let zone_at = rest
-        .find(['Z', 'z', '+', '-'])
-        .unwrap_or(rest.len());
-    let (time, zone) = rest.split_at(zone_at);
-    (time.matches(':').count() == 1).then(|| format!("{date}T{time}:00{zone}"))
+    window_instant(value, DEFAULT_ZONE)
 }
 
 /// The byte a schedule cursor puts between the instant it resumes at and the window that
@@ -829,6 +826,11 @@ pub enum WindowSchedule {
     /// `cron(<six fields>)`: an occurrence at each instant the expression names, read in
     /// the window's own zone.
     Cron(Box<::cron::Schedule>, ::chrono_tz::Tz),
+    /// The same, for a body carrying one of the wildcards this service's own cron dialect
+    /// documents and the evaluated grammar does not read (`L`, `W`, `#`): the calendar such a
+    /// body names, read by the workspace's one reading of that dialect
+    /// ([`::service_common::schedule_expression::cron_dialect`]), in the window's own zone.
+    CronDialect(Box<::service_common::schedule_expression::cron_dialect::Calendar>, ::chrono_tz::Tz),
 }
 
 impl WindowSchedule {
@@ -843,11 +845,17 @@ impl WindowSchedule {
             (ScheduleForm::Rate, body) => rate_period(body).map(Self::Rate),
             (ScheduleForm::Cron, body) => {
                 // The fields this service's cron parser reads, through the one reading of
-                // them this module has ([`cron_body_fields`], [`cron_series`]): a body that
-                // grammar cannot read names no instant this module can compute, which is the
-                // body in this service's own dialect.
+                // them this module has ([`cron_body_fields`], [`cron_series`]).
                 let (seconds, fields) = cron_body_fields(body)?;
-                cron_series(seconds, &fields).map(|parsed| Self::Cron(Box::new(parsed), zone))
+                if let Some(parsed) = cron_series(seconds, &fields) {
+                    return Some(Self::Cron(Box::new(parsed), zone));
+                }
+                // A body that grammar cannot read is the body in this service's own
+                // DIALECT, whose wildcards state which day of a month the expression names
+                // ([`dialect_calendar`]) — the write path accepts such a body, so the
+                // instants it names are read here too.
+                dialect_calendar(seconds, &fields)
+                    .map(|calendar| Self::CronDialect(Box::new(calendar), zone))
             }
         }
     }
@@ -886,17 +894,46 @@ impl WindowSchedule {
                     .next()
                     .map(|instant| SystemTime::from(instant.with_timezone(&::chrono::Utc)))
             }
+            Self::CronDialect(calendar, zone) => calendar.next_after_in(after, zone),
         }
     }
 
     /// Whether this schedule is one a `ScheduleOffset` applies to: the offset is "the
     /// number of days to wait after the date and time specified by a cron expression"
     /// (`CreateMaintenanceWindow$ScheduleOffset`), so it moves the occurrences of a cron
-    /// schedule and of nothing else.
+    /// schedule — in either of the two readings a cron body takes — and of nothing else.
     #[must_use]
     pub fn takes_schedule_offset(&self) -> bool {
-        matches!(self, Self::Cron(_, _))
+        matches!(self, Self::Cron(_, _) | Self::CronDialect(_, _))
     }
+}
+
+/// The calendar a `cron(...)` body in this service's own DIALECT names: the wildcards the
+/// service's cron-and-rate reference documents beside the fields the evaluated grammar reads
+/// (`L` and `<day>W` in the day-of-month field, `L` and `<day-of-week>#<nth>` in the
+/// day-of-week field), read by the workspace's one reading of that dialect.
+///
+/// `None` when the fields name no calendar even on that reading — a dialect form standing in a
+/// field it is no statement in, or a body stating the day of an occurrence in both day fields,
+/// which the documented form requires `?` in one of.
+///
+/// The dialect states what this service's reference publishes and no more: the day statements
+/// every one of these references carries, plus the bare `L` its own wildcard table states for
+/// the last day of the WEEK. A step written with no start value and a range whose ends are the
+/// wrong way round are no part of it, so such a field is still refused by the grammar.
+fn dialect_calendar(
+    seconds: &str,
+    fields: &[&str],
+) -> Option<::service_common::schedule_expression::cron_dialect::Calendar> {
+    use ::service_common::schedule_expression::cron_dialect;
+
+    const DIALECT: cron_dialect::Dialect = cron_dialect::Dialect {
+        step_from_the_start: false,
+        wrap_around_ranges: false,
+        last_day_of_the_week: true,
+    };
+
+    cron_dialect::read_with_seconds(seconds, fields, DIALECT)
 }
 
 /// One clock reading as a calendar instant, or `None` when it falls outside the range the
@@ -945,14 +982,60 @@ fn at_instant(body: &str, zone: ::chrono_tz::Tz) -> Option<SystemTime> {
 /// neither and the stored text is echoed back exactly as the request stated it; this is
 /// only how the stored text is read when the next execution has to be placed inside the
 /// window the two of them bound.
+///
+/// Every spelling that format admits names an instant here: the zone suffix is read through
+/// the workspace's one reading of such a suffix
+/// ([`::service_common::rfc3339::split_utc_offset`]), which admits `Z` and the three forms a
+/// numeric offset takes, and the civil part through [`civil_date_time`], which admits a
+/// date-time stopping at any component the profile lets it stop at. A text stating no zone is
+/// read in `zone`, since that is the zone the window's own schedule is read in.
 fn window_instant(value: &str, zone: ::chrono_tz::Tz) -> Option<SystemTime> {
     let value = value.trim();
-    if let Ok(fixed) = ::chrono::DateTime::parse_from_rfc3339(value) {
-        return Some(SystemTime::from(fixed.with_timezone(&::chrono::Utc)));
+    let Some((civil, offset)) = ::service_common::rfc3339::split_utc_offset(value) else {
+        // No zone of its own: a local date and time in the window's zone. A local time that
+        // zone's offset change leaves AMBIGUOUS resolves to the EARLIER of its two instants,
+        // and one that zone skips entirely names no instant at all.
+        let naive = civil_date_time(value)?;
+        let local = zone.from_local_datetime(&naive).earliest()?;
+        return Some(SystemTime::from(local.with_timezone(&::chrono::Utc)));
+    };
+    // The zone the text states itself: the civil part read at UTC and carried BACK over that
+    // offset, which is the instant it names.
+    let naive = civil_date_time(civil)?;
+    let stated = ::chrono::Utc
+        .from_utc_datetime(&naive)
+        .checked_sub_signed(::chrono::TimeDelta::try_seconds(offset)?)?;
+    Some(SystemTime::from(stated))
+}
+
+/// The civil date and time an ISO-8601 Extended date-time states, or `None` for text stating
+/// none.
+///
+/// The date is always stated; the time of day is whichever of its forms the text carries
+/// ([`CIVIL_TIME_FORMATS`]), and a text that stops at the date names the start of that day —
+/// the instant the profile's own reduced forms name, every component the text leaves out
+/// standing at the bottom of its range. The date and the time of day are separated by the
+/// designator either case of which RFC 3339 admits.
+fn civil_date_time(text: &str) -> Option<::chrono::NaiveDateTime> {
+    let text = text.trim();
+    let (date, time) = match text.split_once(['T', 't']) {
+        Some((date, time)) => (date, time.trim()),
+        None => (text, ""),
+    };
+    let date = ::chrono::NaiveDate::parse_from_str(date.trim(), CIVIL_DATE_FORMAT).ok()?;
+    if time.is_empty() {
+        return Some(date.and_time(::chrono::NaiveTime::MIN));
     }
-    let naive = ::chrono::NaiveDateTime::parse_from_str(value, CIVIL_DATE_TIME_FORMAT).ok()?;
-    let local = zone.from_local_datetime(&naive).earliest()?;
-    Some(SystemTime::from(local.with_timezone(&::chrono::Utc)))
+    let time_of_day = CIVIL_TIME_FORMATS
+        .iter()
+        .find_map(|format| ::chrono::NaiveTime::parse_from_str(time, format).ok())
+        .or_else(|| {
+            // An hour on its own, the shortest time of day the profile admits: the minutes
+            // it leaves out stand at the bottom of their range.
+            let hour: u32 = time.parse().ok()?;
+            ::chrono::NaiveTime::from_hms_opt(hour, 0, 0)
+        })?;
+    Some(date.and_time(time_of_day))
 }
 
 /// One instant as a `MaintenanceWindowStringDateTime`: ISO-8601 Extended, written in
@@ -1072,7 +1155,7 @@ impl MaintenanceWindowRecord {
     }
 
     /// The instants this window's stored schedule names, or `None` when the stored
-    /// schedule names none this emulator can place (this service's own cron dialect).
+    /// schedule names none this emulator can place.
     #[must_use]
     pub fn schedule_occurrences(&self) -> Option<WindowSchedule> {
         WindowSchedule::parse(&self.schedule, self.schedule_timezone.as_deref())
@@ -1666,14 +1749,15 @@ mod tests {
     }
 
     /// The next execution is the first instant the stored schedule names after the clock,
-    /// read in the window's own zone; the rows differ along the form of the schedule, the
-    /// zone it is read in and the offset it waits.
+    /// read in the window's own zone; the rows differ along the form of the schedule —
+    /// including the wildcards this service's own cron dialect documents — the zone it is
+    /// read in and the offset it waits.
     #[test]
     fn the_next_execution_is_the_schedules_next_instant() {
         // 2030-01-01T00:00:00Z, a Tuesday.
         let now = epoch(1_893_456_000);
         // (case, schedule, timezone, offset, the instant reported)
-        let rows: [NextExecutionRow; 7] = [
+        let rows: [NextExecutionRow; 14] = [
             ("a cron at an hour of the day", "cron(0 8 * * ? *)", None, None, "2030-01-01T08:00Z"),
             (
                 "the same cron in a western zone",
@@ -1707,6 +1791,60 @@ mod tests {
                 None,
                 "2030-06-01T12:00Z",
             ),
+            // The wildcards this service's own cron dialect documents name their instants
+            // too: the nth weekday of a month, the last day of one, its last WEEKDAY, the
+            // weekday nearest a day of it, and the last day of the WEEK.
+            (
+                "a cron on the third weekday of the month",
+                "cron(30 23 ? * TUE#3 *)",
+                None,
+                None,
+                "2030-01-15T23:30Z",
+            ),
+            (
+                "the same cron waiting two days",
+                "cron(30 23 ? * TUE#3 *)",
+                None,
+                Some(2),
+                "2030-01-17T23:30Z",
+            ),
+            (
+                "the same cron read in a western zone",
+                "cron(30 23 ? * TUE#3 *)",
+                Some("America/Los_Angeles"),
+                None,
+                "2030-01-15T23:30-08:00",
+            ),
+            (
+                "a cron on the last day of the month",
+                "cron(0 8 L * ? *)",
+                None,
+                None,
+                "2030-01-31T08:00Z",
+            ),
+            (
+                "a cron on the last weekday of the month",
+                "cron(0 8 LW * ? *)",
+                None,
+                None,
+                "2030-01-31T08:00Z",
+            ),
+            // The 13th of January 2030 is a Sunday, so the weekday nearest it is the Monday
+            // after it.
+            (
+                "a cron on the weekday nearest a day of the month",
+                "cron(0 8 13W * ? *)",
+                None,
+                None,
+                "2030-01-14T08:00Z",
+            ),
+            (
+                "a cron on the last day of the week",
+                "cron(0 8 ? * L *)",
+                None,
+                None,
+                "2030-01-05T08:00Z",
+            ),
         ];
 
         for (case, schedule, timezone, offset, expected) in rows {
@@ -1728,7 +1866,7 @@ mod tests {
     fn a_window_that_will_not_run_reports_no_next_execution() {
         let now = epoch(1_893_456_000);
         // (case, how the window differs)
-        let rows: [WindowVariantRow; 7] = [
+        let rows: [WindowVariantRow; 5] = [
             ("a disabled window", |held| held.enabled = false),
             ("a one-time instant already passed", |held| {
                 held.schedule = "at(2020-01-01T00:00:00)".to_string();
@@ -1745,14 +1883,6 @@ mod tests {
             ("an inactivation stated in no readable form", |held| {
                 held.end_date = Some("whenever".to_string());
             }),
-            ("an activation stated as a date with no time", |held| {
-                held.start_date = Some("2030-03-01".to_string());
-            }),
-            // This service's own cron dialect names instants the shared grammar cannot
-            // place, so no instant is reported for one.
-            ("a schedule in the service's own dialect", |held| {
-                held.schedule = "cron(0 8 L * ? *)".to_string();
-            }),
         ];
 
         for (case, differ) in rows {
@@ -1767,18 +1897,36 @@ mod tests {
     }
 
     /// A window whose activation is still ahead first runs after it becomes active, and
-    /// one whose activation has passed runs on its own schedule.
+    /// one whose activation has passed runs on its own schedule. The activation is read in
+    /// every spelling ISO-8601 Extended admits, since the member is a plain string the
+    /// caller writes in any of them.
     #[test]
     fn an_activation_date_moves_the_first_execution() {
         let now = epoch(1_893_456_000);
         // (case, start date, the instant reported)
-        let rows: [(&str, Option<&str>, &str); 5] = [
+        let rows: [(&str, Option<&str>, &str); 10] = [
             ("no activation at all", None, "2030-01-01T08:00Z"),
             ("an activation already passed", Some("2029-01-01T00:00:00Z"), "2030-01-01T08:00Z"),
             ("an activation stated empty", Some(""), "2030-01-01T08:00Z"),
             ("an activation still ahead", Some("2030-03-01T00:00:00Z"), "2030-03-01T08:00Z"),
             // A civil instant with no offset of its own is read in the window's zone.
             ("an activation stated without a zone", Some("2030-03-01T00:00:00"), "2030-03-01T08:00Z"),
+            // The forms ISO-8601 Extended admits BESIDE that one: a fractional second, a
+            // time of day stopping at the minute or at the hour, a date on its own — which
+            // names the start of that day — and a numeric offset written without its colon.
+            (
+                "an activation carrying a fractional second",
+                Some("2030-03-01T00:00:00.250Z"),
+                "2030-03-01T08:00Z",
+            ),
+            ("an activation stated to the minute", Some("2030-03-01T00:00Z"), "2030-03-01T08:00Z"),
+            ("an activation stated to the hour", Some("2030-03-01T00Z"), "2030-03-01T08:00Z"),
+            ("an activation stated as a date alone", Some("2030-03-01"), "2030-03-01T08:00Z"),
+            (
+                "an activation whose offset carries no colon",
+                Some("2030-03-01T00:00:00+0000"),
+                "2030-03-01T08:00Z",
+            ),
         ];
 
         for (case, start_date, expected) in rows {

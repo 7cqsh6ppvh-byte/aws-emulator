@@ -31,13 +31,22 @@
 //! at most the values of its own field, and the day scan looks a fixed number of days ahead
 //! ([`DAYS_LOOKED_AHEAD`]). The expression itself is a modelled member whose `@length` bound
 //! the validating walk enforces before a handler reads it.
+//!
+//! The calendar is evaluated at UTC for a service that states no zone of its own
+//! ([`Calendar::next_after`]) and in the zone a service states its schedules in where it does
+//! ([`Calendar::next_after_in`]) — one walk, so the day a statement names is read the same way
+//! wherever the day is counted.
 
 use std::time::SystemTime;
 
-use ::chrono::{DateTime, Datelike, NaiveDate, Utc, Weekday};
+use ::chrono::{DateTime, Datelike, NaiveDate, TimeDelta, TimeZone, Timelike, Utc, Weekday};
 use ::cron::TimeUnitSpec;
 
 use super::CRON_FIELDS;
+
+/// Seconds in a day, for counting the span from an occurrence to the end of the day it stands
+/// in ([`Calendar::next_after_in`]).
+const SECONDS_PER_DAY: i64 = 86_400;
 
 /// Minutes in an hour, for reading the starts the minute and the hour fields state together as
 /// one span ([`Calendar::shortest_minutes_between_starts`]).
@@ -192,24 +201,46 @@ impl Calendar {
     /// [`DAYS_LOOKED_AHEAD`] satisfies.
     #[must_use]
     pub fn next_after(&self, anchor: SystemTime) -> Option<SystemTime> {
-        let mut cursor: DateTime<Utc> = anchor.into();
+        self.next_after_in(anchor, &Utc)
+    }
+
+    /// The same occurrence read in `zone` rather than in UTC: the calendar a service states its
+    /// schedules in a time zone of its own evaluates THERE, so the time of day an expression
+    /// names falls at that time of day in that zone and the day a statement of the dialect names
+    /// is the day it is there.
+    ///
+    /// [`Calendar::next_after`] is this reading at UTC, which is what a service that states no
+    /// zone evaluates in — one walk for both, so the two cannot answer differently about the
+    /// same expression.
+    #[must_use]
+    pub fn next_after_in<Z: TimeZone>(&self, anchor: SystemTime, zone: &Z) -> Option<SystemTime> {
+        let mut cursor: DateTime<Z> = DateTime::<Utc>::from(anchor).with_timezone(zone);
         for _ in 0..DAYS_LOOKED_AHEAD {
             let candidate = self.occurrences.after(&cursor).next()?;
-            if self.states_the_day_of(candidate) {
-                return Some(SystemTime::from(candidate));
+            if self.states_the_day_of(candidate.date_naive()) {
+                return Some(SystemTime::from(candidate.with_timezone(&Utc)));
             }
             // Every occurrence that candidate's day holds falls on a day this calendar does
             // not state, so the scan resumes at the end of that day. The documented form names
             // instants on the minute, so the last second of the day is past every occurrence
-            // that day could hold.
-            cursor = candidate.date_naive().and_hms_opt(23, 59, 59)?.and_utc();
+            // that day could hold. The span to it is counted on the CLOCK the candidate stands
+            // at rather than resolved as a local time, so a zone that skips that second — or
+            // holds it twice — moves the scan on all the same.
+            let into_the_day = i64::from(candidate.time().num_seconds_from_midnight());
+            cursor = candidate + TimeDelta::try_seconds(SECONDS_PER_DAY - 1 - into_the_day)?;
         }
         None
     }
 
-    /// Whether the day `at` falls on is one this calendar's own day statements name. A field
-    /// that carried no such statement states every day the evaluated grammar already admitted.
-    fn states_the_day_of(&self, at: DateTime<Utc>) -> bool {
+    /// Whether `day` is one this calendar's own day statements name. A field that carried no
+    /// such statement states every day the evaluated grammar already admitted.
+    ///
+    /// The statements are about the DAY — which day of its month it is — so the day is read on
+    /// its own, at the start of it, wherever the occurrence standing on it falls.
+    fn states_the_day_of(&self, day: NaiveDate) -> bool {
+        let Some(at) = day.and_hms_opt(0, 0, 0).map(|start| start.and_utc()) else {
+            return false;
+        };
         self.day_of_month.is_none_or(|stated| stated.names(at))
             && self.day_of_week.is_none_or(|stated| stated.names(at))
     }
@@ -296,6 +327,19 @@ impl Calendar {
 /// The calendar the six documented cron `fields` name on `dialect`, or `None` when they name
 /// none — which is what a service refuses the expression for, in its own wording.
 ///
+/// The occurrences fall on the whole MINUTE, which is what the documented six-field form names;
+/// [`read_with_seconds`] is the same reading for an expression stating its seconds itself.
+pub fn read(fields: &[&str], dialect: Dialect) -> Option<Calendar> {
+    read_with_seconds(ON_THE_MINUTE, fields, dialect)
+}
+
+/// The same calendar for an expression that states the SECONDS its occurrences fall at itself,
+/// in front of the six documented fields — a layout some of these services' schedule
+/// expressions carry.
+///
+/// `seconds` is read by the evaluated grammar in its own place, exactly as the six fields are:
+/// a seconds field that grammar does not read names no calendar.
+///
 /// Each field is first read on the DIALECT, which rewrites it into what the evaluated grammar
 /// reads and records the statement it stood for; the expression as a whole is then read on that
 /// grammar, so a field outside the values its place admits is still refused — a statement of
@@ -304,7 +348,7 @@ impl Calendar {
 /// The two day fields are read TOGETHER first ([`one_day_field_states_the_day`]): the day of an
 /// occurrence is stated in one of them, never in both, so fields that state it in both name no
 /// calendar this form admits however well each of them reads.
-pub fn read(fields: &[&str], dialect: Dialect) -> Option<Calendar> {
+pub fn read_with_seconds(seconds: &str, fields: &[&str], dialect: Dialect) -> Option<Calendar> {
     if fields.len() != CRON_FIELDS {
         return None;
     }
@@ -314,7 +358,7 @@ pub fn read(fields: &[&str], dialect: Dialect) -> Option<Calendar> {
     let mut day_of_month = None;
     let mut day_of_week = None;
     let mut evaluated: Vec<String> = Vec::with_capacity(CRON_FIELDS + 1);
-    evaluated.push(ON_THE_MINUTE.to_string());
+    evaluated.push(seconds.to_string());
     for (index, field) in fields.iter().enumerate() {
         let mut read = if dialect.step_from_the_start {
             stepped_from_the_start(field)

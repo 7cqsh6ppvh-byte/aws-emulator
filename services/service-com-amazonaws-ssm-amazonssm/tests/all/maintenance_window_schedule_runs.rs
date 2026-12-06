@@ -675,7 +675,7 @@ fn one_hour_ago_local() -> String {
 /// opens no run, so its execution history stays empty with HTTP 200 rather than being
 /// refused. The rows differ along WHY no occurrence has been reached: the schedule's next
 /// instant is still ahead, the window is disabled, it has no task to run, its activation is
-/// still ahead, its inactivation already passed, or its schedule names no instant at all.
+/// still ahead, or its inactivation already passed.
 #[tokio::test]
 async fn a_window_the_clock_has_reached_no_occurrence_of_opens_no_run() {
     let (router, engine) = router_with_engine();
@@ -714,9 +714,9 @@ async fn a_window_the_clock_has_reached_no_occurrence_of_opens_no_run() {
             Duration::from_secs(2 * 3_600),
         ),
         (
-            "a schedule in this service's own cron dialect, naming no instant this emulator \
-             places",
-            "cron(0 0 L * ? *)",
+            "a schedule in this service's own cron dialect whose next occurrence is still \
+             ahead",
+            "cron(0 0 L 1 ? 2099)",
             json!({}),
             true,
             Duration::from_secs(3 * 86_400),

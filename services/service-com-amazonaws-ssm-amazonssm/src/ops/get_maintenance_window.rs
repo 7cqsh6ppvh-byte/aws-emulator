@@ -16,9 +16,8 @@
 //! ([`crate::state::maintenance_windows::MaintenanceWindowRecord::next_execution_time`]),
 //! so it moves on as the clock does without this read writing anything. An ABSENT
 //! `NextExecutionTime` says the next instant is not known here, not that the window is
-//! gone: a window that is disabled, whose schedule or activation interval names no further
-//! instant, or whose schedule is written in this service's own cron dialect (the `L`, `W`
-//! and `#` wildcards the shared grammar does not read) reports none.
+//! gone: a window that is disabled, or whose schedule or activation interval names no further
+//! instant, reports none.
 //!
 //! ## Shape of an operation
 //!
