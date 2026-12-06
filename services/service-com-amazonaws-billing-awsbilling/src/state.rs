@@ -1450,13 +1450,17 @@ impl ComAmazonawsBillingAwsbillingState {
     ///
     /// The preference is stored under the slot the key names
     /// ([`preference_slot_key`]), so a key naming a resource has ONE slot
-    /// however the request spelled that resource's id.
+    /// however the request spelled that resource's id. A key that names an
+    /// attribute the model records ON that resource sets the attribute too
+    /// ([`Self::apply_preference_to_named_resource`]), so the preference is not
+    /// just remembered: it takes effect.
     pub fn set_preference(&mut self, feature: &str, key: &str, value: &str, at: SystemTime) {
         let key = preference_slot_key(key);
         let key = key.as_ref();
         let slot = (feature.to_string(), key.to_string());
         let changed = self.billing_preferences.get(&slot).map(String::as_str) != Some(value);
         self.billing_preferences.insert(slot, value.to_string());
+        self.apply_preference_to_named_resource(feature, key, value);
         if !changed || history_feature_for(feature).is_none() {
             return;
         }
@@ -1471,6 +1475,49 @@ impl ComAmazonawsBillingAwsbillingState {
         });
         while self.preference_history.len() > MAX_PREFERENCE_HISTORY {
             self.preference_history.pop_front();
+        }
+    }
+
+    /// Carry a preference whose key names an attribute the model records ON the
+    /// resource the key names through to that resource's own record, so the
+    /// attribute the preference sets is the one every operation that reports or
+    /// acts on the resource reads.
+    ///
+    /// The one such pair this service models is the documented
+    /// `credit/{creditId}/status` key of [`CREDIT_PREFERENCE_OPTIONS_FEATURE`]
+    /// and [`Credit::credit_status`]: a `PreferenceValue` and a `CreditStatus`
+    /// are the same two values (`ENABLED`, `DISABLED`), and the credit's field
+    /// is what states "whether the credit participates in billing runs" — the
+    /// fact `GetCredits` reports and the credit-application pass decides
+    /// participation by (the `credit_application` module, and
+    /// [`CREDIT_STATUS_DISABLED`]). Every other key of the feature names no
+    /// modelled attribute of the credit, and so is stored and nothing more.
+    ///
+    /// The credit is resolved as the NUMBER its id denotes
+    /// ([`Self::credit_of_id`]), like every other reader of a `creditId` here,
+    /// so a key reaches the credit however it spelled that id. A key naming a
+    /// credit this store does not hold writes nothing — the preference writers
+    /// refuse such a key before they get here.
+    fn apply_preference_to_named_resource(&mut self, feature: &str, key: &str, value: &str) {
+        if feature != CREDIT_PREFERENCE_OPTIONS_FEATURE {
+            return;
+        }
+        let Some((credit_id, option)) = credit_key_parts(key) else {
+            return;
+        };
+        if option != CREDIT_STATUS_OPTION {
+            return;
+        }
+        // The key the ledger holds the credit under, which the preference key
+        // may have spelled differently.
+        let Some(stored_id) = self
+            .credit_of_id(credit_id)
+            .map(|credit| credit.credit_id.clone())
+        else {
+            return;
+        };
+        if let Some(credit) = self.credits.get_mut(&stored_id) {
+            credit.credit_status = Some(value.to_string());
         }
     }
 

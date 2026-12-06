@@ -20,6 +20,13 @@
 //! management-account rule — is scoped to sharing keys; which account a key may
 //! NAME is scoped to the key's shape.)
 //!
+//! A key that names an attribute the model records ON the resource it names
+//! SETS that attribute, so the preference takes effect rather than being merely
+//! remembered: `credit/{creditId}/status` is the named credit's own
+//! `creditStatus` — "whether the credit participates in billing runs" — so the
+//! write reaches the credit's record, and the credit-application pass runs
+//! after it as it does at every other event that can make an application due.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -260,6 +267,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reference is compared as numbers (`state::credit_id_number`): keys
         // spelling one credit's id differently still reference the same credit.
         let mut named_credit: Option<&str> = None;
+        // Whether the request sets the credit's own `status` key, which IS the
+        // named credit's `creditStatus`: the write below moves the credit's
+        // record, and that changes which bills the credit owes an application
+        // to.
+        let mut sets_credit_status = false;
         if feature == crate::state::CREDIT_PREFERENCE_OPTIONS_FEATURE {
             let mut credit: Option<(&str, u128)> = None;
             for preference in &input.billing_preferences_per_key {
@@ -281,6 +293,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &format!("key {} does not name a credit", preference.key),
                     ));
                 };
+                sets_credit_status |= crate::state::credit_key_parts(&preference.key)
+                    .is_some_and(|(_, option)| option == crate::state::CREDIT_STATUS_OPTION);
                 match credit {
                     None => credit = Some((credit_id, number)),
                     Some((_, first)) if first != number => {
@@ -392,6 +406,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         for preference in &input.billing_preferences_per_key {
             state.set_preference(feature, &preference.key, &preference.value, now);
+        }
+        tracing::info!(
+            operation = Self::NAME,
+            account_id = %caller,
+            feature,
+            keys = input.billing_preferences_per_key.len(),
+            outcome = "updated",
+            "set the billing preferences the request named"
+        );
+
+        // `credit/{creditId}/status` is the named credit's own `creditStatus`
+        // — "whether the credit participates in billing runs" — so the write
+        // above moved it on the credit's record
+        // (`state::set_preference`). A credit that participates again owes the
+        // bills this store already records every application it covers, exactly
+        // as a credit entering the ledger or moving to another account of the
+        // family does, so the credit-application pass runs here as it does at
+        // those events (the `credit_application` module of `crate::state`). The
+        // pass is convergent, so a credit this call took OUT of the billing
+        // runs is applied to nothing further and the applications it had
+        // already recorded stand.
+        if sets_credit_status {
+            let applications = state.apply_credits_to_bills(now);
+            if applications > 0 {
+                tracing::info!(
+                    operation = Self::NAME,
+                    account_id = %caller,
+                    applications,
+                    "applied the account's credits to the charges of the bills they cover"
+                );
+            }
         }
 
         Ok(UpdateBillingPreferencesOutput {})
