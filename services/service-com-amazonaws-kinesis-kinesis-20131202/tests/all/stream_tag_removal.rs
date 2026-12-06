@@ -667,7 +667,7 @@ async fn a_removal_frees_room_under_the_per_stream_tag_ceiling() {
             &json!({ "StreamName": name, "ShardCount": 1 }),
         )
         .await;
-    tokio::time::sleep(past_activation()).await;
+    poll_until_active(&emulator, name, name).await;
     emulator
         .ok(
             name,
@@ -685,7 +685,7 @@ async fn a_removal_frees_room_under_the_per_stream_tag_ceiling() {
         .await;
     assert_eq!(
         (status, error_code(&response).as_str()),
-        (400, "LimitExceededException"),
+        (400, "InvalidArgumentException"),
         "case at-the-ceiling: an assignment past the tag ceiling is refused, got {status} \
          with body {response}"
     );

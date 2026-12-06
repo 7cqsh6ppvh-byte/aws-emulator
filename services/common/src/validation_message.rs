@@ -2229,6 +2229,44 @@ pub fn aws_validation_refusal_over_elements_stating_quoting_withholding(
     )
 }
 
+/// [`aws_validation_refusal_over_elements_stating_quoting_withholding`], with a constraint
+/// broken by one of a MAP's VALUES stated at the MAP MEMBER as well — the one entry point
+/// taking all four choices this module offers.
+///
+/// Each is the choice one of the entry points above takes alone, composed over the one
+/// [`grouped_refusal`] body: the nested requirement of a grouped clause and the collection it
+/// quotes ([`aws_validation_refusal_over_elements_stating_quoting_withholding`]), the value
+/// half of every other clause decided from the VIOLATION rather than from its member path
+/// ([`aws_validation_refusal_over_collections_withholding_violations`], which is what a
+/// service needs when the same member states its value for one requirement and withholds it
+/// for another, or when which half a clause states follows the KIND of value — a blob, which
+/// has no text rendering at all), and the clause a map's values earn
+/// ([`aws_validation_refusal_over_collections_quoting`], built by the one layer holding the
+/// request, [`crate::submitted_collections::stated_map_value_clauses`]).
+///
+/// A grouped clause — a list element's or a map value's — is never asked the withholding
+/// question, so the rules compose rather than overlap, and everything none of them covers —
+/// the grouping, the envelope, the member paths, the `@pattern` rendering and every other
+/// requirement — is that same body's and the framework's.
+pub fn aws_validation_refusal_over_collections_stating_quoting_withholding_violations(
+    refusal: &Refusal,
+    quote_pattern: impl Fn(&str) -> String,
+    quoted_collection: impl Fn(&str) -> Option<String>,
+    withholds_value: impl Fn(&Violation) -> bool,
+    element_set: impl Fn(&str) -> Option<String>,
+    map_value_clause: impl Fn(&str) -> Option<String>,
+) -> Option<Refused> {
+    grouped_refusal(
+        refusal,
+        &[],
+        &quote_pattern,
+        &quoted_collection,
+        &withholds_value,
+        &element_set,
+        &map_value_clause,
+    )
+}
+
 /// The constraints the ELEMENT shape of the collection member `collection` declares, in the
 /// order a clause states them — for a service that renders the requirement SENTENCES itself
 /// instead of delegating the whole refusal to [`aws_validation_refusal_over_elements`].

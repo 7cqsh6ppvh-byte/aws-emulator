@@ -372,7 +372,7 @@ fn stated_refusal<O: Operation>(
             protocol,
             req,
             submitted_batch::QUOTED_BATCH_POSITIONS,
-            submitted_batch::QUOTED_BATCH_RENDERING_BYTES,
+            submitted_batch::QUOTED_RENDERING_BYTES,
         )
         .into_iter()
         .map(|(violation, echo)| {
@@ -384,9 +384,26 @@ fn stated_refusal<O: Operation>(
             quoting_the_submitted_collection(violation, echo)
         })
         .collect();
-    let stated = validation::refusal(Some(O::INPUT_SCHEMA), &violations, || {
-        ::service_common::validation::refusing_violations_with_lists::<O>(protocol, req).1
-    })?;
+    let stated = validation::refusal(
+        Some(O::INPUT_SCHEMA),
+        &violations,
+        || ::service_common::validation::refusing_violations_with_lists::<O>(protocol, req).1,
+        || {
+            // The clause a constraint one of a MAP's VALUES broke earns is stated at the map
+            // MEMBER, quoting the map the request carried — which no violation holds and only
+            // the request answers, so it is built here, by the tree's one home for that clause
+            // and under that home's own bounds on what a clause may quote. The entries are
+            // quoted in the order the REQUEST wrote them, which is the order a front door
+            // holding them in a map that keeps its insertion order states them in.
+            ::service_common::submitted_collections::stated_map_value_clauses(
+                &violations,
+                req,
+                &[O::INPUT_SCHEMA],
+                validation::stated_expression,
+                ::service_common::submitted_collections::in_submitted_order,
+            )
+        },
+    )?;
     Some((violations, stated))
 }
 
@@ -531,7 +548,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // (`validation::refusal`).
         match refusal {
             Refusal::Invalid(violations) => {
-                validation::refusal(None, violations, ::std::collections::HashMap::new)
+                validation::refusal(
+                    None,
+                    violations,
+                    ::std::collections::HashMap::new,
+                    ::std::collections::HashMap::new,
+                )
             }
             _ => None,
         }

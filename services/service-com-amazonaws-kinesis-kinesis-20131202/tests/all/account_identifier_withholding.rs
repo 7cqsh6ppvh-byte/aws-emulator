@@ -166,30 +166,31 @@ async fn an_account_identifier_is_never_echoed_into_a_refusal() {
     let tables_queue_owner =
         "s3TablesDestinationConfiguration.deadLetterQueueS3Configuration.expectedBucketOwner";
 
-    // (case, the request, the clauses the refusal must carry in order).
+    // (case, the request, the clauses the refusal must carry in order — the EXPRESSION the
+    // member's value has to match before that member's other requirements).
     let rows: Vec<(&str, Value, Vec<String>)> = vec![
         (
             "an owner one character short of the length both bounds state",
             create_to_bucket(&[("ExpectedBucketOwner", json!("1".repeat(OWNER_LENGTH - 1)))]),
             vec![
-                withheld(storage_owner, &below_the_floor()),
                 withheld(storage_owner, &outside_the_expression(OWNER_PATTERN)),
+                withheld(storage_owner, &below_the_floor()),
             ],
         ),
         (
             "an owner one character past it",
             create_to_bucket(&[("ExpectedBucketOwner", json!("1".repeat(OWNER_LENGTH + 1)))]),
             vec![
-                withheld(storage_owner, &above_the_ceiling()),
                 withheld(storage_owner, &outside_the_expression(OWNER_PATTERN)),
+                withheld(storage_owner, &above_the_ceiling()),
             ],
         ),
         (
             "an owner of no characters at all",
             create_to_bucket(&[("ExpectedBucketOwner", json!(""))]),
             vec![
-                withheld(storage_owner, &below_the_floor()),
                 withheld(storage_owner, &outside_the_expression(OWNER_PATTERN)),
+                withheld(storage_owner, &below_the_floor()),
             ],
         ),
         (
@@ -207,16 +208,16 @@ async fn an_account_identifier_is_never_echoed_into_a_refusal() {
             "the expected owner of a general purpose destination's dead-letter queue",
             create_with_dead_letter_queue(queue_owned_by(&"2".repeat(OWNER_LENGTH - 1))),
             vec![
-                withheld(bucket_queue_owner, &below_the_floor()),
                 withheld(bucket_queue_owner, &outside_the_expression(OWNER_PATTERN)),
+                withheld(bucket_queue_owner, &below_the_floor()),
             ],
         ),
         (
             "the expected owner of a streaming table destination's dead-letter queue",
             create_to_tables(queue_owned_by(&"3".repeat(OWNER_LENGTH + 1))),
             vec![
-                withheld(tables_queue_owner, &above_the_ceiling()),
                 withheld(tables_queue_owner, &outside_the_expression(OWNER_PATTERN)),
+                withheld(tables_queue_owner, &above_the_ceiling()),
             ],
         ),
         (

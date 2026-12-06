@@ -626,7 +626,10 @@ fn create_channel<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     // documents no precedence between them.
     let destination = destination(input)?;
     // A key in the namespace AWS keeps for itself is no caller's to write
-    // ([`crate::state::reserved_tag_keys`]), so a create carrying one stores no channel.
+    // ([`crate::state::reserved_tag_keys`]), so a create carrying one stores no channel, and a
+    // key outside the length `TagKey` declares — the one constrained leaf no walk ahead of
+    // this handler reports — is refused with the validation envelope the service states for a
+    // broken map key ([`crate::state::tag_map_key_refusal`]).
     if input
         .tags
         .as_ref()
@@ -635,6 +638,11 @@ fn create_channel<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         return Err(invalid_argument(
             crate::state::RESERVED_TAG_KEYS_MESSAGE.to_string(),
         ));
+    }
+    if let Some(stated) = input.tags.as_ref().and_then(|tags| {
+        crate::state::tag_map_key_refusal(crate::state::TAGS_MEMBER_PATH, tags)
+    }) {
+        return Err(validation(stated));
     }
     if let Some(refusal) = input
         .encryption_configuration

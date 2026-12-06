@@ -33,6 +33,13 @@ const STREAM_RESOURCE_TYPE: &str = "stream";
 /// The resource type the segment a consumer's ARN extends its stream's with carries.
 const CONSUMER_RESOURCE_TYPE: &str = "consumer";
 
+/// The resource type a queue's ARN carries, which is also how a sentence spells the kind.
+const QUEUE_RESOURCE_TYPE: &str = "queue";
+
+/// How a sentence spells the kind a `ResourceARN` addresses: "the Kinesis resource" rather
+/// than one kind of it.
+const ANY_RESOURCE_TYPE: &str = "resource";
+
 /// How many characters an AWS account id carries: `\d{12}`, as every ARN member's modelled
 /// pattern spells the account segment.
 const ACCOUNT_ID_DIGITS: usize = 12;
@@ -74,6 +81,37 @@ pub fn channel_arn_format_refusal(arn: &str) -> Option<String> {
 pub fn consumer_arn_format_refusal(arn: &str) -> Option<String> {
     let well_formed = kinesis_arn_resource(arn).is_some_and(consumer_resource_is_well_formed);
     (!well_formed).then(|| arn_format_invalid_message(CONSUMER_RESOURCE_TYPE))
+}
+
+/// The sentence a `ResourceARN` is refused with when it is no ARN of any resource this
+/// service holds, or `None` when it is one a tagging call resolves a resource by.
+///
+/// A `ResourceARN` fixes no single KIND — it is modelled
+/// `^arn:aws.*:kinesis:.*:\d{12}:.*(stream|channel|queue)/\S+$`, and the ARN of a consumer
+/// registered with a stream satisfies it too — so the grammar admitted here is the UNION of
+/// the kinds this service holds, each with the resource segment that kind is addressed by and
+/// the name inside the charset and the length its own member is modelled with. An identifier
+/// that passes the member's own `@length` and `@pattern` and still names no resource of any
+/// kind (a stream segment longer than a stream name may be, an extra path segment, a name
+/// carrying a separator) is a malformed identifier rather than a lookup miss, so it is refused
+/// by its FORMAT ahead of every lookup: a client branches on that difference, since only a
+/// well-formed ARN naming nothing becomes a resource once that resource is created.
+pub fn resource_arn_format_refusal(arn: &str) -> Option<String> {
+    let well_formed = kinesis_arn_resource(arn).is_some_and(|resource| {
+        consumer_resource_is_well_formed(resource)
+            || resource
+                .split_once('/')
+                .is_some_and(|(resource_type, name)| {
+                    [
+                        STREAM_RESOURCE_TYPE,
+                        CHANNEL_RESOURCE_TYPE,
+                        QUEUE_RESOURCE_TYPE,
+                    ]
+                    .contains(&resource_type)
+                        && is_resource_name(name)
+                })
+    });
+    (!well_formed).then(|| arn_format_invalid_message(ANY_RESOURCE_TYPE))
 }
 
 /// The RESOURCE segment of `arn` — everything after the account — when the five segments
@@ -267,6 +305,72 @@ mod tests {
             let refusal = consumer_arn_format_refusal(&arn);
             let expected =
                 (!resolves).then(|| "The format of the consumer ARN is invalid.".to_string());
+            assert_eq!(
+                refusal, expected,
+                "case {case:?}: expected {expected:?}, got {refusal:?}"
+            );
+        }
+    }
+
+    /// A `ResourceARN` resolves a resource only when it is a well-formed ARN of one of the
+    /// kinds this service holds — a stream, a channel, a queue or a consumer — and is refused
+    /// by its FORMAT otherwise, whatever the member's own `@length` and `@pattern` admit.
+    #[test]
+    fn only_a_well_formed_resource_arn_resolves_a_resource() {
+        let stream = super::super::stream_arn("us-west-2", "a-stream");
+        let channel = super::super::channel_arn("us-west-2", "a-channel");
+        let queue = super::super::queue_arn(
+            "us-west-2",
+            "a-queue",
+            ::std::time::SystemTime::UNIX_EPOCH,
+        );
+        // The rows differ along which kind the ARN names and which part of the grammar a
+        // malformed one breaks: the name's length, its charset, the resource path, the
+        // resource type and the segments ahead of them.
+        let cases: [(&str, String, bool); 12] = [
+            ("a stream", stream.clone(), true),
+            ("a channel", channel.clone(), true),
+            ("a queue", queue.clone(), true),
+            (
+                "a consumer of a stream",
+                format!("{stream}/consumer/a-consumer:1700000000"),
+                true,
+            ),
+            (
+                "a stream name at the modelled maximum",
+                super::super::stream_arn("us-west-2", &"q".repeat(128)),
+                true,
+            ),
+            (
+                // The recorded case: an ARN padded out to the member's own `@length` of 2048,
+                // whose stream segment is longer than a stream name may be.
+                "a stream name one past the modelled maximum",
+                super::super::stream_arn("us-west-2", &"q".repeat(129)),
+                false,
+            ),
+            (
+                "a stream name padded to the member's own maximum",
+                super::super::stream_arn("us-west-2", &"q".repeat(2048)),
+                false,
+            ),
+            ("an extra path segment", format!("{stream}/x"), false),
+            ("an empty name", stream.replacen("a-stream", "", 1), false),
+            (
+                "a name carrying a separator",
+                stream.replacen("a-stream", "a stream", 1),
+                false,
+            ),
+            (
+                "a resource type this service does not hold",
+                stream.replacen(":stream/", ":shard/", 1),
+                false,
+            ),
+            ("another service", stream.replacen(":kinesis:", ":firehose:", 1), false),
+        ];
+        for (case, arn, resolves) in cases {
+            let refusal = resource_arn_format_refusal(&arn);
+            let expected =
+                (!resolves).then(|| "The format of the resource ARN is invalid.".to_string());
             assert_eq!(
                 refusal, expected,
                 "case {case:?}: expected {expected:?}, got {refusal:?}"

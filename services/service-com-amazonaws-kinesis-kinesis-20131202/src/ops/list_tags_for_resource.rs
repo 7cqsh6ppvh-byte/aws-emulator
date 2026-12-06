@@ -17,8 +17,10 @@
 //! each carry ONE stored tag set, so the ARN is resolved across every kind through the one
 //! lookup that spans them
 //! ([`crate::state::ComAmazonawsKinesisKinesis20131202State::resource_tags_by_arn`]): the
-//! set this read reports is the very set the tag writes of that resource wrote. An ARN this
-//! account and region hold no resource under is the modelled `ResourceNotFoundException`,
+//! set this read reports is the very set the tag writes of that resource wrote. An identifier
+//! that is no ARN of any of those kinds is refused by its FORMAT ahead of the lookup
+//! (`InvalidArgumentException`, [`crate::state::resource_arn_format_refusal`]), and an ARN
+//! this account and region hold no resource under is the modelled `ResourceNotFoundException`,
 //! worded for the kind that ARN names.
 //!
 //! ## Shape of an operation
@@ -189,6 +191,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let store = state.lock();
+        // An identifier that is no ARN of any resource this service holds is refused by its
+        // FORMAT, ahead of the lookup ([`crate::state::resource_arn_format_refusal`]): the
+        // caller built a bad ARN — a resource segment that names no resource of any kind this
+        // service holds — which is a different answer from "no such resource", since only a
+        // well-formed ARN names a resource once that resource is created, and a client
+        // branches on that difference.
+        if let Some(stated) = crate::state::resource_arn_format_refusal(input.resource_arn.as_str())
+        {
+            return Err(
+                ListTagsForResourceErrorModeled::InvalidArgumentException(
+                    InvalidArgumentException {
+                        message: Some(stated),
+                    },
+                )
+                .into(),
+            );
+        }
         // `StreamId` is documented "Not Implemented. Reserved for future use", so no
         // resource carries one and it names nothing: the `ResourceARN` is what this
         // operation addresses a resource by, whichever kind that ARN names.

@@ -43,7 +43,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
-    consumer_not_found_message, resource_not_found_message, tag_ceiling_exceeded_message,
+    consumer_not_found_message, resource_not_found_message, tag_ceiling_message,
     MAX_CONSUMER_TAGS, MAX_STREAM_TAGS, STREAM_ACTIVE, STREAM_CREATING, STREAM_DELETING,
     STREAM_MODE_ON_DEMAND,
 };
@@ -360,7 +360,7 @@ async fn an_assignment_past_the_tag_ceiling_is_refused_and_changes_nothing() {
             &json!({ "StreamName": name, "ShardCount": 1 }),
         )
         .await;
-    tokio::time::sleep(past_activation()).await;
+    poll_until_active(&emulator, name, name).await;
     let arn = stream_arn(REGION, name);
     emulator
         .ok(
@@ -386,12 +386,12 @@ async fn an_assignment_past_the_tag_ceiling_is_refused_and_changes_nothing() {
     );
     assert_eq!(
         error_code(&response),
-        "LimitExceededException",
-        "case past the ceiling: expected LimitExceededException, got {response}"
+        "InvalidArgumentException",
+        "case past the ceiling: expected InvalidArgumentException, got {response}"
     );
     assert_eq!(
         error_message(&response),
-        tag_ceiling_exceeded_message(MAX_STREAM_TAGS + 1),
+        tag_ceiling_message(&arn, MAX_STREAM_TAGS),
         "case past the ceiling: expected the one sentence this service states the ceiling \
          in, got {response}"
     );
@@ -744,12 +744,12 @@ async fn an_assignment_past_the_consumer_tag_ceiling_is_refused_and_changes_noth
     );
     assert_eq!(
         error_code(&response),
-        "LimitExceededException",
-        "case past the consumer ceiling: expected LimitExceededException, got {response}"
+        "InvalidArgumentException",
+        "case past the consumer ceiling: expected InvalidArgumentException, got {response}"
     );
     assert_eq!(
         error_message(&response),
-        tag_ceiling_exceeded_message(MAX_CONSUMER_TAGS + 1),
+        tag_ceiling_message(&consumer_arn, MAX_CONSUMER_TAGS),
         "case past the consumer ceiling: expected the one sentence this service states the \
          ceiling in, got {response}"
     );

@@ -191,6 +191,19 @@ fn unassign_tags(
     now: ::std::time::SystemTime,
     input: &UntagResourceInput,
 ) -> Result<(), UntagResourceError> {
+    // An identifier that is no ARN of any resource this service holds is refused by its
+    // FORMAT, ahead of the lookup ([`crate::state::resource_arn_format_refusal`]): the caller
+    // built a bad ARN, which is a different answer from "no such resource" — only a
+    // well-formed ARN names a resource once that resource is created.
+    if let Some(stated) = crate::state::resource_arn_format_refusal(input.resource_arn.as_str()) {
+        return Err(
+            UntagResourceErrorModeled::InvalidArgumentException(InvalidArgumentException {
+                message: Some(stated),
+            })
+            .into(),
+        );
+    }
+
     // The ARN is what this operation addresses a resource by; `StreamId` is documented
     // "Not Implemented. Reserved for future use", so no resource carries one and it names
     // nothing. The lookup spans every resource kind an ARN may name, so the stored set this

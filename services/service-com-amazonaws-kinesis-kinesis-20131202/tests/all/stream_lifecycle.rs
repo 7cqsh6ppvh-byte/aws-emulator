@@ -1096,21 +1096,33 @@ async fn the_shard_map_pages_and_partitions_the_whole_hash_key_space() {
         );
     }
 
-    // An `ExclusiveStartShardId` that is not a shard of this stream is refused rather
-    // than silently answered with the first page.
-    let (status, response) = emulator
-        .call(
+    // An `ExclusiveStartShardId` the stream carries no shard under is a CURSOR into shard-id
+    // order rather than a shard reference, so it is served: an id past every shard of the
+    // stream resumes the listing after all of them, which is the empty page.
+    let described = emulator
+        .ok(
+            &format!("{case}/unknown-start"),
             "DescribeStream",
             &json!({ "StreamName": name, "ExclusiveStartShardId": "shardId-999999999999" }),
         )
         .await;
-    assert_eq!(
-        status, 400,
-        "case {case}/unknown-start: expected a client error, got {status} with body {response}"
+    let description = described
+        .get("StreamDescription")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let shards = member(&description, "Shards")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        shards.is_empty(),
+        "case {case}/unknown-start: expected the page after every shard to be empty, got \
+         {described}"
     );
     assert_eq!(
-        error_code(&response),
-        "InvalidArgumentException",
-        "case {case}/unknown-start: expected the modelled refusal, got {response}"
+        member(&description, "HasMoreShards").and_then(Value::as_bool),
+        Some(false),
+        "case {case}/unknown-start: expected no further shards after the cursor, got \
+         {described}"
     );
 }

@@ -239,9 +239,22 @@ fn register_consumer(
             crate::state::RESERVED_TAG_KEYS_MESSAGE.to_string(),
         ));
     }
+    // A tag KEY is the one constrained leaf no walk ahead of this handler reports, so
+    // `TagKey`'s own `@length` is applied here ([`crate::state::tag_map_key_refusal`]), before
+    // anything is stored. This operation models no `ValidationException`, so the refusal
+    // travels through the error channel's own validation variant, which answers that code with
+    // HTTP 400.
+    if let Some(stated) = crate::state::tag_map_key_refusal(crate::state::TAGS_MEMBER_PATH, &tags) {
+        return Err(crate::scaffolded::Scaffolded::validation(stated));
+    }
     if tags.len() > crate::state::MAX_CONSUMER_TAGS {
-        return Err(invalid_argument(crate::state::tag_ceiling_exceeded_message(
-            tags.len(),
+        // The resource the assignment addressed is the STREAM the registration names, which is
+        // the resource this request identifies and the store holds; the consumer the tags were
+        // meant for is never registered, so its ARN — which carries the instant a registration
+        // would have been minted at — names nothing a caller can read back.
+        return Err(invalid_argument(crate::state::tag_ceiling_message(
+            &input.stream_arn,
+            crate::state::MAX_CONSUMER_TAGS,
         )));
     }
 

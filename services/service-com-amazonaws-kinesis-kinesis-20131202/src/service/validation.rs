@@ -37,7 +37,9 @@
 //!    ([`WITHHELD_VALUE_MEMBERS`]), whatever the class of constraint the value broke — an
 //!    expression, a length or a value set — because which half a clause states follows the
 //!    MEMBER as its own INPUT SHAPE declares it, so the same member name in another
-//!    operation's input is a different member and may state the value;
+//!    operation's input is a different member and may state the value. So does the clause of a
+//!    member whose value has no TEXT rendering at all — a BLOB, read off the MODEL
+//!    ([`BLOB_MEMBERS`]);
 //! 5a. a clause about a COLLECTION member's own `@length` quotes the collection the request
 //!    carried, including the one it carried no element in, which is quoted as the empty
 //!    rendering of its kind (`[]` for a list, `{}` for a map) — the value half is dropped
@@ -53,6 +55,21 @@
 //!    carries only what failed. A constraint broken by the list ITSELF (its `@length`, its
 //!    `@uniqueItems`), and one broken by a member INSIDE a structure element, keep their own
 //!    clause and their own path.
+//! 6a. a constraint broken by one of a MAP member's VALUES is likewise stated AT THAT MAP
+//!    MEMBER — no entry key in the path — quoting the whole map the request carried and
+//!    nesting the VALUE SHAPE'S WHOLE declared constraint set inside
+//!    `Map value must satisfy constraint: [ … ]`, so one offending map is ONE validation error
+//!    however many of its entries broke it. The clause is built by the layer holding the
+//!    request ([`crate::service`] through
+//!    `service_common::submitted_collections::stated_map_value_clauses`), which is the only
+//!    one that can quote the map; a constraint broken by the map ITSELF (its `@length`) keeps
+//!    its own clause, and so does one broken by a KEY, which no walk ahead of a handler
+//!    reports at all and the handler therefore states
+//!    (`crate::state::tag_map_key_refusal`);
+//! 7. the CLAUSES of one member are stated in the order this front door states them: the
+//!    EXPRESSION the value has to match before every other requirement of that member
+//!    (`service_common::validation_message::in_pattern_first_order`), with the members
+//!    themselves left where the walk found them.
 //!
 //! The status (400) and the error code are what the framework already answers a constraint
 //! failure with on this `awsJson1_1` service and are restated by that shared renderer, not
@@ -85,6 +102,7 @@ pub(super) fn refusal(
     input: Option<&Schema>,
     violations: &[Violation],
     lists: impl FnOnce() -> HashMap<String, String>,
+    map_values: impl FnOnce() -> HashMap<String, String>,
 ) -> Option<Refused> {
     // The value set of an enumerated type is re-ordered BEFORE the clauses are rendered, so
     // the clause itself — the member path, the echoed value and the requirement's wording —
@@ -100,6 +118,14 @@ pub(super) fn refusal(
         // has one ([`crate::service`]).
         .map(::service_common::validation_message::quoting_an_empty_submitted_collection)
         .collect();
+    // The CLAUSES of one member are then put in the order this front door states them (rule
+    // 7): only their order changes, never a clause.
+    let stated: Vec<Violation> = ::service_common::validation_message::in_pattern_first_order(
+        &stated,
+    )
+    .into_iter()
+    .cloned()
+    .collect();
     let lists = if stated
         .iter()
         .any(|violation| list_of_element(&violation.path).is_some())
@@ -108,14 +134,32 @@ pub(super) fn refusal(
     } else {
         HashMap::new()
     };
+    // A clause stated at a MAP member is asked for only when a violation names an entry of
+    // one — a path with a step below the member that is no list element's — so a refusal
+    // holding none never reads the request again.
+    let map_values = if stated.iter().any(|violation| names_a_map_entry(&violation.path)) {
+        map_values()
+    } else {
+        HashMap::new()
+    };
     let input = input.map(|schema| schema.shape_id().shape_name());
-    ::service_common::validation_message::aws_validation_refusal_over_elements_stating_quoting_withholding(
+    ::service_common::validation_message::aws_validation_refusal_over_collections_stating_quoting_withholding_violations(
         &Refusal::Invalid(stated),
         stated_expression,
         |collection| lists.get(collection).cloned(),
-        |path| withholds_value(input, path),
+        |violation| withholds_value(input, violation),
         element_set,
+        |path| map_values.get(path).cloned(),
     )
+}
+
+/// Whether `path` could name an ENTRY of a map member: it carries a step below its first
+/// one, and that step is not the `<1-based position>.member` pair a LIST element's path
+/// carries. Which members really are maps is the MODEL's
+/// (`service_common::submitted_collections::stated_map_value_clauses`, which reads it); this
+/// only decides whether that reading is worth making for a refusal at all.
+fn names_a_map_entry(path: &str) -> bool {
+    path.contains('.') && list_of_element(path).is_none()
 }
 
 /// The message this service states for violations a HANDLER collected itself against the
@@ -124,9 +168,9 @@ pub(super) fn refusal(
 ///
 /// The same clauses under the same rules through the same [`refusal`], so one broken constraint
 /// cannot be worded two ways depending on which layer found it. A handler states the member it
-/// collected the violation on, so there is no request to read a list off here.
+/// collected the violation on, so there is no request to read a list or a map off here.
 pub(crate) fn stated_message(input: &Schema, violations: &[Violation]) -> Option<String> {
-    refusal(Some(input), violations, HashMap::new).map(|refused| refused.message)
+    refusal(Some(input), violations, HashMap::new, HashMap::new).map(|refused| refused.message)
 }
 
 /// The requirement the clause stated at the list member `collection` nests: every constraint
@@ -232,11 +276,13 @@ fn input_schemas() -> Vec<&'static Schema> {
 /// strategy is withheld at the update that sets it alone, while the create that names one at
 /// stream creation echoes the value it carried — the same name, the same target shape and the
 /// same constraint class, stated differently because they are two members. A channel's name, a
-/// channel's ARN, a channel listing's stream filter and a destination's expected bucket owner
+/// channel's ARN, a channel listing's stream filter, a destination's expected bucket owner and
+/// a delivery destination's error output prefix
 /// are withheld wherever they appear: a refusal of a `ChannelName` or a `ChannelARN` outside
 /// its expression — or past its length — of a `StreamFilter` outside its length, and of an
-/// `ExpectedBucketOwner` outside its length or its expression names the member and the
-/// requirement alone. The last of them is "the Amazon Web Services account ID of the expected
+/// `ExpectedBucketOwner` or an `ErrorOutputPrefix` outside its length or its expression names
+/// the member and the
+/// requirement alone. The expected owner is "the Amazon Web Services account ID of the expected
 /// owner of the destination bucket" (`S3StorageConfiguration$ExpectedBucketOwner`), and an
 /// account identifier is a value this service keeps out of its error text, whichever
 /// configuration of whichever operation carried it. Every other member, the `ConsumerARN` of a
@@ -256,6 +302,7 @@ fn input_schemas() -> Vec<&'static Schema> {
 const WITHHELD_VALUE_MEMBERS: &[(Option<&str>, &str)] = &[
     (None, "channelARN"),
     (None, "channelName"),
+    (None, "errorOutputPrefix"),
     (None, "expectedBucketOwner"),
     (None, "streamFilter"),
     (
@@ -264,8 +311,60 @@ const WITHHELD_VALUE_MEMBERS: &[(Option<&str>, &str)] = &[
     ),
 ];
 
-/// Whether the clause for the member at `path` of the input shape named `input` states no
-/// value ([`WITHHELD_VALUE_MEMBERS`]).
+/// Whether the clause for `violation`, found against the input shape named `input`, states no
+/// value.
+///
+/// TWO rules, and neither is about the class of constraint that was broken:
+///
+/// * the member is one this front door withholds the value of
+///   ([`WITHHELD_VALUE_MEMBERS`]);
+/// * the member's value has no TEXT rendering at all — a BLOB, read off the MODEL
+///   ([`BLOB_MEMBERS`]) rather than off what the walk stored, so a caller's own string can
+///   never be taken for one. A clause about one states the member and the requirement alone,
+///   which is how this service already words the blob bound it applies itself
+///   ([`crate::state::data_too_long_message`]), so a bound the model carries and one the
+///   service applies read alike.
+fn withholds_value(input: Option<&str>, violation: &Violation) -> bool {
+    blob_member(&violation.path) || withheld_member(input, &violation.path)
+}
+
+/// The members of this service's input shapes whose value is a BLOB, as a violation path
+/// spells them, read off the generated schemas rather than listed by hand.
+///
+/// Looked up over the TOP-LEVEL members of every input shape ([`input_schemas`]), the same
+/// reading every other use of those schemas makes
+/// (`service_common::validation_message::element_constraint_set`): a blob nested inside a
+/// structure — a batch entry's own `Data` — is reached by the same member NAME, which is what
+/// [`blob_member`] matches on.
+static BLOB_MEMBERS: ::std::sync::LazyLock<Vec<String>> = ::std::sync::LazyLock::new(|| {
+    let mut members: Vec<String> = input_schemas()
+        .iter()
+        .flat_map(|schema| Schema::members(schema))
+        .filter(|member| member.shape_type() == ::aws_smithy_schema::ShapeType::Blob)
+        .filter_map(|member| {
+            member
+                .member_name()
+                .map(::aws_smithy_schema_server::constraints::path::member)
+        })
+        .collect();
+    members.sort();
+    members.dedup();
+    members
+});
+
+/// Whether `path` names a BLOB member, or something inside one.
+///
+/// ANY segment decides, exactly as [`withheld_member`] reads one: the walk spells a path in
+/// lowerCamel with a `<1-based index>.member` step from a collection into one of its elements,
+/// so a batch entry's blob (`records.<n>.member.data`) is the same member as the one a
+/// single-record write carries.
+fn blob_member(path: &str) -> bool {
+    path.split('.')
+        .any(|segment| BLOB_MEMBERS.iter().any(|member| member == segment))
+}
+
+/// Whether the member at `path` of the input shape named `input` is one
+/// [`WITHHELD_VALUE_MEMBERS`] names.
 ///
 /// ANY segment decides, not only the last: what sits under such a member is part of that
 /// member's value. The validating walk spells a path in lowerCamel, with a `<1-based
@@ -274,7 +373,7 @@ const WITHHELD_VALUE_MEMBERS: &[(Option<&str>, &str)] = &[
 ///
 /// A row that names an input shape is read only for THAT input, so a seam holding no
 /// operation (`None`) withholds exactly the members withheld in every input.
-fn withholds_value(input: Option<&str>, path: &str) -> bool {
+fn withheld_member(input: Option<&str>, path: &str) -> bool {
     path.split('.').any(|segment| {
         WITHHELD_VALUE_MEMBERS.iter().any(|(shape, member)| {
             *member == segment && shape.is_none_or(|shape| input == Some(shape))
@@ -291,18 +390,38 @@ fn withholds_value(input: Option<&str>, path: &str) -> bool {
 /// about a `ConsumerARN` quotes an expression that still carries that anchor, while the
 /// stream-, channel- and resource-ARN expressions — the resource one listing every class of
 /// Kinesis resource a tagging call may name (stream, channel and queue) — are published
-/// anchor-free and so keep the model's own expression unanchored. Only the expression REPORTED
+/// anchor-free and so keep the model's own expression unanchored. The two NUMERIC grammars are
+/// the other kind of row: a sequence number and a hash key are published exactly as the model
+/// declares them, the `^`/`$` pair included, so a clause about a `SequenceNumber` member (a
+/// starting sequence number, a sequence number for ordering, a starting position's sequence
+/// number) or a `HashKey` member (an explicit hash key, a new starting hash key) quotes an
+/// expression anchored at both ends — which is the grammar a caller compiling it has to apply
+/// to the WHOLE value. Only the expression REPORTED
 /// comes from here; which values are ACCEPTED is the model's `@pattern`, which is what the
 /// framework's walk checks, so a row can never widen or narrow what the service admits.
-const STATED_EXPRESSIONS: &[(&str, &str)] = &[(
-    r"(arn):aws.*:kinesis:.*:\d{12}:.*stream\/[a-zA-Z0-9_.-]+\/consumer\/[a-zA-Z0-9_.-]+:[0-9]+",
-    r"^(arn):aws.*:kinesis:.*:\d{12}:.*stream\/[a-zA-Z0-9_.-]+\/consumer\/[a-zA-Z0-9_.-]+:[0-9]+",
-)];
+const STATED_EXPRESSIONS: &[(&str, &str)] = &[
+    (
+        r"(arn):aws.*:kinesis:.*:\d{12}:.*stream\/[a-zA-Z0-9_.-]+\/consumer\/[a-zA-Z0-9_.-]+:[0-9]+",
+        r"^(arn):aws.*:kinesis:.*:\d{12}:.*stream\/[a-zA-Z0-9_.-]+\/consumer\/[a-zA-Z0-9_.-]+:[0-9]+",
+    ),
+    // `SequenceNumber` (`smithy_query(query="shape",shape="com.amazonaws.kinesis#SequenceNumber")`).
+    (
+        r"(0|([1-9]\d{0,128}))",
+        r"^(0|([1-9]\d{0,128}))$",
+    ),
+    // `HashKey` (`smithy_query(query="shape",shape="com.amazonaws.kinesis#HashKey")`).
+    (r"(0|([1-9]\d{0,38}))", r"^(0|([1-9]\d{0,38}))$"),
+];
 
 /// The expression a clause quotes for the modelled `pattern`: the expression the front door
 /// publishes for it ([`STATED_EXPRESSIONS`]), and for one it publishes no differently the
 /// model's own without the `^`/`$` pair a model writes around a whole-value match.
-fn stated_expression(pattern: &str) -> String {
+///
+/// `pub(super)` because a clause stated at a COLLECTION member nests the requirements of the
+/// shape its elements or values target, and the layer that builds such a clause from the
+/// request ([`crate::service`]) renders the expression in it the same way — one rendering for
+/// the service, wherever a clause quotes one.
+pub(super) fn stated_expression(pattern: &str) -> String {
     let unanchored = ::service_common::validation::unanchored(pattern);
     STATED_EXPRESSIONS
         .iter()
@@ -340,7 +459,7 @@ mod tests {
     /// The message [`refusal`] states for one violation found against the input shape `input`
     /// (`None` where the seam holds no operation), with no request to read a list off.
     fn stated_in(input: Option<&Schema>, violation: Violation) -> String {
-        refusal(input, &[violation], HashMap::new)
+        refusal(input, &[violation], HashMap::new, HashMap::new)
             .expect("a constraint refusal is stated")
             .message
     }
@@ -358,7 +477,7 @@ mod tests {
     fn a_pattern_is_quoted_as_the_front_door_publishes_it() {
         // (case, modelled pattern, quoted expression). Source: `smithy_query(query="shape",
         // shape="com.amazonaws.kinesis#<Shape>")` for each.
-        let rows: [(&str, &str, &str); 5] = [
+        let rows: [(&str, &str, &str); 7] = [
             ("ChannelName", r"^[a-zA-Z0-9_.-]+$", r"[a-zA-Z0-9_.-]+"),
             (
                 "StreamId",
@@ -375,6 +494,13 @@ mod tests {
                 r"^(arn):aws.*:kinesis:.*:\d{12}:.*stream\/[a-zA-Z0-9_.-]+\/consumer\/[a-zA-Z0-9_.-]+:[0-9]+$",
                 r"^(arn):aws.*:kinesis:.*:\d{12}:.*stream\/[a-zA-Z0-9_.-]+\/consumer\/[a-zA-Z0-9_.-]+:[0-9]+",
             ),
+            // The two numeric grammars are published as declared, both anchors included.
+            (
+                "SequenceNumber",
+                r"^(0|([1-9]\d{0,128}))$",
+                r"^(0|([1-9]\d{0,128}))$",
+            ),
+            ("HashKey", r"^(0|([1-9]\d{0,38}))$", r"^(0|([1-9]\d{0,38}))$"),
             // An expression with no anchors at all is quoted as written.
             ("an unanchored expression", r"[a-z]+", r"[a-z]+"),
         ];
@@ -697,12 +823,184 @@ mod tests {
         }
     }
 
+    /// The CLAUSES of one member are stated expression-first, whatever order the walk found
+    /// them in, and the members stay where the walk found them.
+    #[test]
+    fn the_clauses_of_one_member_state_its_expression_first() {
+        /// The requirement halves the rows below expect, in the order they are expected in.
+        fn stated_clauses(violations: &[Violation]) -> Vec<String> {
+            /// How the framework separates a clause's member half from its requirement.
+            const SEPARATOR: &str = "failed to satisfy constraint: ";
+
+            let message = refusal(None, violations, HashMap::new, HashMap::new)
+                .expect("a constraint refusal is stated")
+                .message;
+            message
+                .split(SEPARATOR)
+                .skip(1)
+                .map(|requirement| {
+                    requirement
+                        .split_once("; Value ")
+                        .map_or(requirement, |(stated, _)| stated)
+                        .to_string()
+                })
+                .collect()
+        }
+
+        let pattern = || ViolationKind::Pattern(r"^[a-zA-Z0-9_.-]+$".to_string());
+        let expression = "Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+";
+        let floor = "Member must have length greater than or equal to 1";
+        let ceiling = "Member must have length less than or equal to 128";
+
+        // (case, the violations in the order the walk found them, the requirements in the
+        // order the clauses state them). The rows differ along which requirement the
+        // expression is reported beside, how many clauses one member earns, and how many
+        // members one refusal names.
+        let rows: Vec<(&str, Vec<Violation>, Vec<&str>)> = vec![
+            (
+                "a length floor found before the expression",
+                vec![
+                    violation("streamName", ViolationKind::MinLength(1), Some("")),
+                    violation("streamName", pattern(), Some("")),
+                ],
+                vec![expression, floor],
+            ),
+            (
+                "a length ceiling found before the expression",
+                vec![
+                    violation("shardId", ViolationKind::MaxLength(128), Some("bad id")),
+                    violation("shardId", pattern(), Some("bad id")),
+                ],
+                vec![expression, ceiling],
+            ),
+            (
+                "the expression found first already",
+                vec![
+                    violation("streamName", pattern(), Some("")),
+                    violation("streamName", ViolationKind::MinLength(1), Some("")),
+                ],
+                vec![expression, floor],
+            ),
+            (
+                // TWO members: each member's own clauses are ordered, and the members keep
+                // the order the walk reported them in.
+                "two members, one of them breaking two constraints",
+                vec![
+                    violation("shardId", ViolationKind::MaxLength(128), Some("bad id")),
+                    violation("streamName", ViolationKind::MinLength(1), Some("")),
+                    violation("streamName", pattern(), Some("")),
+                ],
+                vec![ceiling, expression, floor],
+            ),
+        ];
+
+        for (case, violations, expected) in rows {
+            let stated = stated_clauses(&violations);
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected the requirements stated as {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// A clause about a member whose value has no text rendering — a BLOB, read off the model
+    /// — states no value at all, whichever member carries it and whatever the walk stored;
+    /// every other member's clause quotes what was submitted.
+    #[test]
+    fn a_blobs_clause_states_no_value() {
+        // (case, member path, the rendering the walk stored, the clause's subject half)
+        let rows: [(&str, &str, &str, &str); 5] = [
+            (
+                "a record's data",
+                "data",
+                "10485761 bytes",
+                "Value at 'data'",
+            ),
+            (
+                "a batch entry's data",
+                "records.2.member.data",
+                "1048577 bytes",
+                "Value at 'records.2.member.data'",
+            ),
+            (
+                // Whatever the walk stored: the member is a blob either way, so there is no
+                // rendering for its clause to quote.
+                "a blob the walk rendered as a buffer",
+                "data",
+                "[120, 120]",
+                "Value at 'data'",
+            ),
+            (
+                // The contrast: a STRING member whose value merely looks like the walk's own
+                // summary of a blob is a caller's own text, and is quoted.
+                "a string that reads like a byte summary",
+                "partitionKey",
+                "99999999 bytes",
+                "Value '99999999 bytes' at 'partitionKey'",
+            ),
+            (
+                "another string of the same shape",
+                "partitionKey",
+                "5 bytes",
+                "Value '5 bytes' at 'partitionKey'",
+            ),
+        ];
+
+        for (case, path, stored, subject) in rows {
+            let message = stated(violation(path, ViolationKind::MaxLength(16), Some(stored)));
+            let expected = format!(
+                "1 validation error detected: {subject} failed to satisfy constraint: Member \
+                 must have length less than or equal to 16"
+            );
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected the clause to open with {subject:?}"
+            );
+        }
+    }
+
+    /// The constraint set a clause nests at a MAP member is the one the MODEL declares for
+    /// that map's VALUE shape, read off this service's own input schemas — so the clause the
+    /// seam states for an offending entry lists both of the value shape's bounds.
+    #[test]
+    fn a_map_members_value_set_is_read_off_the_model() {
+        // Every input of this service that declares a `TagMap` member, and the set a clause
+        // nests at it: `TagValue` is `@length 0..256`
+        // (`smithy_query(query="shape",shape="com.amazonaws.kinesis#TagMap")`).
+        let declared = ::service_common::validation_message::element_constraint_set(
+            &input_schemas(),
+            "tags",
+        )
+        .expect("the model declares the tag map's value constraints");
+        assert_eq!(
+            declared,
+            vec![ViolationKind::MaxLength(256), ViolationKind::MinLength(0)],
+            "expected the tag map's value bounds in the order a clause states them, got \
+             {declared:?}"
+        );
+    }
+
+    /// The blob members a clause states no value for are read off the MODEL: the one blob
+    /// shape this service declares, reached through the one member name its inputs carry it
+    /// under (`smithy_query(query="operation",operation="PutRecord")` -> `Data` (blob),
+    /// `smithy_query(query="shape",shape="com.amazonaws.kinesis#PutRecordsRequestEntry")` ->
+    /// `Data`).
+    #[test]
+    fn the_blob_members_are_read_off_the_model() {
+        assert_eq!(
+            *BLOB_MEMBERS,
+            vec!["data".to_string()],
+            "expected the model's blob members, got {:?}",
+            *BLOB_MEMBERS
+        );
+    }
+
     /// A refusal with nothing to word, and one that is not a constraint failure at all, keep
     /// the framework's own wording.
     #[test]
     fn a_refusal_this_service_does_not_word_keeps_the_frameworks_wording() {
         assert!(
-            refusal(None, &[], HashMap::new).is_none(),
+            refusal(None, &[], HashMap::new, HashMap::new).is_none(),
             "case no violations: expected the framework's own wording"
         );
         assert!(

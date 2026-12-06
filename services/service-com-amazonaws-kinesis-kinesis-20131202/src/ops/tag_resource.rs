@@ -211,6 +211,19 @@ fn apply_assignment(
     now: ::std::time::SystemTime,
     input: &TagResourceInput,
 ) -> Result<(), TagResourceError> {
+    // A tag KEY is the one constrained leaf no walk ahead of this handler reports, so
+    // `TagKey`'s own `@length` is applied here ([`crate::state::tag_map_key_refusal`]), in the
+    // modelled `ValidationException` this operation binds, and before the stored tag set is
+    // touched.
+    if let Some(stated) =
+        crate::state::tag_map_key_refusal(crate::state::TAGS_MEMBER_PATH, &input.tags)
+    {
+        return Err(TagResourceErrorModeled::ValidationException(ValidationException {
+            message: Some(stated),
+        })
+        .into());
+    }
+
     // A key in the namespace AWS keeps for itself is no caller's to write
     // ([`crate::state::reserved_tag_keys`]), and the refusal is taken before the resource is
     // even resolved, so the stored tag set is left exactly as it was.
@@ -218,6 +231,14 @@ fn apply_assignment(
         return Err(invalid_argument(
             crate::state::RESERVED_TAG_KEYS_MESSAGE.to_string(),
         ));
+    }
+
+    // An identifier that is no ARN of any resource this service holds is refused by its
+    // FORMAT, ahead of the lookup ([`crate::state::resource_arn_format_refusal`]): the caller
+    // built a bad ARN, which is a different answer from "no such resource" — only a
+    // well-formed ARN names a resource once that resource is created.
+    if let Some(stated) = crate::state::resource_arn_format_refusal(input.resource_arn.as_str()) {
+        return Err(invalid_argument(stated));
     }
 
     // `ResourceARN` addresses "the Kinesis resource" rather than one kind of it — it is
@@ -246,12 +267,10 @@ fn apply_assignment(
     // `AddTagsToStream`, which writes the same stored tag set.
     let resulting = crate::state::tag_count_with(tags, &input.tags);
     if resulting > crate::state::MAX_STREAM_TAGS {
-        return Err(TagResourceErrorModeled::LimitExceededException(
-            LimitExceededException {
-                message: Some(crate::state::tag_ceiling_exceeded_message(resulting)),
-            },
-        )
-        .into());
+        return Err(invalid_argument(crate::state::tag_ceiling_message(
+            input.resource_arn.as_str(),
+            crate::state::MAX_STREAM_TAGS,
+        )));
     }
 
     // "If tags have already been assigned to the resource, TagResource overwrites any

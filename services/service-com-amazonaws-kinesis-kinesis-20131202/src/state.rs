@@ -69,6 +69,7 @@ mod stream_filter;
 mod stream_key_use;
 mod stream_metrics;
 mod streaming_table;
+mod tag_limits;
 mod via_service;
 mod write_quota;
 mod subscriptions;
@@ -94,6 +95,7 @@ pub use stream_filter::*;
 pub use stream_key_use::*;
 pub use stream_metrics::*;
 pub use streaming_table::*;
+pub use tag_limits::*;
 pub use via_service::*;
 pub use write_quota::*;
 
@@ -3122,19 +3124,6 @@ pub fn split_hash_key_outside_the_parent_message(
          shard's StartingHashKey {starting_hash_key} and less than the shard's EndingHashKey \
          {ending_hash_key}.",
         ::engine::emulator_account_id()
-    )
-}
-
-/// How an assignment that would leave a resource carrying more tags than one may carry is
-/// refused: the ceiling ([`MAX_STREAM_TAGS`]) is on what the resource carries once the
-/// request is served, so the refusal states the count the assignment would reach.
-///
-/// ONE sentence for the one rule: `AddTagsToStream` and `TagResource` are two ways into the
-/// SAME stored tag set, so they refuse the ceiling identically rather than each wording it.
-pub fn tag_ceiling_exceeded_message(resulting: usize) -> String {
-    format!(
-        "assigning these tags would leave the resource carrying {resulting} tags, past the \
-         {MAX_STREAM_TAGS} tags one resource may carry"
     )
 }
 

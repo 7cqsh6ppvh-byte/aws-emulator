@@ -8,6 +8,11 @@
 //! only: the status it reports is derived from the instant the create armed, so no read
 //! writes anything a later caller could see.
 //!
+//! The shard page it reports starts after the `ExclusiveStartShardId` the request named,
+//! which is a CURSOR into shard-id order rather than a reference to a shard: a value no shard
+//! of the stream carries is served, the page simply resuming at the first shard whose id sorts
+//! after it, so a paginator that computes a start key is served like one echoing a shard id.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -247,29 +252,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Specify this parameter to indicate that you want to describe the stream
         // starting with the shard whose ID immediately follows ExclusiveStartShardId"
-        // (`DescribeStreamInput$ExclusiveStartShardId`).
+        // (`DescribeStreamInput$ExclusiveStartShardId`): the value is the EXCLUSIVE START of
+        // the listing and not a reference to a shard, so the page resumes after it in shard-id
+        // order whether or not the stream carries a shard under that id — a paginator that
+        // computes a start key rather than echoing one is served, and only a value outside the
+        // member's own `@length` and `@pattern` is refused, by the constraint walk ahead of
+        // this handler.
         let start = match input.exclusive_start_shard_id.as_deref() {
             None => 0,
-            Some(exclusive_start) => {
-                let position = stream
-                    .shards
-                    .iter()
-                    .position(|shard| shard.shard_id == exclusive_start)
-                    .ok_or_else(|| {
-                        DescribeStreamError::from(
-                            DescribeStreamErrorModeled::InvalidArgumentException(
-                                InvalidArgumentException {
-                                    message: Some(format!(
-                                        "ExclusiveStartShardId {exclusive_start} is not a \
-                                         shard of stream {}",
-                                        stream.name
-                                    )),
-                                },
-                            ),
-                        )
-                    })?;
-                position + 1
-            }
+            Some(exclusive_start) => stream
+                .shards
+                .iter()
+                .position(|shard| shard.shard_id.as_str() > exclusive_start)
+                .unwrap_or(stream.shards.len()),
         };
 
         let page: Vec<Shard> = stream

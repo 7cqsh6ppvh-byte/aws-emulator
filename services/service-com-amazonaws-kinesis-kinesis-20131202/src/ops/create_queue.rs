@@ -339,17 +339,26 @@ fn create_queue(
     )
     .map_err(validation)?;
     // A key in the namespace AWS keeps for itself is no caller's to write
-    // ([`crate::state::reserved_tag_keys`]), so a create carrying one stores no queue, and a
-    // tag set past the documented ceiling is refused rather than stored short.
+    // ([`crate::state::reserved_tag_keys`]), so a create carrying one stores no queue; a key
+    // outside the length `TagKey` declares is refused with the validation envelope, and a tag
+    // set past the documented ceiling is refused rather than stored short. The three run in
+    // this order wherever this service writes a tag set, so a request wrong in two ways is
+    // answered the same way whichever operation it reached.
     if let Some(tags) = input.tags.as_ref() {
         if crate::state::names_reserved_tag_key(tags.keys().map(String::as_str)) {
             return Err(invalid_argument(
                 crate::state::RESERVED_TAG_KEYS_MESSAGE.to_string(),
             ));
         }
+        if let Some(stated) =
+            crate::state::tag_map_key_refusal(crate::state::TAGS_MEMBER_PATH, tags)
+        {
+            return Err(validation(stated));
+        }
         if tags.len() > crate::state::MAX_QUEUE_TAGS {
-            return Err(invalid_argument(crate::state::tag_ceiling_exceeded_message(
-                tags.len(),
+            return Err(invalid_argument(crate::state::tag_ceiling_message(
+                &crate::state::queue_arn(region, &input.queue_name, now),
+                crate::state::MAX_QUEUE_TAGS,
             )));
         }
     }

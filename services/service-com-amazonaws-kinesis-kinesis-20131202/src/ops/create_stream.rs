@@ -348,18 +348,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // A tag KEY is the one constrained leaf no walk ahead of this handler reports, so
+        // `TagKey`'s own `@length` is applied here ([`crate::state::tag_map_key_refusal`]), in
+        // the modelled `ValidationException` this operation binds, and before any stream is
+        // stored.
+        if let Some(stated) = input
+            .tags
+            .as_ref()
+            .and_then(|tags| {
+                crate::state::tag_map_key_refusal(crate::state::TAGS_MEMBER_PATH, tags)
+            })
+        {
+            audit(&akid, &region, "refused");
+            return Err(
+                CreateStreamErrorModeled::ValidationException(ValidationException {
+                    message: Some(stated),
+                })
+                .into(),
+            );
+        }
+
         // "A set of up to 50 key-value pairs to use to create the tags"
         // (`CreateStreamInput$Tags`) — narrower than the `TagMap` `@length` of 1..200 the
-        // boundary validator enforces, so the documented ceiling is applied here.
+        // boundary validator enforces, so the documented ceiling is applied here, in the one
+        // sentence this service states that ceiling in
+        // ([`crate::state::tag_ceiling_message`]), naming the stream the tags were to be
+        // assigned to and the account it lives under.
         if input
             .tags
             .as_ref()
             .is_some_and(|tags| tags.len() > crate::state::MAX_STREAM_TAGS)
         {
             audit(&akid, &region, "refused");
-            return Err(invalid_argument(format!(
-                "a stream carries at most {} tags",
-                crate::state::MAX_STREAM_TAGS
+            return Err(invalid_argument(crate::state::tag_ceiling_message(
+                &crate::state::stream_arn(&region, &input.stream_name),
+                crate::state::MAX_STREAM_TAGS,
             )));
         }
 

@@ -36,7 +36,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
-    stream_not_found_message, ACTIVATION_DELAY, MAX_LIST_TAGS_FOR_STREAM_LIMIT, MAX_STREAM_TAGS,
+    stream_not_found_message, tag_ceiling_message, ACTIVATION_DELAY,
+    MAX_LIST_TAGS_FOR_STREAM_LIMIT, MAX_STREAM_TAGS,
     STREAM_ACTIVE, STREAM_CREATING, STREAM_DELETING, stream_identifier_mismatch_message,
     STREAM_IDENTIFIER_REQUIRED_MESSAGE,
 };
@@ -872,7 +873,7 @@ async fn an_assignment_past_the_tag_ceiling_is_refused_and_changes_nothing() {
             &json!({ "StreamName": name, "ShardCount": 1 }),
         )
         .await;
-    tokio::time::sleep(past_activation()).await;
+    poll_until_active(&emulator, name, name).await;
     emulator
         .ok(
             name,
@@ -890,9 +891,15 @@ async fn an_assignment_past_the_tag_ceiling_is_refused_and_changes_nothing() {
         .await;
     assert_eq!(
         (status, error_code(&response).as_str()),
-        (400, "LimitExceededException"),
+        (400, "InvalidArgumentException"),
         "case one-past-the-ceiling: an assignment past the tag ceiling is refused, got \
          {status} with body {response}"
+    );
+    assert_eq!(
+        error_message(&response),
+        tag_ceiling_message(&stream_arn(REGION, name), MAX_STREAM_TAGS),
+        "case one-past-the-ceiling: expected the one sentence this service states the \
+         ceiling in, got {response}"
     );
 
     // ...while re-assigning a key it already carries stays inside it, because an

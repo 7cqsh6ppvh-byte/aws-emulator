@@ -12,7 +12,9 @@
 //! lookup every operation of this service that addresses a stream shares
 //! ([`crate::state::ComAmazonawsKinesisKinesis20131202State::resolve_stream_mut`]). A
 //! request that would take the stream past the documented ceiling of tags is refused with
-//! the modelled `LimitExceededException` BEFORE the stored map grows. A stream's tag set
+//! the modelled `InvalidArgumentException` BEFORE the stored map grows, and one carrying a
+//! tag key outside the length `TagKey` declares is refused with the validation envelope
+//! before that. A stream's tag set
 //! exists for as long as the stream does, so this write is served whatever lifecycle
 //! status the stream is in — as is the `RemoveTagsFromStream` that unassigns from the same
 //! stored set.
@@ -235,6 +237,20 @@ fn assign_tags(
     now: ::std::time::SystemTime,
     input: &AddTagsToStreamInput,
 ) -> Result<(), AddTagsToStreamError> {
+    // A tag KEY is the one constrained leaf no walk ahead of this handler reports — the
+    // validating walk treats a map's key as a path segment rather than as a value of the key
+    // shape — so `TagKey`'s own `@length` is applied here, in the clause the service states
+    // for a broken map key ([`crate::state::tag_map_key_refusal`]), and before the stored tag
+    // set is touched. This operation models no `ValidationException`, so that refusal travels
+    // through the error channel's own validation variant, which answers that code with HTTP
+    // 400.
+    if let Some(stated) = crate::state::tag_map_key_refusal(
+        crate::state::TAGS_MEMBER_PATH,
+        &input.tags,
+    ) {
+        return Err(crate::scaffolded::Scaffolded::validation(stated));
+    }
+
     // A key in the namespace AWS keeps for itself is no caller's to write
     // ([`crate::state::reserved_tag_keys`]), and the refusal is taken before the stream is
     // even resolved, so the stored tag set is left exactly as it was.
@@ -265,16 +281,13 @@ fn assign_tags(
     // carries once the request is served, not on what the request names, and it is checked
     // BEFORE the stored map grows. An assignment overwrites a key the stream already
     // carries, so re-tagging a fully tagged stream stays inside the ceiling. The refusal is
-    // the one sentence this service states the ceiling in, shared with the other operation
-    // that writes the same stored tag set.
+    // the one sentence this service states the ceiling in, naming the resource the assignment
+    // addressed and the account it lives under ([`crate::state::tag_ceiling_message`]), shared
+    // with every other operation that writes a stored tag set.
     let resulting = stream.tag_count_with(&input.tags);
     if resulting > crate::state::MAX_STREAM_TAGS {
-        return Err(AddTagsToStreamErrorModeled::LimitExceededException(
-            LimitExceededException {
-                message: Some(crate::state::tag_ceiling_exceeded_message(resulting)),
-            },
-        )
-        .into());
+        let refusal = crate::state::tag_ceiling_message(&stream.arn, crate::state::MAX_STREAM_TAGS);
+        return Err(invalid_argument(refusal));
     }
 
     stream.assign_tags(input.tags.clone());
