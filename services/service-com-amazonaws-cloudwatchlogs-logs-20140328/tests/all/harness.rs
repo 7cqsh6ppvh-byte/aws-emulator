@@ -281,6 +281,33 @@ pub fn envelope_request_id(case: &str, said: &str) -> String {
         .unwrap_or_else(|| panic!("case {case}: the request id ends its field, got {said:?}"))
         .0
         .to_string();
+    assert_request_id_shape(case, &request_id);
+    request_id
+}
+
+/// The header this protocol names the request a response answers in.
+pub const REQUEST_ID_HEADER: &str = "x-amzn-requestid";
+
+/// The id a response REPORTS for the request it answers: the one it names in the header this
+/// protocol carries it in, asserted to be there and to carry the form every AWS request id has.
+///
+/// Shared here because the id an envelope STATES is only a fact about the call when it is the id
+/// the response itself reported, so every suite that compares the two reads the reported one the
+/// same way.
+pub fn reported_request_id(case: &str, headers: &http::HeaderMap) -> String {
+    let reported = headers
+        .get(REQUEST_ID_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_else(|| panic!("case {case}: the response names the request it answers"))
+        .to_string();
+    assert_request_id_shape(case, &reported);
+    reported
+}
+
+/// The 8-4-4-4-12 lowercase-hex form every AWS request id has — ONE definition, shared by the id
+/// a response reports ([`reported_request_id`]) and the id its envelope states
+/// ([`envelope_request_id`]).
+fn assert_request_id_shape(case: &str, request_id: &str) {
     let groups: Vec<&str> = request_id.split('-').collect();
     assert_eq!(
         groups.iter().map(|group| group.len()).collect::<Vec<_>>(),
@@ -293,7 +320,6 @@ pub fn envelope_request_id(case: &str, said: &str) -> String {
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())),
         "case {case}: expected lowercase hex in the request id, got {request_id:?}"
     );
-    request_id
 }
 
 /// The marker a refusal message states where THIS RESPONSE's request id goes, written out

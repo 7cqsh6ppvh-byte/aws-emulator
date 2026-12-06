@@ -32,10 +32,7 @@
 
 use serde_json::{json, Value};
 
-use crate::harness::{now_ms, Logs, REQUEST_ID_PLACEHOLDER};
-
-/// The header this protocol names the request a response answers in.
-const REQUEST_ID_HEADER: &str = "x-amzn-requestid";
+use crate::harness::{now_ms, reported_request_id, Logs, REQUEST_ID_PLACEHOLDER};
 
 /// The status every refusal below is answered with.
 const REFUSAL_STATUS: u16 = 400;
@@ -48,29 +45,6 @@ const MALFORMED_QUERY: &str = "MalformedQueryException";
 const INVALID_PARAMETER: &str = "InvalidParameterException";
 /// See [`MALFORMED_QUERY`].
 const NOT_FOUND: &str = "ResourceNotFoundException";
-
-/// The id a response reports for the request it answers, asserted to be there and to carry the
-/// 8-4-4-4-12 lowercase-hex form an AWS request id has.
-fn reported_request_id(case: &str, headers: &http::HeaderMap) -> String {
-    let stated = headers
-        .get(REQUEST_ID_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_else(|| panic!("case {case}: the response names the request it answers"))
-        .to_string();
-    let groups: Vec<&str> = stated.split('-').collect();
-    assert_eq!(
-        groups.iter().map(|group| group.len()).collect::<Vec<_>>(),
-        vec![8usize, 4, 4, 4, 12],
-        "case {case}: expected an 8-4-4-4-12 request id, got {stated:?}"
-    );
-    assert!(
-        groups.iter().all(|group| group
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())),
-        "case {case}: expected lowercase hex in the request id, got {stated:?}"
-    );
-    stated
-}
 
 /// One refused call: the status, the parsed body, the raw body text and the id the response
 /// reports for the request.

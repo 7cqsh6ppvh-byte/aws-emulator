@@ -15,12 +15,14 @@
 //!
 //! The table spans what the rule generalises over: whether the refusal is relayed from the
 //! compiler or decided by the service, which fault the compiler reported (a symbol it stopped
-//! on, the end of the query string, the snippet syntax a query that has to select its own log
-//! groups is read as, a function the language defines no name for, a regular expression that
-//! does not compile, and a field the pipeline already carries), and which class the refusal is
-//! answered under — including a `MalformedQueryException` the SERVICE decides over the time
-//! range rather than over the query text, so what is asserted is the rule and not one recorded
-//! refusal.
+//! on — on the first line of the query string and on a later one — the end of the query string,
+//! the snippet syntax a query that has to select its own log groups is read as, a function the
+//! language defines no name for, a regular expression that does not compile, a field the
+//! pipeline already carries, a statement filtering its groups on an aggregate function
+//! expression and a statement that does not parse at all), which query language the refused
+//! query is written in, and which class the refusal is answered under — including a
+//! `MalformedQueryException` the SERVICE decides over the time range rather than over the query
+//! text, so what is asserted is the rule and not one recorded refusal.
 //!
 //! Every case drives the service the way a client does — `POST /` with
 //! `X-Amz-Target: Logs_20140328.StartQuery` through the router that mounts it — so a message no
@@ -28,7 +30,7 @@
 
 use serde_json::{json, Value};
 
-use crate::harness::{now_ms, Logs};
+use crate::harness::{envelope_request_id, now_ms, reported_request_id, without_sdk_envelope, Logs};
 
 /// The operation under test.
 const START: &str = "StartQuery";
@@ -54,8 +56,8 @@ const ENVELOPE_FRAMING: [&str; 5] = [
     "Proxy:",
 ];
 
-/// The header this protocol names the request a response answers in.
-const REQUEST_ID_HEADER: &str = "x-amzn-requestid";
+/// The text the clause opens with, counted in a message to show the message states ONE clause.
+const ENVELOPE_OPENING: &str = " (Service: AWSLogs; Status Code: ";
 
 /// What the sentence in front of the envelope has to be: the whole text where a row can state
 /// it, or the text it opens with where the rest of it is the compiler's own rendering of a
@@ -68,20 +70,22 @@ enum Sentence {
     Opening(&'static str),
 }
 
+/// Whether the refusal carries the modelled `QueryCompileError` detail beside its message: a
+/// refusal the COMPILER decided locates the text at fault, while one the service decides about
+/// the request has no position in the query string to point at.
+#[derive(Clone, Copy, Debug)]
+enum Detail {
+    /// The refusal carries the detail.
+    Compiled,
+    /// It carries none.
+    None,
+}
+
 /// A window in the unit `StartQuery` documents its range in ("epoch time, the number of seconds
 /// since January 1, 1970"), an hour wide and ending now.
 fn window() -> (i64, i64) {
     let now_secs = now_ms() / 1_000 + 1;
     (now_secs - 60 * 60, now_secs)
-}
-
-/// The envelope the rule requires: the status and the code the response answers with, and the
-/// request it names.
-fn expected_clause(code: &str, request_id: &str) -> String {
-    format!(
-        " (Service: AWSLogs; Status Code: {REFUSAL_STATUS}; Error Code: {code}; Request ID: \
-         {request_id}; Proxy: null)"
-    )
 }
 
 /// One refused call: the status, the parsed body, its text and the id the response reports for
@@ -92,12 +96,35 @@ async fn refused(logs: &Logs, case: &str, request: &Value) -> (u16, Value, Strin
         .unwrap_or_else(|_| panic!("case {case}: the error body is text, got {payload:?}"));
     let body: Value = serde_json::from_str(&text)
         .unwrap_or_else(|_| panic!("case {case}: the error body is JSON, got {text:?}"));
-    let reported = headers
-        .get(REQUEST_ID_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_else(|| panic!("case {case}: the response names the request it answers"))
-        .to_string();
-    (status, body, text, reported)
+    (status, body, text, reported_request_id(case, &headers))
+}
+
+/// The sentence in front of the envelope, having asserted the whole rule about the message: the
+/// envelope closes it, states the status and the code the response answers with and the id the
+/// response REPORTS for the request, and is stated exactly once.
+fn sentence_before_the_envelope(case: &str, said: &str, code: &str, reported: &str) -> String {
+    assert_eq!(
+        envelope_request_id(case, said),
+        reported,
+        "case {case}: expected the clause to state the id the response reports, got {said:?}"
+    );
+    let sentence = without_sdk_envelope(case, said, REFUSAL_STATUS, code);
+    assert_eq!(
+        said.matches(ENVELOPE_OPENING).count(),
+        1,
+        "case {case}: expected one envelope in the message, got {said:?}"
+    );
+    assert!(
+        !sentence.trim().is_empty(),
+        "case {case}: expected a sentence in front of the envelope, got {said:?}"
+    );
+    for framing in ENVELOPE_FRAMING {
+        assert!(
+            !sentence.contains(framing),
+            "case {case}: expected no {framing:?} framing in the sentence, got {sentence:?}"
+        );
+    }
+    sentence
 }
 
 /// The message a refusal reports.
@@ -118,8 +145,9 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
         .await;
     let (start, end) = window();
 
-    // (case, the request, the class it is refused under, the sentence its envelope follows)
-    let cases: Vec<(&str, Value, &str, Sentence)> = vec![
+    // (case, the request, the class it is refused under, the sentence its envelope follows,
+    // whether the refusal carries the modelled compile-error detail)
+    let cases: Vec<(&str, Value, &str, Sentence, Detail)> = vec![
         (
             "a query whose second stage is no command of the language",
             json!({
@@ -131,6 +159,21 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             MALFORMED_QUERY,
             // "fields @message | " is 18 characters, so the unknown command opens there.
             Sentence::Exact("unexpected symbol found abc at line 1 and position 18"),
+            Detail::Compiled,
+        ),
+        (
+            // The same fault further down a query string written over several lines: the place
+            // is the line the symbol is on and its position WITHIN that line.
+            "the same fault on a later line of a multi-line query string",
+            json!({
+                "logGroupName": GROUP,
+                "startTime": start,
+                "endTime": end,
+                "queryString": "fields @message\n| sort @timestamp\n| abc",
+            }),
+            MALFORMED_QUERY,
+            Sentence::Exact("unexpected symbol found abc at line 3 and position 2"),
+            Detail::Compiled,
         ),
         (
             "a query that ends where an operand was owed",
@@ -143,6 +186,7 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             MALFORMED_QUERY,
             // The compiler ran out of input at the end of a 22-character query string.
             Sentence::Exact("unexpected symbol found <EOF> at line 1 and position 22"),
+            Detail::Compiled,
         ),
         (
             // No member names the log groups, so the query string is read as the snippet that
@@ -158,6 +202,7 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
                 "Invalid syntax while using query definition snippets: unexpected symbol found \
                  fields at line 1 and position 0",
             ),
+            Detail::Compiled,
         ),
         (
             "a call to a function the language defines no name for",
@@ -169,6 +214,7 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             }),
             MALFORMED_QUERY,
             Sentence::Opening("Unrecognized function name: bogusfn ("),
+            Detail::Compiled,
         ),
         (
             "a parse command whose regular expression does not compile",
@@ -180,6 +226,7 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             }),
             MALFORMED_QUERY,
             Sentence::Opening("Compile Error - Invalid regular expression in query: "),
+            Detail::Compiled,
         ),
         (
             "a pipeline that defines a field it already carries",
@@ -192,6 +239,37 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             }),
             MALFORMED_QUERY,
             Sentence::Opening("Ephemeral field is already defined: lat "),
+            Detail::Compiled,
+        ),
+        (
+            // The OTHER query language whose statements this service compiles, which names its
+            // log groups in the statement instead of in a member: a statement filtering its
+            // groups on an aggregate function expression does not compile either, and its
+            // refusal states the compiler's rule inside the same envelope.
+            "a statement filtering its groups on an aggregate function expression",
+            json!({
+                "queryLanguage": "SQL",
+                "startTime": start,
+                "endTime": end,
+                "queryString": format!(
+                    "SELECT svc, AVG(ms) AS mean FROM `{GROUP}` GROUP BY svc HAVING AVG(ms) > 10"
+                ),
+            }),
+            MALFORMED_QUERY,
+            Sentence::Opening("No aggregation function expression allowed: filteravg(ms)>10 ("),
+            Detail::Compiled,
+        ),
+        (
+            "a statement of that language that does not parse at all",
+            json!({
+                "queryLanguage": "SQL",
+                "startTime": start,
+                "endTime": end,
+                "queryString": format!("SELECT svc, FROM `{GROUP}` WHERE"),
+            }),
+            MALFORMED_QUERY,
+            Sentence::Opening("Compile Error - "),
+            Detail::Compiled,
         ),
         (
             // The same error CLASS, decided by the service over the time range rather than
@@ -205,6 +283,9 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             }),
             MALFORMED_QUERY,
             Sentence::Opening("Query's end date and time is either before the log groups "),
+            // The fault is in the RANGE and not in the query text, so there is no position in
+            // the submitted string to point at.
+            Detail::None,
         ),
         (
             "a query window that runs backwards",
@@ -216,6 +297,7 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             }),
             INVALID_PARAMETER,
             Sentence::Opening("End time cannot be less than Start time"),
+            Detail::None,
         ),
         (
             "a query over a log group this account does not hold",
@@ -227,10 +309,11 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             }),
             NOT_FOUND,
             Sentence::Opening("Log group '/relayed/absent' does not exist for account ID "),
+            Detail::None,
         ),
     ];
 
-    for (case, request, code, sentence) in cases {
+    for (case, request, code, sentence, detail) in cases {
         let (status, body, text, reported) = refused(&logs, case, &request).await;
         assert_eq!(
             status, REFUSAL_STATUS,
@@ -242,17 +325,9 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
             "case {case}: expected {code}, got {text}"
         );
         let said = message(case, &body, &text);
-        let clause = expected_clause(code, &reported);
-        assert!(
-            said.ends_with(&clause),
-            "case {case}: expected the envelope {clause:?} stating the reported id, got {said:?}"
-        );
-        // ONE envelope, after a sentence that says what is wrong.
-        let said_sentence = said.strip_suffix(&clause).unwrap_or_default().to_string();
-        assert!(
-            !said_sentence.trim().is_empty() && !said_sentence.contains("(Service:"),
-            "case {case}: expected one sentence and one envelope, got {said:?}"
-        );
+        // ONE envelope, stating this response's own request, after a sentence that says what is
+        // wrong.
+        let said_sentence = sentence_before_the_envelope(case, &said, code, &reported);
         match sentence {
             Sentence::Exact(expected) => assert_eq!(
                 said_sentence, expected,
@@ -263,20 +338,31 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
                 "case {case}: expected a sentence opening {opening:?}, got {said_sentence:?}"
             ),
         }
-        // "Details about this error are displayed in a QueryCompileError object": where the
-        // refusal carries that detail, the detail is the diagnostic ALONE — the envelope is
-        // part of the message the service answers with and of nothing else.
-        if let Some(detail) = body["queryCompileError"]["message"].as_str() {
-            for framing in ENVELOPE_FRAMING {
+        // "Details about this error are displayed in a QueryCompileError object": a refusal the
+        // compiler decided carries that detail, and the detail is the diagnostic ALONE — the
+        // envelope is part of the message the service answers with and of nothing else.
+        let reported_detail = body["queryCompileError"]["message"].as_str();
+        match detail {
+            Detail::Compiled => {
+                let detail = reported_detail.unwrap_or_else(|| {
+                    panic!("case {case}: expected the modelled compile detail, got {text}")
+                });
+                for framing in ENVELOPE_FRAMING {
+                    assert!(
+                        !detail.contains(framing),
+                        "case {case}: expected no {framing:?} framing in the detail, got \
+                         {detail:?}"
+                    );
+                }
                 assert!(
-                    !detail.contains(framing),
-                    "case {case}: expected no {framing:?} framing in the detail, got {detail:?}"
+                    !detail.contains(&reported),
+                    "case {case}: the detail names no request, got {detail:?}"
                 );
             }
-            assert!(
-                !detail.contains(&reported),
-                "case {case}: the detail names no request, got {detail:?}"
-            );
+            Detail::None => assert!(
+                reported_detail.is_none(),
+                "case {case}: expected no compile detail, got {reported_detail:?}"
+            ),
         }
     }
 }
@@ -284,6 +370,9 @@ async fn every_refusal_states_its_sentence_inside_the_envelope_naming_this_respo
 /// RULE (the other dimension): two identical calls refused by the COMPILER state the same
 /// sentence, while each response's envelope names its OWN request — so the per-call value in a
 /// relayed message is the id the response itself reports and nothing else.
+///
+/// Both languages whose statements this service compiles are driven, so the per-call rule is not
+/// the property of one refusal site.
 #[tokio::test]
 async fn a_relayed_refusal_states_one_sentence_and_each_responses_own_request() {
     let logs = Logs::new();
@@ -291,44 +380,70 @@ async fn a_relayed_refusal_states_one_sentence_and_each_responses_own_request() 
     logs.ok("CreateLogGroup", &json!({"logGroupName": GROUP}))
         .await;
     let (start, end) = window();
-    let request = json!({
-        "logGroupName": GROUP,
-        "startTime": start,
-        "endTime": end,
-        "queryString": "fields @message | frobnicate x",
-    });
+    let families: [(&str, Value); 2] = [
+        (
+            "a stage that is no command of the pipeline language",
+            json!({
+                "logGroupName": GROUP,
+                "startTime": start,
+                "endTime": end,
+                "queryString": "fields @message | frobnicate x",
+            }),
+        ),
+        (
+            "a statement filtering its groups on an aggregate function expression",
+            json!({
+                "queryLanguage": "SQL",
+                "startTime": start,
+                "endTime": end,
+                "queryString": format!(
+                    "SELECT svc, AVG(ms) AS mean FROM `{GROUP}` GROUP BY svc HAVING AVG(ms) > 10"
+                ),
+            }),
+        ),
+    ];
 
-    let mut sentences: Vec<String> = Vec::new();
-    let mut reported_ids: Vec<String> = Vec::new();
-    for attempt in 0..3 {
-        let case = format!("call {attempt}");
-        let (status, body, text, reported) = refused(&logs, &case, &request).await;
-        assert_eq!(
-            status, REFUSAL_STATUS,
-            "case {case}: expected the refusal status, got {status} with {text}"
+    for (family, request) in families {
+        let mut sentences: Vec<String> = Vec::new();
+        let mut reported_ids: Vec<String> = Vec::new();
+        for attempt in 0..3 {
+            let case = format!("{family}, call {attempt}");
+            let (status, body, text, reported) = refused(&logs, &case, &request).await;
+            assert_eq!(
+                status, REFUSAL_STATUS,
+                "case {case}: expected the refusal status, got {status} with {text}"
+            );
+            let said = message(&case, &body, &text);
+            sentences.push(sentence_before_the_envelope(
+                &case,
+                &said,
+                MALFORMED_QUERY,
+                &reported,
+            ));
+            reported_ids.push(reported);
+        }
+        let first = sentences.first().expect("the loop ran at least once").clone();
+        assert!(
+            sentences.iter().all(|said| *said == first),
+            "case {family}: expected one sentence for the same relayed refusal, got {sentences:?}"
         );
-        let said = message(&case, &body, &text);
-        let clause = expected_clause(MALFORMED_QUERY, &reported);
-        let said_sentence = said
-            .strip_suffix(&clause)
-            .unwrap_or_else(|| {
-                panic!("case {case}: expected the envelope {clause:?}, got {said:?}")
-            })
-            .to_string();
-        sentences.push(said_sentence);
-        reported_ids.push(reported);
+        let mut distinct = reported_ids.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(
+            distinct.len(),
+            reported_ids.len(),
+            "case {family}: expected one request id per response, got {reported_ids:?}"
+        );
     }
-    let first = sentences.first().expect("the loop ran at least once").clone();
-    assert!(
-        sentences.iter().all(|said| *said == first),
-        "expected one sentence for the same relayed refusal, got {sentences:?}"
-    );
-    let mut distinct = reported_ids.clone();
-    distinct.sort();
-    distinct.dedup();
+
+    // No refused call left a query behind, so no sentence above came off a stored query.
+    let described = logs
+        .ok("DescribeQueries", &json!({"logGroupName": GROUP}))
+        .await;
     assert_eq!(
-        distinct.len(),
-        reported_ids.len(),
-        "expected one request id per response, got {reported_ids:?}"
+        described["queries"].as_array().map(Vec::len),
+        Some(0),
+        "expected the refused calls to record no query, got {described}"
     );
 }
