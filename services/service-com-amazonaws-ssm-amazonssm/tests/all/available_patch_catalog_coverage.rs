@@ -203,34 +203,34 @@ async fn every_reported_patch_carries_the_members_its_catalogue_publishes() {
         for patch in &patches {
             let product = member(patch, "Product")
                 .unwrap_or_else(|| panic!("case {case}: a patch names its product, got {patch}"));
-            // A patch the catalogue describes says what it applies to; a patch published
-            // under its vendor's own article is described by that article instead, so it
-            // names the article in its title and carries no description beside it.
-            match member(patch, "Description") {
-                Some(description) => assert!(
-                    description.contains(product),
-                    "case {case}: the description says what the patch applies to, got \
-                     {description:?}"
-                ),
-                None => {
-                    let article = member(patch, "KbNumber").unwrap_or_else(|| {
-                        panic!(
-                            "case {case}: a patch the catalogue describes by its vendor's \
-                             article names that article, got {patch}"
-                        )
-                    });
-                    let title = member(patch, "Title").unwrap_or_default();
-                    assert!(
-                        title.contains(article),
-                        "case {case}: the title of {article} names the article it is \
-                         published as, got {title:?}"
-                    );
-                }
+            // Every record of a published catalogue is described: a stand-in record of a
+            // monthly release says what it applies to, and a record published under its
+            // vendor's own article carries the prose that article publishes, which names the
+            // article in its title instead.
+            let description = member(patch, "Description").unwrap_or_else(|| {
+                panic!("case {case}: a published patch carries a description, got {patch}")
+            });
+            assert!(!description.trim().is_empty(), "case {case}: the description of a published patch is not empty, got {patch}");
+            if !description.contains(product) {
+                let article = member(patch, "KbNumber").unwrap_or_else(|| {
+                    panic!(
+                        "case {case}: a patch the vendor's own article describes names that \
+                         article, got {patch}"
+                    )
+                });
+                let title = member(patch, "Title").unwrap_or_default();
+                assert!(
+                    title.contains(article),
+                    "case {case}: the title of {article} names the article it is published \
+                     as, got {title:?}"
+                );
             }
             // "The ID of the Microsoft Security Response Center (MSRC) bulletin the patch
             // is related to. For example, `MS14-045`" (`smithy_query(query="shape",
-            // shape="Patch")`): a patch the catalogue publishes through a bulletin names it
-            // in that form, and a patch published through none names nothing.
+            // shape="Patch")`): a Windows patch carries the member either way — the bulletin
+            // in that form where one went out for it, and the EMPTY id where none did — and
+            // a patch of an operating system whose vendor publishes no bulletins carries no
+            // such member at all.
             if let Some(bulletin) = member(patch, "MsrcNumber") {
                 assert!(
                     *windows,
@@ -240,13 +240,14 @@ async fn every_reported_patch_carries_the_members_its_catalogue_publishes() {
                 let (prefix, rest) = bulletin.split_at(2.min(bulletin.len()));
                 let (year, number) = rest.split_once('-').unwrap_or_default();
                 assert!(
-                    prefix == "MS"
-                        && year.len() == 2
-                        && year.chars().all(|digit| digit.is_ascii_digit())
-                        && number.len() == 3
-                        && number.chars().all(|digit| digit.is_ascii_digit()),
-                    "case {case}: expected a bulletin id of the form MS14-045, got \
-                     {bulletin:?}"
+                    bulletin.is_empty()
+                        || (prefix == "MS"
+                            && year.len() == 2
+                            && year.chars().all(|digit| digit.is_ascii_digit())
+                            && number.len() == 3
+                            && number.chars().all(|digit| digit.is_ascii_digit())),
+                    "case {case}: expected a bulletin id of the form MS14-045 or the empty \
+                     one, got {bulletin:?}"
                 );
             }
             let kb_number = member(patch, "KbNumber");

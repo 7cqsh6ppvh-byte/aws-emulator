@@ -85,13 +85,19 @@ const EBS_SNAPSHOT: Option<&str> = Some("/AWS::EC2::Snapshot");
 /// is visibly the catalogue's stand-in rather than a per-document claim, and it is identical
 /// in every account, every Region and every run of the emulator, so a restart cannot move
 /// it.
+///
+/// An entry's date is therefore either the one the catalogue publishes for that document or
+/// THIS stand-in: a value read off a clock is no publication date at all, so an entry whose
+/// published date this crate does not hold carries the stand-in rather than an instant some
+/// run of the emulator happened to read.
 const CATALOGUE_PUBLISHED_MILLIS: u64 = 1_451_606_400_000;
 
 /// A catalogue entry whose body this crate AUTHORS: the name, the type, the body const, the
-/// publication date the recorded catalogue pins for it, and the target type the catalogue
-/// names (or `None`).
+/// publication date the catalogue holds for it ([`CATALOGUE_PUBLISHED_MILLIS`] where this
+/// crate does not hold that document's own), and the target type the catalogue names (or
+/// `None`).
 macro_rules! authored {
-    ($name:expr, $type:expr, $content:expr, $millis:literal, $target:expr) => {
+    ($name:expr, $type:expr, $content:expr, $millis:expr, $target:expr) => {
         PublishedDocument {
             name: $name,
             document_type: $type,
@@ -353,7 +359,7 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         patch_runs::RUN_PATCH_BASELINE_DOCUMENT,
         COMMAND,
         patch_runs::RUN_PATCH_BASELINE,
-        1_786_631_569_844,
+        CATALOGUE_PUBLISHED_MILLIS,
         EC2_INSTANCE
     ),
     authored!(
@@ -381,7 +387,7 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         "AWS-InstallWindowsUpdates",
         COMMAND,
         published_command_documents::INSTALL_WINDOWS_UPDATES,
-        1_781_017_685_843,
+        CATALOGUE_PUBLISHED_MILLIS,
         None
     ),
     authored!(
@@ -423,7 +429,7 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         "AWS-ApplyAnsiblePlaybooks",
         COMMAND,
         published_command_documents::APPLY_ANSIBLE_PLAYBOOKS,
-        1_758_834_443_390,
+        1_568_312_907_315,
         None
     ),
     authored!(
@@ -437,7 +443,7 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         "AWS-RunInspecChecks",
         COMMAND,
         published_command_documents::RUN_INSPEC_CHECKS,
-        1_758_834_488_387,
+        CATALOGUE_PUBLISHED_MILLIS,
         None
     ),
     // The session documents Session Manager starts a session with: the ones the recorded
@@ -482,7 +488,7 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         "AWS-StartEC2Instance",
         AUTOMATION,
         published_automation_runbooks::START_EC2_INSTANCE,
-        1_782_421_644_712,
+        CATALOGUE_PUBLISHED_MILLIS,
         EC2_INSTANCE
     ),
     authored!(
@@ -531,14 +537,14 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         "AWS-UpdateLinuxAmi",
         AUTOMATION,
         published_automation_runbooks::UPDATE_LINUX_AMI,
-        1_775_747_623_945,
+        CATALOGUE_PUBLISHED_MILLIS,
         None
     ),
     authored!(
         "AWS-PatchInstanceWithRollback",
         AUTOMATION,
         published_automation_runbooks::PATCH_INSTANCE_WITH_ROLLBACK,
-        1_761_232_679_723,
+        CATALOGUE_PUBLISHED_MILLIS,
         EC2_INSTANCE
     ),
     authored!(
@@ -551,10 +557,21 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
     // The rest of the `AWS-*` family: the Automation runbooks of the "Systems Manager
     // Automation runbook reference", the command documents of the command-document
     // reference, the Session Manager session document and the Change Manager change
-    // template. The type of each is the one its own reference entry gives it.
-    runbook!("AWS-ASGEnterStandby", EC2_INSTANCE),
-    runbook!("AWS-ASGExitStandby", EC2_INSTANCE),
-    runbook!("AWS-AddOpsItemDedupStringToEventBridgeRule"),
+    // template. The type of each is the one its own reference entry gives it, and the ones
+    // the recorded catalogue pins a publication date for carry that date.
+    runbook!(
+        "AWS-ASGEnterStandby",
+        EC2_INSTANCE,
+        1_518_661_792_370,
+        &[]
+    ),
+    runbook!("AWS-ASGExitStandby", EC2_INSTANCE, 1_518_661_798_115, &[]),
+    runbook!(
+        "AWS-AddOpsItemDedupStringToEventBridgeRule",
+        None,
+        1_620_236_550_997,
+        &[]
+    ),
     runbook!("AWS-ArchiveEBSVolumeSnapshots"),
     runbook!("AWS-ArchiveS3BucketToIntelligentTiering", S3_BUCKET),
     runbook!("AWS-AttachEBSVolume"),
@@ -1732,6 +1749,10 @@ const INSTANCE_MANAGEMENT: &str = "InstanceManagement";
 /// the ones that stop, start, resize or terminate billed capacity.
 const COST_MANAGEMENT: &str = "CostManagement";
 
+/// The `CategoryEnum` of a document whose use is patching a managed node — applying or
+/// scanning against a patch baseline, and finding or installing the vendor's updates.
+const PATCH_MANAGEMENT: &str = "PatchManagement";
+
 /// The `CategoryEnum` of a document whose use is applying a configuration-management tool's
 /// own content — an Ansible playbook, a Chef recipe, a PowerShell DSC MOF, a Salt state —
 /// to a managed node.
@@ -1781,6 +1802,21 @@ const PUBLISHED_DOCUMENT_CATEGORIES: &[(&str, &[&str])] = &[
     ("AWS-ApplyDSCMofs", &[CONFIGURATION_MANAGEMENT]),
     ("AWS-RunAnsiblePlaybook", &[CONFIGURATION_MANAGEMENT]),
     ("AWS-RunSaltState", &[CONFIGURATION_MANAGEMENT]),
+    // The patch-management family: `AWS-ApplyPatchBaseline`' category is the one the
+    // recorded catalogue pins, and the other entries here patch a node the same way — they
+    // scan or apply a baseline, or find and install the vendor's updates.
+    ("AWS-ApplyPatchBaseline", &[PATCH_MANAGEMENT]),
+    ("AWS-RunPatchBaseline", &[PATCH_MANAGEMENT]),
+    ("AWS-RunPatchBaselineAssociation", &[PATCH_MANAGEMENT]),
+    ("AWS-RunPatchBaselineWithHooks", &[PATCH_MANAGEMENT]),
+    ("AWS-FindWindowsUpdates", &[PATCH_MANAGEMENT]),
+    ("AWS-InstallWindowsUpdates", &[PATCH_MANAGEMENT]),
+    ("AWS-InstallMissingWindowsUpdates", &[PATCH_MANAGEMENT]),
+    ("AWS-ConfigureWindowsUpdate", &[PATCH_MANAGEMENT]),
+    (
+        "AWS-PatchInstanceWithRollback",
+        &[PATCH_MANAGEMENT, INSTANCE_MANAGEMENT],
+    ),
 ];
 
 /// The platforms Systems Manager publishes a catalogue document for, for every entry whose
@@ -1800,6 +1836,19 @@ const PUBLISHED_DOCUMENT_PLATFORM_TYPES: &[(&str, &[&str])] = &[
     // Windows and Linux nodes, and for no other platform.
     ("AWS-ApplyChefRecipes", &["Windows", "Linux"]),
     ("AWS-RunInspecChecks", &["Windows", "Linux"]),
+    // The documents that drive the WINDOWS UPDATE client — applying a patch baseline to a
+    // Windows node, configuring the update client, and finding or installing its updates —
+    // which the command-document reference documents for Windows nodes alone.
+    ("AWS-ApplyPatchBaseline", &["Windows"]),
+    ("AWS-ConfigureWindowsUpdate", &["Windows"]),
+    ("AWS-InstallMissingWindowsUpdates", &["Windows"]),
+    ("AWS-InstallWindowsUpdates", &["Windows"]),
+    // Installing an MSI application and a PowerShell module are Windows-only too.
+    ("AWS-InstallApplication", &["Windows"]),
+    ("AWS-InstallPowerShellModule", &["Windows"]),
+    // The Docker engine the container document configures is published for Windows and
+    // Linux nodes, and for no other platform.
+    ("AWS-ConfigureDocker", &["Windows", "Linux"]),
 ];
 
 /// The classifications the catalogue publishes the document `name` under, as `CategoryEnum`

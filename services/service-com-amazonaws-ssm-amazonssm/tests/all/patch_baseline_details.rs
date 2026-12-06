@@ -1661,22 +1661,30 @@ async fn an_effective_patch_read_reports_the_published_catalogue() {
         kbs.len()
     );
     for kb in &unique_kbs {
-        let products: Vec<&str> = catalogue
+        // One article is published once per product AND ARCHITECTURE it applies to, so the
+        // catalogue may hold several records of one article for one product, and several
+        // products under one title — each record under its own id (asserted above), and no
+        // two of them naming the same product under the same title.
+        let records: Vec<(&str, &str)> = catalogue
             .iter()
             .filter(|entry| &kb_number(case, entry) == kb)
             .map(|entry| {
-                patch_member(case, entry, "Product")
-                    .as_str()
-                    .unwrap_or_default()
+                (
+                    patch_member(case, entry, "Product")
+                        .as_str()
+                        .unwrap_or_default(),
+                    patch_member(case, entry, "Title").as_str().unwrap_or_default(),
+                )
             })
             .collect();
-        let mut distinct = products.clone();
+        let mut distinct = records.clone();
         distinct.sort_unstable();
         distinct.dedup();
         assert_eq!(
             distinct.len(),
-            products.len(),
-            "case {case}: {kb} names one record per product it applies to, got {products:?}"
+            records.len(),
+            "case {case}: {kb} names one record per product and architecture it applies to, \
+             got {records:?}"
         );
     }
 
@@ -1973,8 +1981,9 @@ async fn the_patches_a_baseline_names_carry_the_state_it_named() {
                  {entry}"
             );
             assert!(
-                !entry["PatchStatus"]["ApprovalDate"].is_null(),
-                "case {case}: the date it was approved on is reported, got {entry}"
+                entry["PatchStatus"]["ApprovalDate"].is_null(),
+                "case {case}: a patch approved by NAME was approved by no rule, so no \
+                 approval date is reported for it, got {entry}"
             );
         }
         for kb in rejected {

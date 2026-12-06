@@ -78,30 +78,25 @@ const BULLETIN_RECORDS: &[(&str, &str)] = &[
 /// catalogue publishes under each, and the spelling it is named in.
 const NAMED_ROWS: &[NamedRow] = &[
     NamedRow {
-        case: "an article published for one product",
+        case: "an article published for two products",
         named: "KB972455",
-        records: &[("KB972455", "WindowsServer2008R2")],
+        records: &[
+            ("KB972455", "Windows7"),
+            ("KB972455", "WindowsServer2008R2"),
+        ],
     },
     NamedRow {
-        case: "an article published for two products",
-        named: "KB2032276",
+        case: "an article published for two products and three architectures",
+        named: "KB976932",
         records: &[
-            ("KB2032276", "Windows7"),
-            ("KB2032276", "WindowsServer2008R2"),
+            ("KB976932", "Windows7"),
+            ("KB976932", "WindowsServer2008R2"),
         ],
     },
     NamedRow {
         case: "an article named in lower case",
         named: "kb4493132",
         records: &[("KB4493132", "Windows7")],
-    },
-    NamedRow {
-        case: "a bulletin covering two products",
-        named: "MS10-043",
-        records: &[
-            ("KB2032276", "Windows7"),
-            ("KB2032276", "WindowsServer2008R2"),
-        ],
     },
     NamedRow {
         case: "a bulletin covering several product lines",
@@ -243,8 +238,9 @@ async fn a_baseline_makes_the_published_updates_it_approves_by_name_effective() 
                  got {entry}"
             );
             assert!(
-                !entry["PatchStatus"]["ApprovalDate"].is_null(),
-                "case {case}: the date it was approved on is reported, got {entry}"
+                entry["PatchStatus"]["ApprovalDate"].is_null(),
+                "case {case}: a patch approved by NAME was approved by no rule, so no \
+                 approval date is reported for it, got {entry}"
             );
         }
 
@@ -274,8 +270,9 @@ async fn a_baseline_rejects_the_published_updates_it_names() {
                 "OperatingSystem": WINDOWS,
                 // A list that rejects patches cannot be the only one a baseline carries:
                 // "Approved Patches and Approval Rule, at least one must be non empty", so
-                // the approved list names an article of another product line.
-                "ApprovedPatches": ["KB976932"],
+                // the approved list names an article of another product line, which no row
+                // rejects.
+                "ApprovedPatches": ["KB2999226"],
                 "RejectedPatches": [row.named],
             }),
         )
@@ -328,7 +325,7 @@ async fn a_baseline_rejects_the_published_updates_it_names() {
             .collect();
         assert_eq!(
             approved,
-            expected_records(&[("KB976932", "Windows7")]),
+            expected_records(&[("KB2999226", "Windows8.1")]),
             "case {case}: the approved list still names its own record, got {entries:?}"
         );
     }
@@ -342,14 +339,16 @@ async fn an_effective_entry_reports_the_published_record_of_the_catalogue() {
     let router = router();
 
     // Rows spanning an update published through a bulletin, one published through none, and
-    // a product line the issue's own reads did not name.
-    let rows: &[(&str, &str, Option<&str>)] = &[
-        ("an update published through a bulletin", "KB2032276", Some("MS10-043")),
-        ("an update published through none", "KB972455", None),
+    // a product line the issue's own reads did not name. A Windows record carries the
+    // bulletin member either way: the bulletin id where one went out for it, and the EMPTY
+    // id where none did.
+    let rows: &[(&str, &str, &str)] = &[
+        ("an update published through a bulletin", "KB4012215", "MS17-010"),
+        ("an update published through none", "KB972455", ""),
         (
             "an update of another product line",
             "KB4012216",
-            Some("MS17-010"),
+            "MS17-010",
         ),
     ];
 
@@ -409,7 +408,7 @@ async fn an_effective_entry_reports_the_published_record_of_the_catalogue() {
             );
             assert_eq!(
                 member(patch, "MsrcNumber"),
-                *bulletin,
+                Some(*bulletin),
                 "case {case}: the entry names the bulletin the update went out in, got {patch}"
             );
 

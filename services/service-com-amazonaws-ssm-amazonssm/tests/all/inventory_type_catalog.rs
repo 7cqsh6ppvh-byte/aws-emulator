@@ -67,7 +67,7 @@ const CUSTOM_TYPE: &str = "Custom:RackInfo";
 /// AWS:InstanceInformation, AWS:Network, and AWS:WindowsUpdate") and the rest of the catalog
 /// the AWS Systems Manager User Guide tabulates under "Metadata collected by Systems Manager
 /// Inventory".
-const PUBLISHED_TYPES: [&str; 15] = [
+const PUBLISHED_TYPES: [&str; 16] = [
     "AWS:AWSComponent",
     "AWS:Application",
     "AWS:ComplianceItem",
@@ -76,6 +76,7 @@ const PUBLISHED_TYPES: [&str; 15] = [
     "AWS:InstanceDetailedInformation",
     "AWS:InstanceInformation",
     "AWS:Network",
+    "AWS:PatchCompliance",
     "AWS:PatchSummary",
     "AWS:ResourceGroup",
     "AWS:Service",

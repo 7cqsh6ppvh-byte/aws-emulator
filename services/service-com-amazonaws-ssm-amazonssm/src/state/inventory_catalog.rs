@@ -9,7 +9,7 @@
 //! names start with Amazon Web Services. … Default inventory item types include the
 //! following: `AWS:AWSComponent`, `AWS:Application`, `AWS:InstanceInformation`, `AWS:Network`,
 //! and `AWS:WindowsUpdate`" (`InventoryItemSchema$TypeName`), of which that doc names five of
-//! the fifteen. The catalog below is that published set: one entry per type, with the
+//! the sixteen. The catalog below is that published set: one entry per type, with the
 //! attribute list and the schema version Systems Manager publishes for it (AWS Systems Manager
 //! User Guide, "Metadata collected by Systems Manager Inventory", which tabulates each type's
 //! attributes; `AWS:InstanceInformation`'s own attributes are the ones a node's inventory item
@@ -23,8 +23,9 @@
 //! every other published type has collected nothing here.
 //!
 //! PROVISIONAL ENTRIES: the attribute lists of `AWS:AWSComponent`, `AWS:Application`,
-//! `AWS:ComplianceItem`, `AWS:File`, `AWS:InstanceDetailedInformation` and
-//! `AWS:InstanceInformation` are the published ones, confirmed against a recorded schema read.
+//! `AWS:ComplianceItem`, `AWS:File`, `AWS:InstanceDetailedInformation`,
+//! `AWS:InstanceInformation` and `AWS:PatchCompliance` are the published ones, confirmed
+//! against a recorded schema read.
 //! The lists of `AWS:ComplianceSummary`, `AWS:Network`, `AWS:PatchSummary` and
 //! `AWS:WindowsRole` are reconstructed from the same published documentation and are NOT
 //! confirmed against a recorded read, so each of their consts says so: a later correction is a
@@ -248,6 +249,23 @@ const NETWORK_ATTRIBUTES: &[&str] = &[
     "IPV6",
 ];
 
+/// The attributes of `AWS:PatchCompliance`: one patch the last patch operation on the node
+/// reported on — the update's own title and Knowledge Base id, what kind of update it is,
+/// how severe it is, which patch state the node left it in and when it was installed.
+///
+/// The whole published list, in the order the published schema states it (RECORDED
+/// BEHAVIOUR: corpus `simparity-wire-aws-v1`, fixture `ssm-catalog-get-inventory-schema`
+/// step `task#1`, whose `AWS:PatchCompliance` entry reports these six attributes at schema
+/// version 1.0).
+const PATCH_COMPLIANCE_ATTRIBUTES: &[&str] = &[
+    "Title",
+    "KBId",
+    "Classification",
+    "Severity",
+    "State",
+    "InstalledTime",
+];
+
 /// The attributes of `AWS:PatchSummary`: the result of the last patch operation on the node —
 /// the baseline and snapshot it ran against, the counts in each patch state, and when it ran.
 /// PROVISIONAL (see the module docs).
@@ -330,9 +348,24 @@ const COMPLIANCE_SUMMARY_COUNTS: &[&str] = NO_NUMBERS;
 
 /// The attributes of `AWS:PatchSummary` whose values are numbers: how many patches the last
 /// patch operation left in each state.
-/// See [`COMPLIANCE_SUMMARY_COUNTS`]: `AWS:PatchSummary`'s own counts are reported with the
-/// text data type too.
-const PATCH_SUMMARY_COUNTS: &[&str] = NO_NUMBERS;
+///
+/// The published schema reports these with the NUMBER data type (RECORDED BEHAVIOUR: corpus
+/// `simparity-wire-aws-v1`, fixture `ssm-catalog-get-inventory-schema` step `task#1`, whose
+/// patch roll-up entry carries its counters as numbers), unlike the compliance roll-up's
+/// counts ([`COMPLIANCE_SUMMARY_COUNTS`]).
+const PATCH_SUMMARY_COUNTS: &[&str] = &[
+    "InstalledCount",
+    "InstalledOtherCount",
+    "InstalledPendingRebootCount",
+    "InstalledRejectedCount",
+    "MissingCount",
+    "FailedCount",
+    "UnreportedNotApplicableCount",
+    "NotApplicableCount",
+    "CriticalNonCompliantCount",
+    "SecurityNonCompliantCount",
+    "OtherNonCompliantCount",
+];
 
 /// The attribute of `AWS:File` whose value is a number: the file's size in bytes, which the
 /// published schema reports with the TEXT data type
@@ -350,11 +383,11 @@ const INSTANCE_DETAILED_INFORMATION_NUMBERS: &[&str] =
 /// reported with the text data type.
 ///
 /// This is what a published type reports even for an attribute whose values READ as numbers:
-/// the recorded catalog carries a file's `Size` and a compliance or patch roll-up's counts as
+/// the recorded catalog carries a file's `Size` and a compliance roll-up's counts as
 /// text, and the NUMBER data type is published for the processor counts and clock speed of
-/// `AWS:InstanceDetailedInformation` ([`INSTANCE_DETAILED_INFORMATION_NUMBERS`]) and for a
-/// CUSTOM type's attributes whose items report numbers
-/// ([`super::custom_inventory::custom_type_schema`]).
+/// `AWS:InstanceDetailedInformation` ([`INSTANCE_DETAILED_INFORMATION_NUMBERS`]), for the
+/// patch roll-up's counters ([`PATCH_SUMMARY_COUNTS`]) and for a CUSTOM type's attributes
+/// whose items report numbers ([`super::custom_inventory::custom_type_schema`]).
 const NO_NUMBERS: &[&str] = &[];
 
 /// The inventory types Systems Manager publishes, in ascending type-name order — the order a
@@ -409,6 +442,12 @@ pub const PUBLISHED_INVENTORY_TYPES: &[PublishedInventoryType] = &[
         type_name: "AWS:Network",
         version: "1.0",
         attributes: NETWORK_ATTRIBUTES,
+        numeric_attributes: NO_NUMBERS,
+    },
+    PublishedInventoryType {
+        type_name: "AWS:PatchCompliance",
+        version: "1.0",
+        attributes: PATCH_COMPLIANCE_ATTRIBUTES,
         numeric_attributes: NO_NUMBERS,
     },
     PublishedInventoryType {

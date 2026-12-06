@@ -183,11 +183,41 @@ const RELEASE_WEEK: u32 = 2;
 /// `2025-11-09T18:00:00Z`"), which is a Tuesday.
 const RELEASE_WEEKDAY: ::chrono::Weekday = ::chrono::Weekday::Tue;
 
-/// The hour of that day, UTC, a release is published at, from the same example instant
-/// (`2025-11-09T18:00:00Z`). "Patch Manager evaluates patch release dates using
-/// Coordinated Universal Time (UTC)" (`PatchRule$ApproveAfterDays`), so the catalogue
-/// holds its release instants in UTC too.
-const RELEASE_HOUR_UTC: u32 = 18;
+/// The hour of the day, in the vendor's OWN time zone, a release is published at: the
+/// catalogue publishes a release at ten in the morning where the vendor publishes it from,
+/// which is what the model's own example instant reads as
+/// (`PatchRule$ApproveAfterDays`: "If a patch is released at `2025-11-09T18:00:00Z`", ten in
+/// the morning Pacific standard time) — and what the release instants of the records this
+/// crate holds the published catalogue's own data for read as, on either side of the
+/// daylight-saving boundary ([`published_release_instant`]).
+const RELEASE_HOUR_LOCAL: u32 = 10;
+
+/// The time zone the vendor publishes its releases from, named so the ZONE DATABASE carries
+/// its offset and its daylight-saving boundaries — the way every other zone of this crate is
+/// read ([`super::change_calendar`]'s civil-time reader and
+/// [`super::maintenance_windows`]'s schedule zone).
+const RELEASE_ZONE: ::chrono_tz::Tz = ::chrono_tz::America::Los_Angeles;
+
+/// The instant the catalogue publishes a release of the day `year`-`month`-`day` at:
+/// [`RELEASE_HOUR_LOCAL`] in [`RELEASE_ZONE`], read in UTC the way every release date of this
+/// catalogue is ("Patch Manager evaluates patch release dates using Coordinated Universal
+/// Time (UTC)", `PatchRule$ApproveAfterDays`), or `None` for a day that names no instant in
+/// that zone.
+///
+/// A release published while that zone observes daylight saving is an hour earlier in UTC
+/// than one published outside it, which is why the instant is worked out from the day in the
+/// zone rather than carried as a fixed hour of UTC.
+pub fn published_release_instant(year: i32, month: u32, day: u32) -> Option<SystemTime> {
+    let local = ::chrono::NaiveDate::from_ymd_opt(year, month, day)?
+        .and_hms_opt(RELEASE_HOUR_LOCAL, 0, 0)?;
+    // A civil time the zone's offset change leaves AMBIGUOUS resolves to the earlier of its
+    // two instants, and one the zone skips names none — the reading `chrono` gives a local
+    // time, so no offset is invented for either case.
+    let published = ::chrono::TimeZone::from_local_datetime(&RELEASE_ZONE, &local).earliest()?;
+    Some(SystemTime::from(
+        published.with_timezone(&::chrono::Utc),
+    ))
+}
 
 /// How long a day is, which is the unit `ApproveAfterDays` counts in: "the number of days
 /// after the release date of each patch matched by the rule that the patch is marked as
@@ -271,9 +301,10 @@ pub struct PublishedPatch {
     pub content_url: Option<String>,
     /// "The ID of the Microsoft Security Response Center (MSRC) bulletin the patch is
     /// related to. For example, `MS14-045`" (`Patch$MsrcNumber`): the bulletin a patch is
-    /// published through, and `None` for a patch related to none — which is every patch of
-    /// this catalogue, because it publishes its updates one article at a time
-    /// ([`KB_ARTICLE_URL`]) rather than through numbered bulletins.
+    /// published through, EMPTY for a Windows record related to none
+    /// ([`windows_msrc_number`]), and `None` for a patch of an operating system whose
+    /// vendor publishes no bulletins at all, since the member "applies to Windows patches
+    /// only".
     pub msrc_number: Option<String>,
     /// "The date the patch was released" (`Patch$ReleaseDate`): the instant of the
     /// monthly release this patch belongs to.
@@ -416,6 +447,11 @@ impl PublishedPatch {
     /// patch back by it.
     fn is_named_by(&self, value: &str) -> bool {
         let value = value.trim();
+        // A name that is empty names no patch, so the empty bulletin id a record related to
+        // no bulletin carries ([`windows_msrc_number`]) is named by nothing.
+        if value.is_empty() {
+            return false;
+        }
         self.id.eq_ignore_ascii_case(value)
             || self
                 .kb_number
@@ -588,22 +624,28 @@ fn published_windows_update(update: &PublishedWindowsUpdate) -> Option<Published
             && group.products.contains(&update.product)
     })?;
     let (year, month, day) = update.released;
-    // "Patch Manager evaluates patch release dates using Coordinated Universal Time (UTC)"
-    // (`PatchRule$ApproveAfterDays`), so the day the vendor published this update on is
-    // read in UTC, at the hour a release is published at ([`RELEASE_HOUR_UTC`]).
-    let released = ::chrono::NaiveDate::from_ymd_opt(year, month, day)?
-        .and_hms_opt(RELEASE_HOUR_UTC, 0, 0)?
-        .and_utc();
+    // The instant the catalogue publishes the release of that day at
+    // ([`published_release_instant`]), read in UTC the way every release date of this
+    // catalogue is: "Patch Manager evaluates patch release dates using Coordinated Universal
+    // Time (UTC)" (`PatchRule$ApproveAfterDays`).
+    let released = published_release_instant(year, month, day)?;
     Some(PublishedPatch {
-        id: published_update_id(update.product, update.kb_number),
+        // The catalogue's own id for the record where this crate holds the published one,
+        // and the derived id for a record it does not ([`published_update_id`]).
+        id: update
+            .id
+            .map_or_else(
+                || published_update_id(update.product, update.kb_number),
+                str::to_string,
+            ),
         kb_number: Some(update.kb_number.to_string()),
         title: update.title.to_string(),
-        // The vendor publishes this update as an article carrying a title; the catalogue
-        // describes it by nothing beside it.
-        description: None,
+        // The prose the vendor publishes for the article, which every record of the
+        // published catalogue carries.
+        description: Some(update.description.to_string()),
         content_url: Some(kb_article_url(update.kb_number)),
-        msrc_number: update.msrc_number.map(str::to_string),
-        release_date: SystemTime::from(released),
+        msrc_number: Some(windows_msrc_number(update.msrc_number)),
+        release_date: released,
         vendor: Some(WINDOWS_VENDOR.to_string()),
         product_family: (!group.product_family.is_empty())
             .then(|| group.product_family.to_string()),
@@ -636,6 +678,19 @@ fn kb_article_url(kb_number: &str) -> String {
         "{KB_ARTICLE_URL}{}",
         kb_number.strip_prefix("KB").unwrap_or(kb_number)
     )
+}
+
+/// What a Windows record of the catalogue reports for "the ID of the Microsoft Security
+/// Response Center (MSRC) bulletin the patch is related to. For example, `MS14-045`"
+/// (`Patch$MsrcNumber`): the bulletin the update was published through, and the EMPTY value
+/// for a record related to no bulletin — the member is reported either way, because what the
+/// catalogue publishes for a Windows record is a bulletin id that may be empty rather than
+/// no bulletin member at all (RECORDED BEHAVIOUR: corpus `simparity-wire-aws-v1`, fixtures
+/// `ssm-catalog-describe-available-patches` and
+/// `ssm-describe-effective-patches-for-new-baseline`, whose records carry `MsrcNumber ""`
+/// wherever no bulletin rates the update).
+fn windows_msrc_number(bulletin: Option<&str>) -> String {
+    bulletin.unwrap_or_default().to_string()
 }
 
 /// Which of the patches published for `baseline`'s operating system that baseline makes
@@ -701,9 +756,15 @@ fn effective_patch(
             // (`CreatePatchBaseline$ApprovedPatchesComplianceLevel`) — the level the
             // baseline assigns the patches it approves by naming them.
             compliance_level: Some(baseline.approved_patches_compliance_level.clone()),
-            // The patch was approved when the write that named it ran: nothing has to
-            // elapse for a patch a baseline approves explicitly.
-            approval_date: Some(baseline.modified_date),
+            // "The date the patch was approved (or will be approved if the status is
+            // `PENDING_APPROVAL`)" (`PatchStatus$ApprovalDate`) is the date a RULE of the
+            // baseline approves the patch on: a patch the baseline approves by naming it
+            // was approved by no rule, so no approval date is reported for it (RECORDED
+            // BEHAVIOUR: corpus `simparity-wire-aws-v1`, fixtures
+            // `ssm-create-patch-baseline-and-inspect-patches` and
+            // `ssm-patch-baseline-create-describe-effective-delete`, whose explicitly
+            // approved entries carry a compliance level and no approval date).
+            approval_date: None,
         });
     }
 
@@ -846,10 +907,9 @@ fn monthly_release(months_from_zero: i64) -> Option<MonthlyRelease> {
     let weekday = ::chrono::Datelike::weekday(&first);
     let to_first = (RELEASE_WEEKDAY.num_days_from_monday() + 7 - weekday.num_days_from_monday()) % 7;
     let day = 1 + to_first + 7 * (RELEASE_WEEK - 1);
-    let date = ::chrono::NaiveDate::from_ymd_opt(year, month, day)?;
-    let at = date.and_hms_opt(RELEASE_HOUR_UTC, 0, 0)?.and_utc();
+    let at = published_release_instant(year, month, day)?;
     Some(MonthlyRelease {
-        at: SystemTime::from(at),
+        at,
         month_ordinal: u64::try_from(months_from_zero).ok()?,
         year,
         month,
@@ -966,9 +1026,10 @@ fn published_patch(
             package.zip(package_version.as_deref()),
         )),
         content_url,
-        // No patch of this catalogue is published through a numbered bulletin, so none is
-        // related to one to name.
-        msrc_number: None,
+        // No stand-in record of this catalogue is published through a numbered bulletin, so
+        // a Windows record of one reports the empty bulletin id a record related to none
+        // carries ([`windows_msrc_number`]).
+        msrc_number: windows.then(|| windows_msrc_number(None)),
         release_date: release.at,
         vendor,
         product_family: (!group.product_family.is_empty())

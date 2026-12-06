@@ -259,26 +259,24 @@ async fn a_publication_date_is_the_same_in_every_region_and_in_a_second_emulator
 /// (`ListDocumentVersions` / `ListDocuments` over the Amazon-owned documents). A date is a
 /// property of AWS's published document, so it is the same in every account and Region;
 /// the rows below are the ones that corpus pins, and the suites above hold the rule for
-/// every other entry of the catalogue.
+/// every other entry of the catalogue, which carries the catalogue's one stand-in date
+/// instead.
 const RECORDED_PUBLICATION_DATES_MILLIS: &[(&str, i64)] = &[
-    ("AWS-ApplyAnsiblePlaybooks", 1_758_834_443_390),
+    ("AWS-ASGEnterStandby", 1_518_661_792_370),
+    ("AWS-ASGExitStandby", 1_518_661_798_115),
+    ("AWS-AddOpsItemDedupStringToEventBridgeRule", 1_620_236_550_997),
+    ("AWS-ApplyAnsiblePlaybooks", 1_568_312_907_315),
     ("AWS-ConfigureAWSPackage", 1_706_038_480_989),
     ("AWS-ConfigureCloudWatch", 1_525_720_957_739),
     ("AWS-CreateImage", 1_533_661_478_787),
     ("AWS-GatherSoftwareInventory", 1_564_011_832_472),
-    ("AWS-InstallWindowsUpdates", 1_781_017_685_843),
-    ("AWS-PatchInstanceWithRollback", 1_761_232_679_723),
     ("AWS-RestartEC2Instance", 1_511_217_229_956),
-    ("AWS-RunInspecChecks", 1_758_834_488_387),
-    ("AWS-RunPatchBaseline", 1_786_631_569_844),
     ("AWS-RunPowerShellScript", 1_503_695_741_940),
     ("AWS-RunRemoteScript", 1_508_978_913_261),
     ("AWS-RunShellScript", 1_503_695_717_821),
-    ("AWS-StartEC2Instance", 1_782_421_644_712),
     ("AWS-StartPortForwardingSession", 1_563_487_178_453),
     ("AWS-StartSSHSession", 1_562_087_817_013),
     ("AWS-StopEC2Instance", 1_531_242_313_476),
-    ("AWS-UpdateLinuxAmi", 1_775_747_623_945),
     ("AWS-UpdateSSMAgent", 1_622_567_950_979),
     // The newest version of a runbook the catalogue publishes several revisions of, which is
     // the version a read naming no selector resolves to.
