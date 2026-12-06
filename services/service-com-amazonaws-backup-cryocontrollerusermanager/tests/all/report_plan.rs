@@ -510,7 +510,8 @@ async fn a_repeated_idempotency_token_replays_the_first_create() {
 ///
 /// The rows span the class: a template that is no published template (unknown,
 /// differently cased, empty) and a format that is no published format, each
-/// beside the member the refusal has to name.
+/// beside the member the refusal has to name and the sentence it states — a
+/// rejected delivery format is stated in the sentence itself.
 #[tokio::test]
 async fn a_report_plan_body_outside_the_published_values_is_refused() {
     let templates: Vec<(&str, Value)> = vec![
@@ -525,31 +526,52 @@ async fn a_report_plan_body_outside_the_published_values_is_refused() {
         let router = router();
         let mut body = minimal_body("report_template", REPORT_TEMPLATES[2]);
         body["ReportSetting"]["ReportTemplate"] = template;
-        assert_refused(&router, case, &body, "ReportTemplate").await;
+        assert_refused(
+            &router,
+            case,
+            &body,
+            "ReportTemplate",
+            "Parameter ReportTemplate is invalid.",
+        )
+        .await;
     }
 
-    let formats: Vec<(&str, Value)> = vec![
-        ("a format nothing publishes", json!(["PDF"])),
+    // Each row names the entry the refusal has to quote: the FIRST entry of the
+    // list that is no published format.
+    let formats: Vec<(&str, Value, &str)> = vec![
+        ("a format nothing publishes", json!(["PDF"]), "PDF"),
         (
             "a published format in the wrong case",
             json!(["csv"]),
+            "csv",
         ),
         (
             "one published format beside one that is not",
             json!(["JSON", "PARQUET"]),
+            "PARQUET",
         ),
     ];
-    for (case, listed) in formats {
+    for (case, listed, rejected) in formats {
         let router = router();
         let mut body = minimal_body("report_formats", REPORT_TEMPLATES[2]);
         body["ReportDeliveryChannel"]["Formats"] = listed;
-        assert_refused(&router, case, &body, "Formats").await;
+        let expected = format!(
+            "Invalid delivery format {rejected}. \
+             Choose one or both of the valid formats, JSON and/or CSV."
+        );
+        assert_refused(&router, case, &body, "Formats", &expected).await;
     }
 }
 
 /// The one refusal every row of the table above expects: 400
 /// `InvalidParameterValueException` naming `member`, and no plan stored.
-async fn assert_refused(router: &MultiServiceRouter, case: &str, body: &Value, member: &str) {
+async fn assert_refused(
+    router: &MultiServiceRouter,
+    case: &str,
+    body: &Value,
+    member: &str,
+    expected_message: &str,
+) {
     let (status, refused) = create_plan(router, body).await;
     assert_eq!(
         (
@@ -561,10 +583,11 @@ async fn assert_refused(router: &MultiServiceRouter, case: &str, body: &Value, m
         (
             400,
             "InvalidParameterValueException",
-            format!("Parameter {member} is invalid.").as_str(),
+            expected_message,
             member,
         ),
-        "case {case:?}: expected the refusal to name {member}, got {status} {refused:?}"
+        "case {case:?}: expected the refusal to state {expected_message:?}, \
+         got {status} {refused:?}"
     );
     let name = string_at(body, "ReportPlanName");
     let (status, read) = describe_plan(router, &name).await;

@@ -577,7 +577,9 @@ async fn an_update_of_an_unheld_name_is_resource_not_found() {
 ///
 /// The rows span the class: a report template that is no published template
 /// (unknown, differently cased, empty) and a delivery format that is no
-/// published format, each beside the member the refusal has to name.
+/// published format, each beside the member the refusal has to name and the
+/// sentence that refusal states — a rejected delivery format is stated in the
+/// sentence itself, whichever entry of the list it was.
 #[tokio::test]
 async fn an_update_outside_the_published_values_is_refused_and_writes_nothing() {
     let templates: Vec<(&str, Value)> = vec![
@@ -595,28 +597,56 @@ async fn an_update_outside_the_published_values_is_refused_and_writes_nothing() 
     for (case, template) in templates {
         let router = router();
         let body = json!({"ReportSetting": {"ReportTemplate": template}});
-        assert_refused(&router, case, &body, "ReportTemplate").await;
+        assert_refused(
+            &router,
+            case,
+            &body,
+            "ReportTemplate",
+            "Parameter ReportTemplate is invalid.",
+        )
+        .await;
     }
 
-    let formats: Vec<(&str, Value)> = vec![
-        ("a format nothing publishes", json!(["XML"])),
-        ("a published format in the wrong case", json!(["csv"])),
-        ("an unpublished format beside a published one", json!(["JSON", "PARQUET"])),
-        ("the empty string as a format", json!([""])),
+    // Each row names the entry the refusal has to quote: the FIRST entry of the
+    // list that is no published format, whether it stands alone, follows a
+    // published one or is empty.
+    let formats: Vec<(&str, Value, &str)> = vec![
+        ("a format nothing publishes", json!(["XML"]), "XML"),
+        ("a published format in the wrong case", json!(["csv"]), "csv"),
+        (
+            "an unpublished format beside a published one",
+            json!(["JSON", "PARQUET"]),
+            "PARQUET",
+        ),
+        ("the empty string as a format", json!([""]), ""),
     ];
-    for (case, listed) in formats {
+    for (case, listed, rejected) in formats {
         let router = router();
         let body = json!({
             "ReportDeliveryChannel": {"S3BucketName": "audit-reports", "Formats": listed},
         });
-        assert_refused(&router, case, &body, "Formats").await;
+        assert_refused(&router, case, &body, "Formats", &invalid_format_message(rejected)).await;
     }
+}
+
+/// The sentence a rejected delivery format is refused with: fixed text around
+/// the offending value, then the clause naming the accepted formats.
+fn invalid_format_message(rejected: &str) -> String {
+    format!(
+        "Invalid delivery format {rejected}. Choose one or both of the valid formats, JSON and/or CSV."
+    )
 }
 
 /// The one refusal every row of the table above expects: 400
 /// `InvalidParameterValueException` naming `member`, with the stored plan
 /// untouched.
-async fn assert_refused(router: &MultiServiceRouter, case: &str, update: &Value, member: &str) {
+async fn assert_refused(
+    router: &MultiServiceRouter,
+    case: &str,
+    update: &Value,
+    member: &str,
+    expected_message: &str,
+) {
     let name = "report_guarded";
     let (status, created) = create_plan(router, &create_request(name)).await;
     assert_eq!(
@@ -635,10 +665,11 @@ async fn assert_refused(router: &MultiServiceRouter, case: &str, update: &Value,
         (
             400,
             "InvalidParameterValueException",
-            format!("Parameter {member} is invalid.").as_str(),
+            expected_message,
             member,
         ),
-        "case {case:?}: expected the refusal to name {member}, got {status} {refused:?}"
+        "case {case:?}: expected the refusal to state {expected_message:?}, \
+         got {status} {refused:?}"
     );
 
     let (status, read) = describe_plan(router, name).await;

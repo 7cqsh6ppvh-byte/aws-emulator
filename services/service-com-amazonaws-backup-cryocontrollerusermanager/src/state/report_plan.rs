@@ -32,8 +32,9 @@
 //!   `DescribeReportPlan` serializes the setting
 //!   ([`ReportPlanRecord::described`]);
 //! * a report template or a delivery format outside the published values is
-//!   refused before anything is stored
-//!   ([`rejected_report_plan_body`]);
+//!   refused before anything is stored ([`rejected_report_plan_body`]), and the
+//!   refusal of a delivery format states the rejected format and the formats a
+//!   report CAN be delivered in ([`invalid_report_format_message`]);
 //! * the deployment of a stored plan is not finished the instant the create
 //!   answers: a plan starts in the non-terminal status AWS reports for one and
 //!   reaches [`REPORT_PLAN_DEPLOYMENT_STATUS_COMPLETED`] when the clock makes
@@ -226,6 +227,9 @@ pub fn report_plan_already_exists(name: &str) -> AlreadyExistsException {
 /// applies the same published rules and names the same member in its refusal:
 /// the report template is one of [`REPORT_TEMPLATES`] and every delivery format
 /// is one of [`REPORT_FORMATS`].
+///
+/// A rejected delivery format is worded by [`invalid_report_format_message`],
+/// which states the offending value.
 pub fn rejected_report_plan_body(
     report_setting: Option<&ReportSetting>,
     report_delivery_channel: Option<&ReportDeliveryChannel>,
@@ -237,14 +241,45 @@ pub fn rejected_report_plan_body(
     }
     if let Some(channel) = report_delivery_channel {
         let formats = channel.formats.as_deref().unwrap_or_default();
-        if formats
+        if let Some(rejected) = formats
             .iter()
-            .any(|format| !REPORT_FORMATS.contains(&format.as_str()))
+            .find(|format| !REPORT_FORMATS.contains(&format.as_str()))
         {
-            return Some(super::rejected_parameter("Formats"));
+            return Some(invalid_report_format(rejected));
         }
     }
     None
+}
+
+/// The sentence AWS states for "a format the request asked a report to be
+/// delivered in is not one a report can be delivered in": fixed text around the
+/// REJECTED format, then a clause naming the formats that are accepted — "The
+/// format of your reports: CSV, JSON, or both" (model doc for
+/// `ReportDeliveryChannel$Formats`, the published set [`REPORT_FORMATS`]) — so a
+/// client learns from the message which value it sent was refused and what it
+/// may send instead.
+///
+/// The one variable part is the offending entry, taken verbatim from the
+/// request's list.
+pub fn invalid_report_format_message(format: &str) -> String {
+    format!(
+        "Invalid delivery format {format}. Choose one or both of the valid formats, JSON and/or CSV."
+    )
+}
+
+/// The modelled refusal for a delivery format outside the published set, worded
+/// by [`invalid_report_format_message`] from the entry the request carried.
+///
+/// A VALUE of the request is refused, so this is the parameter-value class every
+/// other refused value of this service takes: the class's own `Code` and the
+/// rejected member's name in `Context` ([`super::rejected_parameter`]) stay as
+/// they are, and only the sentence is this condition's own.
+#[must_use]
+pub fn invalid_report_format(format: &str) -> InvalidParameterValueException {
+    InvalidParameterValueException {
+        message: Some(invalid_report_format_message(format)),
+        ..super::rejected_parameter("Formats")
+    }
 }
 
 /// The delivery channel a stored plan carries: as submitted, with the formats
