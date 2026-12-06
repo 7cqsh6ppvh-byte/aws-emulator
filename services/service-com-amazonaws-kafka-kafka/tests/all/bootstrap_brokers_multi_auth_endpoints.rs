@@ -313,10 +313,9 @@ async fn the_shared_port_answers_and_reports_every_broker_node() {
             .find(|(member, _)| member == "bootstrapBrokerString")
             .map(|(_, pairs)| pairs)
             .unwrap_or_else(|| panic!("case {case:?}: the cluster published no plaintext string"));
-        // Every pair carries the METHOD in its port and the address this emulator accepts that
-        // method's connections at in its host: the nodes of a method coincide at that one
-        // address, so what a client reads off any pair it took is where to reach the cluster's
-        // brokers over this method.
+        // Every pair carries the METHOD in its port and the broker node it addresses in its
+        // host: the nodes of a method share that one port and are told apart by their hosts, so
+        // what a client reads off a pair it took is which node it reaches over this method.
         let port_of = |pair: &str, case: &str| crate::bootstrap_broker_cardinality::split(pair, case).1;
         let dialled_port = port_of(&dialled, case);
         let hosts: BTreeSet<String> = pairs
@@ -338,9 +337,9 @@ async fn the_shared_port_answers_and_reports_every_broker_node() {
         );
         assert_eq!(
             hosts.len(),
-            1,
-            "case {case:?}: every pair names the one address this emulator answers the method \
-             at, got {hosts:?} in {pairs:?}"
+            usize::try_from(*brokers).unwrap_or_default(),
+            "case {case:?}: expected the cluster's broker nodes to be told apart by their \
+             hosts, got {hosts:?} in {pairs:?}"
         );
         for host in &hosts {
             assert!(

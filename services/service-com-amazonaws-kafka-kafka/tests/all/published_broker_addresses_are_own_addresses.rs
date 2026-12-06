@@ -4,22 +4,23 @@
 //! driven end to end over the same `MultiServiceRouter` the emulator serves from (the shared
 //! harness in `tests/all/kafka_harness.rs`).
 //!
-//! RULE under test: every pair of every `bootstrapBrokerString*` member names an address THIS
-//! emulator accepts that access method's Apache Kafka connections at — the address the core
-//! bound the method's socket at, which is this emulator's own interface — so the host of a pair
-//! is that ADDRESS and never a name resolved only inside the emulated network the cluster sits
-//! in. A client of this emulator reads a bootstrap string wherever it runs, and the only resolver
-//! it has is its own: a per-broker DNS name composed under the zone this service answers its
-//! names in is the node's identity (`ListNodes` reports it, and the DNS of the cluster's client
-//! VPC answers it), not an address to hand a client. The port is the access method's one port,
-//! carried by every pair of its string, and there is one pair per broker node the cluster holds.
+//! RULE under test: every pair of every `bootstrapBrokerString*` member names a host THIS
+//! emulator answers that access method's Apache Kafka connections at — the broker node's own
+//! `b-<index>` name under the zone this emulator announces its names in, which resolves to the
+//! interface the core bound the method's socket on — and never a host of AWS's own naming. A
+//! client of this emulator reads a bootstrap string wherever it runs and hands the pair to its
+//! resolver and then to its socket, so the host has to lead back to this process: the names are
+//! composed under the zone RFC 6761 reserves for the loopback interface, which is the interface
+//! the core is accepting on. The port is the access method's one port, carried by every pair of
+//! its string, and there is one pair per broker node the cluster holds — so the cluster's nodes
+//! are told apart by their hosts, as Amazon MSK tells them apart.
 //!
 //! What this adds to the suites beside it: `bootstrap_broker_cardinality` counts the pairs,
 //! `bootstrap_broker_ports` pins the per-method port, `bootstrap_endpoints_are_served_here` dials
-//! them and `bootstrap_host_is_resolved_and_answered` hands each one to the stock resolver — none
-//! of them asks whether the host a pair carries is an address of this emulator's OWN rather than
-//! a name that merely resolves to it, which is what a client that may use no resolver but its own
-//! depends on.
+//! them, `bootstrap_host_is_resolved_and_answered` hands each one to the stock resolver and
+//! `bootstrap_hosts_name_each_broker` asserts WHICH node each pair names — none of them asks
+//! whether the host a pair carries leads back to this emulator at all, which is what a client
+//! that may use no resolver but its own depends on.
 //!
 //! The rows differ along what the rule generalises over: the number of broker nodes behind one
 //! address (one, two, three, and the model's own maximum), the number of client subnets they are
@@ -32,51 +33,34 @@
 //! (`tests/all/broker_data_plane.rs`).
 
 use std::collections::BTreeSet;
-use std::net::IpAddr;
 
 use crate::bootstrap_broker_cardinality::{published, split};
 use crate::bootstrap_endpoints_are_served_here::encrypted;
 use crate::broker_data_plane::Client;
 use crate::kafka_harness::{ClusterRequest, Emulator};
 
-/// Assert the HOST of a published pair is an address this emulator is reached at: an address
-/// LITERAL of the interface the core binds its listeners on, carrying no name for a client to
-/// resolve.
+/// Assert the HOST of a published pair is one this emulator answers at: the interface the core
+/// binds its listeners on, named either by its address literal or by a name composed under the
+/// zone that resolves to it.
 fn assert_the_host_is_an_own_address(host: &str, case: &str) {
-    // An IPv6 literal keeps the brackets its own colons live in, which are no part of the
-    // address itself.
-    let parsed = host
-        .trim_matches(['[', ']'])
-        .parse::<IpAddr>()
-        .unwrap_or_else(|_| {
-            panic!(
-                "case {case:?}: expected the address the core bound the method's socket at, got \
-                 the host {host:?}"
-            )
-        });
-    assert!(
-        parsed.is_loopback(),
-        "case {case:?}: expected an address of the interface this emulator answers on, got \
-         {host:?}"
-    );
-    // And no name at all: a name under the zone this service composes its own names in is
-    // answered by the DNS of the cluster's VPC and by nothing a client outside it holds.
-    assert!(
-        !host.to_ascii_lowercase().ends_with(&format!(
-            ".{}",
-            ::service_common::data_plane_addressing::LOOPBACK_ZONE
-        )),
-        "case {case:?}: expected an address rather than a name to resolve, got {host:?}"
-    );
     // The workspace's own reading of the question, asked as every other publisher of a data
-    // plane asks it.
+    // plane asks it: an address literal of that interface, or a name under the zone RFC 6761
+    // reserves for it.
     assert!(
         ::service_common::data_plane_addressing::names_the_loopback_interface(host),
         "case {case:?}: expected a host this emulator is reached at, got {host:?}"
     );
+    // And a name of AWS's own is never published: such a name resolves nowhere near this
+    // process or, worse, to genuine infrastructure.
     assert!(
         !::service_common::data_plane_addressing::addresses_an_aws_endpoint(host),
         "case {case:?}: a published host must name no endpoint of AWS's own, got {host:?}"
+    );
+    // A host, not an authority: the port is the pair's own, so the host carries no second one
+    // and no path for a client to misread.
+    assert!(
+        ::service_common::data_plane_addressing::is_host_shaped(host),
+        "case {case:?}: a published host must be host-shaped, got {host:?}"
     );
 }
 
@@ -244,8 +228,7 @@ async fn every_published_pair_is_an_address_this_emulator_accepts_connections_at
                  {ports:?} in {pairs:?}"
             );
             // And a client that takes a pair VERBATIM reaches a broker of this cluster there:
-            // the pairs of one method coincide at its one address, so each distinct one is
-            // dialled once and every one of them is.
+            // every distinct pair of the method is dialled, which is one per broker node.
             for address in pairs.iter().collect::<BTreeSet<&String>>() {
                 let session = format!("{probe} / {address}");
                 let mut client = match encrypted(member) {
@@ -269,9 +252,9 @@ async fn every_published_pair_is_an_address_this_emulator_accepts_connections_at
         }
         assert_eq!(
             hosts.len(),
-            1,
-            "case {case:?}: every published pair names the one address this emulator answers \
-             at, got {hosts:?}"
+            row.brokers,
+            "case {case:?}: expected the cluster's broker nodes to be told apart by their \
+             hosts, got {hosts:?}"
         );
     }
     assert!(

@@ -7,12 +7,12 @@
 //! method — "a list of brokers that a client application can use to bootstrap", so what
 //! every pair of it has to be is an address a client can really reach. ONE PAIR PER BROKER
 //! NODE the cluster holds, which is what a client that splits the string to size its
-//! connection pool, fan out per broker or pin a replication factor counts — and ONE PORT
-//! per method in every pair of its string, the port the core assigned that method's socket:
-//! Amazon MSK shares a method's port across the cluster's broker nodes and tells the nodes
-//! apart by their hosts, so the port a client dials names the method and nothing else,
-//! while this emulator answers at one host and the method's nodes therefore coincide at its
-//! one address.
+//! connection pool, fan out per broker or pin a replication factor counts — each pair naming
+//! that NODE: Amazon MSK gives every broker node its own `b-<index>` label on the one cluster
+//! DNS name the cluster's nodes share, and tells the nodes apart by that host while sharing ONE
+//! PORT per method across them, the port the core assigned that method's socket. So the pairs
+//! of one string differ in their first label and in nothing else, which is the broker identity
+//! a client, an operator tool and a TLS or SASL handshake read off a bootstrap string.
 //! A method the
 //! cluster does not enable has no string at all — a member is populated exactly when
 //! the cluster's encryption-in-transit setting AND its client authentication admit a
@@ -353,8 +353,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
 
-        // The ADDRESSES each access method is announced at are the ones the emulator
-        // ANSWERS Apache Kafka connections on: the core binds a socket per ACCESS METHOD of
+        // The ADDRESSES each access method is announced at lead to the brokers the emulator
+        // ANSWERS Apache Kafka connections as: the core binds a socket per ACCESS METHOD of
         // the cluster on this emulator's own interface and this service serves the Kafka wire
         // protocol there as that cluster's brokers ([`crate::state::broker_plane`]), so
         // a client that takes any pair of a bootstrap string verbatim reaches a broker of
@@ -423,8 +423,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             // "A string containing one or more hostname:port pairs", comma-separated: one
             // pair per broker node the cluster holds, which is what a client splits the
-            // string into to bootstrap against them, each of them the address this emulator
-            // serves that method's brokers at.
+            // string into to bootstrap against them, each of them naming that node at the
+            // port this emulator serves the method on.
             announced.push((path, Some(authorities.join(","))));
         }
         let endpoint = |path: Method| -> Option<String> {
@@ -455,7 +455,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // One string per access method the cluster enables, each naming every broker
-        // node of the cluster at that method's own address. A method the cluster does not
+        // node of the cluster at that method's own port. A method the cluster does not
         // enable has no endpoint at all, so its member is absent rather than empty.
         let when = |enabled: bool, path: Method| enabled.then(|| endpoint(path)).flatten();
 

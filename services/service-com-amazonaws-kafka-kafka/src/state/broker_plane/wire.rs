@@ -1709,12 +1709,12 @@ impl Broker {
     /// `Metadata`: the brokers a client reaches this cluster at, and the topics it
     /// asked about.
     ///
-    /// Every broker node the cluster holds is reported, each at the address it is PUBLISHED
-    /// at for this access method — the one interface this emulator answers on, on the port
-    /// the core assigned that METHOD's socket, which every node of the cluster is reached
-    /// there over — so a client that sizes its connection
-    /// pool from the broker list, or re-resolves the cluster from its metadata, reaches this
-    /// emulator's own socket for each of them rather than a name nothing serves. Each
+    /// Every broker node the cluster holds is reported, each at the pair it is PUBLISHED
+    /// at for this access method — that node's own name on the port the core assigned that
+    /// METHOD's socket, which every node of the cluster is reached over there — so a client
+    /// that sizes its connection pool from the broker list, or re-resolves the cluster from
+    /// its metadata, is told which node each entry is and reaches this emulator's own socket
+    /// for it. Each
     /// partition is placed on as
     /// many of those nodes as the topic's replication factor, starting at the node its
     /// own index falls on, and led by the first of them — the placement Apache Kafka lays

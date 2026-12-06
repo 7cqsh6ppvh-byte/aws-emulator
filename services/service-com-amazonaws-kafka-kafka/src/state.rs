@@ -1267,9 +1267,9 @@ const CLUSTER_PAGE_TOKEN_PREFIX: &str = "kafka:clusters:";
 /// One broker node of a provisioned cluster: the DNS name Amazon MSK gives it,
 /// and the placement the service gave it when it joined the cluster.
 /// `ListNodes` reports each node through [`Cluster::to_node_info`], and
-/// `GetBootstrapBrokers` publishes one address per node — the socket that node's
-/// access method is served on ([`broker_plane::ClusterEndpoint`]), which every node of the
-/// cluster shares for that method.
+/// `GetBootstrapBrokers` publishes one pair per node — that node's own name at the port of the
+/// socket its access method is served on ([`broker_plane::ClusterEndpoint`]), which every node
+/// of the cluster shares for that method.
 #[derive(Debug, Clone)]
 pub struct BrokerNode {
     /// 1-based broker id, as it appears in the `b-<id>` DNS label.
@@ -1277,11 +1277,11 @@ pub struct BrokerNode {
     /// `b-<id>.<cluster DNS name>`, the name Amazon MSK gives this node: its own `b-<id>`
     /// label on the one name the cluster's nodes share
     /// ([`broker_plane::addressing::broker_endpoint_host`]), composed under the zone this
-    /// emulator ANSWERS its own names in. It is what `ListNodes` reports and what the DNS of
+    /// emulator ANSWERS its own names in. It is what `ListNodes` reports, what the DNS of
     /// the cluster's client VPC answers with this node's own interface address
-    /// ([`vpc_broker_names`]) — this node's NAME, while the address a bootstrap pair publishes
-    /// for it is the one the core bound its access method's socket at, which is the address a
-    /// client reaches this emulator at from wherever it runs.
+    /// ([`vpc_broker_names`]), and the HOST every bootstrap pair published for this node
+    /// carries — the port of that pair being the one the core bound its access method's socket
+    /// at, which is where the name resolves.
     pub endpoint_host: String,
     /// The one subnet of `BrokerNodeGroupInfo$ClientSubnets` this broker's
     /// network interface sits in. Stored rather than recomputed per read, so the

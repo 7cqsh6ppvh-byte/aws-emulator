@@ -3,11 +3,11 @@
 //! Whether a published bootstrap address is one a CLIENT can reach: an address of this
 //! emulator's own, taken exactly as the control plane wrote it.
 //!
-//! RULE under test: the `host:port` a service publishes for a caller to connect to names
-//! an address THIS emulator answers that protocol at — one of the hosts this process is
-//! reached at, never a name of AWS's own naming and never a name this emulator invents
-//! that nothing outside it resolves. A client hands the pair it was given to its resolver
-//! and its socket, so a host only this emulator's own tests could resolve is an address
+//! RULE under test: the `host:port` a service publishes for a caller to connect to leads to
+//! the broker it names over THIS emulator — one of the hosts this process is reached at, the
+//! broker node's own name under the zone this emulator announces its names in, never a name of
+//! AWS's own naming and never a name nothing resolves. A client hands the pair it was given to
+//! its resolver and its socket, so a host that leads anywhere but back here is an address
 //! nothing serves.
 //!
 //! What this asserts, for every pair of every bootstrap string a cluster publishes:
@@ -202,9 +202,9 @@ async fn every_published_bootstrap_address_is_one_a_client_can_reach() {
             );
         }
         // No two access METHODS are published at one address: the port a pair carries is
-        // what says which method a client reached. Within one method the pairs coincide — the
-        // nodes of a method share the one address this emulator answers it at — so what is
-        // counted here is the distinct PORTS against the distinct methods published.
+        // what says which method a client reached. Within one method the pairs differ in their
+        // hosts — one per broker node, which is how Amazon MSK tells its nodes apart — so what
+        // is counted here is the distinct PORTS against the distinct methods published.
         let every_port: BTreeSet<u16> = members
             .iter()
             .flat_map(|(_, pairs)| pairs)
@@ -224,9 +224,9 @@ async fn every_published_bootstrap_address_is_one_a_client_can_reach() {
             let distinct: BTreeSet<&String> = pairs.iter().collect();
             assert_eq!(
                 distinct.len(),
-                1,
-                "case {case:?}: every pair of {member} must name the one address this emulator \
-                 answers that method at, got {pairs:?}"
+                pairs.len(),
+                "case {case:?}: every pair of {member} must name a broker node of its own, got \
+                 {pairs:?}"
             );
         }
     }
