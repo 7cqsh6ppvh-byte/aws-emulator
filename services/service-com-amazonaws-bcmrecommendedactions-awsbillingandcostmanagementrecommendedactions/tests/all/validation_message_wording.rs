@@ -1152,3 +1152,183 @@ async fn a_token_outside_the_published_length_is_refused_by_that_bound_instead()
          {resumed}"
     );
 }
+
+/// A value set as a clause LISTS it. Built from the order this service holds for
+/// that enum (`bcm::state`'s `VALUE_SET_ORDER` / `ALL`) rather than from a literal
+/// of this suite's own, so a case reads the one home of each.
+fn listed(members: &[String]) -> String {
+    format!("[{}]", members.join(", "))
+}
+
+/// One refused enum member of a request, with the orders of the value set it closes:
+/// the one the model declares and the one this service lists it in.
+struct OrderedSetCase {
+    case: &'static str,
+    request: Value,
+    path: &'static str,
+    /// The set as the MODEL declares it — the order a violation carries into the
+    /// refusal, whichever path found it.
+    declared: Vec<String>,
+    /// The set as this service LISTS it.
+    stated: Vec<String>,
+}
+
+#[tokio::test]
+async fn the_order_a_refusal_lists_a_value_set_in_is_the_order_the_service_holds() {
+    // The listing order has ONE home: a violation names the value set the model
+    // declares, and the order the refusal lists it in is applied as the refusal is
+    // rendered. Driven END TO END, so what is under test is the whole operation's
+    // refusal, and read off the order the service HOLDS rather than off a literal,
+    // so re-ordering that constant moves this expectation with it.
+    let emulator = Emulator::new();
+    let cases = vec![
+        OrderedSetCase {
+            case: "a key outside the set the model declares",
+            request: filters(vec![
+                json!({"key": "ACCOUNT", "matchOption": "EQUALS", "values": ["BUDGETS"]}),
+            ]),
+            path: "filter.actions.1.member.key",
+            declared: member_strings(FilterName::ALL),
+            stated: member_strings(FilterName::VALUE_SET_ORDER),
+        },
+        OrderedSetCase {
+            case: "a matchOption outside the set the model declares",
+            request: filters(vec![
+                json!({"key": "FEATURE", "matchOption": "CONTAINS", "values": ["BUDGETS"]}),
+            ]),
+            path: "filter.actions.1.member.matchOption",
+            declared: member_strings(MatchOption::ALL),
+            stated: member_strings(MatchOption::VALUE_SET_ORDER),
+        },
+    ];
+
+    for OrderedSetCase {
+        case,
+        request,
+        path,
+        declared,
+        stated,
+    } in cases
+    {
+        let (status, body) = emulator.list(&request).await;
+        let message = refusal_message(case, status, &body);
+        let entry = field_message(case, &body, path);
+        let stated_listing = listed(&stated);
+        let declared_listing = listed(&declared);
+        for (half, text) in [("summary", &message), ("entry", &entry)] {
+            assert!(
+                text.contains(&stated_listing),
+                "case {case:?}: expected the {half} to list the value set as {stated_listing:?}, \
+                 got {text:?}"
+            );
+            assert!(
+                !text.contains(&declared_listing),
+                "case {case:?}: expected the {half} not to list the model's declared order \
+                 {declared_listing:?}, got {text:?}"
+            );
+        }
+    }
+}
+
+/// One violation reaching this operation's refusal rendering, and the value set the
+/// refusal must list once it has been stated.
+struct StatedValueSet {
+    case: &'static str,
+    /// The set the violation NAMES, in the order it arrives in.
+    arrives: Vec<String>,
+    /// The set the refusal must list, in the order it must list it in.
+    stated: Vec<String>,
+}
+
+#[test]
+fn every_violation_the_refusal_renders_is_stated_in_the_order_the_service_holds() {
+    use bcm::ops::list_recommended_actions::{
+        field_validation_failed, ListRecommendedActionsErrorModeled,
+    };
+    use smithy_server_runtime::{Violation, ViolationKind};
+
+    // The same one home, reached directly, over every order a violation can ARRIVE
+    // in: the model's declared order — which is how a violation found at the
+    // constraint boundary carries it, and how this operation's own backstop builds
+    // one — the service's own order, and an order neither publishes. Plus a value set
+    // this service publishes no order for, which is stated exactly as it was found.
+    let declared_keys = member_strings(FilterName::ALL);
+    let stated_keys = member_strings(FilterName::VALUE_SET_ORDER);
+    let declared_options = member_strings(MatchOption::ALL);
+    let stated_options = member_strings(MatchOption::VALUE_SET_ORDER);
+    // A set no enum of this input closes: neither value is a member of `FilterName`
+    // or `MatchOption` (`smithy_query(query="shape", shape="FilterName,MatchOption")`).
+    let unpublished = vec!["ALPHA".to_string(), "BETA".to_string()];
+    let mut reordered_keys = declared_keys.clone();
+    reordered_keys.reverse();
+
+    let cases = vec![
+        StatedValueSet {
+            case: "the key set in the model's declared order",
+            arrives: declared_keys,
+            stated: stated_keys.clone(),
+        },
+        StatedValueSet {
+            case: "the key set already in the service's order",
+            arrives: stated_keys.clone(),
+            stated: stated_keys.clone(),
+        },
+        StatedValueSet {
+            case: "the key set in an order neither publishes",
+            arrives: reordered_keys,
+            stated: stated_keys,
+        },
+        StatedValueSet {
+            case: "the matchOption set in the model's declared order",
+            arrives: declared_options,
+            stated: stated_options.clone(),
+        },
+        StatedValueSet {
+            case: "the matchOption set already in the service's order",
+            arrives: stated_options.clone(),
+            stated: stated_options,
+        },
+        StatedValueSet {
+            case: "a value set this service publishes no order for",
+            arrives: unpublished.clone(),
+            stated: unpublished,
+        },
+    ];
+
+    let path = "filter.actions.1.member.key";
+    for StatedValueSet {
+        case,
+        arrives,
+        stated,
+    } in cases
+    {
+        let refusal = field_validation_failed(&[Violation {
+            path: path.to_string(),
+            kind: ViolationKind::EnumValue(arrives),
+            value: Some("'OUTSIDE'".to_string()),
+            sensitive: false,
+        }]);
+        let exception = match refusal {
+            ListRecommendedActionsErrorModeled::ValidationException(exception) => exception,
+            other => panic!("case {case:?}: expected a ValidationException, got {other:?}"),
+        };
+        let listing = listed(&stated);
+        assert!(
+            exception.message.contains(&listing),
+            "case {case:?}: expected the summary to list {listing:?}, got {:?}",
+            exception.message
+        );
+        let fields = exception.field_list.as_deref().unwrap_or_default();
+        let entry = fields
+            .iter()
+            .find(|field| field.name == path)
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected a fieldList entry naming {path:?}, got {fields:?}")
+            });
+        assert!(
+            entry.message.contains(&listing),
+            "case {case:?}: expected the entry to list {listing:?}, got {:?}",
+            entry.message
+        );
+    }
+}

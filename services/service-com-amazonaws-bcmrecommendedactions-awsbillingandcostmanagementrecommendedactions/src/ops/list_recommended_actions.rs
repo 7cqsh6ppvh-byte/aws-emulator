@@ -617,7 +617,10 @@ fn filter_member_path(index: usize, member: &str) -> String {
 }
 
 /// One violation of an enumerated value set, stated the way the boundary validator
-/// states one.
+/// states one: `allowed` is the value set as the MODEL declares it, because the
+/// order this service LISTS a value set in is applied to every violation on the way
+/// out ([`as_stated`]) — so this site states no order of its own and the two refusal
+/// paths cannot drift apart.
 fn enum_violation(path: String, value: &str, allowed: Vec<String>) -> Violation {
     Violation {
         path,
@@ -775,12 +778,17 @@ fn compile_filters(
         if violations.len() >= MAX_VIOLATIONS {
             break;
         }
+        // The value set a violation NAMES is the model's declared one, exactly as a
+        // violation found at the constraint boundary carries it (that one is read off
+        // the SCHEMA): the order a refusal STATES the set in is applied once, on the
+        // way out, by [`as_stated`]. So both refusal paths are ordered by the same
+        // code and neither can drift from the other.
         let key = FilterName::from_wire(&action_filter.key);
         if key.is_none() {
             violations.push(enum_violation(
                 filter_member_path(index, "key"),
                 &action_filter.key,
-                member_strings(FilterName::VALUE_SET_ORDER),
+                member_strings(FilterName::ALL),
             ));
         }
         let match_option = MatchOption::from_wire(&action_filter.match_option);
@@ -788,7 +796,7 @@ fn compile_filters(
             violations.push(enum_violation(
                 filter_member_path(index, "matchOption"),
                 &action_filter.match_option,
-                member_strings(MatchOption::VALUE_SET_ORDER),
+                member_strings(MatchOption::ALL),
             ));
         }
         // An empty `values` list is refused rather than evaluated: `any()` over no
