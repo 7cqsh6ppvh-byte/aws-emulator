@@ -427,6 +427,206 @@ async fn a_detail_loop_is_grouped_as_one_entry_per_occurrence() {
     }
 }
 
+/// The `mappingTemplate` `CreateStarterMappingTemplate` generates for `transaction_set` from
+/// the request ALONE — no `outputSampleLocation` — as JSON.
+async fn table_template(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    case: &str,
+    transaction_set: &str,
+) -> Value {
+    let (status, body) = call(
+        router,
+        "CreateStarterMappingTemplate",
+        json!({
+            "mappingType": "JSONATA",
+            "templateDetails": {
+                "x12": { "transactionSet": transaction_set, "version": "VERSION_4010" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: a starter template must be generated, got {status} {body}"
+    );
+    let template = body["mappingTemplate"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a mappingTemplate, got {body}"));
+    serde_json::from_str(template).unwrap_or_else(|failure| {
+        panic!("case {case:?}: a JSONATA template must be a JSON document: {failure}: {template}")
+    })
+}
+
+/// The transaction object of a canonical document or of a generated template.
+fn transaction_of(document: &Value) -> &Value {
+    &document["interchanges"][0]["functional_groups"][0]["transactions"][0]
+}
+
+/// The X12 segment id the object `segment` carries: the prefix of its element keys, which is
+/// what NAMES a segment in this document (`BEG_01` is an element of BEG).
+///
+/// The reader's own `segment_id` marker and the `segments` list an occurrence nests are not
+/// elements, so they are skipped: a template carries neither the first nor, outside a loop,
+/// the second.
+fn segment_id_of(segment: &Value) -> String {
+    segment
+        .as_object()
+        .into_iter()
+        .flatten()
+        .find(|(member, _)| member.as_str() != "segment_id" && member.as_str() != "segments")
+        .map(|(member, _)| member.split('_').next().unwrap_or_default().to_string())
+        .unwrap_or_default()
+}
+
+/// The SHAPE of a transaction's `segments`: one entry per element of that list, in document
+/// order — a plain segment as its id, a detail LOOP as `<member>[<its occurrences>]`, and an
+/// occurrence that nests segments as `<id>(<those segments>)`.
+///
+/// Values and element positions are left out on purpose: this is what lets the document a
+/// template DESCRIBES be compared with the document the reader BUILDS, which carries the
+/// sample's own values at only the positions it fills.
+fn body_shape(segments: &Value) -> Vec<String> {
+    let entries = segments.as_array().cloned().unwrap_or_default();
+    entries.iter().map(entry_shape).collect()
+}
+
+/// One entry of a `segments` list, as [`body_shape`] writes it.
+fn entry_shape(entry: &Value) -> String {
+    let loop_member = entry
+        .as_object()
+        .filter(|members| members.len() == 1)
+        .and_then(|members| {
+            let (member, occurrences) = members.iter().next()?;
+            member.ends_with("_loop").then_some((member, occurrences))
+        });
+    if let Some((member, occurrences)) = loop_member {
+        let inside = body_shape(occurrences).join(", ");
+        return format!("{member}[{inside}]");
+    }
+    let id = segment_id_of(entry);
+    match entry.get("segments") {
+        Some(nested) => format!("{id}({})", body_shape(nested).join(", ")),
+        None => id,
+    }
+}
+
+/// One row of the template-shape table: the case, the transaction set code its ST01 carries,
+/// the `X12TransactionSet` the request names, and the loop member the canonical document of
+/// that transaction set keys its detail table under — `None` for a transaction set whose
+/// detail table this emulator groups no loop for, or whose segment table names no occurrence
+/// of that loop's opening segment.
+///
+/// Source of the loop members: the reader's own detail-loop table and the member name it
+/// builds from it (`src/ops/test_parsing.rs` `DETAIL_LOOPS` / `detail_loop_key`). The 850's
+/// `PO1-8000_loop` is the one the issue cited; the other rows are not.
+type TemplateShapeCase<'a> = (&'a str, &'a str, &'a str, Option<&'a str>);
+
+/// RULE: the `segments` of a GENERATED starter template have the same shape as the
+/// `segments` of the canonical document this service's X12 reader builds for the same
+/// transaction set — the same segments in the same order, that transaction set's detail table
+/// grouped into the same one `<SEGMENT>-8000_loop` entry, the segments that follow its
+/// opening segment nested inside the occurrence, and the summary segments beside the loop —
+/// because a mapping written against the template is evaluated into the very document the
+/// reader's own output is compared with, so a path the template offers that the parsed
+/// document does not carry resolves to nothing.
+///
+/// Each row drives the whole path: the template is generated from the request alone, the
+/// segments it names are written back out as an X12 interchange, and that interchange is
+/// parsed. The rows differ along the transaction set — and so along the segment its detail
+/// table repeats, whether an occurrence holds subordinate segments and which summary segment
+/// ends the table — and include a transaction set this emulator groups no loop for and one it
+/// has no segment table for at all.
+#[tokio::test]
+async fn a_generated_template_has_the_shape_of_the_parsed_document() {
+    let router = b2bi_router();
+
+    let cases: Vec<TemplateShapeCase> = vec![
+        ("850 purchase order", "850", "X12_850", Some("PO1-8000_loop")),
+        ("810 invoice", "810", "X12_810", Some("IT1-8000_loop")),
+        ("856 ship notice", "856", "X12_856", Some("HL-8000_loop")),
+        (
+            "846 inventory inquiry/advice",
+            "846",
+            "X12_846",
+            Some("LIN-8000_loop"),
+        ),
+        (
+            "997 functional acknowledgment",
+            "997",
+            "X12_997",
+            Some("AK2-8000_loop"),
+        ),
+        (
+            "860 purchase order change, whose table names no line-item change segment",
+            "860",
+            "X12_860",
+            None,
+        ),
+        (
+            "100 insurance plan description, a transaction set with no segment table here",
+            "100",
+            "X12_100",
+            None,
+        ),
+    ];
+
+    for (case, code, transaction_set, loop_member) in cases {
+        let template = table_template(&router, case, transaction_set).await;
+        let generated = transaction_of(&template)["segments"].clone();
+        let shape = body_shape(&generated);
+        if code == "100" {
+            // A transaction set this emulator carries no table for is generated with its
+            // envelope and ST header alone, so there is no body to compare.
+            assert!(
+                generated.is_null(),
+                "case {case:?}: with no segment table the transaction carries no segments, got \
+                 {generated}"
+            );
+            continue;
+        }
+        assert!(
+            !shape.is_empty(),
+            "case {case:?}: the template must carry a transaction body, got {template}"
+        );
+
+        // The loop the canonical document of that transaction set groups its detail table
+        // into — one entry of `segments`, holding the one occurrence a template describes.
+        match loop_member {
+            Some(expected) => assert!(
+                shape
+                    .iter()
+                    .any(|entry| entry.starts_with(&format!("{expected}["))),
+                "case {case:?}: the body must group its detail table into a {expected} entry, \
+                 got {shape:?}"
+            ),
+            None => assert!(
+                shape.iter().all(|entry| !entry.contains("_loop")),
+                "case {case:?}: a transaction set with no detail loop here carries its segments \
+                 flat, got {shape:?}"
+            ),
+        }
+
+        // The very interchange the generated template describes, read back through the X12
+        // reader: one segment per segment the template names, in the template's own order,
+        // each carrying one element value so the reader reports the segment at all.
+        let written: Vec<String> = body_segments_in_order(&generated.as_array().cloned().unwrap_or_default())
+            .iter()
+            .map(|segment| format!("{}*1", segment_id_of(segment)))
+            .collect();
+        let body: Vec<&str> = written.iter().map(String::as_str).collect();
+        let key = format!("canonical/template-shape-{code}.edi");
+        given_object(&router, &key, &interchange(code, "SENDER", "000000001", &body)).await;
+        let parsed = parsed_document(&router, case, &key, transaction_set).await;
+        let read = body_shape(&transaction_of(&parsed)["segments"]);
+
+        assert_eq!(
+            shape, read,
+            "case {case:?}: the generated template must have the shape of the document the \
+             reader builds for the same transaction set, got {shape:?} against {read:?}"
+        );
+    }
+}
+
 /// One row of the sample table: the case, the sample's sender (ISA06), its interchange
 /// control number (ISA13), its body segments, and the distinctive values those segments hold
 /// — each of which the derived template surfaces behind its placeholder.

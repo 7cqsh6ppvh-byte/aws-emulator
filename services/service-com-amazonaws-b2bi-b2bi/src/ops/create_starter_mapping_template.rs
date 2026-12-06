@@ -35,7 +35,8 @@
 //! interchanges[0]                      ISA01..ISA15, the interchange header's data
 //!   functional_groups[0]               GS01..GS08, the functional group header
 //!     transactions[0]                  ST01..ST03, the transaction set header
-//!       segments[0..]                   one object per segment of the transaction set
+//!       segments[0..]                   one object per segment of the transaction set,
+//!                                       its detail table grouped into one loop entry
 //! ```
 //!
 //! A template asks the caller for the fields a mapping SUPPLIES and for nothing an EDI
@@ -50,8 +51,14 @@
 //! elements keyed `<SEGMENT>_<position>` (`BEG_01`) — which is also what NAMES the segment,
 //! as the X12 reader's `segment_id` marker does for a parsed document
 //! ([`super::test_parsing::parse_x12`]), because a mapping written against this template is
-//! evaluated into a document that reader's own output is compared with. A template
-//! generated FOR A SAMPLE is keyed the same way, and describes the sample's own document: an
+//! evaluated into a document that reader's own output is compared with. For the same reason
+//! the transaction set's detail table is GROUPED the way the reader groups it: the segment
+//! that table repeats sits in ONE entry of `segments`, keyed `<SEGMENT>-<position>_loop`
+//! and holding one occurrence, the segments that follow it inside that occurrence's own
+//! `segments` list, and the transaction set's summary segments beside the loop
+//! ([`transaction_body`]), the same grouping the reader reads a SAMPLE's own body under. A
+//! template generated FOR A SAMPLE is keyed the same way, and describes the sample's own
+//! document: an
 //! envelope element carries the value the sample holds at that position, and the transaction
 //! carries the segments the sample holds in the order and the grouping the reader read them
 //! in — a repeating detail segment's loop included — each of their elements the
@@ -236,15 +243,18 @@ const XSL_VERSION: &str = "1.0";
 /// the input to produce an Outbound X12 EDI file".
 const X12_RESPONSIBLE_AGENCY_CODE: &str = "X";
 
-/// The X12 envelope element names, the document's member names and the release ISA11
-/// changes meaning at all belong to this service's X12 READER (`super::test_parsing`),
+/// The X12 envelope element names, the document's member names, the release ISA11
+/// changes meaning at all, and the detail-table LOOP a transaction set's segments are
+/// grouped into all belong to this service's X12 READER (`super::test_parsing`),
 /// which is the module that owns what an X12 document is made of: a starter template
 /// describes the very document that reader builds, so the two cannot disagree about the
-/// name of an element or of a member.
+/// name of an element or of a member, nor about which segment a transaction set's detail
+/// table repeats or where the segments around it sit.
 use super::test_parsing::{
-    isa_element_names, FUNCTIONAL_GROUPS_KEY, FUNCTIONAL_GROUP_ITEM, GS_ELEMENTS,
-    INTERCHANGES_KEY, INTERCHANGE_ITEM, ISA11_PRE_4020, SEGMENTS_KEY, SEGMENT_ID_KEY, SEGMENT_ITEM,
-    ST_ELEMENTS, TRANSACTIONS_KEY, TRANSACTION_ITEM,
+    detail_loop_key, detail_loop_segment, isa_element_names, FUNCTIONAL_GROUPS_KEY,
+    FUNCTIONAL_GROUP_ITEM, GS_ELEMENTS, INTERCHANGES_KEY, INTERCHANGE_ITEM, ISA11_PRE_4020,
+    SEGMENTS_KEY, SEGMENT_ID_KEY, SEGMENT_ITEM, ST_ELEMENTS, SUMMARY_SEGMENTS, TRANSACTIONS_KEY,
+    TRANSACTION_ITEM,
 };
 
 /// The value a starter template carries wherever the caller must supply the content:
@@ -859,11 +869,98 @@ fn placeholder() -> Node {
 /// segment is NAMED by each of its element keys, so an object that carries the elements
 /// carries the segment, and that is the only member a generated template writes here.
 fn body_segment(segment: &BodySegment) -> Node {
-    Node::Map(
-        (1..=segment.elements)
-            .map(|position| (body_element_key(segment.id, position), placeholder()))
-            .collect(),
-    )
+    Node::Map(body_segment_members(segment))
+}
+
+/// The members of one segment inside the transaction: one placeholder per element position
+/// of that segment's X12 table, keyed by segment id and position (see [`body_segment`],
+/// which is this list as a map).
+fn body_segment_members(segment: &BodySegment) -> Vec<(String, Node)> {
+    (1..=segment.elements)
+        .map(|position| (body_element_key(segment.id, position), placeholder()))
+        .collect()
+}
+
+/// The `segments` list of a transaction's body: the segments of the requested transaction
+/// set's table ([`transaction_set_segments`]), grouped the way this service's X12 READER
+/// groups the body of a PARSED document of that transaction set
+/// (`super::test_parsing::transaction_body_member`).
+///
+/// A transaction set whose detail table repeats (`super::test_parsing::detail_loop_segment`)
+/// carries that table as ONE entry of the list, where the segment that opens it sits, keyed
+/// `super::test_parsing::detail_loop_key` and holding one object per OCCURRENCE the table
+/// names — one, since a table names its detail segment once and a caller's mapping writes
+/// the expression each repetition of it is evaluated with. An occurrence carries its opening
+/// segment's elements and, in its own
+/// `segments` list, the segments that follow it up to the first segment of the transaction
+/// set's summary table (`super::test_parsing::SUMMARY_SEGMENTS`), which ends the detail table
+/// and is reported beside the loop. A transaction set whose detail loop this emulator does
+/// not carry, or whose table names no occurrence of that loop's opening segment, is reported
+/// flat, in table order.
+///
+/// This is what makes the template describe the document it maps: a mapping written against
+/// it is evaluated into a document the reader's own output is compared with, so a path the
+/// template offers that the parsed document does not have would resolve to nothing.
+fn transaction_body(transaction_set_code: &str) -> Vec<Node> {
+    let segments = transaction_set_segments(transaction_set_code);
+    let Some(opening) = detail_loop_segment(transaction_set_code) else {
+        return segments.iter().map(body_segment).collect();
+    };
+
+    // One entry per segment outside the loop, plus one for the loop itself where the
+    // opening segment sits; the summary table closes the loop. The walk is the reader's
+    // own (`super::test_parsing::transaction_body_member`), over a TABLE's segments rather
+    // than over a parsed document's, so the two cannot group one transaction set
+    // differently.
+    let mut items: Vec<Node> = Vec::new();
+    let mut occurrences: Vec<(&BodySegment, Vec<&BodySegment>)> = Vec::new();
+    let mut loop_at: Option<usize> = None;
+    let mut in_summary = false;
+    for segment in &segments {
+        in_summary = in_summary || SUMMARY_SEGMENTS.contains(&segment.id);
+        if !in_summary && segment.id == opening {
+            if loop_at.is_none() {
+                loop_at = Some(items.len());
+                items.push(Node::Map(Vec::new()));
+            }
+            occurrences.push((segment, Vec::new()));
+            continue;
+        }
+        match occurrences.last_mut().filter(|_| !in_summary) {
+            Some((_, inside)) => inside.push(segment),
+            None => items.push(body_segment(segment)),
+        }
+    }
+    // The loop's own entry, written into the slot its opening segment reserved.
+    if let Some(slot) = loop_at.and_then(|at| items.get_mut(at)) {
+        *slot = Node::Map(vec![(
+            detail_loop_key(opening),
+            Node::List {
+                item: SEGMENT_ITEM.to_string(),
+                items: occurrences
+                    .iter()
+                    .map(|(segment, inside)| occurrence_node(segment, inside))
+                    .collect(),
+            },
+        )]);
+    }
+    items
+}
+
+/// One occurrence of a detail loop: the opening segment's own elements, and the segments
+/// that follow it inside that occurrence as its own `segments` list.
+fn occurrence_node(segment: &BodySegment, inside: &[&BodySegment]) -> Node {
+    let mut members = body_segment_members(segment);
+    if !inside.is_empty() {
+        members.push((
+            SEGMENTS_KEY.to_string(),
+            Node::List {
+                item: SEGMENT_ITEM.to_string(),
+                items: inside.iter().map(|child| body_segment(child)).collect(),
+            },
+        ));
+    }
+    Node::Map(members)
 }
 
 /// The interchange control header (ISA) as a template carries it: its fifteen DATA
@@ -1095,8 +1192,9 @@ fn st_elements(
 /// determine.
 ///
 /// The transaction's body — the segments between ST and SE, which differ with every
-/// transaction set — sits in its `segments` list, one object per segment of the requested
-/// transaction set's X12 table ([`transaction_set_segments`]); the segments after those are
+/// transaction set — sits in its `segments` list, one entry per segment of the requested
+/// transaction set's X12 table, with that table's detail loop grouped the way the reader
+/// groups the parsed document ([`transaction_body`]); the segments after those are
 /// what the caller adds to the template. The envelope carries the value the X12 standard or
 /// the request fixes for each of its elements, and every element this operation does not
 /// determine — the caller's own data, and every element of a body segment — is a
@@ -1112,13 +1210,13 @@ fn starter_document(
     version_release_industry_code: &str,
 ) -> Node {
     let mut transaction = st_elements(transaction_set_code, implementation_convention);
-    let body = transaction_set_segments(transaction_set_code);
+    let body = transaction_body(transaction_set_code);
     if !body.is_empty() {
         transaction.push((
             SEGMENTS_KEY.to_string(),
             Node::List {
                 item: SEGMENT_ITEM.to_string(),
-                items: body.iter().map(body_segment).collect(),
+                items: body,
             },
         ));
     }

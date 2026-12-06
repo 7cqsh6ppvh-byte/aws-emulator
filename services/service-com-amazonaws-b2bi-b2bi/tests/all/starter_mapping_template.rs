@@ -619,7 +619,7 @@ fn is_body_position(name: &str) -> bool {
 /// Whether `key` is a body element's key: a segment id, the element's two-digit position and
 /// — for a component of a composite element — that component's own two-digit position
 /// (`BEG_01`, `REF_02_01`).
-fn is_element_key(key: &str) -> bool {
+pub(crate) fn is_element_key(key: &str) -> bool {
     let two_digits =
         |part: &str| part.len() == 2 && part.chars().all(|digit| digit.is_ascii_digit());
     let mut parts = key.split('_');
@@ -630,12 +630,42 @@ fn is_element_key(key: &str) -> bool {
         && parts.all(two_digits)
 }
 
+/// The element positions the body's object for the segment `id` carries, in document order,
+/// or `None` when the body names no such segment.
+///
+/// The body's segments are searched in document order and the occurrences of a detail loop
+/// with them, so a segment the body GROUPS into its detail table is found as readily as one
+/// beside it.
+fn segment_positions(body: &Value, id: &str) -> Option<Vec<String>> {
+    fn walk(node: &Value, id: &str) -> Option<Vec<String>> {
+        match node {
+            Value::Array(items) => items.iter().find_map(|item| walk(item, id)),
+            Value::Object(members) => {
+                let positions: Vec<String> = members
+                    .keys()
+                    .filter(|key| is_element_key(key) && key.split('_').next() == Some(id))
+                    .cloned()
+                    .collect();
+                if !positions.is_empty() {
+                    return Some(positions);
+                }
+                members
+                    .iter()
+                    .filter(|(member, _)| !is_element_key(member))
+                    .find_map(|(_, child)| walk(child, id))
+            }
+            _ => None,
+        }
+    }
+    walk(body, id)
+}
+
 /// Each segment id a derived body names, in document order, one entry per SEGMENT the body
 /// holds — the occurrences of a grouped segment and the segments inside them included.
 ///
 /// A body element's key is its segment id and position (`BEG_01`), so the object that holds
 /// those elements is the segment and the id is the key's prefix.
-fn body_segment_ids(body: &Value) -> Vec<String> {
+pub(crate) fn body_segment_ids(body: &Value) -> Vec<String> {
     fn walk(node: &Value, ids: &mut Vec<String>) {
         match node {
             Value::Array(items) => items.iter().for_each(|item| walk(item, ids)),
@@ -1180,20 +1210,31 @@ type BodyTableCase<'a> = (&'a str, &'a str, &'a str, Vec<(&'a str, usize)>);
 /// the standard defines for the segment, not only the ones a sample happened to fill.
 ///
 /// The rows are the segments of the requested transaction set's table, with the count the
-/// X12 segment directory gives each one.
+/// X12 segment directory gives each one — a segment the body groups into its detail loop
+/// (the line-item segment and what sits inside its occurrence) among them, since a segment
+/// carries its table's element positions wherever the body places it.
 #[tokio::test]
 async fn a_body_segment_carries_every_element_position_of_its_table() {
     let router = b2bi_router();
 
     // Each row: the case, the `X12TransactionSet`, and the (segment id, element count)
-    // pairs the first segments of its body carry. Counts: the ASC X12 segment directory,
+    // pairs the segments of its body carry. Counts: the ASC X12 segment directory,
     // except the currency segment, whose nine elements are the recorded template's.
     let cases: Vec<BodyTableCase<'_>> = vec![
         (
             "850 purchase order",
             "X12_850",
             "VERSION_4010",
-            vec![("BEG", 12), ("CUR", 9), ("REF", 4)],
+            vec![
+                ("BEG", 12),
+                ("CUR", 9),
+                ("REF", 4),
+                // The line-item segment and the description inside its occurrence.
+                ("PO1", 25),
+                ("PID", 9),
+                // …and the summary segment beside the loop.
+                ("CTT", 7),
+            ],
         ),
         (
             "997 functional acknowledgment",
@@ -1212,27 +1253,25 @@ async fn a_body_segment_carries_every_element_position_of_its_table() {
         .await;
         let template = mapping_template(case, status, &body);
         let (transaction, _, _) = segments(case, &template);
-        for (index, (segment, count)) in expected.iter().enumerate() {
-            let reported = &transaction["segments"][index];
-            let positions: Vec<String> = reported
-                .as_object()
-                .unwrap_or_else(|| panic!("case {case:?}: a segment is an object, got {reported}"))
-                .keys()
-                .cloned()
-                .collect();
+        for (segment, count) in expected.iter() {
+            let positions = segment_positions(&transaction["segments"], segment)
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: the body must carry the {segment} segment, got {transaction}")
+                });
             let wanted: Vec<String> = (1..=*count)
                 .map(|position| format!("{segment}_{position:02}"))
                 .collect();
             assert_eq!(
                 positions, wanted,
-                "case {case:?}: segment {index} must carry every element position of \
-                 {segment}, got {positions:?}"
+                "case {case:?}: segment {segment} must carry every element position of its \
+                 table, got {positions:?}"
             );
             for position in &positions {
+                let value = body_element(&transaction, position);
                 assert_eq!(
-                    reported[position].as_str(),
+                    value.as_deref(),
                     Some(PLACEHOLDER),
-                    "case {case:?}: {position} must be the bare placeholder, got {reported}"
+                    "case {case:?}: {position} must be the bare placeholder, got {value:?}"
                 );
             }
         }

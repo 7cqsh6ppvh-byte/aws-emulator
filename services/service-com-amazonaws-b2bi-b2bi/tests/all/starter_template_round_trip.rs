@@ -22,6 +22,10 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::onboarding_loop::{b2bi_router, call, text};
+// The suite that owns the starter template's own assertions owns this reading of a
+// generated body: one entry per segment the body names, the ones it groups into the
+// transaction set's detail loop included.
+use crate::starter_mapping_template::body_segment_ids;
 
 /// The `mappingTemplate` of a generated JSONATA starter template.
 async fn starter_template(
@@ -111,20 +115,16 @@ async fn a_generated_template_is_a_document_this_service_writes_as_edi() {
         let edi = text(&body, "convertedFileContent");
 
         // Each segment of the body is written as the X12 segment its element keys name,
-        // including the one the transaction set opens with…
-        let segments: Vec<String> = document["interchanges"][0]["functional_groups"][0]
-            ["transactions"][0]["segments"]
-            .as_array()
-            .unwrap_or_else(|| panic!("case {case:?}: the transaction carries segments: {template}"))
-            .iter()
-            .map(|segment| {
-                let first = segment
-                    .as_object()
-                    .and_then(|members| members.keys().next().cloned())
-                    .unwrap_or_default();
-                first.split('_').next().unwrap_or_default().to_string()
-            })
-            .collect();
+        // including the one the transaction set opens with and the ones the body GROUPS
+        // into the transaction set's detail loop (one entry of `segments` holding an
+        // occurrence, whose own `segments` hold what follows it)…
+        let segments: Vec<String> = body_segment_ids(
+            &document["interchanges"][0]["functional_groups"][0]["transactions"][0]["segments"],
+        );
+        assert!(
+            !segments.is_empty(),
+            "case {case:?}: the transaction carries segments: {template}"
+        );
         assert_eq!(
             segments.first().map(String::as_str),
             Some(*opening),

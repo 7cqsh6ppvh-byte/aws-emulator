@@ -480,7 +480,11 @@ pub(crate) const LOOP_KEY_SUFFIX: &str = "_loop";
 
 /// The segment [`DETAIL_LOOPS`] names for the transaction set `transaction_set` opens its
 /// detail table with, if this emulator carries one for it.
-fn detail_loop_segment(transaction_set: &str) -> Option<&'static str> {
+///
+/// Visible to the crate because `CreateStarterMappingTemplate` generates the template of
+/// the very document this reader builds, so the two cannot disagree about which segment a
+/// transaction set's detail table repeats (see [`transaction_body_member`]).
+pub(crate) fn detail_loop_segment(transaction_set: &str) -> Option<&'static str> {
     DETAIL_LOOPS
         .iter()
         .find(|(code, _)| *code == transaction_set)
@@ -488,7 +492,10 @@ fn detail_loop_segment(transaction_set: &str) -> Option<&'static str> {
 }
 
 /// The member name a loop opened by `segment` sits under.
-fn detail_loop_key(segment: &str) -> String {
+///
+/// Visible to the crate for the same reason as [`detail_loop_segment`]: a starter template
+/// keys the loop the way the document it describes keys it.
+pub(crate) fn detail_loop_key(segment: &str) -> String {
     format!("{segment}-{DETAIL_LOOP_POSITION}{LOOP_KEY_SUFFIX}")
 }
 
@@ -497,7 +504,10 @@ fn detail_loop_key(segment: &str) -> String {
 /// the functional group response trailer. A segment from here on belongs to the transaction
 /// set as a whole and not to the detail loop it follows, so it is reported beside that
 /// loop rather than inside its last occurrence.
-const SUMMARY_SEGMENTS: &[&str] = &["CTT", "TDS", "AK9"];
+///
+/// Visible to the crate for the same reason as [`detail_loop_segment`]: a starter template
+/// places these segments beside the loop the way the document it describes places them.
+pub(crate) const SUMMARY_SEGMENTS: &[&str] = &["CTT", "TDS", "AK9"];
 
 /// The longest an X12 segment identifier is: every id in the ASC X12 segment directory is
 /// two or three alphanumeric characters (`ST`, `BEG`, `PO1`).
