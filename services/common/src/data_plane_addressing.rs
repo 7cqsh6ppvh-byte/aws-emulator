@@ -233,6 +233,70 @@ pub fn listener_authority(listener: &::emulator_server::ResourceListener) -> Str
     listener.authority()
 }
 
+/// The `host:port` a service PUBLISHES for a resource whose data plane is served on a core
+/// listener of its OWN, to the caller whose request `parts` provisioned it.
+///
+/// A published address is dialled as given, so it has to be BOTH an address that socket
+/// accepts a connection at and an address that caller can route to. Which of the two readings
+/// of this machine says so depends on the bind the core made:
+///
+/// * a socket bound on ONE address accepts a connection at that address alone, so that
+///   address — the core's own reading of it ([`listener_authority`]) — is what is published,
+///   whatever address the caller reached this emulator at;
+/// * a bind that took EVERY address of the machine (`0.0.0.0`, `::`) accepts a connection at
+///   each of them, and names none, so the one of them to publish is the address the caller
+///   reached this emulator at ([`reached_emulator_endpoint_of_parts`], the address a front end
+///   states the client dialled included), with this listener's own port. The core's reading
+///   calls such a bind loopback, which is the right answer for a caller that reached this
+///   emulator over loopback and the caller's OWN loopback — reaching nothing of this emulator
+///   — for one that reached it from anywhere else.
+///
+/// The PORT is this listener's either way: the plane answers on a socket of its own, never on
+/// the port the caller reached the control plane at. A caller that reached this emulator at no
+/// address of its own — one addressed to a host of AWS's own, an in-process call that dialled
+/// nothing — is published the core's reading, the address of this machine such a caller is
+/// handed everywhere else.
+#[must_use]
+pub fn published_listener_authority(
+    listener: &::emulator_server::ResourceListener,
+    parts: &::http::request::Parts,
+) -> String {
+    published_authority_of(
+        &listener_authority(listener),
+        &listener.host(),
+        listener.port(),
+        reached_emulator_endpoint_of_parts(parts).as_deref(),
+    )
+}
+
+/// [`published_listener_authority`] over the readings it composes, so the composition is
+/// stated once and can be read on its own: `dialable_authority` is what the core says the
+/// listener is dialable at, `bind_host` the address it bound, `port` the port it assigned, and
+/// `reached` the address the provisioning request reached this emulator at, where it reached
+/// one.
+fn published_authority_of(
+    dialable_authority: &str,
+    bind_host: &str,
+    port: u16,
+    reached: Option<&str>,
+) -> String {
+    let answers_at_every_address = bind_host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|bound| bound.is_unspecified());
+    if !answers_at_every_address {
+        return dialable_authority.to_string();
+    }
+    reached
+        .map(host_only)
+        .filter(|host| !host.is_empty())
+        .map_or_else(
+            || dialable_authority.to_string(),
+            |host| host_port_authority(host, port),
+        )
+}
+
 /// The `host[:port]` of the ONE endpoint this emulator serves its whole surface at — what
 /// a DISCOVERY operation publishes for a plane the client then DIALS, when that plane is
 /// served at the emulator's own front door rather than on a listener of its own.
@@ -1073,6 +1137,107 @@ mod tests {
                 !announced.contains("://") && !announced.contains('/'),
                 "case {case:?}: an announced authority carries no scheme and no path, got \
                  {announced:?}"
+            );
+        }
+    }
+
+    /// RULE: the address published for a resource's own core listener is an address that
+    /// socket accepts a connection at and the caller can route to — the single address the
+    /// core bound it on, and, where that bind took every address of the machine, the host the
+    /// provisioning request reached this emulator at — always on that listener's own port.
+    #[test]
+    fn a_published_listener_address_is_one_the_socket_answers_at_and_the_caller_reaches() {
+        // The rows span what the composition generalises over: the bind forms the core makes
+        // (the loopback default, a routable address the operator exposed, an IPv6 bind, and
+        // the IPv4 and IPv6 binds that take every address of the machine) crossed with the
+        // address the caller reached this emulator at (loopback, the loopback by name, another
+        // of the machine's addresses, one stated by a front end, and none at all).
+        type Row = (&'static str, &'static str, &'static str, u16, Option<&'static str>, &'static str);
+        let rows: &[Row] = &[
+            (
+                "the interface the core binds by default, reached over loopback",
+                "127.0.0.1:40305",
+                "127.0.0.1",
+                40305,
+                Some("127.0.0.1:9297"),
+                "127.0.0.1:40305",
+            ),
+            (
+                "a socket bound on one address, reached at another",
+                "10.0.147.117:40305",
+                "10.0.147.117",
+                40305,
+                Some("127.0.0.1:9297"),
+                "10.0.147.117:40305",
+            ),
+            (
+                "a socket bound on one address, reached at that address",
+                "10.0.147.117:40305",
+                "10.0.147.117",
+                40305,
+                Some("10.0.147.117:9297"),
+                "10.0.147.117:40305",
+            ),
+            (
+                "an IPv6 bind on one address",
+                "[::1]:40305",
+                "::1",
+                40305,
+                Some("[::1]:9297"),
+                "[::1]:40305",
+            ),
+            (
+                "every address of the machine, reached over loopback",
+                "127.0.0.1:40305",
+                "0.0.0.0",
+                40305,
+                Some("127.0.0.1:9297"),
+                "127.0.0.1:40305",
+            ),
+            (
+                "every address of the machine, reached by the loopback name",
+                "127.0.0.1:40305",
+                "0.0.0.0",
+                40305,
+                Some("localhost:9297"),
+                "localhost:40305",
+            ),
+            (
+                "every address of the machine, reached at a routable address of it",
+                "127.0.0.1:40305",
+                "0.0.0.0",
+                40305,
+                Some("198.51.100.7:9297"),
+                "198.51.100.7:40305",
+            ),
+            (
+                "every IPv6 address of the machine, reached at one of them",
+                "[::1]:40305",
+                "::",
+                40305,
+                Some("[2001:db8::7]:9297"),
+                "[2001:db8::7]:40305",
+            ),
+            (
+                "every address of the machine, reached at no address of its own",
+                "127.0.0.1:40305",
+                "0.0.0.0",
+                40305,
+                None,
+                "127.0.0.1:40305",
+            ),
+        ];
+        for (case, dialable, bind_host, port, reached, expected) in rows {
+            let published = published_authority_of(dialable, bind_host, *port, *reached);
+            assert_eq!(
+                &published, expected,
+                "case {case:?}: expected {expected:?}, got {published:?}"
+            );
+            assert_eq!(
+                addressed_port(Some(published.as_str())),
+                Some(i32::from(*port)),
+                "case {case:?}: a published address carries the port the listener answers on, \
+                 got {published:?}"
             );
         }
     }

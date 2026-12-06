@@ -12,11 +12,18 @@
 //! socket of the EMULATOR's own through the core
 //! ([`::emulator_server::Listeners::tcp_plaintext`], which owns the socket, the bind interface,
 //! the port range, the TLS, the handshake deadline, the idle timeout and the connection caps),
-//! and the `host:port` the CORE reports for that socket is exactly what the control plane
-//! publishes as the endpoint's `ARecord` — so the value a caller is handed is the address a
-//! sender dials, whether that sender holds a socket of its own or runs in this process
-//! ([`::service_common::dialable_data_planes`], the tree's one register of the planes it has
-//! opened).
+//! and publishes, as the endpoint's `ARecord`, the `host:port` of that socket — so the value a
+//! caller is handed is the address a sender dials, whether that sender holds a socket of its own
+//! or runs in this process ([`::service_common::dialable_data_planes`], the tree's one register
+//! of the planes it has opened).
+//!
+//! WHICH of this machine's addresses that is, is the one shared reading of it
+//! ([`::service_common::data_plane_addressing::published_listener_authority`]): the single
+//! address the core bound the socket on, which is the only address such a socket accepts a
+//! connection at — and, where the core took EVERY address of the machine, the address the
+//! caller reached this emulator at, because every one of them answers and none of them names
+//! the bind. The port is the socket's own either way: an endpoint receives on a socket of its
+//! own, never on the port the control plane was called at.
 //!
 //! ONE socket PER ENDPOINT, because the address is what tells one endpoint's mail from another's:
 //! AWS gives each ingress endpoint its own A record, the rule set and traffic policy that decide
@@ -90,10 +97,15 @@ impl IngressPlane {
 /// a published `ARecord` never changes under a client. The store guard is taken and released
 /// around the bind rather than held across it, because a lock held across an await would make
 /// this future non-`Send`.
+///
+/// `provisioning_request` is the parts of the call that is provisioning this endpoint, which is
+/// what says which address of this emulator its caller reaches it at — one half of the address
+/// the endpoint is published at where the core bound every address of the machine.
 pub async fn ensure_ingress_plane<Eng: Send + Sync + 'static>(
     engine: &Eng,
     state: &::engine::ServiceState<ComAmazonawsMailmanagerMailmanagersvcState>,
     ingress_point_id: &str,
+    provisioning_request: &::http::request::Parts,
 ) -> Option<String> {
     if let Some(open) = state.lock().ingress_planes.get(ingress_point_id) {
         return Some(open.a_record().to_string());
@@ -122,12 +134,24 @@ pub async fn ensure_ingress_plane<Eng: Send + Sync + 'static>(
     // leaves this call without an address instead of taking the request down with it.
     let opened = ::tokio::spawn(async move { listeners.tcp_plaintext(listening).await.ok() }).await;
     let listener = opened.ok().flatten()?;
-    // The address the CORE says the listener is dialable at, read through the one shared reading
-    // of it: a wildcard bind has no single address to dial and is published as loopback, and an
-    // IPv6 bind keeps its brackets.
-    let a_record = ::service_common::data_plane_addressing::listener_authority(&listener);
+    // The address a sender is told to deliver to, read through the one shared reading of it: the
+    // address the core bound this socket on, or — for a bind that took every address of the
+    // machine — the address the call that provisioned this endpoint reached this emulator at, on
+    // the port the core assigned the socket.
+    let a_record = ::service_common::data_plane_addressing::published_listener_authority(
+        &listener,
+        provisioning_request,
+    );
+    // Both ends of the socket's own address answer for an in-process sender: the address this
+    // endpoint PUBLISHES, which is what such a sender reads off the control plane, and the one
+    // the core says the listener is dialable at, which is where the socket itself is.
+    let dialable = ::service_common::data_plane_addressing::listener_authority(&listener);
+    let mut answering = vec![a_record.clone()];
+    if dialable != a_record {
+        answering.push(dialable);
+    }
     let registered = ::service_common::dialable_data_planes::DialablePlanes::of(engine)
-        .map(|planes| planes.opening([a_record.clone()], SIGNING_NAME, &served));
+        .map(|planes| planes.opening(answering, SIGNING_NAME, &served));
     if registered.is_none() {
         // An engine that vends no register leaves an in-process sender to the socket itself,
         // which is a deployment fact worth being able to read off a log rather than an absence

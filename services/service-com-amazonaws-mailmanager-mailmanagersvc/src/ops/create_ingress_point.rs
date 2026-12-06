@@ -213,11 +213,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Provisioning an ingress endpoint is opening the SMTP socket it receives mail on, and
         // the address of that socket is the `ARecord` every read of the endpoint publishes. The
         // endpoint is only written once that address is known, so no read ever sees an endpoint
-        // whose address is still being assigned.
+        // whose address is still being assigned. This call's own request is what says which
+        // address of this emulator the caller reaches it at, which is the host the endpoint is
+        // published at.
         let a_record = crate::state::ingress_plane::ensure_ingress_plane(
             &*self.engine,
             &state,
             &ingress_point_id_of_this_call,
+            ctx.parts(),
         )
         .await;
         if a_record.is_none() {

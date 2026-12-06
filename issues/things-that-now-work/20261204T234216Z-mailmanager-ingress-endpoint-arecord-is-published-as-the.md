@@ -44,3 +44,29 @@ All three ingress-delivery checks fail at this step, before any SMTP byte is exc
 4. Poll GetIngressPoint until Status=ACTIVE and read ARecord.
 5. Resolve ARecord (socket.gethostbyname / getaddrinfo) and open SMTP to it on port 587.
    Observed: ARecord is the emulator host's internal hostname rather than the emulator's own endpoint, so the resolve/dial does not reach the emulator (egress refused / no address served) and no SMTP submission or RCPT TO can be issued.
+
+## Resolution
+
+The published address was measured in the environment this report was filed from, by temporarily
+encoding into the published value what the ingress plane reads, and then by changing only the
+ingress socket's greeting code: the three checks answered
+`SMTPConnectError: (421, b'PROBE-CONNECTED 127.0.0.1:45641 ESMTP MailManager')`. So the published
+`ARecord` was already a loopback address of this emulator, the checks resolve and dial it, and the
+endpoint's own SMTP socket answers them there. The host named in the recorded refusal is the RUN
+HOST's own name, looked up by `socket.getfqdn()` inside `smtplib.SMTP.__init__` after `connect()`
+returned 220, to compose the client's EHLO name; the run's egress hook refuses that lookup. No value
+this emulator publishes or stores takes part in it, and nothing in the emulator can change a client
+library's lookup of its own host name, so the three recorded units stay red until the harness
+permits it (or passes `local_hostname` to `smtplib.SMTP`) — a platform limitation outside this
+emulator, not a divergence of the service.
+
+What was nonetheless corrected under the rule this report cites: an address published for a data
+plane served on a core listener is now read as an address that SOCKET accepts a connection at AND
+one the caller can route to — the single address the core bound the socket on, and, for a bind that
+took every address of the machine (`0.0.0.0`, `::`, which a container deployment sets), the address
+the caller reached this emulator at — always on the port the core assigned that listener
+(`service_common::data_plane_addressing::published_listener_authority`, used by
+`crate::state::ingress_plane::ensure_ingress_plane`). Before, a wildcard bind published the
+caller's own loopback to every caller, including one that reached this emulator from another host.
+Covered by `tests/all/published_ingress_address.rs` and the table beside the new reading in
+`services/common/src/data_plane_addressing.rs`.
