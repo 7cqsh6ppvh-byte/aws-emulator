@@ -545,6 +545,30 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
         self.applications.remove(application_id)
     }
 
+    /// Record `archived` as the archival status of one of `account_id`'s applications,
+    /// answering its record as the model's `Application` shape.
+    ///
+    /// Archival is a single-valued property of the application record, so this is the
+    /// ONE place it moves: an application whose status already is what the call asks for
+    /// is not touched at all, so neither its status nor its
+    /// `lastModifiedDateTime` moves, and a record whose status this changed carries `at`
+    /// as the instant it was last modified. `None` (nothing written) when the id names no
+    /// application of this account.
+    pub fn set_application_archived(
+        &mut self,
+        account_id: &str,
+        application_id: &str,
+        archived: bool,
+        at: &str,
+    ) -> Option<CreateApplicationOutput> {
+        let application = self.application_of_mut(account_id, application_id)?;
+        if application.is_archived != archived {
+            application.is_archived = archived;
+            application.last_modified_date_time = at.to_string();
+        }
+        Some(application.to_shape())
+    }
+
     /// Every source server of `account_id`, in registration order.
     pub fn source_servers_of(&self, account_id: &str) -> Vec<&SourceServer> {
         self.source_server_order
@@ -1659,19 +1683,23 @@ pub fn application_name_in_use(name: &str, application_id: &str) -> ConflictExce
     }
 }
 
-/// The modelled refusal for an edit to an archived application: the request conflicts
-/// with the resource's current state.
+/// The modelled refusal for an action on an archived application: the request conflicts
+/// with the resource's current state. The message is the one sentence the service words
+/// this refusal with, and it quotes no part of the request — the application the refusal
+/// is about is named by the `resourceId` member beside it.
 pub fn application_archived(application_id: &str) -> ConflictException {
     ConflictException {
-        message: Some(format!(
-            "Application {application_id} is archived and cannot be modified."
-        )),
+        message: Some(ARCHIVED_APPLICATION_MESSAGE.to_string()),
         code: None,
         resource_id: Some(application_id.to_string()),
         resource_type: Some(APPLICATION_RESOURCE_TYPE.to_string()),
         errors: None,
     }
 }
+
+/// The sentence [`application_archived`] carries, as Application Migration Service words
+/// a request that asks an archived application to change.
+const ARCHIVED_APPLICATION_MESSAGE: &str = "Cannot perform actions on an archived application";
 
 /// The modelled refusal when the emulator's own [`ACCOUNT_QUOTA`] is reached: the
 /// request cannot be served because this store tracks no further accounts.

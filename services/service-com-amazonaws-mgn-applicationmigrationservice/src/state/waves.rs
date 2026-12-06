@@ -330,19 +330,23 @@ pub fn wave_not_found(wave_id: &str) -> ResourceNotFoundException {
     resource_not_found(WAVE_RESOURCE_TYPE, wave_id)
 }
 
-/// The modelled refusal for a change to an archived wave: the request conflicts with the
-/// resource's current state, exactly as it does for an archived application.
+/// The modelled refusal for an action on an archived wave: the request conflicts with the
+/// resource's current state, exactly as it does for an archived application, and is worded
+/// the same way about the wave — the wave it is about is named by the `resourceId` member
+/// beside it.
 pub fn wave_archived(wave_id: &str) -> ConflictException {
     ConflictException {
-        message: Some(format!(
-            "Wave {wave_id} is archived and cannot be modified."
-        )),
+        message: Some(ARCHIVED_WAVE_MESSAGE.to_string()),
         code: None,
         resource_id: Some(wave_id.to_string()),
         resource_type: Some(WAVE_RESOURCE_TYPE.to_string()),
         errors: None,
     }
 }
+
+/// The sentence [`wave_archived`] carries, as Application Migration Service words a
+/// request that asks an archived wave to change.
+const ARCHIVED_WAVE_MESSAGE: &str = "Cannot perform actions on an archived wave";
 
 /// The modelled refusal for an account already holding [`WAVE_QUOTA`] waves.
 pub fn wave_quota_exceeded(account_id: &str) -> ServiceQuotaExceededException {
