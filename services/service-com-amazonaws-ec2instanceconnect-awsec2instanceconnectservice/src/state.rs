@@ -389,8 +389,18 @@ pub struct Instance {
     /// The lifecycle state.
     pub state: InstanceState,
     /// Whether this instance type supports the EC2 serial console ("Only Nitro instance
-    /// types are currently supported", per `EC2InstanceTypeInvalidException`).
-    pub serial_console_supported: bool,
+    /// types are currently supported", per `EC2InstanceTypeInvalidException`) — as whoever
+    /// answered for the instance ESTABLISHED it, and `None` where nothing established it.
+    ///
+    /// A capability nobody established is not the capability's ABSENCE: the owner of the
+    /// instance answers the question from its own instance-type catalog ([`ec2`]), and an
+    /// answer that carries no value for it leaves the question open rather than answering it
+    /// "no" — the same way an unreadable lifecycle state establishes nothing
+    /// ([`ec2::InstanceLookup::Unanswered`]) and an unanswered account-level grant falls back
+    /// to [`ComAmazonawsEc2instanceconnectAwsec2instanceconnectserviceState::serial_console_access_enabled`]
+    /// instead of refusing. What a push decides on is therefore
+    /// [`Instance::serial_console_unsupported`], which refuses only an established "no".
+    pub serial_console_supported: Option<bool>,
     /// The instance's tags, as EC2 reports them (`Instance$Tags`), keyed by tag key — and
     /// `None` for a record whose tag set nothing reported.
     ///
@@ -410,6 +420,10 @@ impl Instance {
     /// A registry entry whose tag set nothing reported: a caller that knows the instance's
     /// tags states them with [`Instance::with_tags`], and until it does no clause over a
     /// resource tag can be decided against this record.
+    ///
+    /// `serial_console_supported` is STATED by the caller building the entry, so an entry made
+    /// here carries an established capability; a record built from what another service
+    /// answered carries whatever that answer established, `None` included.
     pub fn new(
         instance_id: impl Into<String>,
         availability_zone: impl Into<String>,
@@ -422,9 +436,22 @@ impl Instance {
             availability_zone: availability_zone.into(),
             instance_type: instance_type.into(),
             state,
-            serial_console_supported,
+            serial_console_supported: Some(serial_console_supported),
             tags: None,
         }
+    }
+
+    /// Whether a serial-console key push at this instance is refused for its instance TYPE:
+    /// `EC2InstanceTypeInvalidException`, "Only Nitro instance types are currently supported".
+    ///
+    /// TRUE only where the capability is established as absent — a type whose owner reported
+    /// it runs on something other than the Nitro System. A capability nothing established
+    /// ([`Instance::serial_console_supported`] `None`) refuses nothing: the refusal states, as
+    /// a fact, that the instance's type does not support the console, and that is a fact only
+    /// whoever answered for the instance can establish.
+    #[must_use]
+    pub fn serial_console_unsupported(&self) -> bool {
+        self.serial_console_supported == Some(false)
     }
 
     /// The same entry in another lifecycle state (a stop, a start, a termination).

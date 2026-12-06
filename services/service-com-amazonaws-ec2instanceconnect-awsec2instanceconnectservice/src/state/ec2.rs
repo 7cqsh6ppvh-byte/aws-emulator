@@ -109,7 +109,8 @@ fn client(
 /// (`Instance$State`), its Availability Zone (`Instance$Placement`), its instance type
 /// (`Instance$InstanceType`) and its tags (`Instance$Tags`) — plus whether that type runs on
 /// the Nitro System, which is a second question only EC2's instance-type catalog can answer
-/// ([`instance_type_is_nitro`]).
+/// ([`instance_type_is_nitro`]) and which stays UNESTABLISHED where that catalog establishes
+/// no answer.
 pub async fn instance(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -173,9 +174,13 @@ pub async fn instance(
         .instance_type()
         .map(|instance_type| instance_type.as_str().to_string())
         .unwrap_or_default();
-    let serial_console_supported = instance_type_is_nitro(ctx, region, &instance_type)
-        .await
-        .unwrap_or(false);
+    // Whether that type supports the serial console is EC2's instance-type catalog's to
+    // establish, and an answer it does not establish is carried back AS unestablished: a
+    // catalog answer with no hypervisor on it (a bare metal type runs none at all) states
+    // nothing about the Nitro System, so it is not read as the fact that the type is not
+    // Nitro — the same rule the lifecycle state above and the account-level grant
+    // ([`serial_console_access_enabled`]) are held to.
+    let serial_console_supported = instance_type_is_nitro(ctx, region, &instance_type).await;
 
     // The instance's tags are EC2's too (`Instance$Tags`), and a key push is authorized over
     // them, so the set EC2 reported is carried back — as a set that is KNOWN only where EC2
@@ -217,6 +222,11 @@ fn known_tags(reported: &[::aws_sdk_ec2::types::Tag]) -> Option<BTreeMap<String,
 /// Whether `instance_type` runs on the AWS Nitro System, as EC2's instance-type catalog
 /// reports it (`InstanceTypeInfo$Hypervisor`); `None` when EC2 did not answer, so the
 /// capability is not established.
+///
+/// A catalog row carrying NO hypervisor is one of those unanswered cases rather than a
+/// negative one: `InstanceTypeInfo$Hypervisor` names the hypervisor a type runs on, so a type
+/// that runs none — a bare metal type, whose guest sits on the hardware — has no value to
+/// report there, and its silence says nothing about the Nitro System either way.
 pub async fn instance_type_is_nitro(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,

@@ -788,7 +788,8 @@ async fn the_seeded_registry_serves_a_push_with_no_test_setup() {
     let running = seeded
         .iter()
         .find(|instance| {
-            instance.state == InstanceState::Running && instance.serial_console_supported
+            instance.state == InstanceState::Running
+                && instance.serial_console_supported == Some(true)
         })
         .expect("the seed must include a running instance that supports the serial console");
     let (status, body) = emulator

@@ -409,6 +409,169 @@ async fn an_instance_ec2_does_not_hold_is_refused_as_not_found() {
     }
 }
 
+/// The instance types a serial-console push is decided for, spanning the three answers EC2's
+/// instance-type catalog can give about the hypervisor a type runs on
+/// (`InstanceTypeInfo$Hypervisor`): the Nitro System's, one that is not, and NO hypervisor at
+/// all — what EC2 reports for a bare metal type, whose guest runs on the hardware with
+/// nothing under it. Each row is x86_64, so the published Amazon Linux 2 AMI
+/// ([`AL2_NAME_PATTERN`]) launches on all of them.
+const SERIAL_CONSOLE_INSTANCE_TYPES: [&str; 5] = [
+    // Virtualized, on the Nitro System: a hypervisor, and it is Nitro.
+    NITRO_INSTANCE_TYPE,
+    // The burstable generation that moved onto the Nitro System.
+    "t3.micro",
+    // A hypervisor that is not the Nitro System's.
+    PRE_NITRO_INSTANCE_TYPE,
+    // Bare metal, of a generation EC2 records as Nitro: no hypervisor reported.
+    "m5.metal",
+    // Bare metal of a family EC2 records as Nitro from before its fifth generation: no
+    // hypervisor reported either.
+    "z1d.metal",
+];
+
+/// The `InstanceTypeInfo$Hypervisor` value the serial console's supported types run on, which
+/// is the one answer of EC2's catalog that leaves a type SUPPORTED.
+const NITRO_HYPERVISOR: &str = "nitro";
+
+/// A serial-console push is refused for the instance's TYPE only where EC2's instance-type
+/// catalog ESTABLISHES that the type runs on something other than the Nitro System: an answer
+/// that establishes no hypervisor at all — which is what EC2 reports for a type that runs
+/// none — establishes nothing about the capability, so it refuses nothing and the key is
+/// stored.
+///
+/// The expectation of every row is read out of EC2's own catalog rather than written here, so
+/// the case asserts the rule and not a copy of the catalog.
+#[tokio::test]
+async fn a_serial_console_push_is_refused_only_for_a_hypervisor_ec2_reports_as_not_nitro() {
+    let emulator = Emulator::new();
+    emulator
+        .ec2("authorizing the account", "EnableSerialConsoleAccess", &[])
+        .await;
+
+    // Launch every row before waiting on any of them, so the transitions EC2's clock owes
+    // them are owed at the same time.
+    let mut launched = Vec::new();
+    for instance_type in SERIAL_CONSOLE_INSTANCE_TYPES {
+        let (instance_id, _) = emulator.launch(instance_type, instance_type).await;
+        launched.push((instance_type, instance_id));
+    }
+
+    let mut reported_hypervisors = Vec::new();
+    for (instance_type, instance_id) in &launched {
+        emulator.until_running(instance_type, instance_id).await;
+
+        // What EC2's catalog answers about the type, which is what decides the push.
+        let described = emulator
+            .ec2(
+                instance_type,
+                "DescribeInstanceTypes",
+                &[("InstanceType.1", instance_type)],
+            )
+            .await;
+        assert!(
+            elements(&described, "instanceType").iter().any(|name| name == instance_type),
+            "case {instance_type:?}: EC2's catalog must answer for the type, got {described}"
+        );
+        let hypervisor = elements(&described, "hypervisor").into_iter().next();
+        reported_hypervisors.push(hypervisor.clone());
+        let established_not_nitro = hypervisor
+            .as_deref()
+            .is_some_and(|reported| reported != NITRO_HYPERVISOR);
+
+        let key = ssh_key(instance_type);
+        let (status, body) = emulator
+            .connect(
+                SEND_SERIAL,
+                &json!({
+                    "InstanceId": instance_id,
+                    "SerialPort": ec2ic::state::SERIAL_CONSOLE_PORT,
+                    "SSHPublicKey": key,
+                }),
+            )
+            .await;
+        let stored = {
+            let state = emulator.connect_state();
+            let guard = state.lock();
+            guard
+                .active_serial_console_key(
+                    instance_id,
+                    ec2ic::state::SERIAL_CONSOLE_PORT,
+                    Instant::now(),
+                )
+                .map(|pushed| pushed.public_key.clone())
+        };
+
+        if established_not_nitro {
+            assert_eq!(
+                status, 400,
+                "case {instance_type:?} (hypervisor {hypervisor:?}): expected HTTP 400, got \
+                 {status} {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "EC2InstanceTypeInvalidException",
+                "case {instance_type:?} (hypervisor {hypervisor:?}): expected the refusal for \
+                 a type EC2 reports a hypervisor that is not Nitro for, got {status} {body}"
+            );
+            assert_eq!(
+                message(&body),
+                format!(
+                    "Instance type {instance_type} of instance {instance_id} is not supported \
+                     for connecting via the serial console. Only Nitro instance types are \
+                     currently supported."
+                ),
+                "case {instance_type:?}: expected the refusal to name the type and the \
+                 instance, got {body}"
+            );
+            assert_eq!(
+                stored, None,
+                "case {instance_type:?}: a refused push must store no key, got {stored:?}"
+            );
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {instance_type:?} (hypervisor {hypervisor:?}): expected the push to be \
+                 served, got {status} {body}"
+            );
+            assert_eq!(
+                body.get("Success").and_then(Value::as_bool),
+                Some(true),
+                "case {instance_type:?} (hypervisor {hypervisor:?}): expected Success true, \
+                 got {body}"
+            );
+            assert_eq!(
+                stored.as_deref(),
+                Some(key.as_str()),
+                "case {instance_type:?} (hypervisor {hypervisor:?}): the pushed key must be \
+                 readable from state, got {stored:?}"
+            );
+        }
+    }
+
+    // The rows above really do span the three answers, so none of the branches went untested.
+    assert!(
+        reported_hypervisors
+            .iter()
+            .any(|reported| reported.as_deref() == Some(NITRO_HYPERVISOR)),
+        "the rows must include a type EC2 reports the Nitro hypervisor for, got \
+         {reported_hypervisors:?}"
+    );
+    assert!(
+        reported_hypervisors
+            .iter()
+            .any(|reported| reported
+                .as_deref()
+                .is_some_and(|value| value != NITRO_HYPERVISOR)),
+        "the rows must include a type EC2 reports another hypervisor for, got \
+         {reported_hypervisors:?}"
+    );
+    assert!(
+        reported_hypervisors.iter().any(Option::is_none),
+        "the rows must include a type EC2 reports no hypervisor for, got \
+         {reported_hypervisors:?}"
+    );
+}
+
 /// The serial console reads EC2 too: the account's status is the one EC2's own
 /// `EnableSerialConsoleAccess` set, and whether the instance's type supports the console is
 /// EC2's instance-type catalog's answer.
