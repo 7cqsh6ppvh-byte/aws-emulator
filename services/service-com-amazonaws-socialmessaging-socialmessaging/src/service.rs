@@ -81,8 +81,13 @@ use echo::envelope;
 
 /// This service's Smithy model, as it ships beside this crate: the one source for which of
 /// its members are `@sensitive`, and so for which of them a clause states no value.
-const MODEL_JSON: &str =
-    include_str!("../smithy-model/com-amazonaws-socialmessaging-socialmessaging.json");
+///
+/// Embedded from the copy this crate's build script writes out of that file: the model's
+/// WIRE FACTS, without the entries nothing here reads.
+const MODEL_JSON: &str = include_str!(concat!(
+    env!("OUT_DIR"),
+    "/com-amazonaws-socialmessaging-socialmessaging.json"
+));
 
 /// The members of this model whose value a clause WITHHOLDS, read off [`MODEL_JSON`] by the
 /// tree's shared reading of that rule rather than listed here.

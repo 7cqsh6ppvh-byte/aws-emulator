@@ -100,8 +100,13 @@ const IDEMPOTENCY_TOKEN_MEMBER: &str = crate::state::CLIENT_TOKEN_MEMBER;
 
 /// This service's Smithy model: the one source for which of its members carry
 /// `@sensitive`, and so for which values a refusal states none.
-const MODEL_JSON: &str =
-    include_str!("../../smithy-model/com-amazonaws-eventbridgev2-awseventsv2.json");
+///
+/// Embedded from the copy this crate's build script writes out of that file: the model's
+/// WIRE FACTS, without the entries nothing here reads.
+const MODEL_JSON: &str = include_str!(concat!(
+    env!("OUT_DIR"),
+    "/com-amazonaws-eventbridgev2-awseventsv2.json"
+));
 
 /// The members of this model whose value a refusal WITHHOLDS, read off [`MODEL_JSON`]
 /// rather than listed here.

@@ -58,8 +58,13 @@ use ::aws_smithy_schema_server::constraints::path;
 use ::serde_json::Value;
 
 /// This service's Smithy model: the one source for which members a request must carry.
-const MODEL_JSON: &str =
-    include_str!("../../smithy-model/com-amazonaws-directoryservice-directoryservice-20150416.json");
+///
+/// Embedded from the copy this crate's build script writes out of that file: the model's
+/// WIRE FACTS, without the entries nothing here reads.
+const MODEL_JSON: &str = include_str!(concat!(
+    env!("OUT_DIR"),
+    "/com-amazonaws-directoryservice-directoryservice-20150416.json"
+));
 
 /// The Smithy trait that marks a member a request must carry.
 const REQUIRED_TRAIT: &str = "smithy.api#required";

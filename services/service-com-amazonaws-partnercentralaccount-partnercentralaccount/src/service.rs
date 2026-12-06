@@ -116,8 +116,13 @@ const NAMESPACE: &str = "com.amazonaws.partnercentralaccount";
 
 /// This service's Smithy model: the one source for which of its members the model marks
 /// `@sensitive`, and so for which of them a refusal states no value.
-const MODEL_JSON: &str =
-    include_str!("../smithy-model/com-amazonaws-partnercentralaccount-partnercentralaccount.json");
+///
+/// Embedded from the copy this crate's build script writes out of that file: the model's
+/// WIRE FACTS, without the entries nothing here reads.
+const MODEL_JSON: &str = include_str!(concat!(
+    env!("OUT_DIR"),
+    "/com-amazonaws-partnercentralaccount-partnercentralaccount.json"
+));
 
 /// The members of this model whose value a refusal WITHHOLDS, read off [`MODEL_JSON`] rather
 /// than listed here.

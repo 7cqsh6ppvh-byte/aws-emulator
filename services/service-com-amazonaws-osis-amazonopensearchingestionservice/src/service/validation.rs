@@ -57,8 +57,13 @@ use smithy_server_runtime::{Refusal, Refused};
 /// This service's Smithy model: the one source for the constraints an entry
 /// enumerates, including the ones the request did not fail (the framework
 /// reports only what failed, and AWS states the member's whole contract).
-const MODEL_JSON: &str =
-    include_str!("../../smithy-model/com-amazonaws-osis-amazonopensearchingestionservice.json");
+///
+/// Embedded from the copy this crate's build script writes out of that file: the model's
+/// WIRE FACTS, without the entries nothing here reads.
+const MODEL_JSON: &str = include_str!(concat!(
+    env!("OUT_DIR"),
+    "/com-amazonaws-osis-amazonopensearchingestionservice.json"
+));
 
 /// The wire error code for a refused request on this service — the code the
 /// framework's own default names too, kept explicit because the seam replaces

@@ -314,12 +314,19 @@ fn legacy_query_code(resp: &aws_smithy_runtime_api::http::Response) -> Option<&'
 /// The body member the JSON error renderers name the error shape in.
 const TYPE_MEMBER: &str = "__type";
 
-/// This service's own Smithy model, embedded from the file this crate is generated from.
+/// This service's own Smithy model, embedded from the file this crate is generated from,
+/// carrying that model's WIRE FACTS.
 ///
 /// The shape ids an error answer names its class under are read out of it, so the id a body
 /// carries is the id the model declares and cannot drift from it. The include is a
-/// COMPILE-TIME read of that file: a model that moves fails this crate's build.
-const MODEL: &str = include_str!("../smithy-model/com-amazonaws-sqs-amazonsqs.json");
+/// COMPILE-TIME read of the copy this crate's build script writes from that file: a model
+/// that moves fails this crate's build, and the entries nothing here reads — the
+/// documentation written for a human reader of the API, its examples, and the endpoint and
+/// smoke test cases a code generator is given — are not linked into the binary.
+const MODEL: &str = include_str!(concat!(
+    env!("OUT_DIR"),
+    "/com-amazonaws-sqs-amazonsqs.json"
+));
 
 /// The trait a model binds an error shape's LEGACY query code with, and the member of that
 /// trait holding the code.

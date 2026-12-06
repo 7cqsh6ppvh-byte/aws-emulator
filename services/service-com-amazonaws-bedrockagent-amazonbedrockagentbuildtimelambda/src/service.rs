@@ -84,8 +84,13 @@ pub mod authorization;
 
 /// This service's Smithy model: the one source for which of its members are
 /// `@sensitive`, and so for which values a refusal does not echo.
-const MODEL_JSON: &str =
-    include_str!("../smithy-model/com-amazonaws-bedrockagent-amazonbedrockagentbuildtimelambda.json");
+///
+/// Embedded from the copy this crate's build script writes out of that file: the model's
+/// WIRE FACTS, without the entries nothing here reads.
+const MODEL_JSON: &str = include_str!(concat!(
+    env!("OUT_DIR"),
+    "/com-amazonaws-bedrockagent-amazonbedrockagentbuildtimelambda.json"
+));
 
 /// The members of this model whose value a refusal WITHHOLDS, read off
 /// [`MODEL_JSON`] rather than listed here, so the decision cannot drift from the model

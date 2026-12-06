@@ -58,9 +58,13 @@ use ::smithy_server_runtime::{
 };
 
 /// This service's Smithy model: the one source for which endpoint hosts an operation.
-const MODEL_JSON: &str = include_str!(
-    "../../smithy-model/com-amazonaws-servicediscovery-route53autonaming-v20170314.json"
-);
+///
+/// Embedded from the copy this crate's build script writes out of that file: the model's
+/// WIRE FACTS, without the entries nothing here reads.
+const MODEL_JSON: &str = include_str!(concat!(
+    env!("OUT_DIR"),
+    "/com-amazonaws-servicediscovery-route53autonaming-v20170314.json"
+));
 
 /// The Smithy trait that carries an operation's endpoint host prefix.
 const ENDPOINT_TRAIT: &str = "smithy.api#endpoint";

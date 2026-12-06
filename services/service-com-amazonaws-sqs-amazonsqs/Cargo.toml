@@ -59,11 +59,17 @@ service-com-amazonaws-cloudwatch-graniteserviceversion20100801 = { workspace = t
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
+# Puts this service's own model into the build carrying only the facts `service` reads out
+# of it, so the prose written for a human reader of the API is not linked into the binary.
+smithy-model-embed = { path = "../smithy-model-embed" }
 
 [dev-dependencies]
 # Declares one module per `tests/all/<name>.rs`, so a new suite is picked up by being a
 # file rather than by a hand-written `mod` line.
 automod = { workspace = true }
+# Names the entries the build drops from the embedded model, so the suite that holds the
+# embedded copy against the shipped file reads them from the one place that states them.
+smithy-model-embed = { path = "../smithy-model-embed" }
 # The encryption suite makes the keys and principals it drives through KMS's, IAM's and
 # STS's own operations, mounted beside this service on one engine, so the key policies and
 # identity policies it asserts on are the ones those services wrote.

@@ -132,6 +132,10 @@ uuid = { version = "1", features = ["v3", "v4"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
+# Puts this service's own model into the build carrying only the facts its code reads out of
+# it, so the API's examples and the code generator's test cases are not linked into the
+# binary. This crate reads a member's own documentation sentence, so that entry is kept.
+smithy-model-embed = { path = "../smithy-model-embed" }
 
 [dev-dependencies]
 # Declares one module per `tests/all/<name>.rs`, so this crate's single integration-test

@@ -126,9 +126,13 @@ const TAG_SELECTION_MEMBERS: &[&str] = &["tags", "tagKeys"];
 
 /// This service's Smithy model: the one source for which of its members are `@sensitive`,
 /// and so for which values a clause states none.
-const MODEL_JSON: &str = include_str!(
-    "../../smithy-model/com-amazonaws-licensemanagerlinuxsubscriptions-licensemanagerlinuxsubscriptions.json"
-);
+///
+/// Embedded from the copy this crate's build script writes out of that file: the model's
+/// WIRE FACTS, without the entries nothing here reads.
+const MODEL_JSON: &str = include_str!(concat!(
+    env!("OUT_DIR"),
+    "/com-amazonaws-licensemanagerlinuxsubscriptions-licensemanagerlinuxsubscriptions.json"
+));
 
 /// The members of this model whose value a clause WITHHOLDS (rule 6), read off
 /// [`MODEL_JSON`] rather than listed here — this model marks the tag selections, the

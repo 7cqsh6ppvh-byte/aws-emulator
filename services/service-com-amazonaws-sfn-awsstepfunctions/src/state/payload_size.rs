@@ -42,7 +42,14 @@ use ::serde_json::Value;
 
 /// This service's Smithy model: the one source for which of its members are bounded
 /// by a payload SIZE, and for the bound each of them carries.
-const MODEL_JSON: &str = include_str!("../../smithy-model/com-amazonaws-sfn-awsstepfunctions.json");
+///
+/// Embedded from the copy this crate's build script writes out of that file, which keeps
+/// every member's own documentation — the sentence this module reads — and drops the
+/// entries nothing here reads.
+const MODEL_JSON: &str = include_str!(concat!(
+    env!("OUT_DIR"),
+    "/com-amazonaws-sfn-awsstepfunctions.json"
+));
 
 /// The members of this model whose `@length` maximum is a size in UTF-8 bytes, read
 /// off [`MODEL_JSON`] rather than listed here.

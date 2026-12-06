@@ -152,11 +152,7 @@ const SERVICE_MODELS: &[(&str, &str)] = &[
 /// reader here, and a build that embedded them would put tens of megabytes of text no call
 /// consults into the emulator.
 fn embed_service_models() {
-    let dropped: Vec<&str> = smithy_model_embed::PROSE
-        .iter()
-        .chain(smithy_model_embed::TEST_CASES.iter())
-        .copied()
-        .collect();
+    let dropped = smithy_model_embed::dropped_for_wire_facts();
     let mut rendered = String::new();
     for (constant, service) in SERVICE_MODELS {
         let model = PathBuf::from(format!("../service-{service}/smithy-model/{service}.json"));

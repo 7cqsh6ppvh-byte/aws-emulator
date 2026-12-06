@@ -1374,8 +1374,10 @@ mod tests {
     /// catalogue cannot fall silently out of step with the types it is derived from.
     #[test]
     fn every_range_constrained_floating_point_member_of_the_model_is_restated() {
-        const MODEL: &str =
-            include_str!("../../smithy-model/com-amazonaws-cloudfront-cloudfront2020-05-31.json");
+        const MODEL: &str = include_str!(concat!(
+            env!("OUT_DIR"),
+            "/com-amazonaws-cloudfront-cloudfront2020-05-31.json"
+        ));
         const RANGE_TRAIT: &str = "smithy.api#range";
 
         let model: serde_json::Value =

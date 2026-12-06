@@ -191,8 +191,13 @@ const VALUE_SET_BUCKETS: u32 = 32;
 
 /// This service's own Smithy model: the one place the `@sensitive` trait is readable from,
 /// since the runtime schemas the validating walk carries hold the CONSTRAINT traits alone.
-const MODEL_JSON: &str =
-    include_str!("../smithy-model/com-amazonaws-databrew-awsgluedatabrew.json");
+///
+/// Embedded from the copy this crate's build script writes out of that file: the model's
+/// WIRE FACTS, without the entries nothing here reads.
+const MODEL_JSON: &str = include_str!(concat!(
+    env!("OUT_DIR"),
+    "/com-amazonaws-databrew-awsgluedatabrew.json"
+));
 
 /// The members of this model whose value a refusal states NONE of, read off [`MODEL_JSON`]
 /// rather than listed here

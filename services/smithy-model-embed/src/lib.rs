@@ -32,6 +32,57 @@ pub const PROSE: [&str; 3] = [
 /// request is answered from.
 pub const TEST_CASES: [&str; 2] = ["smithy.rules#endpointTests", "smithy.test#smokeTests"];
 
+/// The entry of [`PROSE`] that a service's own code can still have a reader for: the
+/// documentation a shape or a member carries, which some models state a WIRE rule in (the
+/// unit a `@length` bound counts in, for one) and nowhere else.
+pub const DOCUMENTATION: &str = "smithy.api#documentation";
+
+/// Every entry a crate embedding a model for its WIRE FACTS has no reader for: the prose
+/// written for a human reader of the API, and the code generator's test cases.
+///
+/// This is the set to hand [`embed`] from a build script, so what goes into the binary is
+/// the model's facts and not the megabytes of text no served request consults.
+#[must_use]
+pub fn dropped_for_wire_facts() -> Vec<&'static str> {
+    PROSE.iter().chain(TEST_CASES.iter()).copied().collect()
+}
+
+/// [`dropped_for_wire_facts`] without [`DOCUMENTATION`]: the set for a crate that reads a
+/// documented sentence off its own model, so that entry has a reader and stays.
+#[must_use]
+pub fn dropped_keeping_documentation() -> Vec<&'static str> {
+    dropped_for_wire_facts()
+        .into_iter()
+        .filter(|key| *key != DOCUMENTATION)
+        .collect()
+}
+
+/// Write the WIRE FACTS of `model` into `OUT_DIR`, under the model file's own name, for a
+/// crate that includes the copy from there by that name.
+///
+/// The whole build-script side of the rule for the common case — a crate that reads a wire
+/// trait off its own model and nothing else out of it. Where the copy lands is the model
+/// file's own name under `OUT_DIR`, which is what the including crate spells, so there is no
+/// path to carry back.
+///
+/// # Panics
+///
+/// As [`embed`] does: when the model cannot be read or parsed, when `OUT_DIR` is unset, or
+/// when the copy cannot be written.
+pub fn embed_wire_facts(model: &Path) {
+    let _written = embed(model, &dropped_for_wire_facts());
+}
+
+/// [`embed_wire_facts`] for a crate that reads a documented sentence off its own model, so
+/// [`DOCUMENTATION`] has a reader there and is kept.
+///
+/// # Panics
+///
+/// As [`embed_wire_facts`] does.
+pub fn embed_wire_facts_and_documentation(model: &Path) {
+    let _written = embed(model, &dropped_keeping_documentation());
+}
+
 /// Write `model`'s copy without the entries `keys` names into `OUT_DIR`, under the model
 /// file's own name, and answer where it was written — the path for the crate to
 /// `include_str!`.

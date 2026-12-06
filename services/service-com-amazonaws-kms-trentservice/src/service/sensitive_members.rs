@@ -31,7 +31,13 @@ use aws_smithy_schema_server::constraints::path;
 use serde_json::{Map, Value};
 
 /// This service's Smithy model: the one source for which members are `@sensitive`.
-const MODEL_JSON: &str = include_str!("../../smithy-model/com-amazonaws-kms-trentservice.json");
+///
+/// Embedded from the copy this crate's build script writes out of that file: the model's
+/// WIRE FACTS, without the entries nothing here reads.
+const MODEL_JSON: &str = include_str!(concat!(
+    env!("OUT_DIR"),
+    "/com-amazonaws-kms-trentservice.json"
+));
 
 /// The Smithy trait that marks a shape or a member as one whose value is not to be
 /// disclosed.

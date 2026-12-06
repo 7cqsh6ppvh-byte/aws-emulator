@@ -46,9 +46,13 @@ use smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
 /// This service's Smithy model: the one source for which of its members are
 /// `@sensitive`, and so for which values a boundary refusal states none — and for the shape
 /// graph a refusal's member path is read against ([`member_path`]).
-const MODEL_JSON: &str = include_str!(
-    "../../smithy-model/com-amazonaws-bedrockdataautomation-amazonbedrockkeystonebuildtimeservice.json"
-);
+///
+/// Embedded from the copy this crate's build script writes out of that file: the model's
+/// WIRE FACTS, without the entries nothing here reads.
+const MODEL_JSON: &str = include_str!(concat!(
+    env!("OUT_DIR"),
+    "/com-amazonaws-bedrockdataautomation-amazonbedrockkeystonebuildtimeservice.json"
+));
 
 /// The members of this model whose value a refusal WITHHOLDS whatever its requirement, read
 /// off [`MODEL_JSON`] rather than listed here, so the decision cannot drift from the model

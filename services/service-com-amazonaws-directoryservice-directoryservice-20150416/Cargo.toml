@@ -77,6 +77,9 @@ aws-sdk-secretsmanager = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
+# Puts this service's own model into the build carrying only the facts its code reads out of
+# it, so the prose written for a human reader of the API is not linked into the binary.
+smithy-model-embed = { path = "../smithy-model-embed" }
 
 [dev-dependencies]
 # The SNS service, mounted beside this one in the event-topic suites: a topic is that

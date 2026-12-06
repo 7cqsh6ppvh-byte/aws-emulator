@@ -165,7 +165,10 @@ const MAX_ELEMENT_DEPTH: usize = 2;
 /// This service's Smithy model, as it ships beside this crate: the one source for which of
 /// its members the model marks `@sensitive`, and so for which of them a clause states no
 /// value at all.
-const MODEL_JSON: &str = include_str!("../smithy-model/com-amazonaws-ssmsap-ssmsap.json");
+///
+/// Embedded from the copy this crate's build script writes out of that file: the model's
+/// WIRE FACTS, without the entries nothing here reads.
+const MODEL_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/com-amazonaws-ssmsap-ssmsap.json"));
 
 /// The members of this model whose value a refusal WITHHOLDS, read off [`MODEL_JSON`]
 /// rather than listed here, so the rule holds for every `@sensitive` member of every

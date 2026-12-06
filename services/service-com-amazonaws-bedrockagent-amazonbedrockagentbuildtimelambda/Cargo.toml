@@ -51,6 +51,9 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
+# Puts this service's own model into the build carrying only the facts its code reads out of
+# it, so the prose written for a human reader of the API is not linked into the binary.
+smithy-model-embed = { path = "../smithy-model-embed" }
 
 [dev-dependencies]
 # Compiles every `tests/all/<name>.rs` suite from `tests/all/main.rs`.

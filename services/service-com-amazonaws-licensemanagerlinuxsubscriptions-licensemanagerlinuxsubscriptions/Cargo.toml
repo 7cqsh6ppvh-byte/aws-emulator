@@ -41,6 +41,9 @@ aws-sdk-ec2 = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
+# Puts this service's own model into the build carrying only the facts its code reads out of
+# it, so the prose written for a human reader of the API is not linked into the binary.
+smithy-model-embed = { path = "../smithy-model-embed" }
 
 [dev-dependencies]
 # One integration-test target rooted at `tests/all/main.rs`: `automod` declares one module

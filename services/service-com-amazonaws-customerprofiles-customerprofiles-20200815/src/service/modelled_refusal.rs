@@ -118,8 +118,13 @@ const FRAMEWORK_MESSAGE_MEMBER: &str = "message";
 /// and so for which values a refusal states none. The generated schemas the validating walk
 /// carries hold the CONSTRAINT traits alone, so the trait is read from the model the schemas
 /// themselves are built from rather than listed per member here.
-const MODEL_JSON: &str =
-    include_str!("../../smithy-model/com-amazonaws-customerprofiles-customerprofiles-20200815.json");
+///
+/// Embedded from the copy this crate's build script writes out of that file: the model's
+/// WIRE FACTS, without the entries nothing here reads.
+const MODEL_JSON: &str = include_str!(concat!(
+    env!("OUT_DIR"),
+    "/com-amazonaws-customerprofiles-customerprofiles-20200815.json"
+));
 
 /// The members of this model whose value a refusal WITHHOLDS, read off [`MODEL_JSON`] rather
 /// than listed here. Built once, on the first refusal that needs it, and asked per clause

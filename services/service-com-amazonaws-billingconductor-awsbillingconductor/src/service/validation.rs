@@ -43,8 +43,9 @@ use aws_smithy_schema_server::constraints::{self, Violation, ViolationKind};
 use aws_smithy_types::{BigDecimal, BigInteger, DateTime, Document};
 use serde_json::{Map, Value};
 
-/// This service's Smithy model, read at compile time from the SAME file this crate's
-/// shapes are generated from.
+/// This service's Smithy model, read at compile time from the copy this crate's build
+/// script writes out of the SAME file this crate's shapes are generated from: that model's
+/// WIRE FACTS, without the entries nothing here reads.
 ///
 /// Which values a clause withholds is the model's own `@sensitive`, so it is read off the
 /// model rather than restated here as a list of member NAMES: a name is not the trait —
@@ -52,8 +53,8 @@ use serde_json::{Map, Value};
 /// `@sensitive` string and the other a list of a plain structure — and a restated list
 /// goes stale the moment the model changes.
 const MODEL: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/smithy-model/com-amazonaws-billingconductor-awsbillingconductor.json"
+    env!("OUT_DIR"),
+    "/com-amazonaws-billingconductor-awsbillingconductor.json"
 ));
 
 /// The trait a model writes on a shape, or on the member declaring it, whose value is
