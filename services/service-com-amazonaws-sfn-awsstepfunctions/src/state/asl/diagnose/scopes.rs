@@ -69,10 +69,13 @@ pub(crate) const PARAMETERS_MEMBER: &str = "Parameters";
 pub(crate) const ITEM_SELECTOR_MEMBER: &str = "ItemSelector";
 
 /// The member a `Task` state names the role its work is made under in: "Credentials",
-/// and the one field of it that names that role.
+/// and the two fields of it — the role itself, and the external id the assume of that
+/// role presents.
 pub(crate) const CREDENTIALS_MEMBER: &str = "Credentials";
 /// See [`CREDENTIALS_MEMBER`].
 pub(crate) const ROLE_ARN_FIELD: &str = "RoleArn";
+/// See [`CREDENTIALS_MEMBER`].
+pub(crate) const EXTERNAL_ID_FIELD: &str = "ExternalId";
 
 /// What was already in scope where a state machine is DECLARED, which its states
 /// inherit.

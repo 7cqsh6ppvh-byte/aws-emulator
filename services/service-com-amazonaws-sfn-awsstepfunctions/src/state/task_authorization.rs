@@ -119,7 +119,10 @@
 //! and the identity it is made as is the execution role rather than this service: the role
 //! that state named is taken on only where ITS trust policy admits that identity
 //! ([`assume_denied`]), whatever the execution role's own policies grant, because a trust
-//! policy is the one document that can grant an assume of the role it is attached to.
+//! policy is the one document that can grant an assume of the role it is attached to. That
+//! assume presents an EXTERNAL ID too — the one the state resolved, or the state machine's
+//! own ARN where it declared none ([`super::task_credentials`]) — so a target role whose
+//! trust is narrowed to another value is one this service may not take on for that state.
 
 use ::std::sync::Arc;
 
@@ -129,6 +132,7 @@ use super::integration::{
     access_requests, Activities, Addressing, Api, Call, Denied, ExpressMachines, Failed, Handovers,
     LoggedExecutionData, MapRuns, RoleGate, SdkClient, TASK_FAILED_ERROR,
 };
+use super::task_credentials::ActingAs;
 
 /// The GLOBAL service principal Step Functions assumes a state machine's execution
 /// role as.
@@ -751,12 +755,13 @@ pub struct TaskRole {
     pub gate: Option<RoleGate>,
 }
 
-/// What answers [`TaskRole`] for the role a `Task` state's `Credentials` named.
+/// What answers [`TaskRole`] for the role a `Task` state's `Credentials` named, and the
+/// external id the assume of it presents.
 ///
 /// A closure for the reason [`RoleGate`] is one: the documents live in another service's
-/// store, reached through the engine the operation holds, and the walk knows only the ARN
-/// its state resolved.
-pub type TaskRoles = Arc<dyn Fn(&str) -> TaskRole + Send + Sync>;
+/// store, reached through the engine the operation holds, and the walk knows only what its
+/// state resolved ([`super::task_credentials::ActingAs`]).
+pub type TaskRoles = Arc<dyn Fn(&ActingAs) -> TaskRole + Send + Sync>;
 
 /// What mints the CREDENTIAL a call made under a task's own role is signed with: a session
 /// of that role ([`super::execution_role_session::role_session`]).
@@ -788,12 +793,19 @@ fn task_roles<Eng: Send + Sync + 'static>(
     let engine = Arc::clone(engine);
     let region = region.to_string();
     let execution_role = role_arn.to_string();
-    Some(Arc::new(move |target: &str| {
+    Some(Arc::new(move |acting: &ActingAs| {
         // One assume per call, under a session of its own, exactly as every other assume
         // this service takes outside a walk ([`new_session_name`]).
         let session_name = new_session_name();
+        let target = acting.role_arn.as_str();
         TaskRole {
-            refused: assume_denied(&engine, &execution_role, target, &session_name),
+            refused: assume_denied(
+                &engine,
+                &execution_role,
+                target,
+                &session_name,
+                acting.external_id.as_deref(),
+            ),
             // The call is made BY the target role, so it is judged as the invoked service
             // judges a call from that role: the same gate over that role's documents.
             gate: role_gate(
@@ -849,6 +861,12 @@ fn task_signing<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Option<TaskSig
 /// under `target`, or holding one whose trust document it cannot read, shows nothing about
 /// the assume and leaves the call to be made.
 ///
+/// `external_id` is the external id this assume presents
+/// ([`super::task_credentials::ActingAs::external_id`]): it is a condition key of the
+/// request, so a trust statement narrowed to a value it does not carry covers no request
+/// this service can show it satisfies, and `None` leaves such a clause undecidable like
+/// every key an assume does not carry.
+///
 /// The failure is the task's own ([`TASK_FAILED_ERROR`]) carrying this service's own
 /// sentence for it ([`unassumable_task_role_cause`]): Step Functions takes the role on
 /// itself, so what a caller reads is how this service words a target role it could not
@@ -858,12 +876,14 @@ fn assume_denied<Eng: Send + Sync + 'static>(
     execution_role: &str,
     target: &str,
     session_name: &str,
+    external_id: Option<&str>,
 ) -> Option<Failed> {
     let iam = iam_state(&**engine)?;
     let acts = Acts {
         role_arn: execution_role,
         session_name,
     };
+    let context = assume_external_id_context(external_id);
     let trust = role_trust_policy(&**engine, target);
     let refused = || Failed {
         error: TASK_FAILED_ERROR.to_string(),
@@ -871,7 +891,7 @@ fn assume_denied<Eng: Send + Sync + 'static>(
     };
     if trust
         .as_deref()
-        .is_some_and(|document| !trust_admits_the_caller(document, acts, target))
+        .is_some_and(|document| !trust_admits_the_caller(document, acts, target, &context))
     {
         return Some(refused());
     }
@@ -881,11 +901,31 @@ fn assume_denied<Eng: Send + Sync + 'static>(
         ::service_common::iam_trust_policy::ASSUME_ROLE_ACTION,
         target,
         trust.as_deref(),
+        &context,
         // The assume is a call to the token service, which decides the same request
         // itself: the documents are read as that service reads them.
         Evidence::Documents,
     );
     because.map(|_| refused())
+}
+
+/// The condition keys the assume of a `Task` state's own role carries: the external id it
+/// presents, where it presents one.
+///
+/// It is the key a cross-account task role's trust policy is written against — the
+/// confused-deputy guard AWS documents for one — and the value is fixed by the state
+/// machine and the state rather than by whoever started the execution, so a statement
+/// narrowed to one external id is DECIDED rather than left undecidable. An assume carrying
+/// none states nothing, and a clause over a key the request does not carry is no grant.
+fn assume_external_id_context(external_id: Option<&str>) -> Vec<(String, String)> {
+    external_id
+        .map(|value| {
+            vec![(
+                super::task_credentials::EXTERNAL_ID_CONDITION_KEY.to_string(),
+                value.to_string(),
+            )]
+        })
+        .unwrap_or_default()
 }
 
 /// Whether the TRUST document `document` of the role `target` names the identity `acts`
@@ -897,14 +937,19 @@ fn assume_denied<Eng: Send + Sync + 'static>(
 /// is a name a `Principal` element gives the same caller. `true` for a document that is not
 /// a policy this can be read out of: an unreadable grant is evidence of nothing, so it
 /// cannot be the basis of a refusal (see the module docs).
-fn trust_admits_the_caller(document: &str, acts: Acts<'_>, target: &str) -> bool {
+///
+/// `context` is what this assume presents ([`assume_external_id_context`]): a statement
+/// whose `Condition` the request cannot be shown to satisfy is no grant — the fail-closed
+/// reading the shared evaluator takes.
+fn trust_admits_the_caller(
+    document: &str,
+    acts: Acts<'_>,
+    target: &str,
+    context: &[(String, String)],
+) -> bool {
     let mut principals = acting_principals(acts);
     principals.extend(iam::account_principals(acts.role_arn));
-    // The assume carries no condition key of its own: it is one role taking another on,
-    // which presents none of the keys a service's own assume does ([`assume_context`]), so
-    // a statement whose `Condition` cannot be decided is no grant — the fail-closed reading
-    // the shared evaluator takes.
-    ::service_common::iam_trust_policy::grants_any_principal(document, &principals, target, &[])
+    ::service_common::iam_trust_policy::grants_any_principal(document, &principals, target, context)
         != Some(false)
 }
 
@@ -1053,6 +1098,8 @@ pub fn connection_credentials_withheld<Eng: Send + Sync + 'static>(
         RETRIEVE_CONNECTION_CREDENTIALS_ACTION,
         connection_arn,
         target_policy.as_deref(),
+        // The retrieval states no condition key this emulator determines.
+        &[],
         // The retrieval is a call to EventBridge, which answers the same request itself:
         // the documents are read as that service reads them, implicit deny included.
         Evidence::Documents,
@@ -1112,6 +1159,8 @@ pub fn role_is_denied<Eng: Send + Sync + 'static>(
             action,
             resource,
             target_policy.as_deref(),
+            // The capability states no condition key this emulator determines.
+            &[],
             // The capability is one the role's documents have to state: this reading
             // answers a call this service makes to another service's API on the role's
             // behalf, so a role carrying no document states nothing that allows it.
@@ -1204,7 +1253,7 @@ fn not_authorized(
     target_policy: Option<&str>,
     evidence: Evidence,
 ) -> Option<String> {
-    let because = withheld(iam, acts, action, resource, target_policy, evidence)?;
+    let because = withheld(iam, acts, action, resource, target_policy, &[], evidence)?;
     let principal = acting_principal(acts.role_arn, acts.session_name);
     Some(format!(
         "User: {principal} is not authorized to perform: {action} on resource: {resource} \
@@ -1227,13 +1276,16 @@ fn not_authorized(
 ///
 /// `evidence` is what the decision may rest on ([`Evidence`]): every caller but the
 /// service's own child-workflow start reads the documents as the INVOKED service does,
-/// implicit deny included.
+/// implicit deny included. `context` is the condition keys the REQUEST carries, which is
+/// empty for every call whose keys this emulator does not determine: a clause over a key
+/// the request does not state cannot be decided, so it grants nothing.
 fn withheld(
     iam: &IamState,
     acts: Acts<'_>,
     action: &str,
     resource: &str,
     target_policy: Option<&str>,
+    context: &[(String, String)],
     evidence: Evidence,
 ) -> Option<String> {
     let role_arn = acts.role_arn;
@@ -1247,13 +1299,13 @@ fn withheld(
     // an identity-based document states no such element, so for those the decision rests
     // on the action and the resource alone ([`acting_principals`]).
     let principals = acting_principals(acts);
-    let request = iam::Request::new(action, resource, &principals);
+    let request = iam::Request::new(action, resource, &principals).with_context(context);
     // Every spelling, the account's included: a statement that DENIES the account denies
     // each of its principals, while one that merely names the account delegates to that
     // account's own identity-based policies rather than granting.
     let mut named = principals.clone();
     named.extend(iam::account_principals(role_arn));
-    let denying = iam::Request::new(action, resource, &named);
+    let denying = iam::Request::new(action, resource, &named).with_context(context);
     // An explicit `Deny` in the TARGET's own policy refuses the call whatever any grant
     // says, which is the order IAM evaluates the two kinds of document in.
     if target_policy

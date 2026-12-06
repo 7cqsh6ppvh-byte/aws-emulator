@@ -90,8 +90,10 @@ fn rows(execution_role: &str, unrelated_role: &str) -> Vec<Row> {
             assumed: false,
         },
         Row {
-            // A `Condition` is part of the grant, and this assume carries no external id,
-            // so the statement covers no request this service can show it satisfies.
+            // A `Condition` is part of the grant, and the external id this assume presents
+            // is the state machine's own ARN (`tests/all/task_credentials_external_id.rs`
+            // holds that rule), so the statement covers no request this service can show it
+            // satisfies.
             case: "a trust policy naming the execution role under an external-id condition",
             trust: json!({
                 "Version": "2012-10-17",

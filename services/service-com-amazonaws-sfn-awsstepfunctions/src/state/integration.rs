@@ -1573,17 +1573,18 @@ pub struct Call {
     /// endpoint this emulator does not serve is answered by the front door's own refusal
     /// ([`super::http_task`], "Where the request goes").
     pub endpoint: Option<EndpointTask>,
-    /// The ROLE this call is made under, for a `Task` state that declares `Credentials`:
+    /// WHO this call is made as, for a `Task` state that declares `Credentials`:
     /// "Specify a target role the state machine's execution role must be able to assume"
-    /// — Step Functions resolves that role's ARN, assumes it, and makes the integration
-    /// call with the credentials the assume vends.
+    /// — Step Functions resolves that role's ARN, assumes it (presenting the external id
+    /// the state resolved, or the state machine's own ARN where it declared none) and
+    /// makes the integration call with the credentials the assume vends.
     ///
     /// `None` for every call made as the state machine's own execution role, which is
     /// every call a state declaring no `Credentials` makes and every call the service
     /// makes for itself. It decides both halves of acting as the role: WHICH role's
     /// policies the call is judged against ([`Tasks::authorize`]) and WHOSE session it is
     /// signed with ([`super::task_authorization::Acting::task_signing`]).
-    pub acting_as: Option<String>,
+    pub acting_as: Option<super::task_credentials::ActingAs>,
 }
 
 /// The two `Resource` forms whose unit of work is one HTTP REQUEST to an endpoint the
@@ -3611,8 +3612,8 @@ impl Tasks for Dispatcher {
         // IAM store — shows nothing about either, and leaves the call unjudged exactly as
         // it leaves every other call of that walk unjudged (the module's "nothing is
         // refused on evidence this emulator does not have" rule).
-        if let Some(target) = &call.acting_as {
-            let decided = self.task_roles.as_ref()?(target);
+        if let Some(acting) = &call.acting_as {
+            let decided = self.task_roles.as_ref()?(acting);
             if let Some(refused) = decided.refused {
                 return Some(refused);
             }
@@ -3793,7 +3794,9 @@ where
             // signed with this emulator's own credential, exactly as a walk with no
             // session at all does.
             let signing = match &handover.call.acting_as {
-                Some(target) => task_signing.as_ref().and_then(|mint| mint(target, store)),
+                Some(acting) => task_signing
+                    .as_ref()
+                    .and_then(|mint| mint(&acting.role_arn, store)),
                 None => signing.clone(),
             };
             // WHERE this call goes: the Region the resource its request names is held in,

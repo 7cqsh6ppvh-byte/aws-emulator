@@ -1410,16 +1410,22 @@ const PROCESSOR_FIELDS_OF_A_MAP: &[&str] = &["ItemProcessor", "Iterator"];
 /// with the `*Path` that reads it, and the `BatchInput` every batch carries); and a
 /// `ResultWriter` names where the results are written (`Resource`, its payload, and the
 /// `WriterConfig` describing the output). From "Task state": the `Credentials` a task's
-/// call is made under, which names the role to assume for it and nothing else.
+/// call is made under, which names the role to assume for it and the external id that
+/// assume presents.
 ///
 /// A field outside the set of the object it is written in is reported as the
 /// unsupported field it is ([`unsupported_field_message`], which suggests the field a
 /// misspelling of one of these was meant to be), exactly as a state's own is.
 const DECLARED_OBJECT_FIELDS: &[(&str, &[&str])] = &[
     // "Credentials": "Specify a target role ... the Amazon Resource Name (ARN) of the
-    // role" — one field, written as the ARN itself or, in JSONPath, as the reference
-    // field that reads it from the state's data.
-    ("Credentials", &["RoleArn", "RoleArn.$"]),
+    // role", and the `ExternalId` the assume of that role presents — the value a target
+    // role's own `sts:ExternalId` trust condition is written against. Each field is
+    // written as the value itself or, in JSONPath, as the reference field that reads it
+    // from the state's data.
+    (
+        "Credentials",
+        &["ExternalId", "ExternalId.$", "RoleArn", "RoleArn.$"],
+    ),
     ("ProcessorConfig", &["ExecutionType", "Mode"]),
     (
         "ItemReader",

@@ -1017,9 +1017,10 @@ fn produced_by_state(name: &str, failure: Failure) -> Failure {
 
 /// Whether `cause` is a diagnosis this module worded about the state being executed —
 /// its own expression, the condition path of a `Choice` rule, a `*Path` member that
-/// selected nothing, an intrinsic invocation that could not be evaluated, or its
-/// failure to transition out of it — so that state names itself around it
-/// ([`diagnosed`]) rather than carrying a name of its own.
+/// selected nothing, an intrinsic invocation that could not be evaluated, the
+/// `Credentials` its work could not be started under, or its failure to transition out of
+/// it — so that state names itself around it ([`diagnosed`]) rather than carrying a name
+/// of its own.
 fn names_its_state(cause: &str) -> bool {
     cause.starts_with(INVALID_PATH_OPENING)
         || cause.starts_with(NULL_VALUE_OPENING)
@@ -1031,6 +1032,7 @@ fn names_its_state(cause: &str) -> bool {
         || cause.starts_with(FUNCTION_ERROR_OPENING)
         || cause.starts_with(REFERENCED_VALUE_OPENING)
         || cause.starts_with(super::integration::UNUSABLE_PARAMETERS_OPENING)
+        || super::task_credentials::states_unusable_credentials(cause)
         || (cause.starts_with(ACTIVITY_MISSING_OPENING)
             && cause.ends_with(ACTIVITY_MISSING_CLOSING))
         || states_a_negative_bound(cause)

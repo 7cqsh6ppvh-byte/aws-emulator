@@ -4840,6 +4840,9 @@ pub use store::{
     StateMachineUpdateRejection, Stopped,
 };
 pub mod task_authorization;
+/// What a `Task` state's `Credentials` resolve to: the role its work is made under, and
+/// the external id the assume of that role presents.
+pub mod task_credentials;
 pub mod target_addressing;
 pub mod target_resource_policy;
 /// The second half of a `Wait` state: the span it delays an execution for, and the states

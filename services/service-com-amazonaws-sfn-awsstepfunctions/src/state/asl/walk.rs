@@ -1290,18 +1290,24 @@ impl Interpreter<'_> {
         }
     }
 
-    /// The ROLE a `Task` state asks its work to be made under, from its `Credentials`
-    /// member; `None` for a state that declares none, whose work is made as the state
-    /// machine's own execution role.
+    /// WHO a `Task` state asks its work to be made as, from its `Credentials` member;
+    /// `None` for a state that declares none, whose work is made as the state machine's
+    /// own execution role.
     ///
     /// "Credentials … Specify a target role that the state machine's execution role can
-    /// assume" — the member carries one field, `RoleArn`, and that field is written in the
-    /// state's own query language: a literal ARN, a `RoleArn.$` reference path or
-    /// intrinsic in JSONPath, and a JSONata expression in the other. So the member is
-    /// resolved exactly as the document the work is handed is ([`Interpreter::task_request`]):
-    /// the whole object goes through that language's own template, and what comes out has
-    /// to be an object carrying a string `RoleArn` — anything else names no role the work
-    /// could be made under.
+    /// assume" — the member carries the role (`RoleArn`) and the external id the assume of
+    /// it presents (`ExternalId`), and each field is written in the state's own query
+    /// language: a literal, a `<field>.$` reference path or intrinsic in JSONPath, and a
+    /// JSONata expression in the other. So the member is resolved exactly as the document
+    /// the work is handed is ([`Interpreter::task_request`]): the whole object goes through
+    /// that language's own template, and what comes out has to be an object carrying a
+    /// string `RoleArn` — anything else names no role the work could be made under.
+    ///
+    /// The external id is the state machine's OWN ARN where the member declares none, and
+    /// the declared value REPLACES that default where it does
+    /// ([`super::super::task_credentials`]); a declared value outside the bound the token
+    /// service's own member carries is one no assume could be made with, so the state fails
+    /// here, before anything is handed over.
     ///
     /// Resolving it is the INTERPRETER's own step, taken before anything is handed over:
     /// what the role then DECIDES — whether the execution role may assume it, and whether
@@ -1313,7 +1319,7 @@ impl Interpreter<'_> {
         language: &'static str,
         effective: &Value,
         context: &Value,
-    ) -> Result<Option<String>, Failure> {
+    ) -> Result<Option<super::super::task_credentials::ActingAs>, Failure> {
         let Some(declared) = state.get(CREDENTIALS_MEMBER) else {
             return Ok(None);
         };
@@ -1336,16 +1342,66 @@ impl Interpreter<'_> {
                  work of this state could be made under"
             )));
         };
-        match role {
-            Value::String(arn) if !arn.is_empty() => Ok(Some(arn.clone())),
-            other => Err(self.invalid_field_value(
+        let role_arn = match role {
+            Value::String(arn) if !arn.is_empty() => arn.clone(),
+            other => {
+                return Err(self.invalid_field_value(
+                    language,
+                    declared.get(ROLE_ARN_FIELD),
+                    &format!("{CREDENTIALS_MEMBER}.{ROLE_ARN_FIELD}"),
+                    "the ARN of a role",
+                    other,
+                ))
+            }
+        };
+        Ok(Some(super::super::task_credentials::ActingAs {
+            role_arn,
+            external_id: self.task_external_id(declared, &resolved, language)?,
+        }))
+    }
+
+    /// The EXTERNAL ID the assume of a `Task` state's own role presents, out of the
+    /// `Credentials` the state resolved ([`Interpreter::task_role_arn`]).
+    ///
+    /// The value the member declared, where it declared one, and otherwise the state
+    /// machine's own ARN: the default is the assume this service makes for THIS state
+    /// machine, which is what a target role narrowed to it is narrowed to. A declared
+    /// value is held to the bound the token service's own member carries before the assume
+    /// is attempted, because a value outside it is one no assume could be made with —
+    /// reported as this service's own run-time failure of the state
+    /// ([`super::super::task_credentials::unusable_credentials`]), which names the
+    /// resolved `Credentials` and what is wrong with them.
+    fn task_external_id(
+        &self,
+        declared: &Value,
+        resolved: &Value,
+        language: &'static str,
+    ) -> Result<Option<String>, Failure> {
+        let Some(written) = resolved.get(EXTERNAL_ID_FIELD) else {
+            // The DEFAULT, for a state that declares none: the state machine's own ARN.
+            // A walk that belongs to no state machine — a trial of a single state — has
+            // none to present, and the assume then carries no external id at all.
+            let machine = self.state_machine_arn();
+            return Ok((!machine.is_empty()).then(|| machine.to_string()));
+        };
+        let Value::String(external_id) = written else {
+            return Err(self.invalid_field_value(
                 language,
-                declared.get(ROLE_ARN_FIELD),
-                &format!("{CREDENTIALS_MEMBER}.{ROLE_ARN_FIELD}"),
-                "the ARN of a role",
-                other,
-            )),
+                declared.get(EXTERNAL_ID_FIELD),
+                &format!("{CREDENTIALS_MEMBER}.{EXTERNAL_ID_FIELD}"),
+                "a string",
+                written,
+            ));
+        };
+        if super::super::task_credentials::external_id_outside_its_bound(external_id) {
+            return Err(runtime(
+                super::super::task_credentials::unusable_credentials(
+                    resolved,
+                    super::super::task_credentials::EXTERNAL_ID_CONSTRAINT,
+                ),
+            ));
         }
+        Ok(Some(external_id.clone()))
     }
 
     /// A `Task` state whose `Resource` names an ACTIVITY: the state SCHEDULES a task
@@ -3072,12 +3128,13 @@ impl Interpreter<'_> {
                 Err(failure) => return (Err(failure), at),
             };
             // WHO this attempt's work is made as: the role the state's `Credentials`
-            // names, resolved against THIS attempt's own context exactly as the request
-            // above is, so a role the member computes from a variable or an intrinsic is
-            // the role this attempt's call is made under. A state declaring none makes
-            // its work as the state machine's execution role, as every state does.
+            // names and the external id its assume presents, resolved against THIS
+            // attempt's own context exactly as the request above is, so a role the member
+            // computes from a variable or an intrinsic is the role this attempt's call is
+            // made under. A state declaring none makes its work as the state machine's
+            // execution role, as every state does.
             let acting_as = match me.task_role_arn(state, language, &effective, &attempt_context) {
-                Ok(role) => role,
+                Ok(acting) => acting,
                 Err(failure) => return (Err(failure), at),
             };
             // WHICH call this attempt makes, for a task that starts a nested execution:
@@ -3106,7 +3163,10 @@ impl Interpreter<'_> {
                     heartbeat_seconds: heartbeat,
                     // The role this attempt's work is made under, which the event that
                     // reports the task as scheduled states.
-                    task_role_arn: call.acting_as.clone(),
+                    task_role_arn: call
+                        .acting_as
+                        .as_ref()
+                        .map(|acting| acting.role_arn.clone()),
                     ..work.naming()
                 },
             );
