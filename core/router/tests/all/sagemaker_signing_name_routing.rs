@@ -487,10 +487,10 @@ async fn the_job_runtime_answers_its_own_modelled_rejections_through_the_whole_r
     let job_arn_header = "x-amzn-sagemaker-job-arn";
     let trajectory_id_header = "x-amzn-sagemaker-trajectory-id";
     // The job the data plane's rows address: a job ARN the modelled `JobArn` constraints
-    // admit, addressed to the Region every request of this suite is signed for (an ARN
-    // naming another Region is refused for its addressing, which this suite is not about),
-    // and naming a job no `CreateJob` ever minted — which is what the rows below require,
-    // since each asserts a REFUSAL.
+    // admit, addressed to the partition and the Region every request of this suite is
+    // signed for (an ARN naming another partition or Region is refused for its addressing,
+    // which this suite is not about), and naming a job no `CreateJob` ever minted — which
+    // is what the rows below require, since each asserts a REFUSAL.
     let job = "arn:aws:sagemaker:us-east-1:000000000000:job/AgentRFT/wire-sjr-rollout-1";
 
     // One row: a request to one of the job runtime's paths, and the answer the one

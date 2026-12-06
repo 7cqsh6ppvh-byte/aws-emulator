@@ -189,7 +189,7 @@ async fn the_service_claims_its_own_path_space_under_the_shared_signing_name() {
 async fn an_unknown_trajectory_is_reported_as_not_found() {
     // Rows differ along WHY the pair is unknown: nothing was ever sampled, the id
     // differs in case, the id differs in length, the job differs — and along the job
-    // ARN, whose rows span two runs of the same job and a job in another region.
+    // ARN, whose rows span two runs of the same job and a job of another account.
     let job = emulator_job("agentic-rft-rollout-1");
     let second_job = emulator_job("agentic-rft-rollout-2");
     let rows: [(&str, String, String); 5] = [
@@ -214,8 +214,13 @@ async fn an_unknown_trajectory_is_reported_as_not_found() {
             "traj-1".to_string(),
         ),
         (
-            "a job in another region",
-            job_arn("us-west-2", "000000000000", "AgentRFT", "wire-sjr-traj-778a2a85"),
+            "a job of another account",
+            job_arn(
+                "us-east-1",
+                "210987654321",
+                "AgentRFT",
+                "wire-sjr-traj-778a2a85",
+            ),
             "traj-1".to_string(),
         ),
     ];
@@ -501,9 +506,10 @@ async fn a_value_outside_the_model_is_refused_as_invalid() {
         ),
     ] {
         let (engine, router) = mounted_service();
-        // The job ARN is in another region and names a job nothing has ever sampled: a
-        // modelled-constraint violation is refused before any state is touched, so the
-        // message must still be about the constraint.
+        // The job ARN is addressed to another Region and names a job nothing has ever
+        // sampled: a modelled-constraint violation is refused before any state is touched
+        // and before the ARN's addressing is judged, so the message must still be about
+        // the constraint.
         let reply = sample(
             &router,
             path,

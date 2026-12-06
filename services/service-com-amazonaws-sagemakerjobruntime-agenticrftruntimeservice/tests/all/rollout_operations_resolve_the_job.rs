@@ -13,7 +13,8 @@
 //! on all four operations (`smithy_query(query="operation",
 //! operation="Sample,SampleWithResponseStream,CompleteRollout,UpdateReward")`), so the
 //! Region and the category segments it admits are the service's to judge, and all four
-//! operations judge them alike.
+//! operations judge them alike. (Its partition segment is the service's to judge too, and
+//! `job_arn_is_the_callers_job.rs` pins that rule over the same four operations.)
 //!
 //! RULE (what the ARN names): resolving the JOB belongs to the calls that have to route the
 //! request to it. `Sample` and `SampleWithResponseStream` route a turn to the job's model
@@ -152,9 +153,9 @@ fn category_sentence(category: &str, job_arn: &str) -> String {
 /// those names a Region.
 ///
 /// Rows differ along the Region the ARN names against the Region the call is served in
-/// (equal, another Region in the same partition, a Region of another partition, the empty
-/// Region field the `@pattern` admits, which names no Region to disagree) and along the
-/// partition and account, which the rule does not range over.
+/// (equal, another Region in the same partition, another Region addressed through another
+/// account, the empty Region field the `@pattern` admits, which is a Region of no endpoint)
+/// and along the account, which the rule does not range over.
 #[tokio::test]
 async fn every_operation_refuses_a_job_arn_addressed_to_another_region() {
     // (case, partition, the ARN's Region, account, the Region serving the call, refused)
@@ -184,9 +185,9 @@ async fn every_operation_refuses_a_job_arn_addressed_to_another_region() {
             true,
         ),
         (
-            "a Region of another partition",
-            "aws-cn",
-            "cn-north-1",
+            "another Region, addressed through another account",
+            "aws",
+            "ap-southeast-2",
             "123456789012",
             REGION,
             true,
@@ -200,12 +201,12 @@ async fn every_operation_refuses_a_job_arn_addressed_to_another_region() {
             false,
         ),
         (
-            "the empty Region the pattern admits, which names no Region",
+            "the empty Region the pattern admits, which is no Region of this endpoint",
             "aws",
             "",
             ACCOUNT,
             REGION,
-            false,
+            true,
         ),
     ];
 

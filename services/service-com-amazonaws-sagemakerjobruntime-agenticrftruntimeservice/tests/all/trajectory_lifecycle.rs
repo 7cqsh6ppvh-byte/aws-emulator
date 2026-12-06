@@ -11,7 +11,7 @@
 //! it, to show the answer came from persisted state.
 //!
 //! Each rule is stated once and asserted over a TABLE whose rows differ along
-//! what that rule generalises over: the job ARN's partition/region/account, the
+//! what that rule generalises over: the job ARN's account, the
 //! trajectory id's length (both modelled bounds), the number of turns, which
 //! sampling operation served each turn, the form and size of the inference
 //! payload, the terminal completion status, and the length and values of the
@@ -112,9 +112,12 @@ async fn update_reward(
 // ---------------------------------------------------------------------------
 
 /// One row of the trajectory table: a whole rollout, so a row differs from its
-/// neighbours along the ARN's partition/region/account, the trajectory id's
+/// neighbours along the ARN's account, the trajectory id's
 /// length, the number of turns, which operation serves each turn, and the form
-/// and size of each inference payload.
+/// and size of each inference payload. Every row addresses the partition and the
+/// Region this emulator serves, because an ARN addressing another one is refused
+/// for its scope before the job is resolved at all
+/// (`job_arn_is_the_callers_job.rs`).
 struct TrajectoryCase {
     case: &'static str,
     job_arn: String,
@@ -144,8 +147,8 @@ fn trajectory_cases() -> Vec<TrajectoryCase> {
         TrajectoryCase {
             case: "three turns mixing Sample and SampleWithResponseStream",
             job_arn: job_arn(
-                "aws-us-gov",
-                "us-gov-west-1",
+                "aws",
+                "us-east-1",
                 "210987654321",
                 "AgentRFTEvaluation",
                 "run-7",
@@ -162,7 +165,7 @@ fn trajectory_cases() -> Vec<TrajectoryCase> {
         },
         TrajectoryCase {
             case: "two streamed turns, trajectory id at the modelled maximum of 256",
-            job_arn: job_arn("aws-cn", "cn-north-1", "000000000001", "AgentRFT", "r"),
+            job_arn: job_arn("aws", "us-east-1", "000000000001", "AgentRFT", "r"),
             trajectory_id: "t".repeat(256),
             turns: vec![
                 (chat_payload("first"), true),
@@ -173,7 +176,7 @@ fn trajectory_cases() -> Vec<TrajectoryCase> {
             case: "one streamed turn, trajectory id at the modelled minimum of 1",
             job_arn: job_arn(
                 "aws",
-                "ap-southeast-2",
+                "us-east-1",
                 "999999999999",
                 "AgentRFTEvaluation",
                 "a",
@@ -576,7 +579,7 @@ async fn the_streamed_answer_is_a_series_of_payload_part_events() {
 /// RULE: a trajectory is keyed by the JOB the call resolves to and its
 /// `TrajectoryId`, so the same trajectory id under a DIFFERENT job — another job
 /// name, or another job category — is a different trajectory. (A different
-/// partition, Region or account is not a different job: that half of the rule is
+/// account is not a different job: that half of the rule is
 /// pinned in `job_identity_keys_the_trajectory.rs`.)
 #[tokio::test]
 async fn the_trajectory_key_is_the_job_and_trajectory_pair() {
@@ -585,8 +588,8 @@ async fn the_trajectory_key_is_the_job_and_trajectory_pair() {
     let second = job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "run-b");
     let third = job_arn(
         "aws",
-        "eu-west-1",
-        "123456789012",
+        "us-east-1",
+        "210987654321",
         "AgentRFTEvaluation",
         "run-a",
     );
@@ -872,7 +875,7 @@ async fn a_never_sampled_rollout_is_sealed_only_by_a_failed_mark() {
             case: "failed, id at the 1-character minimum, evaluation category",
             arn: job_arn(
                 "aws",
-                "eu-central-1",
+                "us-east-1",
                 "210987654321",
                 "AgentRFTEvaluation",
                 "unsampled-eval",
@@ -882,10 +885,10 @@ async fn a_never_sampled_rollout_is_sealed_only_by_a_failed_mark() {
             seals: Some("failed"),
         },
         NeverSampledRow {
-            case: "ready, id at the 256-character maximum, another partition",
+            case: "ready, id at the 256-character maximum, another account",
             arn: job_arn(
-                "aws-cn",
-                "cn-north-1",
+                "aws",
+                "us-east-1",
                 "123456789012",
                 "AgentRFT",
                 "unsampled-far",
@@ -1300,7 +1303,7 @@ async fn update_reward_records_scores_only_on_a_ready_trajectory() {
 
     for (case, rewards, other) in rows {
         let (engine, router) = mounted_service();
-        let arn = job_arn("aws", "us-west-2", "123456789012", "AgentRFT", "run-1");
+        let arn = job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "run-1");
         create_job(&engine, &arn);
 
         // Not eligible before CompleteRollout. One turn is captured per score the
@@ -1661,8 +1664,8 @@ async fn an_unknown_trajectory_is_scored_by_nobody_and_sealed_on_its_own_pair() 
     let other_job = job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "run-2");
     let other_category = job_arn(
         "aws",
-        "eu-central-1",
-        "123456789012",
+        "us-east-1",
+        "210987654321",
         "AgentRFTEvaluation",
         "run-1",
     );
@@ -1677,7 +1680,7 @@ async fn an_unknown_trajectory_is_scored_by_nobody_and_sealed_on_its_own_pair() 
         ("trajectory id that differs by case", &known, "TRAJ-1"),
         ("known trajectory id, other job run", &other_job, "traj-1"),
         (
-            "known trajectory id, other job category in another region",
+            "known trajectory id, other job category through another account",
             &other_category,
             "traj-1",
         ),

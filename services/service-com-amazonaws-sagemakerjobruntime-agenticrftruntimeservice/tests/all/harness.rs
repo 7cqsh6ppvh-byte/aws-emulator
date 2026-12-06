@@ -379,12 +379,14 @@ pub fn minted_job_arn(category: &str, name: &str) -> String {
 /// its addressing before anything it names is resolved
 /// (`state::unservable_job_arn_message`).
 ///
-/// A value naming no Region (the empty Region field the `@pattern` admits) is served in
-/// [`REGION`], the Region this emulator's own ARNs are minted in.
+/// A value that is no ARN of this service at all names no Region to address, and is served
+/// in [`REGION`], the Region this emulator's own ARNs are minted in. The Region field an
+/// ARN carries is otherwise taken AS SPELLED, the empty one the `@pattern` admits
+/// included, because that is what the service compares the serving Region against.
 #[must_use]
 pub fn addressed_region(job_arn: &str) -> String {
-    ::service_common::arn::region_of(job_arn, "sagemaker")
-        .unwrap_or(REGION)
+    ::service_common::arn::parse_of(job_arn, "sagemaker")
+        .map_or(REGION, |arn| arn.region)
         .to_string()
 }
 
@@ -408,7 +410,8 @@ pub fn create_job(engine: &engine::InMemoryEngine, category: &str, name: &str) {
 
 /// Create the job `job_arn` names, taking its category and name out of the ARN's own
 /// resource path and recording it under the ARN as given — which is how a row addresses a
-/// job through another partition, Region or account.
+/// job through another partition or account, and how a row about the Region a call is
+/// addressed to creates the job it would otherwise be told does not exist.
 pub fn create_job_at_arn(engine: &engine::InMemoryEngine, job_arn: &str) {
     let resource = ::service_common::arn::resource_id_of_type(job_arn, "job")
         .expect("a job ARN naming a job resource");

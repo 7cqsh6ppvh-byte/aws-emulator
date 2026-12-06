@@ -15,11 +15,16 @@
 //! with a `Message` naming the ARN the request carried, with nothing written.
 //!
 //! The rows span what the rule generalises over rather than one request: the job's
-//! category, the partition, region and account the ARN was addressed through (an emulator
+//! category, the account the ARN was addressed through (an emulator
 //! serving one account resolves a job however it is addressed), the job-name characters,
 //! which of the two sampling operations serves the call, and — for the refusal — WHY the
 //! ARN resolves to nothing: no job was ever created, another job was, the name is held
 //! under another category, or the job was created and then deleted.
+//!
+//! The ARN's PARTITION and REGION are not among those dimensions: an endpoint answers for
+//! the resources of its own partition and Region, so an ARN addressing another one is
+//! refused for its scope before this resolution runs at all
+//! (`job_arn_is_the_callers_job.rs`).
 //!
 //! Every answer goes over the wire through a [`MultiServiceRouter`], and the store is read
 //! afterwards the way the NEXT request would read it, so what is pinned is the emulator's
@@ -109,9 +114,9 @@ async fn a_sampling_call_for_a_job_that_was_never_created_is_refused() {
             job_arn("aws", "us-east-1", "000000000000", "AgentRFT", "finished-run"),
         ),
         (
-            "a job in another region and account that was never created",
+            "a job of another account that was never created",
             Setup::Empty,
-            job_arn("aws", "eu-west-1", "123456789012", "AgentRFT", "ghost-run-2"),
+            job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "ghost-run-2"),
         ),
     ];
 
@@ -180,9 +185,9 @@ async fn a_sampling_call_for_a_created_job_is_served_however_the_arn_addresses_i
     // The run segment at its 63-character maximum: `[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}`.
     let long_name = format!("r{}", "a".repeat(62));
 
-    // Rows differ along the job's category and name characters and along the partition,
-    // region and account the ARN was addressed through: an emulator serves one account in
-    // one Region, so a job it created resolves however a caller addresses it.
+    // Rows differ along the job's category and name characters and along the account the
+    // ARN was addressed through: an emulator serves one account, so a job it created
+    // resolves however a caller addresses it within the partition and Region it serves.
     let rows: Vec<(&str, &str, String, String)> = vec![
         (
             "the ARN the control plane minted",
@@ -203,10 +208,10 @@ async fn a_sampling_call_for_a_created_job_is_served_however_the_arn_addresses_i
             ),
         ),
         (
-            "addressed in another region",
+            "addressed through a third account",
             JOB_CATEGORIES[0],
             "rollout-2".to_string(),
-            job_arn("aws", "us-west-2", "000000000000", "AgentRFT", "rollout-2"),
+            job_arn("aws", "us-east-1", "210987654321", "AgentRFT", "rollout-2"),
         ),
         (
             "addressed through another account",
@@ -215,10 +220,10 @@ async fn a_sampling_call_for_a_created_job_is_served_however_the_arn_addresses_i
             job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "rollout-3"),
         ),
         (
-            "addressed in another partition",
+            "addressed through a third account",
             JOB_CATEGORIES[0],
             "rollout-4".to_string(),
-            job_arn("aws-cn", "cn-north-1", "123456789012", "AgentRFT", "rollout-4"),
+            job_arn("aws", "us-east-1", "000000000001", "AgentRFT", "rollout-4"),
         ),
         (
             "a name at its 63-character maximum",

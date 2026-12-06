@@ -60,11 +60,19 @@ pub fn job_identity_of_arn(job_arn: &str) -> Option<&str> {
 ///
 /// Catalog source: `smithy_query(query="shape",shape="JobCategory",
 /// model_path="services/service-com-amazonaws-sagemaker-sagemaker/smithy-model/com-amazonaws-sagemaker-sagemaker.json")`
-/// — the control plane's `JobCategory` enum declares exactly these two values, and the
+/// — the control plane's `JobCategory` enum declares exactly these values, and the
 /// category a job is created under is the segment its ARN carries between the resource
 /// type and the job name. A data plane reading an ARN's resource path therefore knows
 /// which categories can name a job at all, without the ARN having to resolve to one.
-pub const JOB_CATEGORIES: [&str; 2] = ["AgentRFT", "AgentRFTEvaluation"];
+pub const JOB_CATEGORIES: [&str; 7] = [
+    "AgentRFT",
+    "SyntheticDataGeneration",
+    "DataQualityEvaluation",
+    "AgentRFTEvaluation",
+    "GenAIEvaluation",
+    "GapAnalysis",
+    "DataTransformation",
+];
 
 /// Whether `category` is a category jobs are created under ([`JOB_CATEGORIES`]).
 #[must_use]

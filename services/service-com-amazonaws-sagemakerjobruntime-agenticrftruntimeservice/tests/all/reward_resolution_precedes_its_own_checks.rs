@@ -26,7 +26,7 @@
 //! The rows span what the rule generalises over: how far the trajectory got (never sampled,
 //! sampled and unsealed, sealed `ready`, sealed `failed`, already rewarded), the number of
 //! captured turns, the number and values of the submitted scores relative to those turns,
-//! the job category, and the partition, Region and account the ARN is addressed through.
+//! the job category, and the account the ARN is addressed through.
 //!
 //! Every answer goes over the wire through a [`MultiServiceRouter`], and the store is read
 //! afterwards the way the NEXT request would read it, so what is pinned is the emulator's
@@ -316,8 +316,8 @@ fn rows() -> Vec<Row> {
             category: JOB_CATEGORIES[0],
             job_name: "rewarded-run",
             arn: job_arn(
-                "aws-cn",
-                "cn-north-1",
+                "aws",
+                "us-east-1",
                 "123456789012",
                 JOB_CATEGORIES[0],
                 "rewarded-run",
@@ -337,7 +337,7 @@ fn rows() -> Vec<Row> {
             case: "a submission on a trajectory CompleteRollout has not sealed",
             category: JOB_CATEGORIES[0],
             job_name: "open-run",
-            arn: job_arn("aws", "us-west-2", ACCOUNT, JOB_CATEGORIES[0], "open-run"),
+            arn: job_arn("aws", "us-east-1", ACCOUNT, JOB_CATEGORIES[0], "open-run"),
             trajectory_id: "traj-open".to_string(),
             turns: 2,
             seal: None,
@@ -355,7 +355,7 @@ fn rows() -> Vec<Row> {
             job_name: "failed-run",
             arn: job_arn(
                 "aws",
-                "eu-west-1",
+                "us-east-1",
                 "123456789012",
                 JOB_CATEGORIES[1],
                 "failed-run",

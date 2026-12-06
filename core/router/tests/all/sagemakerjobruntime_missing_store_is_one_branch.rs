@@ -12,11 +12,13 @@
 //! answer.
 //!
 //! The rows span what the rule generalises over rather than one call: each of the four
-//! operations the model binds, the partition, Region and account the `JobArn` is addressed
-//! through, the length of the `TrajectoryId`, whether the sampling payload carries an
-//! inference request at all, whether `CompleteRollout` states a `Status`, and how many
-//! reward values `UpdateReward` submits — including two rows an operation's OWN rules
-//! refuse `400`, which is what shows the shared lookup is answered first.
+//! operations the model binds, the account the `JobArn` is addressed
+//! through, the length of the `TrajectoryId`, whether `CompleteRollout` states a `Status`,
+//! and how many
+//! reward values `UpdateReward` submits — including one row an operation's OWN rules
+//! refuse `400`, which is what shows the shared lookup is answered first. A call the MODEL
+//! refuses is not among them: a value outside a modelled constraint is refused in front of
+//! every operation, before any store is reached at all.
 //!
 //! Why it lives beside the router's suites: this target compiles a new suite from the file
 //! alone, while the runtime crate's own suites are declared by hand in a file this change
@@ -262,7 +264,7 @@ async fn create_job(router: &MultiServiceRouter, category: &str, name: &str) -> 
 
 /// A job ARN assembled from the parts the runtime's modelled
 /// `^arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:job/[a-zA-Z0-9_\-]+/[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$`
-/// lets vary, so a row can address the job through another partition, Region and account.
+/// lets vary, so a row can address the job through another account.
 fn job_arn(partition: &str, region: &str, account: &str, category: &str, name: &str) -> String {
     format!("arn:{partition}:sagemaker:{region}:{account}:job/{category}/{name}")
 }
@@ -414,27 +416,27 @@ fn rows() -> Vec<Row> {
             served_code: "",
         },
         Row {
-            case: "Sample carrying no inference request at all",
+            case: "Sample addressed through another account",
             arn: job_arn(
-                "aws-cn",
-                "cn-north-1",
+                "aws",
+                REGION,
                 "123456789012",
                 "AgentRFT",
                 "one-branch-far",
             ),
             call: Call::Sample {
                 streamed: false,
-                trajectory_id: "traj-empty".to_string(),
-                payload: None,
+                trajectory_id: "traj-far".to_string(),
+                payload: Some(chat_payload("go")),
             },
-            served_status: 400,
-            served_code: VALIDATION_EXCEPTION,
+            served_status: 200,
+            served_code: "",
         },
         Row {
-            case: "SampleWithResponseStream through another partition, Region and account",
+            case: "SampleWithResponseStream through another account",
             arn: job_arn(
-                "aws-us-gov",
-                "us-gov-west-1",
+                "aws",
+                REGION,
                 "210987654321",
                 "AgentRFTEvaluation",
                 "one-branch-eval",
@@ -472,7 +474,7 @@ fn rows() -> Vec<Row> {
             case: "CompleteRollout leaving Status absent",
             arn: job_arn(
                 "aws",
-                "eu-central-1",
+                REGION,
                 "123456789012",
                 "AgentRFTEvaluation",
                 "one-branch-default",

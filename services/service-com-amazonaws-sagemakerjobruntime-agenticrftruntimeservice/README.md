@@ -125,17 +125,23 @@ execution was handed, and WHAT IT NAMES is read in two steps, in this order.
 First the ARN itself, which is a property of the request and of nothing it names, so
 it is settled before any lookup and is the same rule on all four operations
 (`state::unservable_job_arn_message`, reached through `state::serve_sampling_turn`
-and `state::serve_rollout_trajectory`):
+and `state::serve_rollout_trajectory`, over the rules `service::job_arn_scope` holds
+— one home for the three of them, beside the other things this service decides about
+the request):
 
+- an ARN of a partition this emulator does not serve names a resource of another
+  endpoint, and is refused `400 ValidationException` stating `Input arn <jobArn> has
+  unsupported partition <partition>`;
 - an ARN addressed to a Region other than the one serving the call names a resource of
   another endpoint, and is refused `400 ValidationException` carrying
-  `state::region_mismatch_message` — the Region the call is served in is the Region of
-  its SigV4 credential scope (`state::serving_region`), and an ARN whose Region field
-  is empty, which the `@pattern` admits, names no Region to disagree with;
+  `service::job_arn_scope::region_mismatch_message` — the Region the call is served in
+  is the Region of its SigV4 credential scope (`state::serving_region`), and the Region
+  field is read as the request spelled it, so the EMPTY field the `@pattern` admits is a
+  Region of no endpoint like any other;
 - an ARN whose resource path names a job category no job is created under
   (`service_common::agentic_rft_jobs::JOB_CATEGORIES`) names no job of any category,
   and is refused `400 ValidationException` carrying
-  `state::unrecognized_job_category_message`.
+  `service::job_arn_scope::unrecognized_job_category_message`.
 
 Then the JOB, for the calls that have to route the request to it. A job becomes
 addressable here only because the SageMaker control plane minted it, which it records
@@ -165,7 +171,10 @@ every turn of one rollout, and every response body retained for it, names one jo
 (`tests/all/served_turn_reports_the_job.rs`).
 
 A value that misses the modelled constraints never gets that far: it is refused
-`400 ValidationException` by the front door (`Input arn … is malformed`). A request
+`400 ValidationException` by the front door (`Input arn … is malformed`), and so is a
+sampling request carrying no `Body` at all — that member is `@httpPayload`, so the
+whole request body is its value and a request without one carries no member, which is
+reported as the `@required` violation it is (`service::required_payload`). A request
 that misses SEVERAL constraints at once is told about every one of them — the clauses
 are counted and joined into the one carrying member, and this service's own wording
 replaces the ARN clause alone. Whatever a

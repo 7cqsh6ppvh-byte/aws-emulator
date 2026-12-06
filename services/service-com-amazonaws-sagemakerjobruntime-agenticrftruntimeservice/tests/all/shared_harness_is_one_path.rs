@@ -48,7 +48,7 @@ enum Setup {
     /// The ARN the control plane mints for the category and name.
     Minted,
     /// A job registered from the ARN a caller addresses it by, which may name another
-    /// partition, Region or account.
+    /// account.
     AtArn,
     /// A job registered under its category and name with an ARN stated separately.
     Registered,
@@ -140,7 +140,7 @@ async fn call(router: &MultiServiceRouter, path: &str, job: &str, trajectory_id:
 /// reduction reports a served answer as carrying no error code and no `Message`.
 #[tokio::test]
 async fn every_operation_is_served_for_a_job_the_shared_setup_created() {
-    // Rows differ along HOW the job was created and along the partition, Region and
+    // Rows differ along HOW the job was created and along the
     // account the ARN that addresses it names.
     let rows = [
         ServedRow {
@@ -157,7 +157,7 @@ async fn every_operation_is_served_for_a_job_the_shared_setup_created() {
             name: "harness-eval-1",
             arn: job_arn(
                 "aws",
-                "eu-west-1",
+                "us-east-1",
                 "123456789012",
                 "AgentRFTEvaluation",
                 "harness-eval-1",
@@ -169,21 +169,21 @@ async fn every_operation_is_served_for_a_job_the_shared_setup_created() {
             category: "AgentRFT",
             name: "harness-run-2",
             arn: job_arn(
-                "aws-cn",
-                "cn-north-1",
-                "123456789012",
+                "aws",
+                "us-east-1",
+                "000000000001",
                 "AgentRFT",
                 "harness-run-2",
             ),
         },
         ServedRow {
-            case: "registered from an ARN in another partition",
+            case: "registered from an ARN of another account",
             setup: Setup::AtArn,
             category: "AgentRFT",
             name: "harness-run-3",
             arn: job_arn(
-                "aws-us-gov",
-                "us-gov-west-1",
+                "aws",
+                "us-east-1",
                 "210987654321",
                 "AgentRFT",
                 "harness-run-3",
@@ -307,7 +307,13 @@ async fn every_operation_refusal_is_read_by_the_one_reduction() {
         RefusedRow {
             case: "a trajectory id at the modelled maximum, no job created",
             another_job: false,
-            arn: job_arn("aws", "us-west-2", ACCOUNT, "AgentRFTEvaluation", "ghost-eval"),
+            arn: job_arn(
+                "aws",
+                "us-east-1",
+                "210987654321",
+                "AgentRFTEvaluation",
+                "ghost-eval",
+            ),
             trajectory_id: at_max,
         },
     ];

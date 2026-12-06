@@ -27,9 +27,11 @@
 //! carry. No test here reaches into the engine to register a job.
 //!
 //! The rows span what the rule generalises over rather than one recorded call: the job's
-//! category and the shape of its name, the Region the create was signed for, which of the
+//! category and the shape of its name, the Region the create was signed for — which is the
+//! Region the minted ARN names and therefore the Region the rollout's own calls are made
+//! in — which of the
 //! two sampling operations serves each turn, how many turns a trajectory captures, the
-//! partition/Region/account the data plane re-addresses the job through, and — for the
+//! account the data plane re-addresses the job through, and — for the
 //! refusal — WHY the ARN resolves to nothing.
 
 use std::collections::BTreeSet;
@@ -362,7 +364,9 @@ fn chat_payload(text: &str) -> Value {
 fn rollouts() -> Vec<Rollout> {
     // Rows differ along the job's category, the shape of its name (`JobName` is
     // `len 1..63`, pattern `^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$`: one character, digits,
-    // hyphens and the 63-character maximum), the Region the create was signed for, how
+    // hyphens and the 63-character maximum), the Region the create was signed for — which
+    // is the Region the minted ARN names and the one its rollout's data-plane calls are
+    // then made in — how
     // many turns the rollout captures, which sampling operation serves each turn, and the
     // form of the inference payload.
     let at_max_name = "a234567890123456789012345678901234567890123456789012345678901b";
@@ -580,10 +584,11 @@ async fn a_client_samples_the_job_the_control_plane_minted_for_it() {
 
 /// RULE (the re-addressed half): a job is resolved by the category and name its ARN
 /// carries, so the job a create minted is served however a caller addresses it — the
-/// partition and the account are how an ARN is addressed, not which job it names, and a
-/// caller reaching the runtime in another Region with that Region's ARN is served the same
-/// job. What an ARN may NOT do is name a Region other than the one serving the call: that
-/// is refused before any lookup, and the runtime crate's own suites pin it.
+/// account is how an ARN is addressed, not which job it names, and a caller reaching the
+/// runtime in another Region with that Region's ARN is served the same job. What an ARN may
+/// NOT do is name a Region other than the one serving the call, or a partition this
+/// emulator does not serve: both are refused before any lookup, and the runtime crate's own
+/// suites pin them.
 #[tokio::test]
 async fn the_minted_job_is_served_however_the_data_plane_addresses_it() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -602,10 +607,9 @@ async fn the_minted_job_is_served_however_the_data_plane_addresses_it() {
     // reports as the job that served the turn.
     let expected_model = format!("{}/rollout-9", JOB_CATEGORIES[0]);
 
-    // Rows differ along the partition, the account and the Region the sampling call
-    // addresses the SAME created job through — including the empty Region the runtime's
-    // pattern admits (`[a-z0-9\-]*`), which names no Region at all — each call made in the
-    // Region its ARN names. That these collapse onto one job is the directory's stated rule
+    // Rows differ along the account and the Region the sampling call addresses the SAME
+    // created job through, each call made in the Region its ARN names. That these collapse
+    // onto one job is the directory's stated rule
     // for an emulator serving a single account
     // (`services/common/src/agentic_rft_jobs.rs`, `JobDirectory::get_by_arn`), which the
     // control plane and this data plane share; the crate-level rows for it are in the
@@ -635,30 +639,25 @@ async fn the_minted_job_is_served_however_the_data_plane_addresses_it() {
             "eu-west-1",
         ),
         (
-            "another partition, reached in its Region",
+            "a third account, reached in a third Region",
             job_arn(
-                "aws-cn",
-                "cn-north-1",
-                "000000000000",
-                JOB_CATEGORIES[0],
-                "rollout-9",
-            ),
-            "cn-north-1",
-        ),
-        (
-            "a gov partition and account, reached in its Region",
-            job_arn(
-                "aws-us-gov",
-                "us-gov-west-1",
+                "aws",
+                "ap-southeast-2",
                 "210987654321",
                 JOB_CATEGORIES[0],
                 "rollout-9",
             ),
-            "us-gov-west-1",
+            "ap-southeast-2",
         ),
         (
-            "the empty Region the pattern admits",
-            job_arn("aws", "", "123456789012", JOB_CATEGORIES[0], "rollout-9"),
+            "a fourth account, back in the Region of the create",
+            job_arn(
+                "aws",
+                "us-east-1",
+                "000000000001",
+                JOB_CATEGORIES[0],
+                "rollout-9",
+            ),
             "us-east-1",
         ),
     ];
@@ -686,8 +685,8 @@ async fn the_minted_job_is_served_however_the_data_plane_addresses_it() {
             );
             let completion = completion_of(&served, streamed);
             // The job the call resolved to is the same job for every row, so the envelope
-            // reports the one job however the ARN addressed it: partition, Region and
-            // account are how an ARN is addressed, not which job it names.
+            // reports the one job however the ARN addressed it: the account is how an ARN
+            // is addressed, not which job it names.
             assert_eq!(
                 completion.get("model").and_then(Value::as_str),
                 Some(expected_model.as_str()),
@@ -726,10 +725,11 @@ async fn an_arn_no_create_minted_is_refused_and_captures_nothing() {
 
     // Rows differ along WHY the ARN cannot be served: nothing was created, another name of
     // the same category was, the name is held under the other category, the name differs
-    // only in case, or the ARN's category segment is one no `JobCategory` can name (the
-    // control plane's `JobArn` carries `[a-zA-Z0-9]+` there, while the runtime's pattern
-    // also admits `_` and `-`). Every call is made in the Region its ARN names, so no row
-    // is refused for how it is addressed.
+    // only in case, the account it is addressed through is another one, or the ARN's
+    // category segment is one no `JobCategory` can name (the control plane's `JobArn`
+    // carries `[a-zA-Z0-9]+` there, while the runtime's pattern also admits `_` and `-`).
+    // Every call is made in the Region its ARN names, and every ARN is of the partition the
+    // emulator serves, so no row is refused for how it is addressed.
     let rows: Vec<(&str, Setup, String, Refused)> = vec![
         (
             "no job was ever created",
@@ -776,6 +776,18 @@ async fn an_arn_no_create_minted_is_refused_and_captures_nothing() {
                 "000000000000",
                 JOB_CATEGORIES[0],
                 "ROLLOUT-1",
+            ),
+            Refused::NoSuchJob,
+        ),
+        (
+            "addressed through another account",
+            Setup::Created(JOB_CATEGORIES[0], "rollout-1"),
+            job_arn(
+                "aws",
+                "us-east-1",
+                "123456789012",
+                JOB_CATEGORIES[0],
+                "rollout-3",
             ),
             Refused::NoSuchJob,
         ),

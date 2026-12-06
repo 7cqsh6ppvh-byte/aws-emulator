@@ -36,9 +36,10 @@
 //!
 //! * the ARN itself, which is a property of the request and of nothing it names, so it
 //!   is settled before any lookup and alike on all four operations
-//!   ([`unservable_job_arn_message`]): an ARN addressed to another Region names a
-//!   resource of another endpoint, and one whose resource path names a job category no
-//!   job is created under names no job of any;
+//!   ([`unservable_job_arn_message`], over the scope rules
+//!   [`crate::service::job_arn_scope`] holds): an ARN of another partition or addressed
+//!   to another Region names a resource of another endpoint, and one whose resource path
+//!   names a job category no job is created under names no job of any;
 //! * then the JOB, for the calls that have to route the request to it. A sampling call
 //!   routes a turn to the job's model session, so a `JobArn` no create ever minted is
 //!   refused rather than served an inference ([`serve_sampling_turn`]). `CompleteRollout`
@@ -349,12 +350,14 @@ pub type TrajectoryKey = (String, String);
 /// A trajectory belongs to the JOB a call resolves to, and this crate resolves a `JobArn`
 /// against the shared directory, which identifies a job by the `<category>/<name>` resource
 /// path of its ARN alone ([`::service_common::agentic_rft_jobs::job_identity_of_arn`]): the
-/// partition, the Region and the account an ARN was addressed through identify no job, so
+/// partition and the account an ARN was addressed through identify no job, so
 /// they cannot distinguish one job's trajectories either. Keying by the identity rather than
 /// by the request's own string is what keeps the turns of one rollout in ONE trajectory
 /// however its calls address the job, keeps the seal `CompleteRollout` writes in the way of
 /// a later turn, and keeps the rollout-lifecycle pair resolving against the trajectory the
-/// sampling calls built.
+/// sampling calls built. (An ARN of another partition, of another Region, or naming a job
+/// category no job is created under addresses no job of this endpoint at all and is refused
+/// before any of this, by `crate::service`.)
 ///
 /// A value naming no job resource has no identity to key by and is held under itself; every
 /// operation refuses such a call before it reaches the store, because no job can resolve for
@@ -370,7 +373,7 @@ pub fn trajectory_key(job_arn: &str, trajectory_id: &str) -> TrajectoryKey {
 ///
 /// This crate's ONE reading of a request's `JobArn` as the job it addresses, so nothing
 /// this service keys, stores or REPORTS per job can be taken from the ARN string one call
-/// happened to spell that job with: the partition, the Region and the account an ARN was
+/// happened to spell that job with: the partition and the account an ARN was
 /// addressed through identify no job, so two calls of one rollout that differ only there
 /// address one job and must agree about it. Everything per-job derives from here —
 /// [`trajectory_key`] and [`Trajectory::new`] for where a turn is stored, [`completion_id`]
@@ -875,10 +878,6 @@ pub fn job_not_found_message(job_arn: &str) -> String {
 // How a call ADDRESSES the job, before anything it names is resolved
 // ---------------------------------------------------------------------------
 
-/// The AWS service an operation's `JobArn` names a resource of, from the member's own
-/// `@pattern` (`^arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:job/…`).
-const JOB_ARN_VENDOR: &str = "sagemaker";
-
 /// The Region a call is served in when its request names none.
 ///
 /// A request reaching this data plane carries the Region it addressed in its SigV4
@@ -894,7 +893,7 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// The scope is parsed by the framework's own single source of it
 /// (`emulator_server::sigv4_credential_scope`), so this crate holds no second parse, and
 /// the Region it reports is the one the CALLER addressed — which is what an input ARN of
-/// this service has to agree with ([`misaddressed_job_arn_message`]).
+/// this service has to agree with ([`unservable_job_arn_message`]).
 #[must_use]
 pub fn serving_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> String {
     ::emulator_server::sigv4_credential_scope(&ctx.parts().headers)
@@ -905,72 +904,26 @@ pub fn serving_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> Stri
         .unwrap_or_else(|| DEFAULT_REGION.to_string())
 }
 
-/// How this service refuses an input ARN addressed to a Region other than the one serving
-/// the call.
-///
-/// Built from the ARN exactly as the request spelled it and the Region the call is served
-/// in, so the sentence says both which value was refused and which Region the caller has
-/// to address it in.
-#[must_use]
-pub fn region_mismatch_message(job_arn: &str, region: &str) -> String {
-    format!("Input arn {job_arn} does not match the current region {region}")
-}
-
-/// The refusal a request's `JobArn` gets for the Region it is addressed to, or `None` when
-/// the ARN is addressed to the Region serving the call.
-///
-/// A regional service answers only for its OWN Region: a resource ARN names the Region its
-/// resource lives in, so an ARN naming another Region addresses an endpoint the caller did
-/// not reach, and the service says so rather than looking for the resource it names. This
-/// is a property of the ADDRESSING alone, so it is decided before the job, the trajectory
-/// or anything else the request names is resolved, and it is the same rule for every
-/// operation of this data plane — the two shared seams both of its operation families are
-/// served by ([`serve_sampling_turn`], [`serve_rollout_trajectory`]) apply it first.
-///
-/// An ARN whose Region field is EMPTY — which this member's `@pattern` admits
-/// (`[a-z0-9\-]*`) — names no Region to disagree with, so it is not refused here.
-#[must_use]
-pub fn misaddressed_job_arn_message(job_arn: &str, region: &str) -> Option<String> {
-    let named = ::service_common::arn::region_of(job_arn, JOB_ARN_VENDOR)?;
-    (named != region).then(|| region_mismatch_message(job_arn, region))
-}
-
-/// How this service refuses a `JobArn` whose resource path names a category no job is
-/// created under.
-///
-/// Built from the category the ARN spelled and the ARN exactly as the request spelled it,
-/// so the sentence says which segment was not recognised and in which value.
-#[must_use]
-pub fn unrecognized_job_category_message(category: &str, job_arn: &str) -> String {
-    format!("Unrecognized job category '{category}' in ARN: {job_arn}")
-}
-
 /// The refusal a request's `JobArn` gets for the way it names a job, or `None` when the
 /// ARN is one this data plane can serve a call for.
 ///
-/// Two rules, both about the VALUE the request carries and about nothing it resolves to,
-/// so both are decided before the job, the trajectory or anything else the request names
-/// is looked up, and both are the same for every operation of this data plane:
+/// Three rules, all about the VALUE the request carries and about nothing it resolves to,
+/// so all three are decided before the job, the trajectory or anything else the request
+/// names is looked up, and all three are the same for every operation of this data plane:
+/// the ARN's partition, the Region it is addressed to, and the job category its resource
+/// path names. They live with the rest of what this service decides about the REQUEST
+/// rather than here ([`crate::service::job_arn_scope`], which states each rule and the
+/// sentence it is refused with); this is the seam the two shared resolutions both
+/// operation families are served by ([`serve_sampling_turn`], [`serve_rollout_trajectory`])
+/// apply them through, so no operation can be served for an ARN this endpoint does not
+/// answer for.
 ///
-/// 1. the ARN has to be addressed to the Region serving the call
-///    ([`misaddressed_job_arn_message`]);
-/// 2. its resource path has to name a category jobs are created under
-///    ([`::service_common::agentic_rft_jobs::JOB_CATEGORIES`]) — the member's `@pattern`
-///    admits any `[a-zA-Z0-9_\-]+` there, so a value outside that vocabulary is well
-///    formed and still names no job of any category, which the service says rather than
-///    reporting a job it looked for and did not find.
-///
-/// The ARN's own syntax is not re-checked here: `JobArn`'s `@pattern` is enforced at the
+/// The ARN's own syntax is not re-checked: `JobArn`'s `@pattern` is enforced at the
 /// boundary before a handler runs, so a value reaching this is already an ARN of this
 /// service naming a `job` resource.
 #[must_use]
 pub fn unservable_job_arn_message(job_arn: &str, region: &str) -> Option<String> {
-    if let Some(misaddressed) = misaddressed_job_arn_message(job_arn, region) {
-        return Some(misaddressed);
-    }
-    let category = ::service_common::agentic_rft_jobs::job_category_of_arn(job_arn)?;
-    (!::service_common::agentic_rft_jobs::is_job_category(category))
-        .then(|| unrecognized_job_category_message(category, job_arn))
+    crate::service::job_arn_scope::refusal(job_arn, region)
 }
 
 // ---------------------------------------------------------------------------
@@ -1186,12 +1139,19 @@ where
 // The sampling call, once
 // ---------------------------------------------------------------------------
 
-/// How a sampling call whose `Body` carries no inference request is reported.
+/// How a sampling call whose `Body` carries no inference request is reported: the
+/// modelled `@required` violation of that member, worded by the one place this service
+/// words a broken constraint ([`crate::service::required_payload`]).
 ///
-/// `Body` is `@required` and `@httpPayload`, so a request without one is already
-/// refused at the boundary; a request WITH an empty payload gets this far and
-/// carries no inference request to capture.
-pub const EMPTY_BODY_MESSAGE: &str = "Body must carry the inference request payload; it was empty.";
+/// `Body` is `@required` and `@httpPayload`, so the whole request body IS the member's
+/// value and a request carrying no body carries no member: the layer in front of every
+/// operation refuses such a call before any handler runs. This states the same
+/// requirement for a call that reaches this path without a payload, with the same
+/// sentence, so one requirement cannot be worded two ways.
+#[must_use]
+pub fn empty_body_message() -> String {
+    crate::service::required_payload::absent_payload_message()
+}
 
 /// Why a sampling call was not served, in the only terms the two sampling
 /// operations differ on when they report it: WHICH class of their modelled
@@ -1344,7 +1304,7 @@ where
         return Err(SamplingRefusal::invalid(message));
     }
     if request.request_body.is_empty() {
-        return Err(SamplingRefusal::invalid(EMPTY_BODY_MESSAGE.to_string()));
+        return Err(SamplingRefusal::invalid(empty_body_message()));
     }
     if !job_exists(engine, request.job_arn) {
         return Err(SamplingRefusal::invalid(job_not_found_message(
@@ -1507,7 +1467,7 @@ const FINISH_REASON_STOP: &str = "stop";
 /// Both of the per-job values — the turn's `id` and the `model` that served it — are
 /// derived from the JOB the call resolves to ([`job_identity`]), never from the ARN
 /// string the request addressed that job through, so every retained turn of ONE
-/// trajectory reports one job, whichever partition, Region or account its own call
+/// trajectory reports one job, whichever partition or account its own call
 /// spelled the ARN with. No language model runs here ([`emulated_turn_text`]), so the
 /// job the turn was routed to is what `model` reports.
 #[derive(Debug, Clone)]

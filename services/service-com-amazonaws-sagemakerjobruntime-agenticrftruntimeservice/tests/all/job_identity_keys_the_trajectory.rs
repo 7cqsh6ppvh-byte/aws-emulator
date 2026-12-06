@@ -5,11 +5,17 @@
 //!
 //! RULE: this data plane resolves a `JobArn` against the shared job directory, which
 //! identifies a job by the `<category>/<name>` resource path of its ARN alone — the
-//! partition, the Region and the account an ARN was addressed through identify no job,
-//! because an emulator serves one account in one Region. So the per-job state this
+//! account an ARN was addressed through identifies no job,
+//! because an emulator serves one account. So the per-job state this
 //! service owns is keyed by that identity too: two ARNs that resolve to one job address
 //! one set of trajectories, while another job name or another job category is a
 //! different job and therefore a different trajectory under the same id.
+//!
+//! The ARN's PARTITION and REGION are not part of that identity either, and they never
+//! reach this resolution: an endpoint answers for the resources of its own partition and
+//! Region, so an ARN addressing another one is refused for its scope before any job is
+//! resolved (`job_arn_is_the_callers_job.rs`). Every spelling here is therefore addressed
+//! to the partition and Region serving the call.
 //!
 //! The three things that rule decides, one test each:
 //!
@@ -20,8 +26,7 @@
 //! * `CompleteRollout` and `UpdateReward` resolve the trajectory the sampling calls
 //!   built, whichever spelling they carry.
 //!
-//! Rows differ along WHICH ARN component the later call changes — the Region, the
-//! account, the partition, all three at once, the empty Region the pattern admits — and
+//! Rows differ along the ARN component the later call changes — the account — and
 //! along the two components that DO name another job, the job name and the job category.
 //! Every answer goes over the wire through a [`MultiServiceRouter`], and the store is
 //! read afterwards the way the NEXT request would read it.
@@ -158,19 +163,19 @@ fn rows() -> Vec<Row> {
             same_job: true,
         },
         Row {
-            case: "the same job addressed in another Region",
+            case: "the same job addressed through another account",
             first: minted(JOB_CATEGORIES[0], "rollout-2"),
             later: job_arn(
                 "aws",
-                "eu-west-1",
-                "000000000000",
+                "us-east-1",
+                "210987654321",
                 JOB_CATEGORIES[0],
                 "rollout-2",
             ),
             same_job: true,
         },
         Row {
-            case: "the same job addressed through another account",
+            case: "the same evaluation job addressed through another account",
             first: minted(JOB_CATEGORIES[1], "eval-1"),
             later: job_arn(
                 "aws",
@@ -182,29 +187,29 @@ fn rows() -> Vec<Row> {
             same_job: true,
         },
         Row {
-            case: "the same job addressed in another partition",
+            case: "the same job addressed through a third account",
             first: minted(JOB_CATEGORIES[0], "rollout-3"),
             later: job_arn(
-                "aws-cn",
-                "cn-north-1",
-                "000000000000",
+                "aws",
+                "us-east-1",
+                "000000000001",
                 JOB_CATEGORIES[0],
                 "rollout-3",
             ),
             same_job: true,
         },
         Row {
-            case: "the same job addressed through another partition, Region and account",
+            case: "the same evaluation job addressed through two other accounts",
             first: job_arn(
-                "aws-cn",
-                "cn-north-1",
+                "aws",
+                "us-east-1",
                 "123456789012",
                 JOB_CATEGORIES[1],
                 "eval-2",
             ),
             later: job_arn(
-                "aws-us-gov",
-                "us-gov-west-1",
+                "aws",
+                "us-east-1",
                 "210987654321",
                 JOB_CATEGORIES[1],
                 "eval-2",
@@ -212,15 +217,7 @@ fn rows() -> Vec<Row> {
             same_job: true,
         },
         Row {
-            // `JobArn`'s pattern admits an empty Region (`[a-z0-9\-]*`), which is still
-            // no part of the job's identity.
-            case: "the same job addressed with the empty Region the pattern admits",
-            first: minted(JOB_CATEGORIES[0], "rollout-4"),
-            later: job_arn("aws", "", "000000000000", JOB_CATEGORIES[0], "rollout-4"),
-            same_job: true,
-        },
-        Row {
-            case: "another job name, in the Region the first was addressed in",
+            case: "another job name, in the account the first was addressed in",
             first: minted(JOB_CATEGORIES[0], "rollout-5"),
             later: minted(JOB_CATEGORIES[0], "rollout-6"),
             same_job: false,
@@ -232,12 +229,12 @@ fn rows() -> Vec<Row> {
             same_job: false,
         },
         Row {
-            case: "another job name, addressed in another Region",
+            case: "another job name, addressed through another account",
             first: minted(JOB_CATEGORIES[0], "rollout-8"),
             later: job_arn(
                 "aws",
-                "eu-west-1",
-                "000000000000",
+                "us-east-1",
+                "210987654321",
                 JOB_CATEGORIES[0],
                 "rollout-9",
             ),

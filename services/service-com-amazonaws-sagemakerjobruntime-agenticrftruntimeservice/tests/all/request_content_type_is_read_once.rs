@@ -196,7 +196,7 @@ async fn both_sampling_operations_capture_the_request_content_type_alike() {
 /// whichever operation served the turn.
 #[tokio::test]
 async fn a_mixed_trajectory_records_each_turns_own_label() {
-    let arn = job_arn("aws", "eu-west-1", "210987654321", "AgentRFTEvaluation", "mix");
+    let arn = job_arn("aws", "us-east-1", "210987654321", "AgentRFTEvaluation", "mix");
     // Turn-by-turn: which operation serves it, the label it sends, and the value
     // the captured turn owes.
     let turns: [(&str, Option<&str>, Option<&str>); 4] = [

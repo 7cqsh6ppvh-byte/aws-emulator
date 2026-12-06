@@ -6,13 +6,18 @@
 //! RULE: every per-job value an inference response envelope carries — the turn's `id` and
 //! the `model` that served it — is derived from the job a `JobArn` resolves to, as the
 //! shared job directory identifies one (the `<category>/<name>` resource path of the ARN),
-//! because the partition, the Region and the account an ARN was addressed through identify
+//! because the account an ARN was addressed through identifies
 //! no job. So all the turns of ONE trajectory, and the bodies retained for them, agree
 //! about the job that served them however each of their calls spelled that job's ARN,
 //! while another job name or another job category is another job and reports it.
 //!
-//! Rows differ along WHICH ARN component the later call changes — the Region, the account,
-//! the partition, all three at once, the empty Region the pattern admits — and along the
+//! The ARN's PARTITION and REGION never reach that resolution: an endpoint answers for
+//! the resources of its own partition and Region, so a call addressing another one is
+//! refused before the job is resolved
+//! (`job_arn_is_the_callers_job.rs`), and every spelling here addresses the partition and
+//! Region serving the call.
+//!
+//! Rows differ along the ARN component the later call changes — the account — and along the
 //! two components that DO name another job, the job name and the job category. Each row's
 //! expectation is written out as the `<category>/<name>` pair the directory keys that job
 //! by, so it does not come from the code under test. Both sampling operations are driven,
@@ -83,52 +88,39 @@ fn rows() -> Vec<Row> {
             later: minted(JOB_CATEGORIES[0], "rollout-1"),
         },
         Row {
-            case: "the same job addressed in another Region",
+            case: "the same job addressed through another account",
             first: minted(JOB_CATEGORIES[0], "rollout-2"),
-            later: spelling("aws", "eu-west-1", ACCOUNT, JOB_CATEGORIES[0], "rollout-2"),
+            later: spelling("aws", REGION, "210987654321", JOB_CATEGORIES[0], "rollout-2"),
         },
         Row {
-            case: "the same job addressed through another account",
+            case: "the same evaluation job addressed through another account",
             first: minted(JOB_CATEGORIES[1], "eval-1"),
             later: spelling("aws", REGION, "123456789012", JOB_CATEGORIES[1], "eval-1"),
         },
         Row {
-            case: "the same job addressed in another partition",
+            case: "the same job addressed through a third account",
             first: minted(JOB_CATEGORIES[0], "rollout-3"),
-            later: spelling(
-                "aws-cn",
-                "cn-north-1",
-                ACCOUNT,
-                JOB_CATEGORIES[0],
-                "rollout-3",
-            ),
+            later: spelling("aws", REGION, "000000000001", JOB_CATEGORIES[0], "rollout-3"),
         },
         Row {
-            case: "the same job addressed through another partition, Region and account",
+            case: "the same evaluation job addressed through two other accounts",
             first: spelling(
-                "aws-cn",
-                "cn-north-1",
+                "aws",
+                REGION,
                 "123456789012",
                 JOB_CATEGORIES[1],
                 "eval-2",
             ),
             later: spelling(
-                "aws-us-gov",
-                "us-gov-west-1",
+                "aws",
+                REGION,
                 "210987654321",
                 JOB_CATEGORIES[1],
                 "eval-2",
             ),
         },
         Row {
-            // `JobArn`'s pattern admits an empty Region (`[a-z0-9\-]*`), which is still no
-            // part of the job's identity.
-            case: "the same job addressed with the empty Region the pattern admits",
-            first: minted(JOB_CATEGORIES[0], "rollout-4"),
-            later: spelling("aws", "", ACCOUNT, JOB_CATEGORIES[0], "rollout-4"),
-        },
-        Row {
-            case: "another job name, in the Region the first was addressed in",
+            case: "another job name, in the account the first was addressed in",
             first: minted(JOB_CATEGORIES[0], "rollout-5"),
             later: minted(JOB_CATEGORIES[0], "rollout-6"),
         },
@@ -138,9 +130,9 @@ fn rows() -> Vec<Row> {
             later: minted(JOB_CATEGORIES[1], "rollout-7"),
         },
         Row {
-            case: "another job name, addressed in another Region",
+            case: "another job name, addressed through another account",
             first: minted(JOB_CATEGORIES[0], "rollout-8"),
-            later: spelling("aws", "eu-west-1", ACCOUNT, JOB_CATEGORIES[0], "rollout-9"),
+            later: spelling("aws", REGION, "210987654321", JOB_CATEGORIES[0], "rollout-9"),
         },
     ]
 }
@@ -295,19 +287,14 @@ async fn the_served_completion_reports_the_job_whichever_spelling_addressed_it()
 /// and never the ARN string one of those calls carried.
 #[tokio::test]
 async fn every_turn_of_one_rollout_reports_one_model_across_every_spelling() {
-    // One job, addressed through each component the ARN pattern lets a call vary.
+    // One job, addressed through each account the ARN pattern lets a call vary without
+    // changing the partition or the Region the call is addressed to.
     let spellings = [
         minted(JOB_CATEGORIES[0], "rollout-10"),
-        spelling("aws", "eu-west-1", ACCOUNT, JOB_CATEGORIES[0], "rollout-10"),
+        spelling("aws", REGION, "210987654321", JOB_CATEGORIES[0], "rollout-10"),
         spelling("aws", REGION, "123456789012", JOB_CATEGORIES[0], "rollout-10"),
-        spelling(
-            "aws-cn",
-            "cn-north-1",
-            "123456789012",
-            JOB_CATEGORIES[0],
-            "rollout-10",
-        ),
-        spelling("aws", "", ACCOUNT, JOB_CATEGORIES[0], "rollout-10"),
+        spelling("aws", REGION, "000000000001", JOB_CATEGORIES[0], "rollout-10"),
+        spelling("aws", REGION, ACCOUNT, JOB_CATEGORIES[0], "rollout-10"),
     ];
     let job = spellings[0].job.clone();
 

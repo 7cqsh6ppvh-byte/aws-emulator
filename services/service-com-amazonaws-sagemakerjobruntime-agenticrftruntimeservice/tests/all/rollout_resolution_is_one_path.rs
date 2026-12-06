@@ -23,8 +23,8 @@
 //!
 //! The rows span what the rule generalises over: WHY the pair fails to resolve (no job was
 //! ever created, the job resolves but the id was never sampled, a sibling id of the same
-//! job was sampled instead), where it resolves (the minted ARN, an ARN in another partition
-//! and account, an id at the modelled 256-character maximum, a job deleted or re-created
+//! job was sampled instead), where it resolves (the minted ARN, an ARN in another account,
+//! an id at the modelled 256-character maximum, a job deleted or re-created
 //! under the trajectory the sampling calls captured), the number of captured turns, and —
 //! in the keying suite — which pair of several in one store the call names.
 //!
@@ -244,12 +244,12 @@ fn rows() -> Vec<Row> {
             expected: Expected::Resolves,
         },
         Row {
-            case: "an ARN in another partition, Region and account, then deleted",
+            case: "an ARN of another account, then deleted",
             category: JOB_CATEGORIES[0],
             name: "far-gone-run",
             arn: job_arn(
-                "aws-cn",
-                "cn-north-1",
+                "aws",
+                "us-east-1",
                 "123456789012",
                 JOB_CATEGORIES[0],
                 "far-gone-run",
@@ -272,12 +272,12 @@ fn rows() -> Vec<Row> {
             expected: Expected::Resolves,
         },
         Row {
-            case: "an ARN in another partition, Region and account, id at the 256 maximum",
+            case: "an ARN of another account, id at the 256 maximum",
             category: JOB_CATEGORIES[1],
             name: "served-far",
             arn: job_arn(
-                "aws-us-gov",
-                "us-gov-west-1",
+                "aws",
+                "us-east-1",
                 "210987654321",
                 JOB_CATEGORIES[1],
                 "served-far",
@@ -547,7 +547,7 @@ async fn the_shared_resolution_keys_each_rollout_call_on_its_own_pair() {
             1,
         ),
         (
-            "three pairs across two jobs and two partitions, the middle one named",
+            "three pairs across two jobs and two accounts, the middle one named",
             vec![
                 Pair {
                     arn: minted_job_arn(JOB_CATEGORIES[0], "keyed-run-c"),
@@ -556,8 +556,8 @@ async fn the_shared_resolution_keys_each_rollout_call_on_its_own_pair() {
                 },
                 Pair {
                     arn: job_arn(
-                        "aws-cn",
-                        "cn-north-1",
+                        "aws",
+                        "us-east-1",
                         "123456789012",
                         JOB_CATEGORIES[0],
                         "keyed-run-d",

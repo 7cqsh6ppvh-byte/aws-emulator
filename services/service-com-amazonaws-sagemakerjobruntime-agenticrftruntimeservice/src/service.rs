@@ -25,7 +25,10 @@
 //!   [`InModelledEnvelope`], which takes the IAM decision ([`authorization`]) and then
 //!   refuses a request outside a modelled constraint with this service's own
 //!   `ValidationException` — whose prose member the model calls `Message` — instead of the
-//!   framework's pre-dispatch envelope, which names only a lowercase `message`.
+//!   framework's pre-dispatch envelope, which names only a lowercase `message`. It is also
+//!   where the request is checked for carrying the body its operation requires
+//!   ([`required_payload`]), a fact about the request and therefore decided before any
+//!   handler resolves what the request names.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. EDITED HERE: a value outside a declared constraint is
 //!   `ValidationException`, worded from the violations the framework collected, and a
@@ -39,10 +42,14 @@
 //!   body). The default returns `None`, keeping the entry's protocol-correct
 //!   rendering. Return `Some(resp)` to reword it if desired.
 //!
-//! Beside those seams, this file owns one submodule: [`authorization`], the IAM decision
-//! taken in front of every operation of this service — before what a request names is
-//! resolved and before its own values are checked. It sits
-//! here because it is about the REQUEST and the credentials it was signed with — the same
+//! Beside those seams, this file owns three submodules: [`authorization`], the IAM
+//! decision taken in front of every operation of this service — before what a request
+//! names is resolved and before its own values are checked; [`required_payload`], the one
+//! modelled `@required` member the framework's own walk cannot see; and [`job_arn_scope`],
+//! which holds the rules deciding whether the `JobArn` a request carries names a job of
+//! this endpoint at all. All three
+//! sit
+//! here because they are about the REQUEST and the credentials it was signed with — the same
 //! subject as `can_handle` and the refusal seams — rather than about the trajectories
 //! `crate::state` holds.
 //!
@@ -59,6 +66,20 @@
 /// the REQUEST and the caller's credentials — not about the trajectories this service
 /// stores, which `state` owns.
 pub mod authorization;
+
+/// WHICH job ARNs this endpoint answers for: the scope rules of an input `JobArn` — its
+/// partition, the Region it is addressed to and the job category its resource path names
+/// — which the two shared resolutions of `crate::state` apply to every operation through
+/// one seam (`crate::state::unservable_job_arn_message`).
+///
+/// A submodule of this file for the same reason [`authorization`] is one: it decides on
+/// the REQUEST — the ARN it spelled and the Region it was addressed to — rather than on
+/// the trajectories `crate::state` holds.
+pub(crate) mod job_arn_scope;
+
+/// Whether a request carries the request BODY its operation requires, which is the one
+/// modelled `@required` member of this service the framework's own walk cannot see.
+pub(crate) mod required_payload;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use smithy_server_runtime::{
@@ -475,7 +496,13 @@ where
             if let Some(denial) = access_denied::<O, Eng>(&self.engine, ctx, protocol, req) {
                 return denial;
             }
-            let violations = refused_by::<O>(protocol, req);
+            let mut violations = refused_by::<O>(protocol, req);
+            // The one modelled `@required` member the framework's walk cannot see: an
+            // operation whose whole request body IS one member's value is handed an empty
+            // blob for a request that carries no body, where the member is in fact absent
+            // (`required_payload`). It joins the violations above, so a request breaking
+            // this and another constraint is told about both in the one sentence.
+            violations.extend(required_payload::absent_payload(O::NAME, req));
             if let Some(refusal) = validation_exception(protocol, &violations) {
                 return refusal;
             }
@@ -539,16 +566,24 @@ fn access_denied<O: Operation, Eng: Send + Sync + 'static>(
 
 /// This service's answer to `violations`: HTTP 400 `ValidationException` with the prose
 /// in the `Message` member the model declares, serialized through that shape's own
-/// schema. `None` when there is nothing to refuse — and also when the error cannot be
-/// serialized, which leaves the framework's walk to refuse the request in its own
-/// envelope rather than answering a 400 with no reason at all.
+/// schema ([`validation_refusal`]). `None` when there is nothing to refuse.
 fn validation_exception(
     protocol: &dyn ServerHttpProtocol,
     violations: &[Violation],
 ) -> Option<RtResponse> {
-    let refused = crate::ops::types::shared_types::ValidationException {
-        message: refusal_message(violations)?,
-    };
+    validation_refusal(protocol, refusal_message(violations)?)
+}
+
+/// `message` as this service's modelled 400 `ValidationException`, serialized through that
+/// shape's own schema: the ONE rendering of that refusal, whichever of this layer's checks
+/// worded it — the modelled constraints the framework's walk collects and the required
+/// payload this service reads itself ([`validation_exception`], [`required_payload`]) — so
+/// neither can answer in an envelope the other does not.
+///
+/// `None` when the error cannot be serialized, which leaves the framework's walk to refuse
+/// the request in its own envelope rather than answering a 400 with no reason at all.
+fn validation_refusal(protocol: &dyn ServerHttpProtocol, message: String) -> Option<RtResponse> {
+    let refused = crate::ops::types::shared_types::ValidationException { message };
     protocol
         .serialize_error(
             &refused,

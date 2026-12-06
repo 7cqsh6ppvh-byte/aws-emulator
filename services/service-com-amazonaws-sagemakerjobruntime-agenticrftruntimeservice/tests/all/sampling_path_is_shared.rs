@@ -133,12 +133,21 @@ struct Case {
     expected: Expected,
 }
 
+/// The sentence a sampling call carrying no inference payload is refused with: the
+/// modelled `@required` violation of `Body`, in the standard constraint envelope and with
+/// no value shown, because the member is `@httpPayload` — the whole request body is its
+/// value, so a request without one carries no member — and `@sensitive`
+/// (`smithy_query(query="operation",operation="Sample")`).
+const ABSENT_PAYLOAD_MESSAGE: &str =
+    "1 validation error detected: Value at 'body' failed to satisfy constraint: \
+     Member must not be null";
+
 /// The ARN a row addresses when the job is NOT created, kept distinct from the
 /// created one so the refusal names the value the request carried.
 fn uncreated_arn() -> String {
     job_arn(
         "aws",
-        "eu-central-1",
+        "us-east-1",
         "210987654321",
         "AgentRFTEvaluation",
         "never-created",
@@ -158,7 +167,7 @@ fn cases() -> Vec<Case> {
             expected: Expected::Refused {
                 status: 400,
                 code: "ValidationException",
-                message: state::EMPTY_BODY_MESSAGE.to_string(),
+                message: ABSENT_PAYLOAD_MESSAGE.to_string(),
             },
         },
         Case {
@@ -172,7 +181,7 @@ fn cases() -> Vec<Case> {
             expected: Expected::Refused {
                 status: 400,
                 code: "ValidationException",
-                message: state::EMPTY_BODY_MESSAGE.to_string(),
+                message: ABSENT_PAYLOAD_MESSAGE.to_string(),
             },
         },
         Case {
@@ -459,7 +468,7 @@ async fn turns_served_by_either_operation_land_in_one_trajectory() {
     ];
     for order in orders {
         let (engine, router) = mounted_service();
-        let arn = job_arn("aws", "us-west-2", "000000000000", "AgentRFT", "mixed-run");
+        let arn = job_arn("aws", "us-east-1", "000000000000", "AgentRFT", "mixed-run");
         create_job(&engine, &arn);
         let trajectory_id = "mixed-trajectory";
         for (index, path) in order.iter().enumerate() {

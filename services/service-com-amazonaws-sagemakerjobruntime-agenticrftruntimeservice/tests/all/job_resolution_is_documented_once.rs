@@ -23,7 +23,7 @@
 //! through an operation of each family. A drift in either copy fails this suite.
 //!
 //! The rows span what the rule generalises over rather than one request: the job's category,
-//! the partition, Region and account the ARN was addressed through, the job-name length, and
+//! the account the ARN was addressed through, the job-name length, and
 //! the operation the call is made on.
 //!
 //! Every answer goes over the wire through a [`MultiServiceRouter`], and the store is read
@@ -189,7 +189,7 @@ async fn every_operation_resolves_the_job_the_readme_documents() {
     // The job-name segment at its 63-character maximum: `[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}`.
     let long_name = format!("r{}", "a".repeat(62));
 
-    // Rows differ along the job's category and name and along the partition, Region and
+    // Rows differ along the job's category and name and along the
     // account the ARN is addressed through: an emulator serving one account resolves a job
     // the control plane created however a caller addresses it.
     let rows: Vec<(&str, String)> = vec![
@@ -204,20 +204,20 @@ async fn every_operation_resolves_the_job_the_readme_documents() {
             ),
         ),
         (
-            "the evaluation category, addressed in another Region",
+            "the evaluation category",
             job_arn(
                 "aws",
-                "eu-west-1",
-                "000000000000",
+                "us-east-1",
+                "210987654321",
                 JOB_CATEGORIES[1],
                 "documented-eval",
             ),
         ),
         (
-            "another partition and account, name at its 63-character maximum",
+            "another account, name at its 63-character maximum",
             job_arn(
-                "aws-cn",
-                "cn-north-1",
+                "aws",
+                "us-east-1",
                 "123456789012",
                 JOB_CATEGORIES[0],
                 &long_name,
@@ -225,7 +225,13 @@ async fn every_operation_resolves_the_job_the_readme_documents() {
         ),
         (
             "a name of one character",
-            job_arn("aws-us-gov", "us-gov-west-1", "210987654321", JOB_CATEGORIES[1], "r"),
+            job_arn(
+                "aws",
+                "us-east-1",
+                "210987654321",
+                JOB_CATEGORIES[1],
+                "r",
+            ),
         ),
     ];
 

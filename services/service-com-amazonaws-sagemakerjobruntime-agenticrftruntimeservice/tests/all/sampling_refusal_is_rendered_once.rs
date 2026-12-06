@@ -102,11 +102,20 @@ fn chat_payload(text: &str) -> Vec<u8> {
         .expect("a serializable payload")
 }
 
+/// The sentence a sampling call carrying no inference payload is refused with: the
+/// modelled `@required` violation of `Body`, in the standard constraint envelope and with
+/// no value shown, because the member is `@httpPayload` — the whole request body is its
+/// value, so a request without one carries no member — and `@sensitive`
+/// (`smithy_query(query="operation",operation="Sample")`).
+const ABSENT_PAYLOAD_MESSAGE: &str =
+    "1 validation error detected: Value at 'body' failed to satisfy constraint: \
+     Member must not be null";
+
 fn cases() -> Vec<Case> {
     let created = job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "mapped-run");
     let missing = job_arn(
         "aws",
-        "eu-central-1",
+        "us-east-1",
         "210987654321",
         "AgentRFTEvaluation",
         "never-created",
@@ -119,7 +128,7 @@ fn cases() -> Vec<Case> {
             trajectory_id: "traj-empty",
             payload: Vec::new(),
             quota: false,
-            message: state::EMPTY_BODY_MESSAGE.to_string(),
+            message: ABSENT_PAYLOAD_MESSAGE.to_string(),
         },
         Case {
             case: "a JobArn no create ever minted",
@@ -495,7 +504,7 @@ fn every_chunk_of_a_streamed_body_is_one_payload_part_frame() {
 /// the deltas reconstructs it piece for piece.
 #[test]
 fn a_whole_streamed_body_reconstructs_the_one_documents_text() {
-    let arn = job_arn("aws", "eu-west-1", "210987654321", "AgentRFT", "whole-run");
+    let arn = job_arn("aws", "us-east-1", "210987654321", "AgentRFT", "whole-run");
     let created = SystemTime::now();
 
     // Rows differ along the form and the size of the inference payload and the turn's
