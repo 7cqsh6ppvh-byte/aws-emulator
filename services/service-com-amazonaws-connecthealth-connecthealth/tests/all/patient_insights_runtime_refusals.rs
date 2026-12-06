@@ -68,6 +68,21 @@
 //! minimal request body and the web-app setup that keeps a domain in `DELETING` are the
 //! sibling suites': one way of driving this service, not two.
 
+/// Rule 1 asserted over the dimension the rows above leave fixed: what the addressed JOB has
+/// done, including one that ran to its terminal status under the domain while it lived, and
+/// the two control-plane surfaces that keep their own answers for the same id.
+///
+/// A suite of its own rather than more rows here, because it drives a whole domain lifecycle
+/// per row; it is declared HERE, as this suite's own child module, so it can share this
+/// file's refusal readers and purge poller, and because `tests/all.rs` is this crate's
+/// declaration list and the merge gate refuses a fix that edits it.
+///
+/// The `#[path]` is what points the declaration into this suite's own directory: `all.rs`
+/// declares THIS file through a `#[path]` of its own, so a bare `mod` here would resolve to
+/// a second top-level suite beside it instead.
+#[path = "patient_insights_runtime_refusals/deleted_domain_account_scoped_refusal.rs"]
+mod deleted_domain_account_scoped_refusal;
+
 use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
 
