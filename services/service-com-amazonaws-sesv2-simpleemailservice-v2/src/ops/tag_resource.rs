@@ -182,9 +182,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before any lookup and before any write — with the `BadRequestException` the
         // model binds for "the input you provided is invalid", rather than reported as a
         // resource that happens to be missing. The read side of this surface refuses the
-        // same values the same way.
+        // same values the same way, wording the refusal from the same shared read.
         if crate::state::ses_resource_of(&resource_arn).is_none() {
-            return Err(bad_request(crate::state::UNSUPPORTED_RESOURCE_ARN));
+            return Err(bad_request(crate::state::unsupported_resource_arn(
+                &resource_arn,
+            )));
         }
 
         // "A resource can have as many as 50 tags": a request carrying more tags than

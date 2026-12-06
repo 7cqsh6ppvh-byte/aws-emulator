@@ -65,10 +65,15 @@ const AWAY: &str = "eu-west-1";
 const MAX_TAGS_PER_RESOURCE: usize =
     service_com_amazonaws_sesv2_simpleemailservice_v2::state::MAX_TAGS_PER_RESOURCE;
 
-/// The sentence SES answers a `ResourceArn` identifying no SES resource, spelled out
-/// here rather than read from the crate, so a change to the handler's wording fails
-/// these rows.
+/// The sentence SES answers a `ResourceArn` that is no ARN at all, so it identifies no
+/// SES resource. Spelled out here rather than read from the crate, so a change to the
+/// handler's wording fails these rows.
 const NOT_AN_SES_RESOURCE_ARN: &str = "Provided resource identifier is not an SES resource";
+
+/// The sentence SES answers a `ResourceArn` that IS an ARN yet is none of this service's
+/// resource ARNs. Spelled out here rather than read from the crate, so a change to the
+/// handler's wording fails these rows.
+const NOT_IN_SES_ARN_FORMAT: &str = "Provided ARN is not in SES resource ARN format";
 
 /// The sentence the tagging surface answers a `ResourceArn` naming no resource the
 /// account holds: the resource KIND and the NAME the ARN addresses it by, never the whole
@@ -753,21 +758,21 @@ async fn untag_resource_refuses_an_arn_it_cannot_resolve_and_writes_nothing() {
             resource_arn: format!("arn:aws:sqs:{HOME}:{ACCOUNT_ID}:queue/news"),
             status: 400,
             error_code: "BadRequestException",
-            message: NOT_AN_SES_RESOURCE_ARN.to_string(),
+            message: NOT_IN_SES_ARN_FORMAT.to_string(),
         },
         RefusalCase {
             case: "an SES ARN carrying a bare resource type",
             resource_arn: format!("arn:aws:ses:{HOME}:{ACCOUNT_ID}:contact-list"),
             status: 400,
             error_code: "BadRequestException",
-            message: NOT_AN_SES_RESOURCE_ARN.to_string(),
+            message: NOT_IN_SES_ARN_FORMAT.to_string(),
         },
         RefusalCase {
             case: "an SES ARN carrying an empty resource id",
             resource_arn: arn(HOME, ACCOUNT_ID, "contact-list", ""),
             status: 400,
             error_code: "BadRequestException",
-            message: NOT_AN_SES_RESOURCE_ARN.to_string(),
+            message: NOT_IN_SES_ARN_FORMAT.to_string(),
         },
         RefusalCase {
             case: "a contact list the account never created",

@@ -164,7 +164,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(resource_not_found) =
             crate::state::tenant_resource_not_found(&input.resource_arn)
         else {
-            return Err(bad_request(crate::state::UNSUPPORTED_RESOURCE_ARN));
+            return Err(bad_request(crate::state::unsupported_resource_arn(
+                &input.resource_arn,
+            )));
         };
 
         // The resource this call can reach is one of the account the request is

@@ -154,11 +154,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // within it, addresses nothing this API can tag, so it is refused on the input —
         // before any lookup — with the `BadRequestException` the model binds for "the
         // input you provided is invalid", rather than reported as a resource that
-        // happens to be missing.
+        // happens to be missing. Which of the two sentences this service words that
+        // condition with comes from the shared read every surface taking a `ResourceArn`
+        // uses.
         if crate::state::ses_resource_of(&resource_arn).is_none() {
             return Err(ListTagsForResourceErrorModeled::BadRequestException(
                 BadRequestException {
-                    message: Some(crate::state::UNSUPPORTED_RESOURCE_ARN.to_string()),
+                    message: Some(
+                        crate::state::unsupported_resource_arn(&resource_arn).to_string(),
+                    ),
                 },
             )
             .into());

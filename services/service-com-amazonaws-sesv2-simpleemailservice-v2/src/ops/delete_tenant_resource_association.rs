@@ -167,12 +167,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refused on the input — before any lookup and before any write — with the
         // `BadRequestException` the model binds. That same read words how a resource of
         // a kind a tenant MAY hold is reported when the account holds no such resource,
-        // which is why it is taken once, here.
+        // which is why it is taken once, here. The refusal's wording comes from the same
+        // read every surface taking a `ResourceArn` shares, so this one and the create
+        // cannot word it differently.
         let Some(resource_not_found) = crate::state::tenant_resource_not_found(&resource_arn)
         else {
             return Err(DeleteTenantResourceAssociationErrorModeled::BadRequestException(
                 BadRequestException {
-                    message: Some(crate::state::UNSUPPORTED_RESOURCE_ARN.to_string()),
+                    message: Some(
+                        crate::state::unsupported_resource_arn(&resource_arn).to_string(),
+                    ),
                 },
             )
             .into());

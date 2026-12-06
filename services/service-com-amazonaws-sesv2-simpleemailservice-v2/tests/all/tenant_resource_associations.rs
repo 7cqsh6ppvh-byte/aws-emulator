@@ -1045,9 +1045,13 @@ struct ResourceArnCase {
 enum Outcome {
     /// Associated, and reported under this resource-type token.
     Associated(&'static str),
-    /// Refused `400 BadRequestException`: the value identifies no SES resource this
-    /// surface can address.
+    /// Refused `400 BadRequestException`: the value is no ARN at all, or is an SES
+    /// resource ARN of a kind this surface cannot address, so it identifies no SES
+    /// resource this surface can act on.
     NotAnSesResource,
+    /// Refused `400 BadRequestException`: the value IS an ARN, and is none of this
+    /// service's resource ARNs, so what is wrong with it is its FORM.
+    NotInSesArnFormat,
     /// Refused `404 NotFoundException`: a well-formed ARN of a kind a tenant MAY hold,
     /// naming a resource the account holds none of in the Region the call is signed for.
     NoSuchResource {
@@ -1058,10 +1062,14 @@ enum Outcome {
     },
 }
 
-/// The fixed sentence SES refuses a `ResourceArn` naming no resource a tenant can
-/// hold with. It carries no part of the request: the refusal states that the value
-/// identifies no SES resource.
+/// The fixed sentence SES refuses a `ResourceArn` that is no ARN at all, or an SES
+/// resource ARN of a kind this surface cannot address, with. It carries no part of the
+/// request: the refusal states that the value identifies no SES resource.
 const NOT_AN_SES_RESOURCE: &str = "Provided resource identifier is not an SES resource";
+
+/// The fixed sentence SES refuses a `ResourceArn` that IS an ARN yet is none of this
+/// service's resource ARNs with. It too carries no part of the request.
+const NOT_IN_SES_ARN_FORMAT: &str = "Provided ARN is not in SES resource ARN format";
 
 /// The sentence this surface reports a resource of an admitted kind the account does not
 /// hold with: the kind's label and the id its ARN addresses it by, in angle brackets,
@@ -1136,7 +1144,7 @@ fn resource_arn_cases() -> Vec<ResourceArnCase> {
         ResourceArnCase {
             case: "another vendor's resource",
             resource_arn: format!("arn:aws:sns:us-east-1:{ACCOUNT_ID}:alerts-topic"),
-            outcome: Outcome::NotAnSesResource,
+            outcome: Outcome::NotInSesArnFormat,
         },
         ResourceArnCase {
             case: "an SES resource of a kind a tenant cannot hold",
@@ -1161,17 +1169,17 @@ fn resource_arn_cases() -> Vec<ResourceArnCase> {
         ResourceArnCase {
             case: "an admitted kind naming no resource",
             resource_arn: format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:configuration-set"),
-            outcome: Outcome::NotAnSesResource,
+            outcome: Outcome::NotInSesArnFormat,
         },
         ResourceArnCase {
             case: "an admitted kind whose id is empty",
             resource_arn: format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:template/"),
-            outcome: Outcome::NotAnSesResource,
+            outcome: Outcome::NotInSesArnFormat,
         },
         ResourceArnCase {
             case: "a vendor field in another case",
             resource_arn: format!("arn:aws:SES:us-east-1:{ACCOUNT_ID}:configuration-set/nightly"),
-            outcome: Outcome::NotAnSesResource,
+            outcome: Outcome::NotInSesArnFormat,
         },
         ResourceArnCase {
             case: "an ARN missing a field",
@@ -1247,7 +1255,14 @@ async fn only_an_arn_naming_a_resource_a_tenant_can_hold_is_associated() {
                     tenants.body
                 );
             }
-            Outcome::NotAnSesResource => {
+            Outcome::NotAnSesResource | Outcome::NotInSesArnFormat => {
+                // Which of the two sentences the value earns: an ARN that is none of this
+                // service's resource ARNs is refused for its form, anything else for
+                // identifying no SES resource.
+                let expected = match case.outcome {
+                    Outcome::NotInSesArnFormat => NOT_IN_SES_ARN_FORMAT,
+                    _ => NOT_AN_SES_RESOURCE,
+                };
                 for (surface, refused) in [
                     ("CreateTenantResourceAssociation", &reply),
                     ("ListResourceTenants", &tenants),
@@ -1263,8 +1278,8 @@ async fn only_an_arn_naming_a_resource_a_tenant_can_hold_is_associated() {
                     );
                     assert_eq!(
                         refused.message(),
-                        NOT_AN_SES_RESOURCE,
-                        "case {:?}: expected {surface} to read {NOT_AN_SES_RESOURCE:?}, got {:?}",
+                        expected,
+                        "case {:?}: expected {surface} to read {expected:?}, got {:?}",
                         case.case,
                         refused.message()
                     );

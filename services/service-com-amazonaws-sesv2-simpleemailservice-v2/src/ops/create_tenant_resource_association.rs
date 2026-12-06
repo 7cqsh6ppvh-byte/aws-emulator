@@ -173,12 +173,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `BadRequestException` the model binds for "the input you provided is invalid".
         // That same read words how a resource of a kind a tenant MAY hold is reported
         // when the account holds no such resource, which is why it is taken once, here,
-        // exactly as this surface's removal takes it.
+        // exactly as this surface's removal takes it. How the refusal is WORDED depends on
+        // what the value is — an ARN that is none of this service's resource ARNs is
+        // refused for its form, a value that is no ARN for identifying no SES resource —
+        // which is the one read every surface taking a `ResourceArn` shares.
         let Some(resource_not_found) = crate::state::tenant_resource_not_found(&resource_arn)
         else {
             return Err(CreateTenantResourceAssociationErrorModeled::BadRequestException(
                 BadRequestException {
-                    message: Some(crate::state::UNSUPPORTED_RESOURCE_ARN.to_string()),
+                    message: Some(
+                        crate::state::unsupported_resource_arn(&resource_arn).to_string(),
+                    ),
                 },
             )
             .into());

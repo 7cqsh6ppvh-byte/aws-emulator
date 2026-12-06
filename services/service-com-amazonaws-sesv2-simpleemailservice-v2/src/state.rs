@@ -635,7 +635,7 @@ pub fn ses_resource_of(resource_arn: &str) -> Option<(&str, &str)> {
 /// for.
 ///
 /// A value that is no resource ARN of this service at all never reaches here: every
-/// operation refuses that on the input ([`UNSUPPORTED_RESOURCE_ARN`]).
+/// operation refuses that on the input ([`unsupported_resource_arn`]).
 pub fn tagged_resource_not_found(resource_arn: &str) -> String {
     let Some((resource_type, resource_id)) = ses_resource_of(resource_arn) else {
         return format!("Resource {resource_arn} does not exist.");
@@ -1279,26 +1279,57 @@ pub fn tenant_resource_type(resource_arn: &str) -> Option<&'static str> {
 }
 
 /// How this service words `BadRequestException` for a caller-supplied `ResourceArn`
-/// in none of the resource-ARN forms the surface reading it addresses: the
-/// tenant-resource surface for an ARN naming no resource kind a tenant may hold, the
-/// tagging surface for a value that is no SES resource ARN, or one whose resource
-/// field names no resource at all.
+/// that is no ARN at all, and for an SES resource ARN naming a resource of a kind the
+/// surface reading it cannot address.
 ///
-/// The sentence is the one SES is RECORDED answering such a value with, and it is fixed
-/// text with no variable part — it does not echo the rejected value, name the member it
-/// arrived in, or complain about ARN syntax. What it states is what the condition IS:
-/// SES reads the value against the resource-ARN forms the surface addresses, and a value
-/// matching none of them (another vendor's resource, an SES resource of a kind the
-/// surface cannot address, an ARN naming no resource, or no ARN at all) identifies no SES
-/// resource it can act on. Stated once, so two surfaces cannot word the one condition
+/// The sentence is the one SES is RECORDED answering a `ResourceArn` carrying a plain
+/// identifier rather than an ARN with, and it is fixed text with no variable part — it
+/// does not echo the rejected value or name the member it arrived in. What it states is
+/// what the condition IS: the value does not identify an SES resource this API can act
+/// on. The companion sentence for a value that IS an ARN yet none of this service's
+/// resource ARNs is [`NOT_SES_RESOURCE_ARN_FORMAT`]; [`unsupported_resource_arn`] is the
+/// one read that chooses between them, so no two surfaces word the one condition
 /// differently.
 pub const UNSUPPORTED_RESOURCE_ARN: &str = "Provided resource identifier is not an SES resource";
+
+/// How this service words `BadRequestException` for a caller-supplied `ResourceArn` that
+/// IS an ARN but is not a resource ARN of this service: another vendor's resource, a
+/// vendor field spelled some other way, or an SES ARN whose resource field names a type
+/// and no resource.
+///
+/// The sentence is the one SES is RECORDED answering an ARN of another vendor with, and
+/// it too is fixed text with no variable part — neither the rejected ARN, the resource
+/// type it names, nor anything else from the request appears in it. It complains about
+/// the FORM: the value parses as an ARN, so what is wrong with it is that it is not
+/// written as an SES resource ARN.
+pub const NOT_SES_RESOURCE_ARN_FORMAT: &str = "Provided ARN is not in SES resource ARN format";
+
+/// Which of the two refusal sentences a `ResourceArn` the surface cannot resolve to a
+/// resource it addresses earns.
+///
+/// SES reads such a value in two steps, and words the two outcomes differently: a value
+/// that does not parse as an ARN at all identifies no SES resource
+/// ([`UNSUPPORTED_RESOURCE_ARN`]), while one that does parse as an ARN yet is none of
+/// this service's resource ARNs — another vendor's, or one naming no resource within this
+/// service — is refused for its FORM ([`NOT_SES_RESOURCE_ARN_FORMAT`]). An ARN that IS a
+/// resource ARN of this service and only names a kind the surface cannot address is an
+/// SES resource ARN, so it earns the identifier sentence rather than the form one.
+///
+/// Taken once, here, so every operation reading a caller-supplied `ResourceArn` tells the
+/// two apart the same way.
+pub fn unsupported_resource_arn(resource_arn: &str) -> &'static str {
+    let is_arn = ::service_common::arn::parse(resource_arn).is_some();
+    if is_arn && ses_resource_of(resource_arn).is_none() {
+        return NOT_SES_RESOURCE_ARN_FORMAT;
+    }
+    UNSUPPORTED_RESOURCE_ARN
+}
 
 /// How the tenant-resource association surface words `NotFoundException` for a
 /// `ResourceArn` naming a resource of a kind a tenant may hold that the account does
 /// not hold in this Region; `None` when the ARN names no such kind at all, which is
 /// the malformed-input condition [`tenant_resource_type`] reads and
-/// [`UNSUPPORTED_RESOURCE_ARN`] words.
+/// [`unsupported_resource_arn`] words.
 ///
 /// The resource is named the way the rest of this API names a missing resource of that
 /// KIND — the kind's label and the id its ARN addresses it under, in angle brackets —

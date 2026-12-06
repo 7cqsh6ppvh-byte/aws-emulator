@@ -10,10 +10,12 @@
 //!
 //! The rules these cases pin:
 //!
-//! * a `ResourceArn` that identifies no SES resource the operation addresses — a value
-//!   that is no ARN, another vendor's resource, or an SES ARN naming no resource — is
-//!   refused `400 BadRequestException` with ONE fixed sentence, whichever operation read
-//!   it and whatever form the value took, and the sentence carries no part of the request;
+//! * a `ResourceArn` that identifies no SES resource the operation addresses is refused
+//!   `400 BadRequestException` with one of TWO fixed sentences, whichever operation read
+//!   it: a value that is no ARN at all (and an SES resource ARN of a kind the operation
+//!   does not address) identifies no SES resource, while a value that IS an ARN yet is
+//!   none of this service's resource ARNs is refused for its form; neither sentence
+//!   carries any part of the request;
 //! * a `ResourceArn` that IS one the operation addresses but names a resource the account
 //!   does not hold in the Region the call is signed for is the other refusal a caller has
 //!   to tell apart: `404 NotFoundException` naming the missing resource, and the account's
@@ -45,9 +47,14 @@ const HOME: &str = "us-east-1";
 /// resource, so one that exists is what lets a case be about the resource.
 const TENANT: &str = "holder";
 
-/// AWS's fixed sentence for a `ResourceArn` identifying no SES resource. Spelled out here
-/// rather than read from the crate, so a change to the handler's wording fails these rows.
+/// AWS's fixed sentence for a `ResourceArn` that is no ARN at all, so it identifies no SES
+/// resource. Spelled out here rather than read from the crate, so a change to the
+/// handler's wording fails these rows.
 const NOT_AN_SES_RESOURCE: &str = "Provided resource identifier is not an SES resource";
+
+/// AWS's fixed sentence for a `ResourceArn` that IS an ARN yet is none of this service's
+/// resource ARNs. Spelled out here rather than read from the crate.
+const NOT_IN_SES_ARN_FORMAT: &str = "Provided ARN is not in SES resource ARN format";
 
 /// The sentence the tenant-resource surface reports a resource of a kind a tenant may hold
 /// that the account does not hold with: the kind's label and the id the ARN addresses it
@@ -180,39 +187,52 @@ fn surfaces() -> Vec<Surface> {
     ]
 }
 
-/// The forms a `ResourceArn` identifying no SES resource arrives in.
+/// The forms a `ResourceArn` identifying no SES resource arrives in, each with the
+/// sentence its form earns.
 ///
 /// Every row is a value the service's own ARN read resolves to no resource at all
-/// (`state::ses_resource_of`), which is the condition the one sentence words: a value that
-/// is no ARN, an ARN of another vendor, an ARN whose vendor field is spelled differently,
-/// one missing a field, and an SES ARN whose resource field names a type but no resource.
-fn no_ses_resource_values() -> Vec<(&'static str, String)> {
+/// (`state::ses_resource_of`). The two sentences split the rows by FORM: a value that is
+/// no ARN — a bare name, text with spaces, a URL, an ARN missing a field — identifies no
+/// SES resource, while one that parses as an ARN and is none of this service's resource
+/// ARNs — another vendor's, a vendor field spelled otherwise, an SES ARN naming a type and
+/// no resource — is refused for its form.
+fn no_ses_resource_values() -> Vec<(&'static str, String, &'static str)> {
     vec![
-        ("a bare resource name", "nightly".to_string()),
-        ("a value with spaces in it", "not an arn at all".to_string()),
+        ("a bare resource name", "nightly".to_string(), NOT_AN_SES_RESOURCE),
+        (
+            "a value with spaces in it",
+            "not an arn at all".to_string(),
+            NOT_AN_SES_RESOURCE,
+        ),
         (
             "a URL rather than an ARN",
             "https://example.com/configuration-set/nightly".to_string(),
-        ),
-        (
-            "another vendor's resource",
-            format!("arn:aws:sns:{HOME}:{ACCOUNT_ID}:alerts-topic"),
-        ),
-        (
-            "the vendor field in another case",
-            format!("arn:aws:SES:{HOME}:{ACCOUNT_ID}:configuration-set/nightly"),
+            NOT_AN_SES_RESOURCE,
         ),
         (
             "an ARN missing a field",
             format!("arn:aws:ses:{HOME}:configuration-set/nightly"),
+            NOT_AN_SES_RESOURCE,
+        ),
+        (
+            "another vendor's resource",
+            format!("arn:aws:sns:{HOME}:{ACCOUNT_ID}:alerts-topic"),
+            NOT_IN_SES_ARN_FORMAT,
+        ),
+        (
+            "the vendor field in another case",
+            format!("arn:aws:SES:{HOME}:{ACCOUNT_ID}:configuration-set/nightly"),
+            NOT_IN_SES_ARN_FORMAT,
         ),
         (
             "a resource type naming no resource",
             format!("arn:aws:ses:{HOME}:{ACCOUNT_ID}:configuration-set"),
+            NOT_IN_SES_ARN_FORMAT,
         ),
         (
             "a resource type whose id is empty",
             format!("arn:aws:ses:{HOME}:{ACCOUNT_ID}:identity/"),
+            NOT_IN_SES_ARN_FORMAT,
         ),
     ]
 }
@@ -255,12 +275,12 @@ async fn seed_tenant(ses: &Ses) {
 }
 
 #[tokio::test]
-async fn every_surface_words_a_resource_arn_that_is_no_ses_resource_the_same_way() {
+async fn every_surface_words_a_resource_arn_that_is_no_ses_resource_by_the_form_it_took() {
     let ses = Ses::new();
     seed_tenant(&ses).await;
 
     for surface in surfaces() {
-        for (form, value) in no_ses_resource_values() {
+        for (form, value, expected) in no_ses_resource_values() {
             let case = format!("{} with {form}", surface.case);
             let refused = (surface.call)(&ses, HOME, value.clone()).await;
             assert_eq!(
@@ -272,8 +292,8 @@ async fn every_surface_words_a_resource_arn_that_is_no_ses_resource_the_same_way
             );
             assert_eq!(
                 refused.message(),
-                NOT_AN_SES_RESOURCE,
-                "case {case:?}: expected the refusal to read {NOT_AN_SES_RESOURCE:?}, got {:?}",
+                expected,
+                "case {case:?}: expected the refusal to read {expected:?}, got {:?}",
                 refused.message()
             );
             assert!(

@@ -583,7 +583,7 @@ fn refusal_cases() -> Vec<RefusalCase> {
             resource_arn: format!("arn:aws:s3:{REGION}:{ACCOUNT_ID}:configuration-set/{LIVE_SET}"),
             status: 400,
             error_code: "BadRequestException",
-            message: state::UNSUPPORTED_RESOURCE_ARN.to_string(),
+            message: state::NOT_SES_RESOURCE_ARN_FORMAT.to_string(),
         },
         RefusalCase {
             case: "an SES ARN naming a kind but no resource within it",
@@ -591,7 +591,7 @@ fn refusal_cases() -> Vec<RefusalCase> {
             resource_arn: format!("arn:aws:ses:{REGION}:{ACCOUNT_ID}:configuration-set/"),
             status: 400,
             error_code: "BadRequestException",
-            message: state::UNSUPPORTED_RESOURCE_ARN.to_string(),
+            message: state::NOT_SES_RESOURCE_ARN_FORMAT.to_string(),
         },
         RefusalCase {
             case: "a value that is no ARN at all",
