@@ -55,19 +55,23 @@ const REGION: &str = "us-west-2";
 
 /// `PutEventsRequestEntryList`'s modelled `@length` maximum, written out here rather than
 /// imported so a wrong constant in the implementation cannot make a row pass.
-const MAX_ENTRIES: usize = 10;
+///
+/// `pub(crate)` with the harness below it: the sibling suite for the OTHER axes of this arm
+/// ([`crate::events_rule_state_arm_on_a_started_emulator`]) drives the same started binary the
+/// same way, so it reads this bound and that harness rather than keeping a second copy.
+pub(crate) const MAX_ENTRIES: usize = 10;
 
 /// The `DetailType` every entry below carries, and the service principal a delivery to a
 /// resource-policy-governed target is made as.
 const DETAIL_TYPE: &str = "Long Polling Consumer Probe";
-const EVENTS_PRINCIPAL: &str = "events.amazonaws.com";
+pub(crate) const EVENTS_PRINCIPAL: &str = "events.amazonaws.com";
 
 /// The dead-letter message attributes "EventBridge adds … to the dead-letter message", which is
 /// what a consumer of that queue triages on.
-const RULE_ARN_ATTRIBUTE: &str = "RULE_ARN";
-const TARGET_ARN_ATTRIBUTE: &str = "TARGET_ARN";
-const ERROR_CODE_ATTRIBUTE: &str = "ERROR_CODE";
-const ERROR_MESSAGE_ATTRIBUTE: &str = "ERROR_MESSAGE";
+pub(crate) const RULE_ARN_ATTRIBUTE: &str = "RULE_ARN";
+pub(crate) const TARGET_ARN_ATTRIBUTE: &str = "TARGET_ARN";
+pub(crate) const ERROR_CODE_ATTRIBUTE: &str = "ERROR_CODE";
+pub(crate) const ERROR_MESSAGE_ATTRIBUTE: &str = "ERROR_MESSAGE";
 
 /// The error code a refused input member of EventBridge answers under.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
@@ -109,7 +113,7 @@ fn events(started: &Started, operation: &str, body: &Value) -> (u16, Value) {
 }
 
 /// One EventBridge call that must answer 200.
-fn served(started: &Started, case: &str, operation: &str, body: &Value) -> Value {
+pub(crate) fn served(started: &Started, case: &str, operation: &str, body: &Value) -> Value {
     let (status, answered) = events(started, operation, body);
     assert_eq!(
         status, 200,
@@ -120,7 +124,7 @@ fn served(started: &Started, case: &str, operation: &str, body: &Value) -> Value
 }
 
 /// One Amazon SQS call (`awsJson1_0`) that must answer 200.
-fn sqs(started: &Started, case: &str, operation: &str, body: &Value) -> Value {
+pub(crate) fn sqs(started: &Started, case: &str, operation: &str, body: &Value) -> Value {
     let (status, text) = started.call_in_region(
         REGION,
         "sqs",
@@ -143,7 +147,7 @@ fn sqs(started: &Started, case: &str, operation: &str, body: &Value) -> Value {
 
 /// A queue called `name`, answering its url and the ARN a rule names it by; `policy` is written
 /// onto it when given, from the queue's own ARN.
-fn queue(
+pub(crate) fn queue(
     started: &Started,
     case: &str,
     name: &str,
@@ -177,15 +181,33 @@ fn queue(
 
 /// The grant a queue carries for this service's deliveries, scoped by `aws:SourceArn` to
 /// `rule_arn` when given — the form AWS's own dead-letter guidance writes.
-fn document(queue_arn: &str, rule_arn: Option<&str>) -> String {
+pub(crate) fn document(queue_arn: &str, rule_arn: Option<&str>) -> String {
+    match rule_arn {
+        Some(rule_arn) => scoped_document(queue_arn, "ArnEquals", rule_arn),
+        None => grant_document(queue_arn, None),
+    }
+}
+
+/// The same grant, scoped by `aws:SourceArn` with the condition operator `operator` to
+/// `pattern`: `ArnEquals` names ONE rule's ARN, `ArnLike` a set of them (`rule/<bus>/*`), and
+/// both are forms a client writes onto a queue a rule delivers to.
+pub(crate) fn scoped_document(queue_arn: &str, operator: &str, pattern: &str) -> String {
+    grant_document(
+        queue_arn,
+        Some(json!({ operator: { "aws:SourceArn": pattern } })),
+    )
+}
+
+/// The one statement both forms above are, carrying `condition` where they scope it.
+fn grant_document(queue_arn: &str, condition: Option<Value>) -> String {
     let mut statement = json!({
         "Effect": "Allow",
         "Principal": { "Service": EVENTS_PRINCIPAL },
         "Action": "sqs:SendMessage",
         "Resource": queue_arn,
     });
-    if let Some(rule_arn) = rule_arn {
-        statement["Condition"] = json!({ "ArnEquals": { "aws:SourceArn": rule_arn } });
+    if let Some(condition) = condition {
+        statement["Condition"] = condition;
     }
     json!({ "Version": "2012-10-17", "Statement": [statement] }).to_string()
 }
@@ -212,7 +234,7 @@ fn received(started: &Started, case: &str, url: &str, wait: Option<u32>) -> Vec<
 /// Look at `url` until it has handed over at least `wanted` messages or [`DELIVERY_DEADLINE`]
 /// passes — whichever comes first. Each message is DELETED as it is taken, so nothing is
 /// counted twice.
-fn collected(
+pub(crate) fn collected(
     started: &Started,
     case: &str,
     url: &str,
@@ -243,7 +265,7 @@ fn collected(
 
 /// Watch `url` for [`ABSENCE_WINDOW`] and answer everything that arrived on it, so a row can
 /// assert that nothing did.
-fn watched(started: &Started, case: &str, url: &str, wait: Option<u32>) -> Vec<Value> {
+pub(crate) fn watched(started: &Started, case: &str, url: &str, wait: Option<u32>) -> Vec<Value> {
     let watching = Instant::now();
     let mut seen: Vec<Value> = Vec::new();
     while watching.elapsed() < ABSENCE_WINDOW {
@@ -254,7 +276,7 @@ fn watched(started: &Started, case: &str, url: &str, wait: Option<u32>) -> Vec<V
 }
 
 /// The `marker` each delivered envelope's detail carries, in ascending order.
-fn markers(messages: &[Value]) -> Vec<String> {
+pub(crate) fn markers(messages: &[Value]) -> Vec<String> {
     let mut found: Vec<String> = messages
         .iter()
         .filter_map(|message| {
@@ -268,7 +290,7 @@ fn markers(messages: &[Value]) -> Vec<String> {
 }
 
 /// The string value of `message`'s message attribute `name`, or the empty string.
-fn attribute(message: &Value, name: &str) -> String {
+pub(crate) fn attribute(message: &Value, name: &str) -> String {
     message["MessageAttributes"][name]["StringValue"]
         .as_str()
         .unwrap_or_default()
@@ -286,7 +308,7 @@ fn marked_entry(bus: &str, source: &str, marker: &str) -> Value {
 }
 
 /// A publication of one marked entry, which must be accepted whole.
-fn publish(started: &Started, case: &str, bus: &str, source: &str, marker: &str) {
+pub(crate) fn publish(started: &Started, case: &str, bus: &str, source: &str, marker: &str) {
     let answered = served(
         started,
         case,
@@ -494,7 +516,7 @@ fn a_disabled_rule_withholds_the_dead_letter_an_enabled_rule_parks() {
 
 /// `count` entries onto `bus`, each carrying the three properties an event needs and its
 /// position in the batch.
-fn entries(bus: &str, source: &str, count: usize) -> Vec<Value> {
+pub(crate) fn entries(bus: &str, source: &str, count: usize) -> Vec<Value> {
     (0..count)
         .map(|index| marked_entry(bus, source, &format!("entry-{index}")))
         .collect()
