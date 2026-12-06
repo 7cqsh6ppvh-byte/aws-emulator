@@ -28,19 +28,24 @@
 //! names, a name nothing created, a Region nothing was created in, and how many build
 //! versions one name+version pair holds.
 
+//! The harness here — the mounted emulator, the signed call, the create and the one-page read
+//! — is this operation's own, and is shared with the sibling suite
+//! `workflow_build_version_listing_tracks_the_store`, which drives the same listing across
+//! creates and deletes.
+
 use std::sync::Arc;
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The Region every call here is signed for.
-const REGION: &str = "us-east-1";
+pub(crate) const REGION: &str = "us-east-1";
 
 /// A Region nothing here creates a workflow in.
 const OTHER_REGION: &str = "us-west-2";
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN carries.
-const ACCOUNT: &str = "000000000000";
+pub(crate) const ACCOUNT: &str = "000000000000";
 
 /// The error a value this service cannot accept for a parameter is refused with.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValueException";
@@ -49,7 +54,7 @@ const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValueException";
 const TOKEN_REQUIREMENT: &str = "The provided token does not meet the required format.";
 
 /// A workflow document whose single step is one this service accepts.
-fn document(step: &str) -> String {
+pub(crate) fn document(step: &str) -> String {
     format!(
         "name: Listing\nschemaVersion: 1.0\nsteps:\n  - name: {step}\n    \
          action: LaunchInstance\n    onFailure: Abort\n"
@@ -57,7 +62,7 @@ fn document(step: &str) -> String {
 }
 
 /// One emulator, mounted exactly as the router mounts it.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -69,7 +74,7 @@ fn emulator() -> MultiServiceRouter {
 
 /// Status and parsed body of one call, signed for `region`, with the error shape the header
 /// names folded into the body as `$.__type` when the body carries none.
-async fn call_in(
+pub(crate) async fn call_in(
     router: &MultiServiceRouter,
     region: &str,
     method: &str,
@@ -117,7 +122,7 @@ async fn call_in(
 }
 
 /// Status and parsed body of one call signed for [`REGION`].
-async fn call(
+pub(crate) async fn call(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
@@ -127,7 +132,7 @@ async fn call(
 }
 
 /// The error shape a refusal names, without its namespace or locator.
-fn error_code(body: &Value) -> String {
+pub(crate) fn error_code(body: &Value) -> String {
     body.get("__type")
         .and_then(Value::as_str)
         .unwrap_or_default()
@@ -142,7 +147,7 @@ fn error_code(body: &Value) -> String {
 
 /// The version ARN of one stage, name and version pattern in `region` — what the listing's
 /// `workflowVersionArn` carries.
-fn version_arn(region: &str, stage: &str, name: &str, version: &str) -> String {
+pub(crate) fn version_arn(region: &str, stage: &str, name: &str, version: &str) -> String {
     format!("arn:aws:imagebuilder:{region}:{ACCOUNT}:workflow/{stage}/{name}/{version}")
 }
 
@@ -152,7 +157,7 @@ fn build_arn(stage: &str, name: &str, version: &str, build: u64) -> String {
 }
 
 /// `CreateWorkflow` for one build version, answering the ARN it minted.
-async fn given_workflow(
+pub(crate) async fn given_workflow(
     router: &MultiServiceRouter,
     name: &str,
     workflow_type: &str,
@@ -190,7 +195,7 @@ async fn given_workflow(
 
 /// One page of the listing: the ARNs it carried, in the order it carried them, and the token
 /// it answered.
-async fn listed(
+pub(crate) async fn listed(
     router: &MultiServiceRouter,
     body: &Value,
 ) -> (u16, Value, Vec<String>, Option<String>) {
