@@ -155,6 +155,149 @@ pub const BEDROCK_FLOW: &str = "AWS::Bedrock::Flow";
 /// (`arn:aws:bedrock:<region>:<account>:guardrail/<id>`, from `GuardrailArn`'s pattern).
 pub const BEDROCK_ARN_NAMESPACE: &str = "bedrock";
 
+/// The `AWS::<cloudFormationName>::<Resource>` type of an Amazon Bedrock PROMPT: the entry of
+/// the prompt library Amazon Bedrock Agent's `CreatePrompt` makes, which `UpdatePrompt` changes,
+/// `CreatePromptVersion` cuts a version from and `DeletePrompt` removes.
+///
+/// `Ref` returns the prompt ARN — the type's primary identifier — and `Fn::GetAtt` reads that
+/// ARN, the `Id` that service minted, the `Version` the create opens the prompt in and the two
+/// instants it keeps. That service mints the id (`PromptId`: `^[0-9a-zA-Z]{10}$`) and the
+/// `prompt/<id>` ARN around it, which is why [`identity_is_service_assigned`] names this type.
+pub const BEDROCK_PROMPT: &str = "AWS::Bedrock::Prompt";
+
+/// The `AWS::<cloudFormationName>::<Resource>` type of an immutable VERSION of such a prompt,
+/// which `CreatePromptVersion` cuts from the prompt's draft and `DeletePrompt` removes by the
+/// number it carries.
+///
+/// `Ref` returns the prompt version's ARN — the type's primary identifier, which is the prompt's
+/// own ARN with that number after it (`PromptArn`: `prompt/<id>(:<version>)?`) — and
+/// `Fn::GetAtt` reads it beside the prompt's `Id`, the `Version` that service NUMBERED the cut
+/// with and the members of the prompt the version froze. The number is that service's to
+/// allocate, which is why [`identity_is_service_assigned`] names this type.
+pub const BEDROCK_PROMPT_VERSION: &str = "AWS::Bedrock::PromptVersion";
+
+/// The `AWS::<cloudFormationName>::<Resource>` type of an immutable VERSION of a flow, which
+/// `CreateFlowVersion` cuts from the flow's draft and `DeleteFlowVersion` removes.
+///
+/// A flow version carries no ARN of its own — `CreateFlowVersion` answers the FLOW's `arn`
+/// beside the `version` it numbered — and `GetFlowVersion` and `DeleteFlowVersion` address one
+/// by the `flowIdentifier` and the `flowVersion` TOGETHER, so the type's primary identifier is
+/// that pair ([`bedrock_flow_version_identity`]), which is what its `Ref` returns. `Fn::GetAtt`
+/// reads the `Version`, the flow's `FlowId` and the members of the flow the version froze. The
+/// number is that service's to allocate, which is why [`identity_is_service_assigned`] names
+/// this type.
+pub const BEDROCK_FLOW_VERSION: &str = "AWS::Bedrock::FlowVersion";
+
+/// The `AWS::<cloudFormationName>::<Resource>` type of an ALIAS of such a flow — the pointer the
+/// Bedrock Agent RUNTIME plane's `InvokeFlow` takes as its `flowAliasIdentifier` — which
+/// `CreateFlowAlias` makes, `UpdateFlowAlias` re-points and `DeleteFlowAlias` removes.
+///
+/// `GetFlowAlias`, `UpdateFlowAlias` and `DeleteFlowAlias` each address one by the
+/// `aliasIdentifier` and the `flowIdentifier` TOGETHER, so the type's primary identifier is that
+/// pair ([`bedrock_flow_alias_identity`]), which is what its `Ref` returns; `Fn::GetAtt` reads
+/// the alias ARN, the `Id` that service minted and the flow's own `FlowId`. That service mints
+/// the id (`FlowAliasId`: `^(TSTALIASID|[0-9a-zA-Z]{10})$`) and the
+/// `flow/<flowId>/alias/<id>` ARN around it, which is why [`identity_is_service_assigned`] names
+/// this type.
+pub const BEDROCK_FLOW_ALIAS: &str = "AWS::Bedrock::FlowAlias";
+
+/// The resource PATH an Amazon Bedrock PROMPT's ARN carries before its identifier, and the
+/// separator one of its VERSIONS is addressed after that identifier with, as `PromptArn`'s own
+/// pattern spells them (`prompt/<id>` and `prompt/<id>:<version>`).
+pub(super) const BEDROCK_PROMPT_PATH: &str = "prompt";
+/// See [`BEDROCK_PROMPT_PATH`].
+pub(crate) const BEDROCK_PROMPT_VERSION_SEPARATOR: &str = ":";
+
+/// The salt the prompt-id stand-in is derived under, and how many characters it carries: a
+/// `PromptId` is `^[0-9a-zA-Z]{10}$`, so the stand-in is exactly ten alphanumeric characters and
+/// carries no separator.
+pub(super) const BEDROCK_PROMPT_ID_SALT: &str = "bedrock/prompt";
+/// See [`BEDROCK_PROMPT_ID_SALT`].
+pub(super) const BEDROCK_PROMPT_ID_DIGITS: usize = 10;
+
+/// The version a freshly created prompt carries, from `CreatePrompt`'s own contract: "When you
+/// create a prompt, the version created is the DRAFT version".
+pub(super) const BEDROCK_PROMPT_DRAFT_VERSION: &str = "DRAFT";
+
+/// The number a FIRST version cut from a draft carries: a `NumericalVersion` is `^[0-9]{1,5}$`
+/// and the numbering starts at one, so that is the stand-in for the number Amazon Bedrock Agent
+/// allocates when it cuts a prompt version or a flow version.
+pub(super) const BEDROCK_FIRST_NUMBERED_VERSION: &str = "1";
+
+/// The ARN path segment one ALIAS of a flow is addressed under, as `FlowAliasArn`'s own pattern
+/// spells it (`flow/<flowId>/alias/<aliasId>`).
+pub(super) const BEDROCK_FLOW_ALIAS_SEGMENT: &str = "alias";
+
+/// The salt the flow-alias-id stand-in is derived under, and how many characters it carries: a
+/// `FlowAliasId` is `^(TSTALIASID|[0-9a-zA-Z]{10})$`, so the stand-in is exactly ten
+/// alphanumeric characters and carries no separator.
+pub(super) const BEDROCK_FLOW_ALIAS_ID_SALT: &str = "bedrock/flow-alias";
+/// See [`BEDROCK_FLOW_ALIAS_ID_SALT`].
+pub(super) const BEDROCK_FLOW_ALIAS_ID_DIGITS: usize = 10;
+
+/// The property an [`BEDROCK_PROMPT_VERSION`] states the prompt it is cut from in, which is the
+/// `promptIdentifier` `CreatePromptVersion` binds as its URI label.
+pub(crate) const BEDROCK_PROMPT_ARN_PROPERTY: &str = "PromptArn";
+
+/// The property a [`BEDROCK_FLOW_VERSION`] and a [`BEDROCK_FLOW_ALIAS`] each state the flow they
+/// belong to in, which is the `flowIdentifier` both creates bind as their URI label.
+pub(crate) const BEDROCK_FLOW_ARN_PROPERTY: &str = "FlowArn";
+
+/// Every `Fn::GetAtt` attribute each of those four types publishes that these naming rules can
+/// compute a stand-in for, in the sorted order a resource's own attribute map holds them in.
+///
+/// The two instants each of those services keeps, and the members a version FROZE from the
+/// resource it was cut from (a flow version's definition, its execution role and its status),
+/// are that service's to report: they reach the resource off its create's own answer rather than
+/// being computed here, exactly as a flow's own status and instants do.
+pub(crate) const BEDROCK_PROMPT_ATTRIBUTES: &[&str] = &["Arn", "Id", "Version"];
+/// See [`BEDROCK_PROMPT_ATTRIBUTES`].
+pub(crate) const BEDROCK_PROMPT_VERSION_ATTRIBUTES: &[&str] = &["Arn", "Id", "Version"];
+/// See [`BEDROCK_PROMPT_ATTRIBUTES`].
+pub(crate) const BEDROCK_FLOW_VERSION_ATTRIBUTES: &[&str] = &["FlowId", "Version"];
+/// See [`BEDROCK_PROMPT_ATTRIBUTES`].
+pub(crate) const BEDROCK_FLOW_ALIAS_ATTRIBUTES: &[&str] = &["Arn", "FlowId", "Id"];
+
+/// The physical resource id of a [`BEDROCK_FLOW_VERSION`]: the PAIR that type's primary
+/// identifier is — the flow the version was cut from and the number Amazon Bedrock Agent
+/// allocated for it, which are exactly the two labels `GetFlowVersion` and `DeleteFlowVersion`
+/// each address one by — joined with [`COMPOSITE_IDENTITY_SEPARATOR`], which is what the type's
+/// `Ref` returns.
+///
+/// A row of [`composite_identity_properties`] names those two properties, but the identity
+/// itself is built here and again by [`crate::state::provisioner`] from what the create
+/// answered: the number is that service's to allocate, so no declaration carries it and
+/// [`composite_identity`] answers `None` for one.
+pub(crate) fn bedrock_flow_version_identity(flow_arn: &str, version: &str) -> String {
+    composite_identity_pair(flow_arn, version)
+}
+
+/// The two parts of such an identity, where `identity` is one
+/// ([`bedrock_flow_version_identity`]); `None` for a value that is not.
+pub(crate) fn bedrock_flow_version_identity_parts(identity: &str) -> Option<(&str, &str)> {
+    composite_identity_pair_parts(identity)
+}
+
+/// The physical resource id of a [`BEDROCK_FLOW_ALIAS`]: the PAIR that type's primary identifier
+/// is — the ARN Amazon Bedrock Agent minted for the alias and the flow the alias is on, which
+/// are exactly the two labels `GetFlowAlias`, `UpdateFlowAlias` and `DeleteFlowAlias` each
+/// address one by — joined with [`COMPOSITE_IDENTITY_SEPARATOR`], which is what the type's `Ref`
+/// returns.
+///
+/// A row of [`composite_identity_properties`] names those two properties, but the identity itself
+/// is built here and again by [`crate::state::provisioner`] from what the create answered: the
+/// alias's ARN is that service's to mint, so no declaration carries it and
+/// [`composite_identity`] answers `None` for one.
+pub(crate) fn bedrock_flow_alias_identity(alias_arn: &str, flow_arn: &str) -> String {
+    composite_identity_pair(alias_arn, flow_arn)
+}
+
+/// The two parts of such an identity, where `identity` is one
+/// ([`bedrock_flow_alias_identity`]); `None` for a value that is not.
+pub(crate) fn bedrock_flow_alias_identity_parts(identity: &str) -> Option<(&str, &str)> {
+    composite_identity_pair_parts(identity)
+}
+
 /// The `AWS::<cloudFormationName>::<Resource>` types of the three Amazon Bedrock DATA
 /// AUTOMATION resources a template declares: the blueprint that describes what to extract, the
 /// data automation project an inference run names, and the data automation library a project

@@ -36,6 +36,13 @@ mod sagemaker_identities;
 /// The account's own Amazon SES Virtual Deliverability Manager configuration row, carried in a
 /// file of its own for the same reason.
 mod ses_v2_resources;
+/// The four Amazon Bedrock Agent AUTHORING rows — the prompt, its version, a flow's version and
+/// a flow's alias — carried in a file of their own for the same reason.
+mod bedrock_authoring;
+/// The rest of the Amazon Bedrock ESTATE's rows — the guardrail, the flow, the knowledge base and
+/// its data source, the session, the application inference profile and the three Amazon Bedrock
+/// Data Automation resources — carried in a file of their own for the same reason.
+mod bedrock_estate;
 
 use crate::state::provisioner::agentcore_estate_resource_of;
 // The Amazon Bedrock AgentCore GATEWAY TARGET's property and attribute names, which live
@@ -2535,216 +2542,20 @@ pub(crate) fn return_values(
                 attributes,
             )
         }
-        // Amazon Bedrock's own control plane: the guardrail an `AWS::Bedrock::Guardrail`
-        // declares. "Ref returns the guardrail ARN" (the type's primary identifier);
-        // Fn::GetAtt: GuardrailId, GuardrailArn, Version. Amazon Bedrock MINTS the id —
-        // `CreateGuardrail` answers a `guardrailId` of `^[a-z0-9]+$`, which is what every
-        // guardrail API takes as its `guardrailIdentifier` and which the guardrail's NAME
-        // (`^[0-9a-zA-Z-_]+$`) is not — so the values here are STAND-INS of the forms that
-        // service's own model fixes, and `super::provisioning` re-points them at what the
-        // create really answered ([`super::provisioner::Provisioner::BedrockGuardrail`]).
-        // The create opens the guardrail's `DRAFT` revision (`version` is `^DRAFT$`), which
-        // is the version a freshly created guardrail carries.
-        BEDROCK_GUARDRAIL => {
-            let id = service_assigned_label(
-                BEDROCK_GUARDRAIL_ID_SALT,
-                name,
-                BEDROCK_GUARDRAIL_ID_DIGITS,
-            );
-            let arn = ::emulator_server::emulator_arn(
-                BEDROCK_ARN_NAMESPACE,
-                region,
-                &format!("guardrail/{id}"),
-            );
-            attributes.insert("GuardrailId".to_string(), id);
-            attributes.insert("GuardrailArn".to_string(), arn.clone());
-            attributes.insert(
-                "Version".to_string(),
-                BEDROCK_GUARDRAIL_DRAFT_VERSION.to_string(),
-            );
-            (arn, attributes)
-        }
-        // Amazon Bedrock Agent's build-time control plane: the FLOW an `AWS::Bedrock::Flow`
-        // declares. "Ref returns the flow ARN" (the type's primary identifier); `Fn::GetAtt`
-        // reads `Arn`, `Id`, `Status`, `Version`, `CreatedAt` and `UpdatedAt`. That service
-        // MINTS the id — `CreateFlow` answers an `id` of `^[0-9a-zA-Z]{10}$`, which no name
-        // CloudFormation decides satisfies — and the ARN around it, so the values here are
-        // STAND-INS of the forms that service's own model fixes and `super::provisioning`
-        // re-points them at what the create really answered
-        // ([`super::provisioner::Provisioner::BedrockFlow`]). The version a created flow
-        // carries is its working copy (`version` is `^DRAFT$`); its status and the two
-        // instants are that service's to report and reach the resource off its create's own
-        // answer rather than being computed here.
-        BEDROCK_FLOW => {
-            let id = service_assigned_label(BEDROCK_FLOW_ID_SALT, name, BEDROCK_FLOW_ID_DIGITS);
-            let arn = ::emulator_server::emulator_arn(
-                BEDROCK_ARN_NAMESPACE,
-                region,
-                &format!("{BEDROCK_FLOW_PATH}/{id}"),
-            );
-            attributes.insert("Arn".to_string(), arn.clone());
-            attributes.insert("Id".to_string(), id);
-            attributes.insert(
-                "Version".to_string(),
-                BEDROCK_FLOW_DRAFT_VERSION.to_string(),
-            );
-            (arn, attributes)
-        }
-        // Amazon Bedrock Agent's build-time control plane: the knowledge base an
-        // `AWS::Bedrock::KnowledgeBase` declares. "Ref returns the knowledge base ID" (the
-        // type's primary identifier); Fn::GetAtt reads `KnowledgeBaseId`,
-        // `KnowledgeBaseArn`, `Status`, `CreatedAt` and `UpdatedAt`. That service MINTS the
-        // id — `CreateKnowledgeBase` answers a `knowledgeBaseId` of `^[0-9a-zA-Z]{10}$`,
-        // which is what every knowledge-base API takes and which the knowledge base's NAME
-        // (`^([0-9a-zA-Z][_-]?){1,100}$`) is not — so the two values here are STAND-INS of
-        // the forms that service's own model fixes, and `super::provisioning` re-points them
-        // at what the create really answered
-        // ([`super::provisioner::Provisioner::BedrockKnowledgeBase`]). The status and the two
-        // instants are that service's to report and are not computed here: they reach the
-        // resource off its create's own answer.
-        BEDROCK_KNOWLEDGE_BASE => {
-            let id = service_assigned_label(
-                BEDROCK_KNOWLEDGE_BASE_ID_SALT,
-                name,
-                BEDROCK_KNOWLEDGE_BASE_ID_DIGITS,
-            );
-            attributes.insert(
-                "KnowledgeBaseArn".to_string(),
-                ::emulator_server::emulator_arn(
-                    BEDROCK_ARN_NAMESPACE,
-                    region,
-                    &format!("knowledge-base/{id}"),
-                ),
-            );
-            attributes.insert("KnowledgeBaseId".to_string(), id.clone());
-            (id, attributes)
-        }
-        // Amazon Bedrock Agent's build-time control plane: the data source an
-        // `AWS::Bedrock::DataSource` attaches to one of those knowledge bases. The type's
-        // primary identifier is the PAIR `<KnowledgeBaseId>|<DataSourceId>`, which is what
-        // `Ref` returns; `Fn::GetAtt` reads `DataSourceId` beside the data source's status and
-        // the two instants. That service MINTS the id — `CreateDataSource` answers a
-        // `dataSourceId` of `^[0-9a-zA-Z]{10}$`, which is what `GetDataSource`,
-        // `UpdateDataSource`, `DeleteDataSource` and `StartIngestionJob` each take and which
-        // the data source's NAME (`^([0-9a-zA-Z][_-]?){1,100}$`) is not — so the id here is a
-        // STAND-IN of the form that service's own model fixes, and `super::provisioning`
-        // re-points it and the identity built around it at what the create really answered
-        // ([`super::provisioner::Provisioner::BedrockDataSource`]). The knowledge base half is
-        // the declaration's own, resolved through the template's intrinsics, so a `Ref` to a
-        // knowledge base of the same stack carries the id that service minted for it by the
-        // time the create is made. The status and the two instants are that service's to
-        // report and are not computed here: they reach the resource off its create's own
-        // answer, exactly as a knowledge base's do.
-        BEDROCK_DATA_SOURCE => {
-            let data_source_id = service_assigned_label(
-                BEDROCK_DATA_SOURCE_ID_SALT,
-                name,
-                BEDROCK_DATA_SOURCE_ID_DIGITS,
-            );
-            let knowledge_base_id = properties
-                .get(BEDROCK_DATA_SOURCE_KNOWLEDGE_BASE_ID_PROPERTY)
-                .and_then(|value| text(value, scope, 0, budget))
-                .unwrap_or_default();
-            attributes.insert(
-                BEDROCK_DATA_SOURCE_ID_ATTRIBUTE.to_string(),
-                data_source_id.clone(),
-            );
-            (
-                bedrock_data_source_identity(&knowledge_base_id, &data_source_id),
-                attributes,
-            )
-        }
-        // Amazon Bedrock Agent's RUNTIME plane: the session an `AWS::Bedrock::Session`
-        // declares. `Ref` returns the session ARN (the type's primary identifier); `Fn::GetAtt`
-        // reads that ARN and the `SessionId` that service minted. `CreateSession` takes no
-        // identifier at all — the declaration states the encryption key, the metadata and the
-        // tags — and answers the `sessionId` it drew (a UUID) with the `session/<uuid>` ARN
-        // built around it, so the two values here are STAND-INS of the forms that service's own
-        // model fixes and `super::provisioning` re-points them at what the create really
-        // answered ([`super::provisioner::Provisioner::BedrockSession`]). The session's status
-        // and the two instants it keeps are that service's to report and reach the resource off
-        // its create's own answer rather than being computed here.
-        BEDROCK_SESSION => {
-            let session_id = generated_uuid(resource_type, name);
-            let arn = ::emulator_server::emulator_arn(
-                BEDROCK_ARN_NAMESPACE,
-                region,
-                &format!("{BEDROCK_SESSION_PATH}/{session_id}"),
-            );
-            attributes.insert(
-                BEDROCK_SESSION_ARN_ATTRIBUTE.to_string(),
-                arn.clone(),
-            );
-            attributes.insert(BEDROCK_SESSION_ID_ATTRIBUTE.to_string(), session_id);
-            (arn, attributes)
-        }
-        // Amazon Bedrock's own control plane: the application inference profile an
-        // `AWS::Bedrock::ApplicationInferenceProfile` declares. `Ref` returns the profile's
-        // identifier — the ARN, the type's primary identifier — which `Fn::GetAtt` reads
-        // beside the `InferenceProfileId` inside it. `CreateInferenceProfile` takes the
-        // profile's NAME and its model source and answers the `inferenceProfileArn` IT minted,
-        // whose resource segment carries an id of that service's own
-        // (`InferenceProfileId`: `^[a-zA-Z0-9-:.]+$`), so the two values here are STAND-INS of
-        // those forms and `super::provisioning` re-points them at what the create really
-        // answered
-        // ([`super::provisioner::Provisioner::BedrockApplicationInferenceProfile`]). The
-        // profile's status, its type and the two instants it keeps are that service's to
-        // report and reach the resource off its own read of the profile rather than being
-        // computed here.
-        BEDROCK_APPLICATION_INFERENCE_PROFILE => {
-            let profile_id = service_assigned_label(
-                BEDROCK_INFERENCE_PROFILE_ID_SALT,
-                name,
-                BEDROCK_INFERENCE_PROFILE_ID_DIGITS,
-            );
-            let arn = ::emulator_server::emulator_arn(
-                BEDROCK_ARN_NAMESPACE,
-                region,
-                &format!("{BEDROCK_APPLICATION_INFERENCE_PROFILE_PATH}/{profile_id}"),
-            );
-            attributes.insert(
-                BEDROCK_INFERENCE_PROFILE_ARN_ATTRIBUTE.to_string(),
-                arn.clone(),
-            );
-            attributes.insert(
-                BEDROCK_INFERENCE_PROFILE_ID_ATTRIBUTE.to_string(),
-                profile_id,
-            );
-            (arn, attributes)
-        }
-        // Amazon Bedrock Data Automation's build-time control plane: the blueprint, the data
-        // automation project and the data automation library a template declares. `Ref` returns
-        // each resource's ARN (the type's primary identifier), which `Fn::GetAtt` reads beside
-        // the status and the instants that service keeps. Every one of those creates takes the
-        // resource's NAME and answers the ARN IT minted — the resource segment carries 12 to 36
-        // characters of `[a-zA-Z0-9-]` that service drew, which no name CloudFormation decides
-        // is — so the value here is a STAND-IN of that form and `super::provisioning` re-points
-        // it at the ARN the create really answered
-        // ([`super::provisioner::Provisioner::BedrockDataAutomation`]). The status and the
-        // instants are that service's to report and reach the resource off its create's own
-        // answer rather than being computed here.
-        BEDROCK_BLUEPRINT | BEDROCK_DATA_AUTOMATION_PROJECT | BEDROCK_DATA_AUTOMATION_LIBRARY => {
-            let (path, salt, attribute) = match resource_type {
-                BEDROCK_BLUEPRINT => (BLUEPRINT_PATH, BLUEPRINT_ID_SALT, BLUEPRINT_ARN_ATTRIBUTE),
-                BEDROCK_DATA_AUTOMATION_PROJECT => (
-                    DATA_AUTOMATION_PROJECT_PATH,
-                    DATA_AUTOMATION_PROJECT_ID_SALT,
-                    PROJECT_ARN_ATTRIBUTE,
-                ),
-                _ => (
-                    DATA_AUTOMATION_LIBRARY_PATH,
-                    DATA_AUTOMATION_LIBRARY_ID_SALT,
-                    LIBRARY_ARN_ATTRIBUTE,
-                ),
-            };
-            let id = service_assigned_label(salt, name, BEDROCK_DATA_AUTOMATION_ID_DIGITS);
-            let arn = ::emulator_server::emulator_arn(
-                BEDROCK_ARN_NAMESPACE,
-                region,
-                &format!("{path}/{id}"),
-            );
-            attributes.insert(attribute.to_string(), arn.clone());
-            (arn, attributes)
+        // Every other `AWS::Bedrock::*` row this table carries — the guardrail, the flow, the
+        // knowledge base and its data source, the session, the application inference profile and
+        // the three Amazon Bedrock Data Automation resources — lives beside the others
+        // ([`bedrock_estate`]) rather than inline here.
+        BEDROCK_GUARDRAIL
+        | BEDROCK_FLOW
+        | BEDROCK_KNOWLEDGE_BASE
+        | BEDROCK_DATA_SOURCE
+        | BEDROCK_SESSION
+        | BEDROCK_APPLICATION_INFERENCE_PROFILE
+        | BEDROCK_BLUEPRINT
+        | BEDROCK_DATA_AUTOMATION_PROJECT
+        | BEDROCK_DATA_AUTOMATION_LIBRARY => {
+            bedrock_estate::row(declared, name, scope, budget, attributes)
         }
         // The Billing and Cost Management Dashboards control plane: the dashboard an
         // `AWS::BCM::Dashboard` declares and the scheduled report an
@@ -4983,6 +4794,11 @@ pub(crate) fn return_values(
         // than by any name a declaration states ([`ses_v2_resources`]).
         crate::state::provisioner::ses_v2_resources::SES_VDM_ATTRIBUTES => {
             ses_v2_resources::vdm_attributes_return_values(attributes)
+        }
+        // The four Amazon Bedrock Agent AUTHORING rows — the prompt, its version, a flow's
+        // version and a flow's alias — carried beside each other ([`bedrock_authoring`]).
+        BEDROCK_PROMPT | BEDROCK_PROMPT_VERSION | BEDROCK_FLOW_VERSION | BEDROCK_FLOW_ALIAS => {
+            bedrock_authoring::row(declared, name, scope, budget, attributes)
         }
         _ => (name.to_string(), attributes),
     }

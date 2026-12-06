@@ -872,6 +872,33 @@ impl Provisioner {
             // Amazon Bedrock Agent's own read of the flow the stack created, by the ARN it
             // minted for it.
             Self::BedrockFlow => describe_bedrock_flow(ctx, region, physical_resource_id).await,
+            // Amazon Bedrock Agent's own reads of the prompt and the cut version the stack
+            // created, by the ARN it minted for each, and of the flow version the stack cut, by
+            // the flow and the number its identity joins, and of the alias, by the ARN it minted
+            // for it. All four are BOXED like the arms above, so the future of one arm stays off
+            // the stack frame this one `match` shares with every other.
+            Self::BedrockPrompt => {
+                Box::pin(describe_bedrock_prompt(ctx, region, physical_resource_id)).await
+            }
+            Self::BedrockPromptVersion => {
+                Box::pin(describe_bedrock_prompt_version(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            Self::BedrockFlowVersion => {
+                Box::pin(describe_bedrock_flow_version(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            Self::BedrockFlowAlias => {
+                Box::pin(describe_bedrock_flow_alias(ctx, region, physical_resource_id)).await
+            }
             // The Bedrock Agent runtime's own read of the session the stack created, by the
             // ARN it minted for it.
             Self::BedrockSession => {

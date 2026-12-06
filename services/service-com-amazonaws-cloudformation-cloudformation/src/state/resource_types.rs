@@ -133,6 +133,7 @@ use super::template::{
     APPLICATION_SIGNALS_SERVICE_LEVEL_OBJECTIVE, BACKUP_GATEWAY_HYPERVISOR,
     BCM_DASHBOARD, BCM_SCHEDULED_REPORT,
     BEDROCK_SESSION,
+    BEDROCK_PROMPT, BEDROCK_PROMPT_VERSION, BEDROCK_FLOW_ALIAS, BEDROCK_FLOW_VERSION,
     BEDROCK_APPLICATION_INFERENCE_PROFILE,
     BEDROCK_BLUEPRINT, BEDROCK_DATA_AUTOMATION_LIBRARY, BEDROCK_DATA_AUTOMATION_PROJECT,
     BRAKET_SPENDING_LIMIT,
@@ -444,6 +445,14 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::Bedrock::Flow",
     "AWS::Bedrock::Guardrail",
     "AWS::Bedrock::KnowledgeBase",
+    // The rest of Amazon Bedrock Agent's AUTHORING surface, each created in that build-time
+    // control plane by its own API (`super::provisioner`): the prompt of the prompt library
+    // (`CreatePrompt`), an immutable version of one (`CreatePromptVersion`), a version of a flow
+    // (`CreateFlowVersion`) and the alias that points at one (`CreateFlowAlias`).
+    BEDROCK_PROMPT,
+    BEDROCK_PROMPT_VERSION,
+    BEDROCK_FLOW_VERSION,
+    BEDROCK_FLOW_ALIAS,
     // The three resources of Amazon Bedrock DATA AUTOMATION's build-time control plane, each
     // created there by its own API (`super::provisioner`): `CreateBlueprint`,
     // `CreateDataAutomationProject` and `CreateDataAutomationLibrary`.

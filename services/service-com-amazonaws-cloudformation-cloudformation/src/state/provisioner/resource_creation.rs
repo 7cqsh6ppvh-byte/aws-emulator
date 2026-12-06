@@ -1142,6 +1142,33 @@ impl Provisioner {
             // `CreateFlow`'s own `tags` member takes, so a flow a stack creates carries the
             // tags CloudFormation gives it beside the ones the declaration asks for.
             Self::BedrockFlow => create_bedrock_flow(ctx, region, resource, propagated).await,
+            // `AWS::Bedrock::Prompt` and `AWS::Bedrock::PromptVersion` each publish `Tags` as a
+            // MAP, which is the shape `CreatePrompt`'s and `CreatePromptVersion`'s own `tags`
+            // members take, so a prompt and a cut version each carry the tags CloudFormation
+            // gives them beside the ones the declaration asks for.
+            //
+            // These four arms, and the two `AWS::Bedrock::Flow*` ones below, are BOXED like the
+            // arms above: each builds the whole declared document as a request, so boxing keeps
+            // the future of one arm off the stack frame this one `match` shares with every other.
+            Self::BedrockPrompt => {
+                Box::pin(create_bedrock_prompt(ctx, region, resource, propagated)).await
+            }
+            Self::BedrockPromptVersion => {
+                Box::pin(create_bedrock_prompt_version(
+                    ctx, region, resource, propagated,
+                ))
+                .await
+            }
+            // `AWS::Bedrock::FlowVersion` publishes no `Tags` property and `CreateFlowVersion`
+            // takes no `tags` member, so no tag is propagated to a cut flow version; an
+            // `AWS::Bedrock::FlowAlias` publishes `Tags` as a MAP, which is the shape
+            // `CreateFlowAlias`'s own `tags` member takes.
+            Self::BedrockFlowVersion => {
+                Box::pin(create_bedrock_flow_version(ctx, region, resource)).await
+            }
+            Self::BedrockFlowAlias => {
+                Box::pin(create_bedrock_flow_alias(ctx, region, resource, propagated)).await
+            }
             // `AWS::Bedrock::Session` publishes `Tags` as a MAP, which is the shape
             // `CreateSession`'s own `tags` member takes, so a session a stack creates carries
             // the tags CloudFormation gives it beside the ones the declaration asks for.

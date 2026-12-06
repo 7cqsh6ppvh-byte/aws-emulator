@@ -1549,6 +1549,35 @@ pub(super) enum Provisioner {
     /// alike address a flow by — so both are read off that create's own answer and the ARN is
     /// the identity a `Ref` resolves to.
     BedrockFlow,
+    /// `AWS::Bedrock::Prompt`: a PROMPT of the prompt library of the same control plane, which
+    /// `CreatePrompt` creates under the name the template states, `UpdatePrompt` changes and
+    /// `DeletePrompt` removes. That service MINTS the ten-character `id` and the `prompt/<id>`
+    /// ARN the type publishes — the handles every call on a prompt takes as its
+    /// `promptIdentifier` — so both are read off that create's own answer and the ARN is the
+    /// identity a `Ref` resolves to ([`bedrock_prompts`]).
+    BedrockPrompt,
+    /// `AWS::Bedrock::PromptVersion`: the immutable VERSION of such a prompt, which
+    /// `CreatePromptVersion` cuts from the prompt's draft and `DeletePrompt` removes by its
+    /// number. That service NUMBERS the cut and answers the prompt's ARN with that number after
+    /// it, which is the ARN the type publishes and the identity a `Ref` resolves to, so it is
+    /// read off that create's own answer. There is no [`Self::update`] arm: that service
+    /// publishes no update of a cut version, so every change to one is a replacement
+    /// ([`super::template::replacing_properties`]).
+    BedrockPromptVersion,
+    /// `AWS::Bedrock::FlowVersion`: the immutable VERSION of a flow, which `CreateFlowVersion`
+    /// cuts from the flow's draft and `DeleteFlowVersion` removes. A version carries no ARN of
+    /// its own, and that service NUMBERS the cut, so this resource's identity is the flow and
+    /// that number TOGETHER — the two labels every later call on the version binds
+    /// ([`super::template::bedrock_flow_version_identity`]) — read off that create's own
+    /// answer. It has no [`Self::update`] arm for the same reason a prompt version has none
+    /// ([`bedrock_flow_versions`]).
+    BedrockFlowVersion,
+    /// `AWS::Bedrock::FlowAlias`: the ALIAS that points at one of those flow versions — what the
+    /// Bedrock Agent RUNTIME plane's `InvokeFlow` takes as its `flowAliasIdentifier` — which
+    /// `CreateFlowAlias` makes, `UpdateFlowAlias` re-points and `DeleteFlowAlias` removes. That
+    /// service MINTS the `id` and the `flow/<flowId>/alias/<id>` ARN the type publishes, so both
+    /// are read off that create's own answer and the ARN is the identity a `Ref` resolves to.
+    BedrockFlowAlias,
     /// `AWS::Bedrock::Session`: a SESSION of the Bedrock Agent RUNTIME plane, which
     /// `CreateSession` mints, `UpdateSession` changes and `DeleteSession` removes. That
     /// service MINTS the `sessionId` (a uuid) and the `session/<uuid>` ARN the type publishes
@@ -2470,6 +2499,10 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
         BEDROCK_KNOWLEDGE_BASE => Some(Provisioner::BedrockKnowledgeBase),
         BEDROCK_DATA_SOURCE => Some(Provisioner::BedrockDataSource),
         BEDROCK_FLOW => Some(Provisioner::BedrockFlow),
+        BEDROCK_PROMPT => Some(Provisioner::BedrockPrompt),
+        BEDROCK_PROMPT_VERSION => Some(Provisioner::BedrockPromptVersion),
+        BEDROCK_FLOW_VERSION => Some(Provisioner::BedrockFlowVersion),
+        BEDROCK_FLOW_ALIAS => Some(Provisioner::BedrockFlowAlias),
         BEDROCK_SESSION => Some(Provisioner::BedrockSession),
         BEDROCK_APPLICATION_INFERENCE_PROFILE => {
             Some(Provisioner::BedrockApplicationInferenceProfile)
@@ -3559,6 +3592,34 @@ impl Provisioner {
             // The delete addresses the flow by the ARN Amazon Bedrock Agent minted for it,
             // which is this resource's physical id.
             Self::BedrockFlow => delete_bedrock_flow(ctx, region, physical_resource_id).await,
+            // The delete addresses the prompt by the ARN Amazon Bedrock Agent minted for it,
+            // which is this resource's physical id; a cut VERSION by the prompt and the number
+            // the qualified ARN that is its own physical id carries. A flow VERSION is removed by
+            // the flow and the number its physical id joins, and an ALIAS by the flow and the
+            // alias id its own ARN carries. All four are BOXED like the arms above, so the future
+            // of one arm stays off the stack frame this one `match` shares with every other.
+            Self::BedrockPrompt => {
+                Box::pin(delete_bedrock_prompt(ctx, region, physical_resource_id)).await
+            }
+            Self::BedrockPromptVersion => {
+                Box::pin(delete_bedrock_prompt_version(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            Self::BedrockFlowVersion => {
+                Box::pin(delete_bedrock_flow_version(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            Self::BedrockFlowAlias => {
+                Box::pin(delete_bedrock_flow_alias(ctx, region, physical_resource_id)).await
+            }
             // The delete addresses the session by the ARN the Bedrock Agent runtime minted for
             // it, which is this resource's physical id.
             Self::BedrockSession => {
@@ -4051,6 +4112,15 @@ mod bedrock_data_sources;
 /// build-time control plane that owns it so the handles the stack publishes resolve — for
 /// that plane's own reads and for the runtime plane that INVOKES the flow.
 mod bedrock_flows;
+/// The Amazon Bedrock PROMPT LIBRARY arms: the prompt an `AWS::Bedrock::Prompt` declares and the
+/// immutable version an `AWS::Bedrock::PromptVersion` cuts, created in the build-time control
+/// plane that owns them so the handles the stack publishes resolve — for that plane's own reads
+/// and for every invocation addressed to a prompt.
+mod bedrock_prompts;
+/// The arms of the resources OF a flow: the version an `AWS::Bedrock::FlowVersion` cuts and the
+/// alias an `AWS::Bedrock::FlowAlias` points at one, created in the same build-time control
+/// plane so the alias the stack publishes is one the runtime plane's `InvokeFlow` resolves.
+mod bedrock_flow_versions;
 /// The Amazon Bedrock SESSION arms: the session an `AWS::Bedrock::Session` declares, minted in
 /// the Bedrock Agent RUNTIME plane that owns it so the identity the stack publishes is one
 /// that service answers for — for its own reads of the session and for every invocation that
@@ -4543,6 +4613,8 @@ use bedrock_guardrails::*;
 use bedrock_knowledge_bases::*;
 use bedrock_data_sources::*;
 use bedrock_flows::*;
+use bedrock_prompts::*;
+use bedrock_flow_versions::*;
 use bedrock_sessions::*;
 use bedrock_inference_profiles::*;
 use sagemaker_resources::*;

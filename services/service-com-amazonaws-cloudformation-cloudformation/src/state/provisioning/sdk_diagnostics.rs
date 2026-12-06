@@ -972,6 +972,91 @@ const SDK_SHARED_NAME_SERVICES: &[(&str, &str, &str, SdkDiagnostic)] = &[
         BEDROCK_DATA_AUTOMATION_SDK_NAME,
         SdkDiagnostic::Operation,
     ),
+    // The Bedrock Agent BUILD-TIME plane, the fifth claimant of that signing name, named by
+    // that model's own `sdkId` with its space closed up ([`BEDROCK_AGENT_SDK_NAME`]), which is
+    // the client name its SDK carries. The shape is the ATTEMPT-counting one, read from the
+    // recorded `ResourceStatusReason` of an `AWS::Bedrock::Prompt` whose `DefaultVariant` names
+    // none of its `Variants` (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `bedrock-agent__cloudformation.deploy-bedrock-agent-prompt-default-variant-not-in-\
+    // variants-rejected-and-rolled-back`, whose handler reason reads `<the service's sentence>
+    // (Service: BedrockAgent, Status Code: 400, Request ID: …) (SDK Attempt Count: …)`). One row
+    // per call the arms that provision the prompt library and the resources OF a flow make
+    // ([`provisioner::bedrock_prompts`], [`provisioner::bedrock_flow_versions`]), so no other
+    // claimant of the shared name gains a diagnostic from one of them; the rows beside the
+    // prompt's create word the shape it words, a recording of one of them being what would
+    // correct them.
+    (
+        "bedrock",
+        "CreatePrompt",
+        BEDROCK_AGENT_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "GetPrompt",
+        BEDROCK_AGENT_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "UpdatePrompt",
+        BEDROCK_AGENT_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "DeletePrompt",
+        BEDROCK_AGENT_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "CreatePromptVersion",
+        BEDROCK_AGENT_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "CreateFlowVersion",
+        BEDROCK_AGENT_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "GetFlowVersion",
+        BEDROCK_AGENT_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "DeleteFlowVersion",
+        BEDROCK_AGENT_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "CreateFlowAlias",
+        BEDROCK_AGENT_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "GetFlowAlias",
+        BEDROCK_AGENT_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "UpdateFlowAlias",
+        BEDROCK_AGENT_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        "bedrock",
+        "DeleteFlowAlias",
+        BEDROCK_AGENT_SDK_NAME,
+        SdkDiagnostic::Attempts,
+    ),
     // Amazon SES MAIL MANAGER, the fourth claimant of the `ses` signing name — which Amazon
     // SES's classic surface, its v2 surface and this one share — named by that model's own
     // `sdkId` (`MailManager`, `smithy_query(query="service_info")` on that service's model).
@@ -1086,6 +1171,11 @@ const BEDROCK_DATA_AUTOMATION_SDK_NAME: &str = "Bedrock Data Automation";
 /// The name the SDK of the Bedrock Agent runtime states for it, written once so the rows
 /// above cannot spell it differently.
 const BEDROCK_AGENT_RUNTIME_SDK_NAME: &str = "Bedrock Agent Runtime";
+
+/// The name the SDK of the Bedrock Agent BUILD-TIME plane states for it, written once so the
+/// rows above cannot spell it differently: `BedrockAgent`, that model's own `sdkId` with its
+/// space closed up, which is the client name its SDK carries.
+const BEDROCK_AGENT_SDK_NAME: &str = "BedrockAgent";
 
 /// The service name and shape a call of `operation` on a SHARED signing name takes
 /// ([`SDK_SHARED_NAME_SERVICES`]).

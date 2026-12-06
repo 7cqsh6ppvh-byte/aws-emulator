@@ -250,6 +250,20 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // session's identifier and its metadata alone), so a declaration naming another key
         // asks for a different session.
         BEDROCK_SESSION => &["EncryptionKeyArn"],
+        // A prompt VERSION and a flow VERSION are each a SNAPSHOT of the resource they were cut
+        // from: Amazon Bedrock Agent publishes no update of either — `CreatePromptVersion` and
+        // `CreateFlowVersion` take the resource to cut from and a description of the cut, and the
+        // only calls on a version afterwards are its read and its delete — so a declaration
+        // restating either asks for a DIFFERENT version, which CloudFormation replaces.
+        BEDROCK_PROMPT_VERSION => &[BEDROCK_PROMPT_ARN_PROPERTY, "Description"],
+        BEDROCK_FLOW_VERSION => &[BEDROCK_FLOW_ARN_PROPERTY, "Description"],
+        // A flow ALIAS is an alias OF one flow: `UpdateFlowAlias` takes the flow and the alias
+        // together with the alias's new name, description, routing and concurrency, and no call
+        // moves an alias between flows — so a declaration naming another flow asks for a
+        // different alias, while every other property of the type reaches the alias in place.
+        // (Its `Tags` are the tagging calls', which that update does not carry, so a changed
+        // `Tags` map is reported as a change the deployment could not apply.)
+        BEDROCK_FLOW_ALIAS => &[BEDROCK_FLOW_ARN_PROPERTY],
         // An application inference profile keeps everything its create made it with: Amazon
         // Bedrock publishes no update of one at all — `CreateInferenceProfile` takes the
         // profile's name, its description and the model source it copies from, and the only

@@ -481,6 +481,19 @@ impl Provisioner {
             // included, so a changed declaration is applied to that flow rather than
             // replacing it. Its tags travel separately ([`Self::retag`]).
             Self::BedrockFlow => update_bedrock_flow(ctx, region, resource, declared).await,
+            // `UpdatePrompt` and `UpdateFlowAlias` each take the resource's identity together
+            // with the whole declared configuration, so a changed declaration of either reaches
+            // the resource in place. (A cut prompt version and a cut flow version have no arm:
+            // Amazon Bedrock Agent publishes no update of either, so every change to one is a
+            // replacement.) Both are BOXED like the arms above: each builds the whole declared
+            // document as a request, so boxing keeps the future of one arm off the stack frame
+            // this one `match` shares with every other.
+            Self::BedrockPrompt => {
+                Box::pin(update_bedrock_prompt(ctx, region, resource, declared)).await
+            }
+            Self::BedrockFlowAlias => {
+                Box::pin(update_bedrock_flow_alias(ctx, region, resource, declared)).await
+            }
             // `UpdateSession` takes a session's identifier together with the metadata it is to
             // carry, so a changed declaration is applied to the session the stack created
             // rather than replacing it; its identity is the ARN the Bedrock Agent runtime

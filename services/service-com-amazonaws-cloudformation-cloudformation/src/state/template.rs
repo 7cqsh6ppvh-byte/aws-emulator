@@ -2972,6 +2972,13 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
             // with a new required `name`, the flow being identified by the ARN and the id
             // that service minted for it.
             | BEDROCK_FLOW
+            // An Amazon Bedrock PROMPT and a flow ALIAS are two more: `UpdatePrompt` takes a
+            // `promptIdentifier` and `UpdateFlowAlias` a `flowIdentifier` with an
+            // `aliasIdentifier`, each together with a new required `name`, the resource being
+            // identified by the ARN that service minted for it. (A prompt VERSION and a flow
+            // VERSION declare no name at all, so there is nothing to read here for either.)
+            | BEDROCK_PROMPT
+            | BEDROCK_FLOW_ALIAS
             | APIGATEWAYV2_API
             | APIGATEWAYV2_AUTHORIZER
             // An API Gateway v2 VPC LINK is one more: `UpdateVpcLink` takes a `VpcLinkId`

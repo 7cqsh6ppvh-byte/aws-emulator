@@ -548,6 +548,17 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // keeps are that service's clock and reach the resource off its own report of the
         // session, exactly as a flow's do.
         BEDROCK_SESSION => BEDROCK_SESSION_ATTRIBUTES,
+        // The four Amazon Bedrock Agent AUTHORING types: a prompt publishes the ARN its `Ref`
+        // also returns, the id that service minted inside it and the DRAFT version the create
+        // opens it in; a prompt VERSION the version's own ARN, the prompt's id and the number
+        // the cut was given; a flow VERSION that number and the flow's id, carrying no ARN of
+        // its own; and a flow ALIAS the alias ARN, the id that service minted and the flow's id.
+        // Each one's instants, and the members a version froze from the resource it was cut
+        // from, reach the resource off that service's own answer, exactly as a flow's do.
+        BEDROCK_PROMPT => BEDROCK_PROMPT_ATTRIBUTES,
+        BEDROCK_PROMPT_VERSION => BEDROCK_PROMPT_VERSION_ATTRIBUTES,
+        BEDROCK_FLOW_VERSION => BEDROCK_FLOW_VERSION_ATTRIBUTES,
+        BEDROCK_FLOW_ALIAS => BEDROCK_FLOW_ALIAS_ATTRIBUTES,
         // An application inference profile publishes the ARN its `Ref` also returns and the id
         // Amazon Bedrock minted inside it; its `Status`, its `Type` and the two instants that
         // service keeps reach the resource off its own read of the profile, exactly as a
@@ -1525,6 +1536,19 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // addresses a flow by, so neither the id nor the ARN can be computed from the
         // template.
         || resource_type == BEDROCK_FLOW
+        // The four Amazon Bedrock Agent AUTHORING types are four more. `CreatePrompt` takes the
+        // prompt's NAME and answers the `id` it minted (`^[0-9a-zA-Z]{10}$`) with the
+        // `prompt/<id>` ARN around it; `CreatePromptVersion` and `CreateFlowVersion` take the
+        // resource to cut from and NUMBER the version they cut (`^[0-9]{1,5}$`), which is the
+        // only handle a later read of one takes; and `CreateFlowAlias` takes the alias's NAME
+        // and answers the `id` it minted with the `flow/<flowId>/alias/<id>` ARN around it. No
+        // name CloudFormation decides is any of those, so the identity in force for each is the
+        // one that service answered — a flow version's being the flow and the number together
+        // ([`bedrock_flow_version_identity`]).
+        || resource_type == BEDROCK_PROMPT
+        || resource_type == BEDROCK_PROMPT_VERSION
+        || resource_type == BEDROCK_FLOW_VERSION
+        || resource_type == BEDROCK_FLOW_ALIAS
         // The six Amazon Bedrock AgentCore types a stack really creates are six more: none of
         // their creates takes an identifier, and each answers the one that control plane
         // minted — an `agentRuntimeId` and a `memoryId` of the form `<name>-<10 characters>`,
@@ -2440,6 +2464,20 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         // ([`crate::state::provisioner::lex_bots::bot_version_identity`]).
         lex_bots::LEX_BOT_VERSION => &["BotId", lex_bots::LEX_BOT_VERSION_ATTRIBUTE],
         lex_bots::LEX_BOT_ALIAS => &["BotAliasId", "BotId"],
+        // An `AWS::Bedrock::FlowVersion` is `<FlowArn>|<Version>`, for the same reason: a flow
+        // version carries no ARN of its own — `CreateFlowVersion` answers the FLOW's `arn`
+        // beside the `version` it numbered — and `GetFlowVersion` and `DeleteFlowVersion` each
+        // address one by the `flowIdentifier` and the `flowVersion` together. The number is that
+        // service's to allocate, so [`composite_identity`] answers `None` for one (the
+        // declaration carries no `Version` to join) and the identity is built from what the
+        // create answered instead ([`bedrock_flow_version_identity`]).
+        BEDROCK_FLOW_VERSION => &[BEDROCK_FLOW_ARN_PROPERTY, "Version"],
+        // An `AWS::Bedrock::FlowAlias` is `<Arn>|<FlowArn>`, for the same reason: `GetFlowAlias`,
+        // `UpdateFlowAlias` and `DeleteFlowAlias` each address one by the `aliasIdentifier` and
+        // the `flowIdentifier` together. The alias's ARN is that service's to mint, so
+        // [`composite_identity`] answers `None` for one and the identity is built from what the
+        // create answered instead ([`bedrock_flow_alias_identity`]).
+        BEDROCK_FLOW_ALIAS => &["Arn", BEDROCK_FLOW_ARN_PROPERTY],
         // The four WAFv2 ENTITY types are in that position too: a web ACL, a rule group, an IP
         // set and a regex pattern set are each addressed by the triple their own schema declares
         // as the primary identifier — the name, the `Id` WAF assigned and the scope the entity

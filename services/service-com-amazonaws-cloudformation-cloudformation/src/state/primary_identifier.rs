@@ -143,6 +143,15 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // every call on a session takes as its `sessionIdentifier`; the type declares no name a
         // client could name one by.
         BEDROCK_SESSION => BEDROCK_SESSION_ARN_ATTRIBUTE,
+        // An Amazon Bedrock PROMPT and a prompt VERSION, each identified by the ARN Amazon
+        // Bedrock Agent minted for it ("Ref returns the ARN") — the `promptIdentifier` every call
+        // on a prompt or one of its versions takes. The type's own `Name` is only what the prompt
+        // is called: two prompts may share a name, and the identity is the id that service drew.
+        // (A flow VERSION and a flow ALIAS are each identified by the flow together with the
+        // version's number or the alias's own ARN, which is a COMPOSITE identifier and is read
+        // above.)
+        BEDROCK_PROMPT | BEDROCK_PROMPT_VERSION => "Arn",
+
         // An APPLICATION INFERENCE PROFILE, identified by the ARN Amazon Bedrock built around
         // the id it minted ("Ref returns the inference profile identifier") — one of the two
         // forms every call on a profile takes as its `inferenceProfileIdentifier`; its own
