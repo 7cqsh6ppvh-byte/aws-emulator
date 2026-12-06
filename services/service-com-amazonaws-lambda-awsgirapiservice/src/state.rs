@@ -1406,9 +1406,9 @@ pub const FUNCTION_URL_HOST_SUFFIX: &str = "lambda-url";
 /// can address as-is.
 ///
 /// What this service ANNOUNCES for a function URL is
-/// [`function_url::announced_function_url`], which answers this form only for a caller that
-/// resolves AWS's own hosts — every other caller is announced an address this emulator
-/// itself answers on, carrying this same endpoint host.
+/// [`function_url::announced_function_url`], which answers this form only where this emulator
+/// is served on no address at all — every other caller is announced an address this emulator
+/// itself answers on, carrying the url id in the path this plane claims it behind.
 #[must_use]
 pub fn function_url(region: &str, url_id: &str) -> String {
     format!(
@@ -1646,9 +1646,9 @@ pub struct FunctionUrlConfigRecord {
     /// The `host:port` of the LISTENER this URL is published on
     /// ([`function_url_endpoint`]), when one was opened for it: the SOCKET's own address,
     /// held on its own so a request addressed at that authority alone — which is how a
-    /// consumer that dialled the address rather than the announced NAME addresses it, carrying
-    /// a path of its own — resolves to this URL. The announced name resolves host-style
-    /// instead, out of the name itself ([`function_url::named_endpoint`]). Absent for a URL
+    /// consumer that dialled the address and supplies a path of its own addresses it —
+    /// resolves to this URL. The announced value, which carries the url id in its path,
+    /// resolves out of that path instead ([`function_url::named_endpoint`]). Absent for a URL
     /// published on the emulator's own shared endpoint, whose authority names no function URL
     /// and must never be read as one.
     pub endpoint_authority: Option<String>,

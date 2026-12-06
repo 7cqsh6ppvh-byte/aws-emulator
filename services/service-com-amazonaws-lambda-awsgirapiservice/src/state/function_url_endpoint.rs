@@ -4,19 +4,17 @@
 //!
 //! `FunctionUrlConfig$FunctionUrl` is "the HTTP URL endpoint for your function", handed to a
 //! caller to FETCH. AWS puts the identity of that endpoint in its HOST
-//! (`<url-id>.lambda-url.<region>.on.aws`), and that is what every consumer of a published
-//! endpoint relies on: a consumer carries a HOST and supplies the request path itself — a
-//! CloudFront `Origin$DomainName`, an API Gateway integration's host, an operator's
-//! `curl https://<host>/<path>` — so an address whose identity lives in a path segment
-//! resolves to nothing for them.
+//! (`<url-id>.lambda-url.<region>.on.aws`) and SERVES that name; this emulator cannot, because
+//! no resolver on the machine it runs on maps a name it composes back to this process — so
+//! what it announces is an address it is REACHED at, with the url id in the path
+//! (`crate::state::function_url::announced_function_url`).
 //!
 //! So each function URL gets a listener of the EMULATOR's own, opened through the core
-//! (`engine.listeners().tcp_plaintext(..)`, which owns the socket and the bind interface),
-//! and the URL is announced at the `host:port` that listener answers on: ONE listener per
-//! function URL, so the ADDRESS identifies the URL and nothing else has to be carried
-//! alongside it. A name under a zone this emulator does not serve would resolve to nothing on
-//! the machine it runs on, and the emulator's own shared endpoint names no function URL at
-//! all.
+//! (`engine.listeners().tcp_plaintext(..)`, which owns the socket and the bind interface), and
+//! the URL is announced on the `host:port` that listener answers at: ONE listener per function
+//! URL, so the ADDRESS alone identifies the URL for a consumer that dialled it and supplies a
+//! path of its own — an origin's `DomainName`, an integration's host, an operator's
+//! `curl https://<host>/<path>`.
 //!
 //! A client reaches that address over HTTP or over HTTPS — a function URL is "a dedicated
 //! HTTP(S) endpoint" — so both are served at the one address: the connection's first byte
@@ -142,8 +140,8 @@ pub struct FunctionUrlEndpoint {
     /// The `host:port` of the socket itself, which is the address this listener is dialable
     /// at.
     authority: String,
-    /// The url id of the ONE function URL this listener was opened for, which is the first
-    /// label of every NAME that URL is announced under
+    /// The url id of the ONE function URL this listener was opened for, which the address that
+    /// URL is announced at names in its path
     /// (`crate::state::function_url::announced_function_url`).
     url_id: String,
     /// The engine-wide record of which service answers at [`Self::authority`], withdrawn when
@@ -183,11 +181,11 @@ impl FunctionUrlEndpoint {
     }
 
     /// Whether `host` is one of the addresses this function URL is published at: the socket's
-    /// own `host:port`, and a function URL ENDPOINT HOST naming THIS url id
-    /// (`crate::state::function_url::function_url_id_of_host`, which admits only the zones this
-    /// service publishes in) — which is what every value
-    /// `crate::state::function_url::announced_function_url` composes for this URL is, whichever
-    /// of them a client was handed.
+    /// own `host:port`, which is the authority
+    /// `crate::state::function_url::announced_function_url` announces this URL on, and a
+    /// function URL ENDPOINT HOST naming THIS url id
+    /// (`crate::state::function_url::function_url_id_of_host`, which admits only the zones
+    /// such a host can lead here in) — the documented name a consumer may address it by.
     ///
     /// Both are addresses of this emulator's own choosing rather than anything a client wrote:
     /// the socket's host is the core's bind, and the name's first label is the url id this

@@ -1179,9 +1179,10 @@ async fn an_iam_function_urls_refusal_of_an_unsigned_caller_is_what_a_proxy_forw
     // before the plane runs, and the function does not run.
     //
     // The announced endpoint is read as a consumer reads one: the authority it dials, and the
-    // path the value carries below it — which is the endpoint's own root for a function URL
-    // announced at one (`crate::state::function_url` in the Lambda crate mints
-    // `https://<url-id>.lambda-url.<region>.<zone>/`).
+    // path the value carries below it — which names the url id behind the reserved data-plane
+    // marker for a function URL announced on an address this emulator is reached at
+    // (`crate::state::function_url` in the Lambda crate mints
+    // `https://<host:port>/_aws/lambda-url/<url-id>/`).
     let addressed = iam_url.trim_start_matches("https://");
     let (host, path) = match addressed.split_once('/') {
         Some((host, within)) => (host, format!("/{within}")),

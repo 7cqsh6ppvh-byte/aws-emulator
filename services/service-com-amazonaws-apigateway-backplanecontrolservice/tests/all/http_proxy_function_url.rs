@@ -421,11 +421,11 @@ async fn an_http_proxy_method_answers_with_the_function_urls_own_response() {
     let endpoint = given_function_url(&router, FUNCTION, true).await;
     let ungranted = given_function_url(&router, UNGRANTED_FUNCTION, false).await;
     // The ADDRESS the function URL is published at:
-    // `https://<url-id>.lambda-url.<region>.<zone>[:<port>]/`, the form AWS publishes a
-    // function URL in, over an address this emulator answers on — which is what an integration
+    // `https://<host:port>/_aws/lambda-url/<url-id>/`, an address this emulator answers on
+    // carrying the url id behind the reserved data-plane marker — which is what an integration
     // URI carries.
     assert!(
-        endpoint.starts_with("https://") && endpoint.contains(".lambda-url."),
+        endpoint.starts_with("https://") && endpoint.contains("/lambda-url/"),
         "setup CreateFunctionUrlConfig: expected a published function URL endpoint, got \
          {endpoint:?}"
     );

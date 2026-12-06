@@ -222,9 +222,9 @@ async fn create_function(router: &MultiServiceRouter, name: &str) {
 }
 
 /// Assert the endpoint is the ADDRESS this emulator published for the function URL —
-/// `https://<url-id>.lambda-url.<region>.<zone>[:<port>]/`, the form
-/// `FunctionUrlConfig$FunctionUrl` documents in a zone that leads back to this emulator — with
-/// an opaque lowercase alphanumeric id and inside the modelled length bounds. Answers the id.
+/// `https://<host:port>/_aws/lambda-url/<url-id>/`, an address this emulator is reached at,
+/// carrying the url id behind the reserved data-plane marker — with an opaque lowercase
+/// alphanumeric id and inside the modelled length bounds. Answers the id.
 fn url_id_of(case: &str, url: &str) -> String {
     assert!(
         url.len() >= FUNCTION_URL_MIN_LEN && url.len() <= FUNCTION_URL_MAX_LEN,
@@ -241,27 +241,37 @@ fn url_id_of(case: &str, url: &str) -> String {
         .unwrap_or_else(|| {
             panic!(
                 "case {case:?}: expected the published address \
-                 https://<url-id>.lambda-url.<region>.<zone>/, got {url:?}"
+                 https://<host:port>/{URL_PATH_PREFIX}/<url-id>/, got {url:?}"
             )
         });
-    assert_eq!(
-        path, "/",
-        "case {case:?}: expected the endpoint's own root as the path, got {url:?}"
-    );
-    let host = ::service_common::data_plane_addressing::host_only(authority);
-    let (id, rest) = host.split_once('.').unwrap_or_else(|| {
-        panic!("case {case:?}: expected the url id as the host's first label, got {url:?}")
-    });
+    // The ADDRESS is one this emulator answers on: a `host:port` the core bound, never a name
+    // this process composed in a zone no resolver here leads back to it.
     assert!(
-        rest.starts_with("lambda-url."),
-        "case {case:?}: expected the lambda-url label after the url id, got {url:?}"
+        authority
+            .rsplit_once(':')
+            .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok()),
+        "case {case:?}: expected the host:port this emulator is reached at, got {url:?}"
     );
+    let id = path
+        .strip_prefix(&format!("/{URL_PATH_PREFIX}/"))
+        .and_then(|rest| rest.strip_suffix('/'))
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected the url id behind the reserved \
+                 /{URL_PATH_PREFIX}/ marker, got {url:?}"
+            )
+        });
     assert!(
         !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()),
         "case {case:?}: the url id must be a non-empty lowercase alphanumeric label, got {id:?}"
     );
     id.to_string()
 }
+
+/// The path segments a published function URL carries its url id behind: the reserved
+/// data-plane namespace (`service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`) and
+/// this plane's own label, as `crate::state::function_url` spells them.
+const URL_PATH_PREFIX: &str = "_aws/lambda-url";
 
 /// One row of the function-URL table: the function, the reference the request addresses
 /// it by, the request body, and the configuration the function URL must then hold.
