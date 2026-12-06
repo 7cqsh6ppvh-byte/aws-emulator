@@ -341,8 +341,8 @@ fn assert_real_key_material(case: &str, body: &Value) -> String {
         .unwrap_or_else(|| panic!("case {case}: expected privateKeyBase64, got {body:?}"))
         .to_string();
 
-    // The public half: the `ssh-rsa` public key the model documents, in the
-    // OpenSSH rendering, checked where that rule lives.
+    // The public half: the `ssh-rsa` public key the model documents, as the
+    // base64 of the key's own blob, checked where that rule lives.
     let public = crate::key_pair_public_key_encoding::assert_reported_ssh_public_key(
         case,
         &public_key,
@@ -744,7 +744,7 @@ mod importing {
     /// import of the same key has to publish too.
     struct MintedKey {
         /// The key's BODY: the base64 of its own `ssh-rsa` encoding, which is
-        /// the rendering the reporting member carries.
+        /// the rendering the reporting members carry.
         body: String,
         /// The `fingerprint` the minting account's own record publishes.
         fingerprint: String,
@@ -766,23 +766,19 @@ mod importing {
                 status, 200,
                 "case {case}: the source key pair must be created, got {created:?}"
             );
-            // The create reports the key in the OpenSSH public-key rendering —
-            // the label, one space and the key's base64 — and a row chooses
-            // which published rendering of it to submit, so the BODY is cut out
-            // here and each rendering is built from it.
+            // The create reports the key as the base64 of its own `ssh-rsa`
+            // blob, and a row chooses which published rendering of it to
+            // submit, so the BODY is taken here and each rendering is built
+            // from it.
             let reported = created["publicKeyBase64"]
                 .as_str()
                 .unwrap_or_else(|| {
                     panic!("case {case}: expected publicKeyBase64, got {created:?}")
                 });
-            // Checked where the reporting rule lives, so the body cut out below
-            // is the body of a value in the form that rule fixes.
+            // Checked where the reporting rule lives, so the body used below is
+            // a value in the form that rule fixes.
             crate::key_pair_public_key_encoding::assert_reported_ssh_public_key(case, reported);
-            let body = reported
-                .split_whitespace()
-                .nth(1)
-                .unwrap_or_else(|| panic!("case {case}: expected a key body, got {reported:?}"))
-                .to_string();
+            let body = reported.to_string();
             let fingerprint = created["keyPair"]["fingerprint"]
                 .as_str()
                 .unwrap_or_else(|| panic!("case {case}: expected a fingerprint, got {created:?}"))
@@ -804,8 +800,8 @@ mod importing {
     /// Which published rendering of the key's `ssh-rsa` encoding a row submits.
     #[derive(Clone, Copy, Debug)]
     enum Submitted {
-        /// The base64 body alone, which is the key without the label the
-        /// members that report a public half carry before it.
+        /// The base64 body alone, which is what the members that report a
+        /// public half carry.
         Body,
         /// The body with whitespace around it, as a value read out of a file
         /// arrives.

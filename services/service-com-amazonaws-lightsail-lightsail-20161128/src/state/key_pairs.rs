@@ -70,21 +70,21 @@ impl StoredKeyPair {
 /// it, so a second copy of it has no reason to exist.
 pub struct MintedKeyPairMaterial {
     /// The public half as "a base64-encoded public key of the ssh-rsa type"
-    /// (`CreateKeyPairResult$publicKeyBase64`), in the OpenSSH public-key
-    /// rendering that member carries: the algorithm label, ONE separating space
-    /// and then the base64 of the key's own RFC 4253 `ssh-rsa` encoding — and
-    /// nothing else, so there is no comment field and no surrounding whitespace.
+    /// (`CreateKeyPairResult$publicKeyBase64`): the base64 of the key's own RFC
+    /// 4253 `ssh-rsa` encoding ALONE — the body of the key's OpenSSH public-key
+    /// line — and nothing else, so the value carries no algorithm label, no
+    /// comment field and no whitespace anywhere.
     ///
-    /// The label is part of the value because this member is the WHOLE of what
-    /// the response says about the key: no member beside it names the key's
-    /// algorithm, so the value has to be a public key as every OpenSSH consumer
-    /// reads one — the line of a `.pub` file or an `authorized_keys` entry,
-    /// which is what a caller writes this value straight into or hands to
-    /// another API that takes an OpenSSH public key.
+    /// The label is not part of the value because the member is a base64 one and
+    /// its documented type already fixes the algorithm: a client decodes the
+    /// value to get the key blob, and the blob names `ssh-rsa` inside itself (RFC
+    /// 4253 section 6.6), so a text prefix would only break the decode. A caller
+    /// that wants the line of a `.pub` file writes that algorithm name, one space
+    /// and this value.
     ///
-    /// It is NOT the rendering an instance's SSH host key is reported with
-    /// ([`witness_ssh_host_key`]): `HostKeyAttributes` names the algorithm in a
-    /// member of its own, so there the key blob's base64 stands alone.
+    /// It is therefore the SAME rendering an instance's SSH host key is reported
+    /// with ([`witness_ssh_host_key`]): every member of this service that
+    /// publishes a public key publishes the key blob's base64.
     pub public_key: String,
     /// The private half as an `RSA PRIVATE KEY` PEM — the PKCS#1 encoding
     /// `privateKeyBase64` documents ("A base64-encoded RSA private key"), which
@@ -166,14 +166,14 @@ impl MintedKeyPairMaterial {
 /// reported by no read of a key pair ([`StoredKeyPair`]).
 ///
 /// `submitted` is a `publicKeyBase64` member — "a base64-encoded public key of
-/// the ssh-rsa type" — so what is read is the key's own SSH encoding,
-/// BOTH renderings that encoding is published in are read: the whole OpenSSH
-/// public key line `<algorithm> <body>[ <comment>]` a caller reads out of a
-/// `.pub` file — which is what the two results that report a public half carry
+/// the ssh-rsa type" — so what is read is the key's own SSH encoding, and BOTH
+/// renderings that encoding is published in are read: the base64 body alone,
+/// which is what the two results that report a public half carry
 /// ([`MintedKeyPairMaterial::public_key`]), so a pair this service minted
-/// imports again exactly as it was reported — and the base64 body alone, which
-/// is that same key without the line's text label. Whitespace around the value
-/// is not part of either, so it is not read as key material.
+/// imports again exactly as it was reported — and the whole OpenSSH public key
+/// line `<algorithm> <body>[ <comment>]` a caller reads out of a `.pub` file,
+/// which is that same key with the line's text label before it. Whitespace
+/// around the value is not part of either, so it is not read as key material.
 ///
 /// The line form is read because the modelled `Base64` shape is a plain string
 /// carrying no pattern (`smithy_query(query="shape",shape="Base64")`), so the
@@ -255,7 +255,7 @@ fn rsa_public_key_der(public: &::ssh_key::public::RsaPublicKey) -> Option<Vec<u8
 /// Not `Clone`: one copy of the private half is what the store holds, and a
 /// caller is answered a copy built where it is reported.
 pub struct HeldDefaultKeyPairMaterial {
-    /// The public half, in the OpenSSH public-key rendering
+    /// The public half, in the base64 rendering
     /// [`MintedKeyPairMaterial::public_key`] documents — the same member,
     /// documented by the model with the same sentence, so the two calls that
     /// report a public half report it identically.
@@ -327,17 +327,18 @@ const KEY_PAIR_MODULUS_BITS: ::aws_lc_rs::rsa::KeySize = ::aws_lc_rs::rsa::KeySi
 /// "A base64-encoded public key of the ssh-rsa type"
 /// (`CreateKeyPairResult$publicKeyBase64`, and the same wording on
 /// `DownloadDefaultKeyPairResult$publicKeyBase64`) for the RSA key `private`'s
-/// public half: the OpenSSH public-key rendering of that key — the algorithm
-/// label, one space, and the base64 of the key's own `ssh-rsa` encoding — built
-/// from the key's modulus and public exponent by the crate that implements the
-/// SSH key formats.
+/// public half: the base64 of the key's own `ssh-rsa` encoding alone, built from
+/// the key's modulus and public exponent by the crate that implements the SSH
+/// key formats and cut out of that key's OpenSSH line by the one owner of that
+/// split ([`openssh_key_body`]).
 ///
-/// The label belongs to the value because the result reports the key in this
-/// member alone and names its algorithm nowhere else, so what the member carries
-/// is a public key as every OpenSSH consumer reads one: the line of a `.pub`
-/// file. The comment field such a line may carry names the key's owner rather
-/// than the key, so none is published and no whitespace surrounds the value —
-/// the value is the key, not a file's contents.
+/// No algorithm label stands before it: the member is a base64 one whose
+/// documented type already fixes the algorithm, and the blob the value decodes
+/// to names `ssh-rsa` inside itself, so a text prefix would only stop a client
+/// from decoding the member. The comment field an OpenSSH line may carry names
+/// the key's owner rather than the key, so none is published either and no
+/// whitespace surrounds the value — the value is the key blob, not a file's
+/// contents.
 ///
 /// It is also one of the two renderings `ImportKeyPair` reads a key back out of
 /// ([`imported_public_key_fingerprint`]), so a pair this service minted can be
@@ -351,11 +352,8 @@ fn ssh_rsa_public_key(private: &::pkcs1::RsaPrivateKey<'_>) -> Option<String> {
         .ok()?,
     );
     let openssh = ::ssh_key::PublicKey::new(key, "").to_openssh().ok()?;
-    // Composed from the body rather than handed on as the crate wrote it, so
-    // the value is exactly the label, one space and the key: the comment field
-    // and any line ending a `.pub` file would carry are left off.
-    Some(format!(
-        "{SSH_RSA_ALGORITHM} {}",
-        openssh_key_body(&openssh)?
-    ))
+    // The BODY of that line rather than the line, so the value is base64 alone:
+    // the algorithm label, the comment field and any line ending a `.pub` file
+    // would carry are all left off.
+    Some(openssh_key_body(&openssh)?.to_string())
 }
