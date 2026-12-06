@@ -20,7 +20,8 @@
 //! * An attribute value a challenge response stores is held to the same
 //!   alias-uniqueness rule as every other writer of a user attribute: a
 //!   `preferred_username` another user of an alias pool already answers to stays
-//!   that user's.
+//!   that user's. How THAT refusal is worded — the directory conflict this path
+//!   relays — is asserted in `new_password_alias_conflict_relay`.
 //! * The pool's post-authentication trigger gates what the response ANSWERS, so
 //!   a response whose trigger does not return mints no tokens.
 //!
@@ -753,13 +754,16 @@ async fn a_new_password_response_cannot_take_an_alias_another_user_holds() {
             .await;
             if row.taken {
                 assert_eq!(
-                    (status, error_code(&payload), error_message(&payload)),
-                    (
-                        REFUSED,
-                        "AliasExistsException",
-                        "User account already exists for the alias."
-                    ),
+                    (status, error_code(&payload)),
+                    (REFUSED, "AliasExistsException"),
                     "case {case:?}: expected the alias collision, got {status} with {payload}"
+                );
+                // Worded as the conflict the directory that enforces the
+                // uniqueness of a pool's names raised, which that suite asserts
+                // in full.
+                super::new_password_alias_conflict_relay::relayed_request_id(
+                    error_message(&payload),
+                    &case,
                 );
                 // Nothing was written: the user still owes the password change,
                 // so the same session still answers its challenge.

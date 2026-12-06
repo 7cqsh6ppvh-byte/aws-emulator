@@ -1601,7 +1601,7 @@ fn challenge_refused(
             invalid_password(message)
         }
         crate::state::NewPasswordChallengeRefusal::UserNotFound => user_not_found(),
-        crate::state::NewPasswordChallengeRefusal::AliasTaken(_) => alias_exists(),
+        crate::state::NewPasswordChallengeRefusal::AliasTaken(_) => alias_exists(message),
         crate::state::NewPasswordChallengeRefusal::PasswordReused => password_reused(),
     }
 }
@@ -1609,12 +1609,12 @@ fn challenge_refused(
 /// This operation's `AliasExistsException` for an attribute value the challenge
 /// response would store that already names another user of the pool as that
 /// user's alias: `AliasExistsException` reports "the value of an alias attribute
-/// [that] is already linked to another user profile" (this service's model), in
-/// the one sentence every writer of a user attribute reports that collision with
-/// ([`crate::state::ALIAS_EXISTS_MESSAGE`]).
-fn alias_exists() -> RespondToAuthChallengeError {
+/// [that] is already linked to another user profile" (this service's model),
+/// carrying the wording the challenge answer words that collision with
+/// ([`crate::state::relayed_alias_conflict_message`]).
+fn alias_exists(message: String) -> RespondToAuthChallengeError {
     RespondToAuthChallengeErrorModeled::AliasExistsException(AliasExistsException {
-        message: Some(crate::state::ALIAS_EXISTS_MESSAGE.to_string()),
+        message: Some(message),
     })
     .into()
 }

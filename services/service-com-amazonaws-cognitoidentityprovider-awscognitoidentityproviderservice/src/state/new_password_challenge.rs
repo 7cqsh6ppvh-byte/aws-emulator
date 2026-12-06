@@ -43,7 +43,7 @@ pub enum NewPasswordChallengeRefusal {
     RequiredAttributeUnset(String),
     /// The response submits a value for an alias attribute of the pool that
     /// already names another user of it, so storing it would leave two users
-    /// answering to the one name ([`ALIAS_EXISTS_MESSAGE`]).
+    /// answering to the one name ([`relayed_alias_conflict_message`]).
     AliasTaken(String),
     /// The user the session was started for is gone, or the pool is.
     UserNotFound,
@@ -74,13 +74,62 @@ impl NewPasswordChallengeRefusal {
             Self::RequiredAttributeUnset(name) => {
                 format!("Invalid attributes given, {name} is missing")
             }
-            Self::AliasTaken(_) => ALIAS_EXISTS_MESSAGE.to_string(),
+            Self::AliasTaken(_) => relayed_alias_conflict_message(),
             Self::UserNotFound => USER_NOT_FOUND_MESSAGE.to_string(),
             Self::UserDisabled => "User is disabled.".to_string(),
             Self::PasswordReused => PASSWORD_REUSED_MESSAGE.to_string(),
         }
     }
 }
+
+/// The message `AliasExistsException` carries when answering the
+/// `NEW_PASSWORD_REQUIRED` challenge is refused because a value the response
+/// would store for an alias attribute already names another account of the pool
+/// ([`NewPasswordChallengeRefusal::AliasTaken`]).
+///
+/// Completing the challenge writes the account through the directory that holds
+/// a pool's users and enforces the uniqueness of the names they answer to, and
+/// on this path Amazon Cognito RELAYS that directory's own conflict instead of
+/// stating the collision in its own words — unlike the attribute-update
+/// operations, which word it as one short sentence ([`ALIAS_EXISTS_MESSAGE`]).
+/// So the message states that an account already exists and then carries the
+/// directory's exception class, the unique attribute the write collided on and
+/// the AWS service-error clause the relayed failure came with, the 400 of its
+/// own `ConflictException` included.
+///
+/// Every word of it is fixed but the DIRECTORY request id, which identifies the
+/// one relayed write and so is minted per refusal, from the randomness every
+/// other identifier of this service draws on ([`new_uuid`]); it names neither
+/// the attribute the response submitted, the value it carried nor the account
+/// that holds it, so the refusal still discloses nothing about the pool's other
+/// users.
+pub fn relayed_alias_conflict_message() -> String {
+    let request_id = new_uuid();
+    format!(
+        "User account already exists: {IDENTITY_STORE_CONFLICT_CLASS}: \
+         Duplicate unique attribute value for {USER_ALIAS_UNIQUE_ATTRIBUTE} \
+         (Service: {IDENTITY_STORE_SERVICE}; Status Code: 400; \
+         Error Code: ConflictException; Request ID: {request_id}; Proxy: null)"
+    )
+}
+
+/// The exception class the relayed conflict is reported under
+/// ([`relayed_alias_conflict_message`]): the directory service's own
+/// `ConflictException`, named by its fully qualified class as a relayed AWS
+/// service error names the exception it carries.
+const IDENTITY_STORE_CONFLICT_CLASS: &str =
+    "com.amazonaws.services.identitystoreservice.model.ConflictException";
+
+/// The directory service whose write the relayed conflict came from, as the
+/// `Service:` clause of an AWS service error names it
+/// ([`relayed_alias_conflict_message`]).
+const IDENTITY_STORE_SERVICE: &str = "AWSIdentityStoreService";
+
+/// The unique attribute the directory holds the names a pool's account answers
+/// to under, and so the constraint a second account claiming one of them
+/// violates ([`relayed_alias_conflict_message`]): a system-reserved attribute of
+/// Amazon Cognito's own namespace.
+const USER_ALIAS_UNIQUE_ATTRIBUTE: &str = "aws:cognito:system.userAlias";
 
 /// The `ChallengeResponses` entry a `NEW_PASSWORD_REQUIRED` response carries the
 /// chosen password in: `"ChallengeResponses": {"NEW_PASSWORD":
