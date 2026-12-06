@@ -183,10 +183,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             };
 
-        // The ARN the update ADDRESSES is read for its FORM before anything resolves it: a
-        // value that is not a well-formed ARN names no safety rule in any account, so it
-        // is refused as malformed input rather than as an absent rule.
-        crate::state::read_arn_format(&safety_rule_arn).map_err(|message| {
+        // The ARN the update ADDRESSES is read for its FORM and for the KIND of resource it
+        // names before anything resolves it: a value that is not a well-formed ARN, and one
+        // naming another kind of resource, names no safety rule in any account, so it is
+        // refused as malformed input rather than as an absent rule.
+        crate::state::read_arn_naming(
+            &safety_rule_arn,
+            &[crate::state::ResourceKind::SafetyRule],
+        )
+        .map_err(|message| {
             UpdateSafetyRuleErrorModeled::ValidationException(ValidationException { message })
         })?;
 

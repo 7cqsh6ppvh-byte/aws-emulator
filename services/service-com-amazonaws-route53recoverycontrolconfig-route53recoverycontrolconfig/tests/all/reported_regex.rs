@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHICH regular expression a body refusal of this service quotes.
+//! WHICH regular expression a body refusal of this service quotes — and that the same
+//! expression is what a value is HELD to.
 //!
 //! The rule under test: the regex clause names the expression the request-body validator
 //! MEASURES the member against, which for this service's general-purpose string type —
@@ -11,9 +12,14 @@
 //! class (the ARN members) is quoted as the model writes it, because that is the class
 //! the validator applies to it.
 //!
+//! The second rule, which the first is only half of: the validator APPLIES that expression
+//! as well as quoting it, so a value the published expression admits and the quoted class
+//! excludes is refused all the same, in the same words and by the same layer.
+//!
 //! Why it matters: the quoted expression is what a client repairs a rejected value
 //! against, so an expression wider than the one the service applies sends it back with
-//! another value the service refuses.
+//! another value the service refuses — and a service that quotes a class it does not apply
+//! stores values AWS would never accept.
 //!
 //! The table spans what the rule generalises over rather than the one request that
 //! exposed it: nine operations, three HTTP methods, every member kind a body carries (a
@@ -293,6 +299,232 @@ async fn a_body_refusal_quotes_the_expression_the_validator_applies() {
             );
         }
     }
+}
+
+/// RULE, on what the quoted class is APPLIED to: the expression a refusal quotes is also
+/// the one a value is held to, so a value outside the printable-ASCII class is refused even
+/// where the published expression (`^\S+$`, "any non-white space character") admits it —
+/// and refused in the same words, by the same layer, before any handler runs.
+///
+/// Rows span what the rule generalises over rather than the one request that exposed it:
+/// every character the class excludes beside the whitespace the published expression
+/// already catches (`;`, `'`, `<`, `>`, `&`, `"`), both boundaries of the admitted range
+/// (one character past its top, and a character outside ASCII altogether), eight
+/// operations, three HTTP methods and every member kind a body carries — a plain member, a
+/// client token, a map value, a member on a create and on an update, and a member two
+/// structures deep.
+#[tokio::test]
+async fn a_value_outside_the_applied_class_is_refused_where_the_published_one_admits_it() {
+    let router = router();
+
+    let cases: Vec<Case> = vec![
+        Case {
+            label: "a ClusterName carrying a semicolon, on a create",
+            method: "POST",
+            path: "/cluster".to_string(),
+            body: json!({ "ClusterName": "cell;east" }),
+            value: "cell;east",
+            expression: VALIDATED_STRING_CLASS,
+        },
+        Case {
+            label: "a ClusterName carrying an apostrophe, on a create",
+            method: "POST",
+            path: "/cluster".to_string(),
+            body: json!({ "ClusterName": "cell'east" }),
+            value: "cell'east",
+            expression: VALIDATED_STRING_CLASS,
+        },
+        Case {
+            label: "a ClusterName carrying an ampersand, on a create",
+            method: "POST",
+            path: "/cluster".to_string(),
+            body: json!({ "ClusterName": "east&west" }),
+            value: "east&west",
+            expression: VALIDATED_STRING_CLASS,
+        },
+        Case {
+            label: "a ClusterName carrying angle brackets, on a create",
+            method: "POST",
+            path: "/cluster".to_string(),
+            body: json!({ "ClusterName": "<cell>" }),
+            value: "<cell>",
+            expression: VALIDATED_STRING_CLASS,
+        },
+        Case {
+            label: "a ClusterName carrying a double quote, on a create",
+            method: "POST",
+            path: "/cluster".to_string(),
+            body: json!({ "ClusterName": "say\"what" }),
+            value: "say\"what",
+            expression: VALIDATED_STRING_CLASS,
+        },
+        Case {
+            // One character past the top of the admitted range: DEL is no whitespace, so
+            // the published expression admits it.
+            label: "a ClusterName carrying the character past U+007E, on a create",
+            method: "POST",
+            path: "/cluster".to_string(),
+            body: json!({ "ClusterName": "cell\u{007F}east" }),
+            value: "cell\u{007F}east",
+            expression: VALIDATED_STRING_CLASS,
+        },
+        Case {
+            label: "a ClusterName carrying a character outside ASCII, on a create",
+            method: "POST",
+            path: "/cluster".to_string(),
+            body: json!({ "ClusterName": "caf\u{00E9}" }),
+            value: "caf\u{00E9}",
+            expression: VALIDATED_STRING_CLASS,
+        },
+        Case {
+            label: "a ClientToken carrying a semicolon, on a create",
+            method: "POST",
+            path: "/cluster".to_string(),
+            body: json!({ "ClusterName": "tokened", "ClientToken": "one;two" }),
+            value: "one;two",
+            expression: VALIDATED_STRING_CLASS,
+        },
+        Case {
+            // A MAP value, reached through the map member rather than declared on it.
+            label: "a Tags value carrying a semicolon, on a create",
+            method: "POST",
+            path: "/cluster".to_string(),
+            body: json!({ "ClusterName": "tagged", "Tags": { "team": "a;b" } }),
+            value: "a;b",
+            expression: VALIDATED_STRING_CLASS,
+        },
+        Case {
+            label: "a Tags value carrying a semicolon, on TagResource",
+            method: "POST",
+            path: format!("/tags/{}", enc(SOME_PANEL_ARN)),
+            body: json!({ "Tags": { "team": "a;b" } }),
+            value: "a;b",
+            expression: VALIDATED_STRING_CLASS,
+        },
+        Case {
+            label: "a ControlPanelName carrying a semicolon, on a create",
+            method: "POST",
+            path: "/controlpanel".to_string(),
+            body: json!({ "ClusterArn": SOME_PANEL_ARN, "ControlPanelName": "cell;east" }),
+            value: "cell;east",
+            expression: VALIDATED_STRING_CLASS,
+        },
+        Case {
+            label: "a ControlPanelName carrying a semicolon, on an update",
+            method: "PUT",
+            path: "/controlpanel".to_string(),
+            body: json!({
+                "ControlPanelArn": SOME_PANEL_ARN,
+                "ControlPanelName": "cell;east"
+            }),
+            value: "cell;east",
+            expression: VALIDATED_STRING_CLASS,
+        },
+        Case {
+            label: "a RoutingControlName carrying a semicolon, on a create",
+            method: "POST",
+            path: "/routingcontrol".to_string(),
+            body: json!({ "ClusterArn": SOME_PANEL_ARN, "RoutingControlName": "cell;east" }),
+            value: "cell;east",
+            expression: VALIDATED_STRING_CLASS,
+        },
+        Case {
+            label: "a RoutingControlName carrying a semicolon, on an update",
+            method: "PUT",
+            path: "/routingcontrol".to_string(),
+            body: json!({
+                "RoutingControlArn": SOME_CONTROL_ARN,
+                "RoutingControlName": "cell;east"
+            }),
+            value: "cell;east",
+            expression: VALIDATED_STRING_CLASS,
+        },
+        Case {
+            // Two structures deep in the body: the class belongs to the member's own type,
+            // so depth changes nothing.
+            label: "an assertion rule's Name carrying a semicolon, on a create",
+            method: "POST",
+            path: "/safetyrule".to_string(),
+            body: json!({
+                "AssertionRule": {
+                    "AssertedControls": [SOME_CONTROL_ARN],
+                    "ControlPanelArn": SOME_PANEL_ARN,
+                    "Name": "cell;east",
+                    "RuleConfig": { "Inverted": false, "Threshold": 1, "Type": "ATLEAST" },
+                    "WaitPeriodMs": 5000
+                }
+            }),
+            value: "cell;east",
+            expression: VALIDATED_STRING_CLASS,
+        },
+        Case {
+            label: "a gating rule's Name carrying an ampersand, on a create",
+            method: "POST",
+            path: "/safetyrule".to_string(),
+            body: json!({
+                "GatingRule": {
+                    "ControlPanelArn": SOME_PANEL_ARN,
+                    "GatingControls": [SOME_CONTROL_ARN],
+                    "Name": "east&west",
+                    "RuleConfig": { "Inverted": false, "Threshold": 1, "Type": "ATLEAST" },
+                    "TargetControls": [SOME_CONTROL_ARN],
+                    "WaitPeriodMs": 5000
+                }
+            }),
+            value: "east&west",
+            expression: VALIDATED_STRING_CLASS,
+        },
+        Case {
+            label: "a safety rule update's Name carrying a semicolon, on an update",
+            method: "PUT",
+            path: "/safetyrule".to_string(),
+            body: json!({
+                "AssertionRuleUpdate": {
+                    "Name": "cell;east",
+                    "SafetyRuleArn": SOME_RULE_ARN,
+                    "WaitPeriodMs": 5000
+                }
+            }),
+            value: "cell;east",
+            expression: VALIDATED_STRING_CLASS,
+        },
+    ];
+
+    for case in &cases {
+        let (status, answer) = call(&router, case.method, &case.path, Some(case.body.clone())).await;
+        assert_eq!(
+            status, 400,
+            "case {}: expected 400, got {status} {answer:?}",
+            case.label
+        );
+        assert_eq!(
+            error_code(&answer),
+            "BadRequestException",
+            "case {}: expected BadRequestException, got {answer:?}",
+            case.label
+        );
+        let actual = message(&answer);
+        let expected = regex_clause(case.expression, case.value);
+        assert_eq!(
+            actual, expected,
+            "case {}: expected {expected:?}, got {actual:?}",
+            case.label
+        );
+    }
+
+    // Nothing the refused requests named was created: the refusal is the door's, ahead of
+    // every handler.
+    let (status, listed) = call(&router, "GET", "/cluster", None).await;
+    assert_eq!(
+        status, 200,
+        "case after the whole table: expected ListClusters 200, got {status} {listed:?}"
+    );
+    assert_eq!(
+        listed["Clusters"].as_array().map(Vec::len),
+        Some(0),
+        "case after the whole table: no cluster may have been created, got {:?}",
+        listed["Clusters"]
+    );
 }
 
 /// RULE, the other way round: the class a refusal advertises is one this service accepts,

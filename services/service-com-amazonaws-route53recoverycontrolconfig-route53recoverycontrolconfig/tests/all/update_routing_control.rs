@@ -22,6 +22,8 @@
 //! nests, each in its own words, while the delete states the service's shared sentence
 //! (`tests/all/not_found_message.rs` pins that one, for every operation that states it).
 
+use std::time::{Duration, Instant};
+
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -138,6 +140,13 @@ fn update_not_found_sentence(routing_control_arn: &str) -> String {
 /// that states it.
 fn shared_not_found_sentence(routing_control_arn: &str) -> String {
     format!("No record corresponding to routing control Arn({routing_control_arn})")
+}
+
+/// The sentence every operation that addresses a routing control refuses an ARN naming
+/// another KIND of resource with, restated here independently of the service's own code:
+/// fixed text, with the offending ARN echoed from the request as its only variable part.
+fn malformed_arn_sentence(arn: &str) -> String {
+    format!("Malformed Arn {arn}")
 }
 
 /// The `(control panel id, routing control id)` a routing control's ARN nests.
@@ -567,8 +576,12 @@ async fn renaming_onto_a_name_its_own_panel_already_holds_is_refused() {
 /// control by ARN answers `ResourceNotFoundException` (404) with the sentence its own
 /// recorded refusal states — the update and the read naming the control and its control
 /// panel by the ids that ARN carries, each in its own words, the delete stating the
-/// service's shared sentence; an ARN that nests no routing control has no control panel to
-/// name, so all three fall back to that shared sentence.
+/// service's shared sentence.
+///
+/// The not-found class is reserved for an ARN that NAMES a routing control: one naming
+/// another kind of this service's resources cannot address a routing control at all, so all
+/// three refuse it as malformed input instead (400 `ValidationException`,
+/// `Malformed Arn <arn>`), ahead of any lookup.
 ///
 /// Rows span those three operations, the ARN's own variable parts and the resource level
 /// the ARN names.
@@ -646,10 +659,12 @@ async fn addressing_an_unknown_routing_control_is_not_found() {
         }
     }
 
-    // Rows: an ARN of every OTHER resource level — none of them nests a routing control,
-    // so none of them can be answered with a control panel's id. A value that is not a
-    // well-formed ARN is a different class entirely (400 `ValidationException`), pinned by
-    // `every_operation_taking_an_arn_refuses_a_malformed_one_as_input` in
+    // Rows: an ARN of every OTHER resource level — none of them can name a routing control
+    // at all, so each of the three refuses it as the malformed input it is (400
+    // `ValidationException`, `Malformed Arn <arn>`) ahead of any lookup, and never as a
+    // routing control this account happens not to hold. A value that is not a well-formed
+    // ARN is a third class, under its own sentence (`ARN format is invalid: <value>.`),
+    // pinned by `every_operation_taking_an_arn_refuses_a_malformed_one_as_input` in
     // `tests/all/rejection_error_classes.rs`.
     let other: Vec<(&str, String)> = vec![
         ("a control-panel ARN", panel_arn.clone()),
@@ -663,16 +678,16 @@ async fn addressing_an_unknown_routing_control_is_not_found() {
     for (case, arn) in &other {
         for (op, status, answer, _) in addressing_calls(&router, arn).await {
             assert_eq!(
-                status, 404,
-                "case {op} with {case}: expected 404, got {status} {answer:?}"
+                status, 400,
+                "case {op} with {case}: expected 400, got {status} {answer:?}"
             );
             assert_eq!(
                 error_code(&answer),
-                "ResourceNotFoundException",
-                "case {op} with {case}: expected ResourceNotFoundException, got {answer:?}"
+                "ValidationException",
+                "case {op} with {case}: expected ValidationException, got {answer:?}"
             );
             let actual = message(&answer);
-            let expected = shared_not_found_sentence(arn);
+            let expected = malformed_arn_sentence(arn);
             assert_eq!(
                 actual, expected,
                 "case {op} with {case}: expected {expected:?}, got {actual:?}"
@@ -750,4 +765,132 @@ async fn a_name_outside_the_declared_constraints_is_refused() {
             answer["RoutingControl"]["Name"]
         );
     }
+}
+
+/// The class the request-body validator holds a `RoutingControlName` to, restated here
+/// independently of the service's own code: printable ASCII (U+0021..U+007E), one
+/// character or more, less the characters it excludes. `tests/all/reported_regex.rs` spans
+/// the rule over the whole body surface; these rows are the update's own.
+const VALIDATED_NAME_CLASS: &str = r#"^((?![;'\s<>&"])[\u0021-\u007E])+$"#;
+
+/// The sentence the validator refuses a value outside that class with, restated the same
+/// way.
+fn regex_clause(value: &str) -> String {
+    format!(
+        "Invalid request body : [ECMA 262 regex \"{VALIDATED_NAME_CLASS}\" does not match input \
+         string \"{value}\"]"
+    )
+}
+
+/// `DescribeRoutingControl` read until the control's deployment has settled, or a generous
+/// deadline passes.
+///
+/// Nothing WRITES the transition — the create recorded the instant it becomes due — so a
+/// read is what observes it, and this waits for that CONDITION rather than for a span: the
+/// deadline is far longer than the service's own, so a slow or loaded host cannot decide
+/// the outcome.
+async fn deployed_control(router: &MultiServiceRouter, arn: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let read = describe_routing_control(router, arn).await;
+        if read["Status"] == json!(STATUS_DEPLOYED) {
+            return read;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {arn}: expected DescribeRoutingControl to report {STATUS_DEPLOYED} once the \
+             deployment is due, got {:?}",
+            read["Status"]
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// RULE: a `RoutingControlName` the validator's class excludes never reaches this
+/// operation, even where the published expression (`^\S+$`) admits it — the request-body
+/// validator refuses it with `BadRequestException` (400), quoting that class and the value
+/// — so the control keeps the name it had, and the read answers that stored name beside the
+/// `DEPLOYED` status its own deployment settles to.
+///
+/// Rows span every character the class excludes beside the whitespace the published
+/// expression already catches, one character past the top of the admitted range, and a
+/// character outside ASCII; each is a value `^\S+$` admits.
+#[tokio::test]
+async fn a_name_outside_the_applied_class_is_refused_and_the_control_keeps_its_name() {
+    let router = router();
+    let (cluster_arn, panel_arn) = cluster_with_panel(&router, "applied-class").await;
+
+    let created = control_in(&router, &cluster_arn, &panel_arn, "keeper").await;
+    let arn = created["RoutingControlArn"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    // (case, the requested name) — every one of them a run of non-whitespace characters,
+    // which is all the published expression asks for.
+    let cases: Vec<(&str, String)> = vec![
+        ("a semicolon", "cell;east".to_string()),
+        ("an apostrophe", "cell'east".to_string()),
+        ("an ampersand", "east&west".to_string()),
+        ("angle brackets", "<cell>".to_string()),
+        ("a double quote", "say\"what".to_string()),
+        (
+            "the character past U+007E",
+            "cell\u{007F}east".to_string(),
+        ),
+        ("a character outside ASCII", "caf\u{00E9}".to_string()),
+    ];
+
+    for (case, name) in &cases {
+        let (status, answer) = update_routing_control(&router, &arn, name).await;
+        assert_eq!(
+            status, 400,
+            "case {case}: expected 400, got {status} {answer:?}"
+        );
+        assert_eq!(
+            error_code(&answer),
+            "BadRequestException",
+            "case {case}: expected BadRequestException, got {answer:?}"
+        );
+        let actual = message(&answer);
+        let expected = regex_clause(name);
+        assert_eq!(
+            actual, expected,
+            "case {case}: expected {expected:?}, got {actual:?}"
+        );
+        let read = describe_routing_control(&router, &arn).await;
+        assert_eq!(
+            read["Name"], json!("keeper"),
+            "case {case}: a refused update must not write, got {:?}",
+            read["Name"]
+        );
+    }
+
+    // The control the refused updates addressed settles to DEPLOYED on its own — no call
+    // moved it — and still carries the name it was created with.
+    let deployed = deployed_control(&router, &arn).await;
+    assert_eq!(
+        deployed["Name"], json!("keeper"),
+        "case after the whole table: expected the created name, got {:?}",
+        deployed["Name"]
+    );
+    assert_eq!(
+        deployed["Status"], json!(STATUS_DEPLOYED),
+        "case after the whole table: expected {STATUS_DEPLOYED}, got {:?}",
+        deployed["Status"]
+    );
+
+    // A name the class admits is still accepted, so the rows above refuse only what is
+    // outside it, and the read answers the written name.
+    let (status, answer) = update_routing_control(&router, &arn, "cell-east").await;
+    assert_eq!(
+        status, 200,
+        "case a name inside the class: expected 200, got {status} {answer:?}"
+    );
+    let read = describe_routing_control(&router, &arn).await;
+    assert_eq!(
+        read["Name"], json!("cell-east"),
+        "case a name inside the class: expected the written name, got {:?}",
+        read["Name"]
+    );
 }

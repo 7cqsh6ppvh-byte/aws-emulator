@@ -80,6 +80,19 @@
 //! no more work than the look-around reading beside it, and a match that spends its budget
 //! leaves the value admitted.
 //!
+//! # The other way round: a class the model does not state at all
+//!
+//! The validator AWS puts in front of several of its services also holds a member to a
+//! class the model does NOT publish — typically one the published expression merely
+//! GENERALISES, so a value the model admits is refused as invalid input all the same. That
+//! is the same gap seen from the other side: a requirement of the request that reaches no
+//! request here. [`violations_outside_the_applied_class`] is that class applied, for a
+//! service that states which class its validator applies to which declared expression. The
+//! class arrives as a PREDICATE over the value ([`AdmittedValues`]), so a caller's value
+//! buys a linear read and no matching, and each violation is reported as the member's
+//! DECLARED expression so the service that words the clause stays the one place deciding
+//! which expression a clause quotes.
+//!
 //! # A value with no built input to walk
 //!
 //! One value of a request can need its member's expression answered where there is no built
@@ -101,7 +114,7 @@ use aws_smithy_schema_server::constraints::{
 };
 use smithy_server_runtime::{DeserializableStruct, Operation, ServerHttpProtocol};
 
-use crate::validation::{quoted_echo, submitted_leaves, MAX_VIOLATIONS};
+use crate::validation::{quoted_echo, submitted_leaves, SubmittedEcho, MAX_VIOLATIONS};
 
 /// The step budget ONE match of one caller value may spend.
 ///
@@ -211,6 +224,21 @@ fn unapplied_in(schema: &'static Schema) -> Vec<Unapplied> {
 /// positions carry an expression, and `collected` says which of those the caller has to
 /// decide for itself.
 fn positions_in(schema: &'static Schema, collected: Collected) -> Vec<Unapplied> {
+    positions_under(None, schema, collected)
+}
+
+/// [`positions_in`] for a schema reached BELOW the input's own members, every position it
+/// names prefixed by the member path `prefix` that schema sits at.
+///
+/// The one position a member schema cannot answer for itself: a member schema carries its
+/// member's name and type rather than its target shape's members, so a structure reached as
+/// a struct member is named by the caller, which states the shapes themselves (the same
+/// limit and the same remedy as `crate::validation`'s declaring shapes).
+fn positions_under(
+    prefix: Option<&str>,
+    schema: &'static Schema,
+    collected: Collected,
+) -> Vec<Unapplied> {
     let wanted = |pattern: &'static str| match collected {
         Collected::WhatTheBoundaryCannotCompile => !applied_at_the_boundary(pattern),
         Collected::EveryDeclaredExpression => true,
@@ -220,7 +248,11 @@ fn positions_in(schema: &'static Schema, collected: Collected) -> Vec<Unapplied>
         let Some(name) = member.member_name() else {
             continue;
         };
-        let at = path::member(name);
+        let own_segment = path::member(name);
+        let at = match prefix {
+            Some(prefix) => format!("{}.{own_segment}", path::member(prefix)),
+            None => own_segment,
+        };
         let own = member.traits();
         if let Some(pattern) = own.and_then(modelled_pattern) {
             if wanted(pattern) {
@@ -786,6 +818,147 @@ fn unaccounted(
             value: (!position.sensitive).then(|| quoted_echo(&value).into_owned()),
             sensitive: position.sensitive,
         });
+    }
+    violations
+}
+
+/// A structure a request BODY carries below the input's own members, named by the member
+/// path it sits at and by its own shape schema.
+///
+/// What it is for: a member schema carries its member's name and type rather than its target
+/// shape's members, so the positions INSIDE a struct member are out of reach of a walk over
+/// the input schema alone (see the module header). A service whose validator holds such a
+/// member to a class states the shapes themselves — `&[("AssertionRule",
+/// &NewAssertionRule::SCHEMA)]` — and both the member names and their constraints are then
+/// the model's, as they are for a top-level member.
+pub type NestedBodyShapes = &'static [(&'static str, &'static Schema)];
+
+/// Which values the class a service's request-body validator APPLIES to a member admits:
+/// the predicate that class is, read as a pass over the value.
+///
+/// A predicate rather than an expression, so holding a caller's value to it is a linear
+/// read of that value and no match at all: the classes a validator in front of a service
+/// applies are character classes, and the expression a refusal QUOTES for one is the
+/// service's own to state beside it.
+pub type AdmittedValues = fn(&str) -> bool;
+
+/// The class a service's request-body validator APPLIES to a member, keyed by the expression
+/// the MODEL declares for that member: which values that class admits
+/// ([`AdmittedValues`]), or `None` for a member whose declared expression the validator
+/// applies as published.
+///
+/// For a service whose validator holds a member to a class the model does not declare —
+/// typically one the published expression GENERALISES, so a value the model admits is still
+/// refused. The class is a CONSTANT of that service, never built from a request.
+pub type AppliedClass = fn(&str) -> Option<AdmittedValues>;
+
+/// Every value of `req` this service's validator refuses for a class the model does NOT
+/// declare for the member: the class `applied` names for the member's declared expression,
+/// applied.
+///
+/// The other half of this module's rule. [`unapplied_violations`] recovers a requirement the
+/// model states and the boundary cannot apply; this recovers one the model does not state at
+/// all — the narrower class a validator in front of a service measures a member against,
+/// which a published expression that merely generalises it leaves unenforced, so a value AWS
+/// refuses as invalid input instead travels into a handler and is answered from a state
+/// lookup.
+///
+/// Each violation is reported as the member's DECLARED expression (`ViolationKind::Pattern`),
+/// because which expression a CLAUSE quotes stays with the service that words it: a clause
+/// about one member cannot then differ with whether the boundary or this walk found the
+/// value. The echo is the value as the caller submitted it, so a clause may quote it; a
+/// `@sensitive` member reports no value at all.
+///
+/// A value the boundary itself refuses is left out, so a service stating both sets together
+/// never names one value twice. Empty for a request that breaks none, and for an operation
+/// none of whose positions has an applied class, which is read first so no request is read
+/// twice for a clause that cannot arise in it. A body the codec cannot open, and a
+/// `@required` member the request omits, leave nothing built to walk: those are refusals the
+/// shared collecting walk already states.
+///
+/// The same aggregate bound every evaluation in this module is held to applies
+/// ([`MAX_EVALUATED_VALUES`]), and the class itself is read as a predicate over the value
+/// ([`AdmittedValues`]), so a request buys a linear pass per value and no matching at all.
+#[must_use]
+pub fn violations_outside_the_applied_class<Op: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    applied: AppliedClass,
+    nested: NestedBodyShapes,
+) -> Vec<(Violation, SubmittedEcho)> {
+    let mut positions = positions_in(Op::INPUT_SCHEMA, Collected::EveryDeclaredExpression);
+    for (at, shape) in nested {
+        positions.extend(positions_under(
+            Some(at),
+            shape,
+            Collected::EveryDeclaredExpression,
+        ));
+    }
+    positions.retain(|position| applied(position.pattern).is_some());
+    if positions.is_empty() {
+        return Vec::new();
+    }
+    let Ok(mut deserializer) = protocol.deserialize_input(req, Op::INPUT_SCHEMA) else {
+        return Vec::new();
+    };
+    let Ok(input) = <Op::Input as DeserializableStruct>::deserialize(&mut *deserializer) else {
+        return Vec::new();
+    };
+    drop(deserializer);
+    outside_the_applied_class(&input, Op::INPUT_SCHEMA, &positions, applied)
+}
+
+/// Every value of `input` the class `applied` names for its member's declared expression
+/// refuses, against the positions `positions` names.
+///
+/// The values come from the SAME built input the validating walk validates, through the one
+/// shared collecting walk ([`submitted_leaves`]), under the same aggregate budget every
+/// evaluation here is held to ([`MAX_EVALUATED_VALUES`]).
+fn outside_the_applied_class(
+    input: &dyn SerializableStruct,
+    schema: &'static Schema,
+    positions: &[Unapplied],
+    applied: AppliedClass,
+) -> Vec<(Violation, SubmittedEcho)> {
+    let mut violations = Vec::new();
+    let mut evaluated = 0usize;
+    for (at, value) in submitted_leaves(input, schema) {
+        let Some(position) = positions.iter().find(|position| position.covers(&at)) else {
+            continue;
+        };
+        let Some(class) = applied(position.pattern) else {
+            continue;
+        };
+        if evaluated >= MAX_EVALUATED_VALUES {
+            break;
+        }
+        evaluated += 1;
+        // A value the boundary refuses is already a clause of the refusal the collecting
+        // walk built: restating it here would name one member's one broken requirement
+        // twice.
+        if refused_at_the_boundary(position.pattern, &value) {
+            continue;
+        }
+        // The applied class accounts for the WHOLE value: it is the class the service's own
+        // validator holds the member to, so a value it does not admit is refused however
+        // much of it the class would have matched.
+        if class(&value) {
+            continue;
+        }
+        let echo = if position.sensitive {
+            SubmittedEcho::Unrendered
+        } else {
+            SubmittedEcho::Rendered(value.clone())
+        };
+        violations.push((
+            Violation {
+                path: at,
+                kind: ViolationKind::Pattern(position.pattern.to_string()),
+                value: (!position.sensitive).then(|| quoted_echo(&value).into_owned()),
+                sensitive: position.sensitive,
+            },
+            echo,
+        ));
     }
     violations
 }

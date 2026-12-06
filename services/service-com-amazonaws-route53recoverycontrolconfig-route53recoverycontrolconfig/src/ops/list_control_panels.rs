@@ -156,11 +156,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         // The ARN gate this service's ARN-addressed operations share, for the cluster this
-        // list is scoped to when the request names one: the value's FORM, then whose
-        // account it names — both decided from the request alone, so both run before the
-        // ARN is looked up.
+        // list is scoped to when the request names one: the value's FORM, the KIND of
+        // resource it names — this list is scoped by a cluster, so an ARN naming anything
+        // else is malformed input — then whose account it names, all decided from the
+        // request alone, so all run before the ARN is looked up.
         if let Some(cluster_arn) = input.cluster_arn.as_deref() {
-            crate::state::read_resource_arn(Self::NAME, cluster_arn).map_err(|refused| {
+            crate::state::read_resource_arn_naming(
+                Self::NAME,
+                cluster_arn,
+                &[crate::state::ResourceKind::Cluster],
+            )
+            .map_err(|refused| {
                 refused.lifted(
                     ListControlPanelsErrorModeled::ValidationException,
                     ListControlPanelsErrorModeled::AccessDeniedException,

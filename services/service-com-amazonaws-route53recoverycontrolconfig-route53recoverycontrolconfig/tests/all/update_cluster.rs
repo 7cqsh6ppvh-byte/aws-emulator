@@ -291,8 +291,10 @@ async fn an_update_touches_only_the_cluster_it_names() {
     }
 }
 
-/// An ARN no cluster is stored under is `ResourceNotFoundException` (404), whatever
-/// resource the ARN names.
+/// A CLUSTER ARN no cluster is stored under is `ResourceNotFoundException` (404), while an
+/// ARN naming another KIND of resource cannot address a cluster at all and is refused as
+/// the malformed input it is (400 `ValidationException`, `Malformed Arn <arn>`) ahead of
+/// any lookup.
 #[tokio::test]
 async fn updating_an_unknown_cluster_is_not_found() {
     let router = router();
@@ -306,15 +308,25 @@ async fn updating_an_unknown_cluster_is_not_found() {
         .to_string();
 
     let missing_panel = format!("{ARN_PREFIX}controlpanel/00000000-0000-0000-0000-000000000000");
-    let cases: Vec<(&str, String)> = vec![
+    // (case, the ARN, the status and code it is refused with)
+    let cases: Vec<(&str, String, u16, &str)> = vec![
         (
             "a cluster ARN nothing is stored under",
             format!("{ARN_PREFIX}cluster/00000000-0000-0000-0000-000000000000"),
+            404,
+            "ResourceNotFoundException",
         ),
-        ("a control-panel ARN", missing_panel.clone()),
+        (
+            "a control-panel ARN",
+            missing_panel.clone(),
+            400,
+            "ValidationException",
+        ),
         (
             "a routing-control ARN",
             format!("{missing_panel}/routingcontrol/11111111-1111-1111-1111-111111111111"),
+            400,
+            "ValidationException",
         ),
         (
             "a deleted cluster's ARN",
@@ -333,19 +345,21 @@ async fn updating_an_unknown_cluster_is_not_found() {
                 );
                 arn
             },
+            404,
+            "ResourceNotFoundException",
         ),
     ];
 
-    for (case, arn) in cases {
+    for (case, arn, expected_status, expected_code) in cases {
         let (status, answer) = update_cluster(&router, &arn, "DUALSTACK").await;
         assert_eq!(
-            status, 404,
-            "case {case}: expected 404, got {status} {answer:?}"
+            status, expected_status,
+            "case {case}: expected {expected_status}, got {status} {answer:?}"
         );
         assert_eq!(
             error_code(&answer),
-            "ResourceNotFoundException",
-            "case {case}: expected ResourceNotFoundException, got {answer:?}"
+            expected_code,
+            "case {case}: expected {expected_code}, got {answer:?}"
         );
     }
 

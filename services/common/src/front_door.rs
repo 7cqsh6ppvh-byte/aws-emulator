@@ -516,6 +516,27 @@ pub type UriWording = fn(&[(Violation, SubmittedEcho)]) -> Option<Refused>;
 /// submitted, as both [`BodyWording`] and [`UriWording`] take them.
 pub type RefusedWithEchoes = Vec<(Violation, SubmittedEcho)>;
 
+/// The class a service's request-body validator applies to a member whose model publishes a
+/// wider one, and the nested shapes that class reaches inside the body
+/// ([`crate::unapplied_patterns`]).
+///
+/// For a service whose recordings show a body value refused for a class the model does NOT
+/// declare: the published expression generalises the one the validator applies, so the
+/// modelled constraint walk admits a value AWS refuses. The door measures such a value
+/// AFTER the modelled violations, so a request breaking a constraint the model DOES declare
+/// is still refused by that clause, and it words both through the one [`BodyWording`] the
+/// service attached — so a clause about one member reads the same whichever stage found it.
+#[derive(Debug, Clone, Copy)]
+pub struct AppliedBodyClass {
+    /// The class to measure a member against, keyed by the expression the model declares
+    /// for it ([`crate::unapplied_patterns::AppliedClass`]).
+    pub class: crate::unapplied_patterns::AppliedClass,
+    /// The structures the body carries below its top-level members, which no member schema
+    /// can name ([`crate::unapplied_patterns::NestedBodyShapes`]); `&[]` for a service whose
+    /// body carries none.
+    pub nested: crate::unapplied_patterns::NestedBodyShapes,
+}
+
 /// One modelled operation, served behind its service's front door.
 ///
 /// Wrap every modelled operation of a service that has one, so the rule is applied by
@@ -541,6 +562,10 @@ pub struct FrontDoor<O> {
     /// How this service's front door words a refused body, or `None` for the fixed
     /// sentence [`INVALID_REQUEST_BODY`].
     wording: Option<BodyWording>,
+    /// The class this service's validator APPLIES to a body member whose model publishes a
+    /// wider one ([`AppliedBodyClass`]), measured after the modelled violations; `None` for
+    /// a service whose validator applies every expression as the model publishes it.
+    applied: Option<AppliedBodyClass>,
     /// How this service's front door ANSWERS a refused body whole ([`BodyAnswer`]), for a
     /// layer whose refusal is a body of its own rather than a code and a message. Asked
     /// ahead of [`Self::wording`], which cannot state such a body.
@@ -557,6 +582,7 @@ impl<O> FrontDoor<O> {
         Self {
             operation,
             wording: None,
+            applied: None,
             answer: None,
             uri_wording: None,
         }
@@ -568,9 +594,19 @@ impl<O> FrontDoor<O> {
         Self {
             operation,
             wording: Some(wording),
+            applied: None,
             answer: None,
             uri_wording: None,
         }
+    }
+
+    /// Measure a body member whose model publishes a wider expression against the class
+    /// this service's validator APPLIES to it ([`AppliedBodyClass`]), after the modelled
+    /// violations and before the operation runs.
+    #[must_use]
+    pub fn applying(mut self, applied: AppliedBodyClass) -> Self {
+        self.applied = Some(applied);
+        self
     }
 
     /// Wrap one operation whose front door answers a refused body with `answer`'s own
@@ -580,6 +616,7 @@ impl<O> FrontDoor<O> {
         Self {
             operation,
             wording: None,
+            applied: None,
             answer: Some(answer),
             uri_wording: None,
         }
@@ -651,33 +688,67 @@ impl<O: Operation> FrontDoor<O> {
             .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol());
         // A door that quotes no value at all reads the cheaper walk: the fixed sentence
         // names neither the member nor the value, so no echo has to be restored.
-        if self.wording.is_none() && self.answer.is_none() && self.uri_wording.is_none() {
+        if self.wording.is_none()
+            && self.answer.is_none()
+            && self.uri_wording.is_none()
+            && self.applied.is_none()
+        {
             let refused = body_violations::<O>(protocol, req);
             return (!refused.is_empty()).then(|| rejection(svc, req, refused));
         }
         let (body, uri) = violations_by_binding::<O>(protocol, req);
         if !body.is_empty() {
-            // A door that answers the body whole is asked first: its refusal is a document
-            // no code and message can state. `None` leaves the request to the layers behind
-            // the door, as every wording here does.
-            if let Some(answer) = self.answer {
-                return answer(&body, req, O::INPUT_SCHEMA);
+            return self.refusing_body(svc, req, body);
+        }
+        // Nothing the model declares was broken, so the class this service's validator
+        // APPLIES to a member whose model publishes a wider one is still to be measured:
+        // the published expression merely generalises it, so such a value satisfies the
+        // walk above and is refused all the same (`crate::unapplied_patterns`).
+        if let Some(applied) = self.applied {
+            let outside = crate::unapplied_patterns::violations_outside_the_applied_class::<O>(
+                protocol,
+                req,
+                applied.class,
+                applied.nested,
+            );
+            if !outside.is_empty() {
+                return self.refusing_body(svc, req, outside);
             }
-            let violations: Vec<Violation> = match self.wording {
-                // A service that words its own body rejection is asked first, and leaves
-                // the request to the layers behind the door when it has no wording for it.
-                Some(wording) => {
-                    let chosen = wording(&body)?;
-                    let violations = body.into_iter().map(|(violation, _)| violation).collect();
-                    return Some(worded_rejection(svc, req, violations, chosen));
-                }
-                None => body.into_iter().map(|(violation, _)| violation).collect(),
-            };
-            return Some(rejection(svc, req, violations));
         }
         let chosen = self.uri_wording?(&uri)?;
         let violations = uri.into_iter().map(|(violation, _)| violation).collect();
         Some(worded_rejection(svc, req, violations, chosen))
+    }
+
+    /// This door's answer to a BODY it refused, whichever stage found the violations: the
+    /// wording this service attached, else the fixed sentence. `None` leaves the request to
+    /// the layers behind the door, which refuse it in the service's own modelled wording.
+    ///
+    /// The one place a refused body is answered, so a clause about one member cannot differ
+    /// with which stage measured it.
+    fn refusing_body(
+        &self,
+        svc: &dyn Service,
+        req: &RtRequest,
+        body: RefusedWithEchoes,
+    ) -> Option<RtResponse> {
+        // A door that answers the body whole is asked first: its refusal is a document
+        // no code and message can state. `None` leaves the request to the layers behind
+        // the door, as every wording here does.
+        if let Some(answer) = self.answer {
+            return answer(&body, req, O::INPUT_SCHEMA);
+        }
+        let violations: Vec<Violation> = match self.wording {
+            // A service that words its own body rejection is asked first, and leaves
+            // the request to the layers behind the door when it has no wording for it.
+            Some(wording) => {
+                let chosen = wording(&body)?;
+                let violations = body.into_iter().map(|(violation, _)| violation).collect();
+                return Some(worded_rejection(svc, req, violations, chosen));
+            }
+            None => body.into_iter().map(|(violation, _)| violation).collect(),
+        };
+        Some(rejection(svc, req, violations))
     }
 }
 
@@ -806,6 +877,10 @@ pub struct FrontDoorTable {
     /// How every door of this table words a refused value the request carries OUTSIDE its
     /// body, or `None` to leave such a refusal to the layers behind the door.
     uri_wording: Option<UriWording>,
+    /// The class every door of this table measures a body member whose model publishes a
+    /// wider one against ([`AppliedBodyClass`]), or `None` for a service whose validator
+    /// applies every expression as the model publishes it.
+    applied: Option<AppliedBodyClass>,
 }
 
 impl FrontDoorTable {
@@ -817,6 +892,7 @@ impl FrontDoorTable {
             wording: None,
             answer: None,
             uri_wording: None,
+            applied: None,
         }
     }
 
@@ -828,7 +904,21 @@ impl FrontDoorTable {
             wording: Some(wording),
             answer: None,
             uri_wording: None,
+            applied: None,
         }
+    }
+
+    /// Measure a body member whose model publishes a wider expression against the class
+    /// this service's validator APPLIES to it ([`AppliedBodyClass`]), at every door of this
+    /// table.
+    ///
+    /// The stage is attached to the whole table rather than per operation because the class
+    /// is the SERVICE's: which members carry it is read off each operation's own input
+    /// schema, so one statement covers every operation.
+    #[must_use]
+    pub fn applying(mut self, applied: AppliedBodyClass) -> Self {
+        self.applied = Some(applied);
+        self
     }
 
     /// An empty table whose doors answer a refused body with `answer`'s own response
@@ -841,6 +931,7 @@ impl FrontDoorTable {
             wording: None,
             answer: Some(answer),
             uri_wording: None,
+            applied: None,
         }
     }
 
@@ -859,6 +950,7 @@ impl FrontDoorTable {
             wording: Some(body),
             answer: None,
             uri_wording: Some(uri),
+            applied: None,
         }
     }
 
@@ -871,6 +963,10 @@ impl FrontDoorTable {
         };
         let door = match self.uri_wording {
             Some(wording) => door.wording_uri(wording),
+            None => door,
+        };
+        let door = match self.applied {
+            Some(applied) => door.applying(applied),
             None => door,
         };
         self.table.add_operation(O::NAME, Box::new(door));

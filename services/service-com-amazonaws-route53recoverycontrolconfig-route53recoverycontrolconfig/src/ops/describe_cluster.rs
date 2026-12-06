@@ -156,8 +156,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let endpoint_base = ctx.endpoint();
         // Whether the caller may act on the resource an ARN names is decided from the
         // request alone, so it is decided BEFORE the ARN is looked up: an ARN of another
-        // account is refused without the answer saying whether a cluster is stored there.
-        crate::state::read_resource_arn(Self::NAME, &input.cluster_arn).map_err(|refused| {
+        // account is refused without the answer saying whether a cluster is stored there,
+        // and one naming another KIND of resource is refused as the malformed input it is.
+        crate::state::read_resource_arn_naming(
+            Self::NAME,
+            &input.cluster_arn,
+            &[crate::state::ResourceKind::Cluster],
+        )
+        .map_err(|refused| {
             refused.lifted(
                 DescribeClusterErrorModeled::ValidationException,
                 DescribeClusterErrorModeled::AccessDeniedException,

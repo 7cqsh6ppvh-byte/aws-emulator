@@ -1205,6 +1205,110 @@ pub fn read_arn_format(arn: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The kinds of resource this service stores, as the resource path of an ARN names them.
+///
+/// A resource of this service is addressed by an ARN whose resource path spells the KIND it
+/// names: a cluster and a control panel are top-level (`cluster/<id>`,
+/// `controlpanel/<id>`), and a routing control and a safety rule are nested inside their
+/// control panel (`controlpanel/<id>/routingcontrol/<id>`, `…/safetyrule/<id>`) — the paths
+/// every create of this service mints ([`Store::mint_id`] appends the id to its parent's
+/// ARN).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResourceKind {
+    /// A cluster.
+    Cluster,
+    /// A control panel.
+    ControlPanel,
+    /// A routing control, nested inside its control panel.
+    RoutingControl,
+    /// A safety rule, nested inside its control panel.
+    SafetyRule,
+}
+
+impl ResourceKind {
+    /// The resource-path TYPE segments an ARN of this kind carries, in order.
+    const fn path_types(self) -> &'static [&'static str] {
+        match self {
+            Self::Cluster => &["cluster"],
+            Self::ControlPanel => &["controlpanel"],
+            Self::RoutingControl => &["controlpanel", "routingcontrol"],
+            Self::SafetyRule => &["controlpanel", "safetyrule"],
+        }
+    }
+
+    /// The kind of resource `arn` names, or `None` for a value that names none of them —
+    /// one that is not an ARN at all, one of another vendor, and one whose resource path is
+    /// not a path of this service.
+    ///
+    /// Read off the tree's one ARN parse ([`::service_common::arn::parse`]) and then off the
+    /// resource path alone: the partition, the Region and the account say WHOSE resource an
+    /// ARN names rather than WHICH KIND it is, so they take no part in it.
+    #[must_use]
+    pub fn of(arn: &str) -> Option<Self> {
+        let parsed = ::service_common::arn::parse(arn)?;
+        if parsed.vendor != ARN_SERVICE {
+            return None;
+        }
+        // A nested resource is appended to its parent's resource field, so the segments
+        // alternate `<type>/<id>`: every id names something, so none of them is empty.
+        let segments: Vec<&str> = parsed.resource.split('/').collect();
+        if !segments.len().is_multiple_of(2) || segments.iter().any(|segment| segment.is_empty()) {
+            return None;
+        }
+        let types: Vec<&str> = segments.iter().step_by(2).copied().collect();
+        EVERY_RESOURCE_KIND
+            .iter()
+            .copied()
+            .find(|kind| kind.path_types() == types.as_slice())
+    }
+}
+
+/// Every kind of resource this service stores, which is the set an ARN's resource path is
+/// read against ([`ResourceKind::of`]).
+pub const EVERY_RESOURCE_KIND: &[ResourceKind] = &[
+    ResourceKind::Cluster,
+    ResourceKind::ControlPanel,
+    ResourceKind::RoutingControl,
+    ResourceKind::SafetyRule,
+];
+
+/// The `ValidationException$Message` for a caller-supplied ARN that is syntactically an ARN
+/// and does not name a resource of the kind the operation addresses.
+///
+/// Route 53 ARC reads such a value as a fact about the request rather than about the
+/// account's state — the ARN cannot address the kind of resource the operation acts on,
+/// whatever this account holds — and words it as the fixed clause `Malformed Arn ` followed
+/// by the value the request sent, echoed exactly as it arrived. That echoed value is the
+/// sentence's only variable part, and nothing closes it.
+pub fn malformed_arn_message(arn: &str) -> String {
+    format!("Malformed Arn {arn}")
+}
+
+/// Refuse a caller-supplied `arn` that does not name a resource of one of the kinds
+/// `addressed`, before anything resolves it.
+///
+/// The stage between [`read_arn_format`] and the lookup, for an operation that addresses a
+/// resource of a particular KIND: an ARN whose resource path names another kind of resource
+/// — or no resource of this service at all — addresses nothing such an operation could act
+/// on however the account's state looks, so it is refused as malformed INPUT
+/// ([`malformed_arn_message`], `ValidationException`/400) rather than as an absent
+/// resource. The not-found class ([`not_found_message`] and the sentences the routing
+/// control's own operations state) stays with an ARN of a kind the operation addresses that
+/// holds nothing, which is a statement about what this account holds.
+///
+/// An operation that addresses a resource of ANY kind this service holds — the tagging
+/// surface and the resource-policy read, whose `ResourceArn` is documented as "the resource
+/// that's tagged" rather than as one kind of resource — names no kind here: it resolves the
+/// ARN whatever path it carries, so an ARN that resolves to nothing is the not-found it has
+/// always been ([`read_resource_arn`]).
+pub fn read_arn_naming(arn: &str, addressed: &[ResourceKind]) -> Result<(), String> {
+    read_arn_format(arn)?;
+    if ResourceKind::of(arn).is_some_and(|kind| addressed.contains(&kind)) {
+        return Ok(());
+    }
+    Err(malformed_arn_message(arn))
+}
+
 /// Why a caller-supplied ARN is refused before the handler resolves it, in the order the
 /// two stages of [`read_resource_arn`] take them.
 #[derive(Debug)]
@@ -1245,6 +1349,25 @@ impl ArnRefused {
 /// ARN refuses the two classes alike.
 pub fn read_resource_arn(action: &str, arn: &str) -> Result<(), ArnRefused> {
     read_arn_format(arn).map_err(ArnRefused::Malformed)?;
+    authorize_resource_arn(action, arn).map_err(ArnRefused::Denied)
+}
+
+/// [`read_resource_arn`] for an operation that ADDRESSES a resource of one of the kinds
+/// `addressed`: its FORM, then the KIND of resource it names ([`read_arn_naming`]), then
+/// whose it is ([`authorize_resource_arn`]).
+///
+/// Both syntactic readings come before the question of whose the ARN is, for the same
+/// reason the form does: an ARN that cannot address the kind of resource the operation acts
+/// on names nothing to authorize the caller against. Which kinds an operation addresses is
+/// the operation's own — the one kind of resource it reads, writes or deletes — and nothing
+/// else differs from [`read_resource_arn`], which is what an operation addressing a
+/// resource of any kind keeps, so one refusal cannot be worded two ways.
+pub fn read_resource_arn_naming(
+    action: &str,
+    arn: &str,
+    addressed: &[ResourceKind],
+) -> Result<(), ArnRefused> {
+    read_arn_naming(arn, addressed).map_err(ArnRefused::Malformed)?;
     authorize_resource_arn(action, arn).map_err(ArnRefused::Denied)
 }
 

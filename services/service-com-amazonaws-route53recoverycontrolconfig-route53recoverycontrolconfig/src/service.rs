@@ -57,7 +57,11 @@
 //! `override_refusal` seam, which is handed the violations alone.
 //!
 //! A regex clause quotes the expression THAT VALIDATOR measures the member against, which
-//! is not always the one the model publishes for it: see [`validated_expression`].
+//! is not always the one the model publishes for it: see [`validated_expression`]. That
+//! expression is also what such a value is HELD to and not only what a refusal quotes, so a
+//! value the published expression admits and the applied class excludes is refused by the
+//! same layer, in the same words ([`applied_class`], applied at every door of the table
+//! through [`APPLIED_BODY_CLASS`]).
 //!
 //! Everything else is this SERVICE's own refusal, and every operation of this model
 //! declares `ValidationException` (400) for it — the code the framework's default
@@ -97,7 +101,9 @@ mod front_door_stage;
 
 use authorization_target::UnauthorizedTarget;
 use front_door_stage::FrontDoorDefinition;
-use service_common::front_door::{FrontDoorTable, BAD_REQUEST_EXCEPTION, INVALID_REQUEST_BODY};
+use service_common::front_door::{
+    AppliedBodyClass, FrontDoorTable, BAD_REQUEST_EXCEPTION, INVALID_REQUEST_BODY,
+};
 use service_common::validation::SubmittedEcho;
 use service_common::validation_message::{
     bracketed_findings, enum_value_not_found, pattern_mismatch, string_too_long,
@@ -141,12 +147,88 @@ const VALIDATED_STRING_CLASS: &str = r#"^((?![;'\s<>&"])[\u0021-\u007E])+$"#;
 /// applies as published (the ARN members' `^[A-Za-z0-9:\/_-]*$`), so it is quoted as the
 /// model writes it.
 fn validated_expression(declared: &str) -> &str {
-    if PUBLISHED_UNRESTRICTED_STRING.contains(&declared) {
+    if narrowed_by_the_validator(declared) {
         VALIDATED_STRING_CLASS
     } else {
         declared
     }
 }
+
+/// Whether `declared` is a published spelling of this service's general-purpose string type,
+/// whose class the validator NARROWS to [`VALIDATED_STRING_CLASS`].
+///
+/// The ONE statement of which declared expressions that narrowing belongs to, so the
+/// expression a refusal QUOTES ([`validated_expression`]) and the class a value is HELD TO
+/// ([`applied_class`]) cannot come to cover different members.
+fn narrowed_by_the_validator(declared: &str) -> bool {
+    PUBLISHED_UNRESTRICTED_STRING.contains(&declared)
+}
+
+/// The class this service's request-body validator APPLIES to a member whose declared
+/// `@pattern` is `declared`, and `None` for one whose declared expression it applies as
+/// published.
+///
+/// The same reading as [`validated_expression`], which is what a refusal quotes: the
+/// printable-ASCII class for this service's general-purpose string type, whose two published
+/// spellings merely generalise it, and nothing for every other type. The class is narrower
+/// than either spelling, so a value the model's own constraint walk admits can still fall
+/// outside it; the front door's applied-class stage is where such a value is refused
+/// ([`APPLIED_BODY_CLASS`]).
+fn applied_class(declared: &str) -> Option<::service_common::unapplied_patterns::AdmittedValues> {
+    narrowed_by_the_validator(declared).then_some(inside_the_validated_class)
+}
+
+/// The characters [`VALIDATED_STRING_CLASS`]'s look-ahead excludes from the printable-ASCII
+/// range it otherwise admits.
+///
+/// The class also excludes whitespace (`\s`), which needs no entry here: no whitespace
+/// character is printable ASCII, so the range has already excluded every one of them.
+const EXCLUDED_CHARACTERS: [char; 6] = [';', '\'', '<', '>', '&', '"'];
+
+/// Whether `value` is one [`VALIDATED_STRING_CLASS`] admits, read as that expression reads
+/// it: one character or more, every one of them printable ASCII (U+0021..U+007E, which is
+/// exactly what `char::is_ascii_graphic` answers) and none of them a character the class
+/// excludes ([`EXCLUDED_CHARACTERS`]).
+///
+/// A character predicate rather than a match, so holding a caller's value to the class is
+/// one linear pass over that value: the class is a character class, and the expression that
+/// SPELLS it is quoted beside this rather than evaluated.
+fn inside_the_validated_class(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().all(|character| {
+            character.is_ascii_graphic() && !EXCLUDED_CHARACTERS.contains(&character)
+        })
+}
+
+/// The structures a request body of this model carries BELOW its top-level members, each
+/// named by the member path it sits at: the two safety-rule writes carry their rule inside
+/// one of two optional members
+/// (`smithy_query(query="operation",operation="CreateSafetyRule,UpdateSafetyRule")`), and a
+/// member schema names its member rather than its target shape's members, so the positions
+/// inside them are reached by naming the shapes themselves.
+///
+/// Every other operation of this model carries its string members at the top level of the
+/// body, so nothing else is named here.
+const NESTED_BODY_SHAPES: ::service_common::unapplied_patterns::NestedBodyShapes = &[
+    ("AssertionRule", &crate::ops::types::NewAssertionRule::SCHEMA),
+    ("GatingRule", &crate::ops::types::NewGatingRule::SCHEMA),
+    (
+        "AssertionRuleUpdate",
+        &crate::ops::types::AssertionRuleUpdate::SCHEMA,
+    ),
+    (
+        "GatingRuleUpdate",
+        &crate::ops::types::GatingRuleUpdate::SCHEMA,
+    ),
+];
+
+/// The class this service's request-body validator applies, as the front door takes it:
+/// [`applied_class`] over the body members every operation's input schema names, and over
+/// the members of the structures a body carries below them ([`NESTED_BODY_SHAPES`]).
+const APPLIED_BODY_CLASS: AppliedBodyClass = AppliedBodyClass {
+    class: applied_class,
+    nested: NESTED_BODY_SHAPES,
+};
 
 /// The clause this service's front door states for one body violation, or `None` when it
 /// states none.
@@ -252,7 +334,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
-        let mut front_door = FrontDoorTable::worded(body_wording);
+        let mut front_door = FrontDoorTable::worded(body_wording).applying(APPLIED_BODY_CLASS);
         // EVERY modelled operation, so the front door's rule is applied by ONE code path
         // rather than per operation: an operation that binds nothing to the body
         // (`DescribeCluster`, whose only member is its URI label) simply never has a body

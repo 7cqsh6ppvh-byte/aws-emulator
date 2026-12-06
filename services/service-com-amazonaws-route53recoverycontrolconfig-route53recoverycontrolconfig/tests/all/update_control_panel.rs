@@ -492,8 +492,10 @@ async fn renaming_onto_a_name_taken_in_the_same_cluster_is_refused() {
     );
 }
 
-/// An ARN no control panel is stored under is `ResourceNotFoundException` (404), whatever
-/// resource the ARN names.
+/// A CONTROL-PANEL ARN no control panel is stored under is `ResourceNotFoundException`
+/// (404), while an ARN naming another KIND of resource cannot address a control panel at
+/// all and is refused as the malformed input it is (400 `ValidationException`,
+/// `Malformed Arn <arn>`) ahead of any lookup.
 #[tokio::test]
 async fn renaming_an_unknown_panel_is_not_found() {
     let router = router();
@@ -528,39 +530,61 @@ async fn renaming_an_unknown_panel_is_not_found() {
         "case prepare a deleted panel: expected DeleteControlPanel 200, got {status} {body:?}"
     );
 
-    let cases: Vec<(&str, String)> = vec![
+    // (case, the ARN, the sentence it is refused with and the status and code it carries)
+    let cases: Vec<(&str, String, String, u16, &str)> = vec![
         (
             "a control-panel ARN nothing is stored under",
             missing_panel.clone(),
+            format!("No record corresponding to control panel Arn({missing_panel})"),
+            404,
+            "ResourceNotFoundException",
         ),
-        ("a cluster ARN", cluster_arn.clone()),
+        (
+            "a cluster ARN",
+            cluster_arn.clone(),
+            format!("Malformed Arn {cluster_arn}"),
+            400,
+            "ValidationException",
+        ),
         (
             "a routing-control ARN",
             format!("{missing_panel}/routingcontrol/11111111-1111-1111-1111-111111111111"),
+            format!(
+                "Malformed Arn {missing_panel}/routingcontrol/\
+                 11111111-1111-1111-1111-111111111111"
+            ),
+            400,
+            "ValidationException",
         ),
-        ("a deleted panel's ARN", doomed_arn),
-        // A value that is not a well-formed ARN is NOT this class: it is malformed input
-        // (400 `ValidationException`), pinned by
+        (
+            "a deleted panel's ARN",
+            doomed_arn.clone(),
+            format!("No record corresponding to control panel Arn({doomed_arn})"),
+            404,
+            "ResourceNotFoundException",
+        ),
+        // A value that is not a well-formed ARN is NOT this class either: it is malformed
+        // input under its own sentence (400 `ValidationException`,
+        // `ARN format is invalid: <value>.`), pinned by
         // `every_operation_taking_an_arn_refuses_a_malformed_one_as_input` in
         // `tests/all/rejection_error_classes.rs`.
     ];
 
-    for (case, arn) in cases {
+    for (case, arn, expected, expected_status, expected_code) in cases {
         let (status, answer) = update_control_panel(&router, &arn, "renamed").await;
         assert_eq!(
-            status, 404,
-            "case {case}: expected 404, got {status} {answer:?}"
+            status, expected_status,
+            "case {case}: expected {expected_status}, got {status} {answer:?}"
         );
         assert_eq!(
             error_code(&answer),
-            "ResourceNotFoundException",
-            "case {case}: expected ResourceNotFoundException, got {answer:?}"
+            expected_code,
+            "case {case}: expected {expected_code}, got {answer:?}"
         );
         let actual = answer["message"].as_str().unwrap_or_default();
-        let expected = format!("No record corresponding to control panel Arn({arn})");
         assert_eq!(
             actual, expected,
-            "case {case}: expected the fixed not-found sentence, got {actual:?}"
+            "case {case}: expected {expected:?}, got {actual:?}"
         );
     }
 

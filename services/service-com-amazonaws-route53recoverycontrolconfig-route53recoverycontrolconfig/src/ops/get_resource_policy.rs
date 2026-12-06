@@ -159,6 +159,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Whether the caller may act on the resource an ARN names is decided from the
         // request alone, so it is decided BEFORE the ARN is looked up: an ARN of another
         // account is refused without the answer saying whether a policy is stored there.
+        // No resource KIND is read here: this operation reads the policy of a resource of
+        // any kind this service holds, so an ARN it resolves to nothing is the not-found it
+        // has always been rather than malformed input.
         crate::state::read_resource_arn(Self::NAME, &input.resource_arn).map_err(|refused| {
             refused.lifted(
                 GetResourcePolicyErrorModeled::ValidationException,

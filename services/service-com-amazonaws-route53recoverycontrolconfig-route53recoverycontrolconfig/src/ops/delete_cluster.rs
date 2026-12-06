@@ -145,9 +145,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        // The authorization check this service's ARN-addressed operations share: decided
-        // from the request alone, so it runs before the ARN is looked up.
-        crate::state::read_resource_arn(Self::NAME, &input.cluster_arn).map_err(|refused| {
+        // The ARN gate this service's ARN-addressed operations share: the value's form, the
+        // KIND of resource it names — this operation addresses a cluster, so an ARN naming
+        // anything else is malformed input — and whose it is, all decided from the request
+        // alone, so it runs before the ARN is looked up.
+        crate::state::read_resource_arn_naming(
+            Self::NAME,
+            &input.cluster_arn,
+            &[crate::state::ResourceKind::Cluster],
+        )
+        .map_err(|refused| {
             refused.lifted(
                 DeleteClusterErrorModeled::ValidationException,
                 DeleteClusterErrorModeled::AccessDeniedException,
