@@ -241,10 +241,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let billing_group_cost_reports: Vec<BillingGroupCostReportElement> = page
             .into_iter()
             .map(|group| {
-                let proforma_cost: f64 = state
-                    .proforma_custom_line_item_charges(&group.arn, &billing_period)
-                    .values()
-                    .sum();
+                let proforma_cost = crate::state::combined_amount(
+                    state
+                        .proforma_custom_line_item_charges(&group.arn, &billing_period)
+                        .into_values(),
+                );
                 let summary = crate::state::MarginSummary::of_proforma(proforma_cost);
                 BillingGroupCostReportElement {
                     arn: Some(group.arn.clone()),

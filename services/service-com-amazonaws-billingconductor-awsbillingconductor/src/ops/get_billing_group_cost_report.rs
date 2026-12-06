@@ -397,7 +397,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .collect(),
                     proforma_cost: 0.0,
                 });
-                row.proforma_cost += charge;
+                row.proforma_cost = crate::state::representable_amount(row.proforma_cost + charge);
             }
         }
 

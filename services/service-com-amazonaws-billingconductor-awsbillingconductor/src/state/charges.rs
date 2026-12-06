@@ -25,7 +25,9 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
     /// The charges are the ones [`Self::custom_line_item_charges`] settles for the whole
     /// group at once, so each item's charge is worked out exactly ONCE per billing period
     /// and the amount reported is decided by the items and associations the store holds
-    /// rather than by the order they are read in.
+    /// rather than by the order they are read in. A product's amount is the combined value
+    /// of the charges presented under it ([`representable_amount`]), so it is money a
+    /// report can state whatever the items it sums came to.
     pub fn proforma_custom_line_item_charges(
         &self,
         group_arn: &str,
@@ -39,9 +41,10 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
             }
             let charge = charge_sign(&item.charge_type)
                 * settled.get(item.arn.as_str()).copied().unwrap_or(0.0);
-            *charges
+            let product = charges
                 .entry(custom_line_item_product_name(item).to_string())
-                .or_insert(0.0) += charge;
+                .or_insert(0.0);
+            *product = representable_amount(*product + charge);
         }
         charges
     }
@@ -275,14 +278,19 @@ pub(super) fn settle_charges(items: &[ChargeInput<'_>]) -> Vec<f64> {
                 if component.len() == 1 && !items[item].lenders.contains(&item) {
                     charges[item] = match items[item].percentage {
                         None => items[item].amount,
-                        Some(percentage) => {
-                            let combined: f64 = items[item]
-                                .lenders
-                                .iter()
-                                .map(|lender| charges[*lender])
-                                .sum();
-                            percentage / 100.0 * combined
-                        }
+                        // A percentage of the combined value of the items it is taken of.
+                        // The modelled charge values admit a chain whose every level
+                        // multiplies the one below it, so a long enough chain reaches the
+                        // end of the range a `double` amount holds: what each step of it is
+                        // worth is the amount it settles to ([`representable_amount`]), so
+                        // the charge every item of the graph carries is money the reports
+                        // over it can state.
+                        Some(percentage) => representable_amount(
+                            percentage / 100.0
+                                * combined_amount(
+                                    items[item].lenders.iter().map(|lender| charges[*lender]),
+                                ),
+                        ),
                     };
                 }
             }

@@ -773,12 +773,50 @@ pub const METERED_AWS_COST: f64 = 0.0;
 /// far more precision than the minor unit of either currency this service bills in.
 const REPORTED_DECIMALS: i32 = 6;
 
+/// `value` as an AMOUNT of money this service can carry and report.
+///
+/// A bill's amounts are combined as `double`s, and a combination of them can leave the
+/// range that type holds: one that does is an infinity, and one meeting another such is
+/// not a number at all. Neither is an amount — and neither renders as the decimal a
+/// reported amount string carries — so neither is what any step of a bill is worth:
+///
+/// * a combination past the range is worth the largest amount of the sign it was heading
+///   in, the amount the type holds that is nearest the one the arithmetic was working
+///   out;
+/// * a combination the arithmetic leaves undefined is no amount, and no amount is zero —
+///   the same nothing this module reports for a share there is nothing to take
+///   ([`MarginSummary::of_proforma`]).
+///
+/// Every amount inside the range, which is every amount a bill of this emulator's
+/// recorded charges reaches, is the amount it is.
+pub fn representable_amount(value: f64) -> f64 {
+    if value.is_nan() {
+        0.0
+    } else {
+        value.clamp(f64::MIN, f64::MAX)
+    }
+}
+
+/// The combined value of a set of amounts: their sum, kept to what an amount can carry
+/// ([`representable_amount`]) at EVERY step, so a total that reaches the end of the range
+/// part way through the set stays an amount rather than becoming a sentinel the rest of
+/// the set can no longer be added to.
+pub fn combined_amount(amounts: impl IntoIterator<Item = f64>) -> f64 {
+    amounts
+        .into_iter()
+        .fold(0.0, |total, amount| representable_amount(total + amount))
+}
+
 /// An amount as a reported `AWSCost` / `ProformaCost` / `Margin` / `MarginPercentage`
 /// string carries one: a decimal rounded to [`REPORTED_DECIMALS`] places.
+///
+/// Every value reaching here is reported as the amount it is worth
+/// ([`representable_amount`]), so a client parsing the string always has a decimal to
+/// parse, whatever range the arithmetic behind the amount ran through.
 pub fn reported_amount(value: f64) -> String {
     // Adding zero normalises a negative zero (a credit cancelling a fee) to the one
     // amount it is, so no row reports `-0`.
-    let rounded = round_to_decimal_places(value, REPORTED_DECIMALS) + 0.0;
+    let rounded = round_to_decimal_places(representable_amount(value), REPORTED_DECIMALS) + 0.0;
     format!("{rounded}")
 }
 
@@ -804,13 +842,19 @@ impl MarginSummary {
     /// The margin a billing group earns on a set of charges is what it is charged for
     /// them (pro forma) less what they actually cost (AWS), and the margin percentage is
     /// that margin as a share of the pro forma amount — undefined, and so reported as
-    /// zero, where there is no pro forma amount to take a share of.
+    /// zero, where there is no pro forma amount to take a share of, and equally where the
+    /// division of one amount by the other works out to no share at all.
+    ///
+    /// Each of the three amounts is the amount it is worth ([`representable_amount`]), so
+    /// a summary carries money a report can state as a decimal however large the charges
+    /// behind it grew.
     pub fn of_proforma(proforma_cost: f64) -> Self {
-        let margin = proforma_cost - METERED_AWS_COST;
+        let proforma_cost = representable_amount(proforma_cost);
+        let margin = representable_amount(proforma_cost - METERED_AWS_COST);
         let margin_percentage = if proforma_cost == 0.0 {
             0.0
         } else {
-            margin / proforma_cost * 100.0
+            representable_amount(margin / proforma_cost * 100.0)
         };
         Self {
             aws_cost: METERED_AWS_COST,

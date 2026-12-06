@@ -139,7 +139,10 @@ async fn configure(
 
 /// The ONE summary row `GetBillingGroupCostReport` answers for a group when the request
 /// asks for no breakdown.
-async fn report_row(em: &Emulator, case: &str, group_arn: &str) -> Value {
+///
+/// `pub(crate)` so a sibling suite about the amounts these reports carry reads them
+/// through the same call (see `tests/all/cost_report_amount_range.rs`).
+pub(crate) async fn report_row(em: &Emulator, case: &str, group_arn: &str) -> Value {
     let (status, body) = em
         .send(
             "POST",
@@ -166,7 +169,9 @@ async fn report_row(em: &Emulator, case: &str, group_arn: &str) -> Value {
 
 /// The summary row `ListBillingGroupCostReports` answers for the one group its filter
 /// names — the OTHER report computed from the same charges.
-async fn listed_row(em: &Emulator, case: &str, group_arn: &str) -> Value {
+///
+/// `pub(crate)` for the same reason as [`report_row`].
+pub(crate) async fn listed_row(em: &Emulator, case: &str, group_arn: &str) -> Value {
     let (status, body) = em
         .send(
             "POST",
