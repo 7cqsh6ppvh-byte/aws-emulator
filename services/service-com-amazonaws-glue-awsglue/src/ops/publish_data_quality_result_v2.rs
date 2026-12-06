@@ -15,12 +15,22 @@
 //! exactly that. Which is why the score is not recomputed from the `RuleResults`: it is the
 //! publisher's own measurement of its own run.
 //!
-//! The publish is IDEMPOTENT over its `ClientToken` (`@idempotencyToken`): a repeat carrying a
-//! token an earlier publish used is answered with the id that publish minted and records
-//! nothing, and the same token carrying a different result earns this operation's modelled
+//! The publish is IDEMPOTENT over its `ClientToken` (`@idempotencyToken`), which the service
+//! REQUIRES even though the model leaves the member optional: a publish carrying none is
+//! refused with this operation's modelled `InvalidInputException` before anything is recorded
+//! ([`crate::state::messages::invalid_request_member_required`]). A repeat carrying a token an
+//! earlier publish used is answered with the id that publish minted and records nothing, and
+//! the same token carrying a different result earns this operation's modelled
 //! `IdempotentParameterMismatchException` — "the same unique identifier was associated with two
 //! different records" — decided by the digest of everything the request carries apart from the
 //! token ([`crate::state::published_data_quality_result_fingerprint`]).
+//!
+//! The publish validates its own input before anything is recorded, each refusal the
+//! operation's modelled `InvalidInputException`: a request carrying no `ClientToken`
+//! ([`crate::state::messages::invalid_request_member_required`]), one whose execution window
+//! runs backwards ([`crate::state::messages::execution_window_out_of_order`]), and one whose
+//! `DataQualitySecurityConfiguration` names a security configuration this account holds none
+//! under ([`crate::state::messages::security_configuration_not_found`]).
 //!
 //! ## Shape of an operation
 //!
@@ -150,6 +160,31 @@ impl From<PublishDataQualityResultV2ErrorModeled> for PublishDataQualityResultV2
     }
 }
 
+/// This operation's refusal of its own input: the modelled `InvalidInputException` (HTTP 400,
+/// "the input provided was not valid") carrying the sentence the service states that check
+/// with. One constructor for every clause below, so one refusal of this input cannot reach a
+/// caller in a different error class from another.
+fn invalid_input(message: String) -> PublishDataQualityResultV2Error {
+    PublishDataQualityResultV2ErrorModeled::InvalidInputException(InvalidInputException {
+        message: Some(message),
+        from_federation_source: None,
+    })
+    .into()
+}
+
+/// Whether the window `input` publishes runs BACKWARDS: the instant the run completed sits
+/// before the instant it started.
+///
+/// Both members are optional, so a publish naming one end of the window or neither states no
+/// order to break; a pair naming the same instant is a window of no duration and not one that
+/// runs backwards.
+fn execution_window_runs_backwards(input: &PublishDataQualityResultV2Input) -> bool {
+    match (input.execution_started_on, input.execution_completed_on) {
+        (Some(started), Some(completed)) => completed.as_secs_f64() < started.as_secs_f64(),
+        _ => false,
+    }
+}
+
 /// The `PublishDataQualityResultV2` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -202,6 +237,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // A publish is keyed by its `ClientToken`: the service requires one, even though the
+        // model leaves the member optional, and refuses a publish that carries none before
+        // anything is recorded — a publish nothing can be recognised as the retry of is one a
+        // retried client writes twice.
+        let Some(client_token) = input.client_token.as_deref() else {
+            return Err(invalid_input(
+                crate::state::messages::invalid_request_member_required("ClientToken"),
+            ));
+        };
+
+        // The window the result was measured over is the run's own: it STARTED and then it
+        // completed, so a publish whose completion instant precedes its start instant
+        // describes a run that never happened and is refused before anything is recorded.
+        if execution_window_runs_backwards(&input) {
+            return Err(invalid_input(
+                crate::state::messages::execution_window_out_of_order(),
+            ));
+        }
+
         // Every modelled constraint — the required members, the map and list lengths, the
         // `Score` range and each name's pattern — is refused at the request boundary, so
         // reaching here the request is one this service records. The digest of it is taken
@@ -210,36 +264,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let published_on = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
+        // The security configuration the publish names is RESOLVED: the name addresses one of
+        // this account's security configuration records, so a name nothing was registered
+        // under is a malformed request rather than a result encrypted under a configuration
+        // that does not exist, and nothing is recorded for it.
+        if let Some(named) = input.data_quality_security_configuration.as_deref() {
+            if !store.security_configurations.contains_key(named) {
+                return Err(invalid_input(
+                    crate::state::messages::security_configuration_not_found(named),
+                ));
+            }
+        }
+
         // A `ClientToken` stands for ONE publish: a repeat carrying a token an earlier publish
         // used is that publish's retry, answered with the id it minted and recording nothing,
         // unless it carries a DIFFERENT result — the one case
         // `IdempotentParameterMismatchException` ("the same unique identifier was associated
         // with two different records") states.
-        if let Some(token) = input.client_token.as_deref() {
-            if let Some(published) = store.published_data_quality_result_of_client_token(token) {
-                if published.request_fingerprint != fingerprint {
-                    return Err(
-                        PublishDataQualityResultV2ErrorModeled::IdempotentParameterMismatchException(
-                            IdempotentParameterMismatchException {
-                                message: Some(
-                                    crate::state::messages::data_quality_result_published_with_different_configuration(),
-                                ),
-                            },
-                        )
-                        .into(),
-                    );
-                }
-                // The STORED id, read off the record this publish is a retry of, so the answer
-                // names what is in the store rather than a second id for one result.
-                let result_id = published.id.clone();
-                ::tracing::info!(
-                    operation = "PublishDataQualityResultV2",
-                    result = %result_id,
-                    "a repeat PublishDataQualityResultV2 carried the token of a published \
-                     result, so nothing was recorded"
+        if let Some(published) = store.published_data_quality_result_of_client_token(client_token) {
+            if published.request_fingerprint != fingerprint {
+                return Err(
+                    PublishDataQualityResultV2ErrorModeled::IdempotentParameterMismatchException(
+                        IdempotentParameterMismatchException {
+                            message: Some(
+                                crate::state::messages::CLIENT_TOKEN_REUSED_WITH_A_DIFFERENT_BODY
+                                    .to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
                 );
-                return Ok(PublishDataQualityResultV2Output { result_id });
             }
+            // The STORED id, read off the record this publish is a retry of, so the answer
+            // names what is in the store rather than a second id for one result.
+            let result_id = published.id.clone();
+            ::tracing::info!(
+                operation = "PublishDataQualityResultV2",
+                result = %result_id,
+                "a repeat PublishDataQualityResultV2 carried the token of a published \
+                 result, so nothing was recorded"
+            );
+            return Ok(PublishDataQualityResultV2Output { result_id });
         }
 
         // The id is minted only once the request is going to be served, so a refusal above

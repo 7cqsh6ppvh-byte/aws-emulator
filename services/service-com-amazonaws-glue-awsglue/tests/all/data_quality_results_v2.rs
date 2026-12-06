@@ -24,12 +24,17 @@
 //! security configuration, and — for the refusals — how an id misses and which member of a
 //! repeat differs.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{assert_echoed, call, emulator, error_code, error_message, ok, ACCOUNT_ID};
+
+/// The fixed text every data quality RESULT id begins with, written out here rather than read
+/// from the crate's own constant so this suite pins the grammar.
+const RESULT_ID_PREFIX: &str = "dqresult-";
 
 /// The members a publish carries that NO read of the result reports: the token the publish is
 /// idempotent over, and the four members no V2 read surface declares.
@@ -82,9 +87,31 @@ fn numbers_as_doubles(value: &Value) -> Value {
     }
 }
 
+/// How many publishes this suite has made: the source of the `ClientToken`
+/// [`with_client_token`] fills in, so two publishes of one test are never read as each
+/// other's retry.
+static PUBLISHES: AtomicU64 = AtomicU64::new(0);
+
+/// `request` with the `ClientToken` the service requires of a publish filled in — a fresh one
+/// per call, as an SDK fills an `@idempotencyToken` member — unless the request states one of
+/// its own, which the rows about what a token stands for do.
+fn with_client_token(request: &Value) -> Value {
+    let mut body = request.clone();
+    if body.get("ClientToken").is_none() {
+        let minted = PUBLISHES.fetch_add(1, Ordering::Relaxed);
+        body["ClientToken"] = json!(format!("suite-token-{minted}"));
+    }
+    body
+}
+
 /// Publish one result and answer the `ResultId` it minted.
 async fn publish(router: &MultiServiceRouter, request: &Value) -> String {
-    let published = ok(router, "PublishDataQualityResultV2", request).await;
+    let published = ok(
+        router,
+        "PublishDataQualityResultV2",
+        &with_client_token(request),
+    )
+    .await;
     published
         .get("ResultId")
         .and_then(Value::as_str)
@@ -301,6 +328,17 @@ async fn every_member_a_publish_carries_is_reported_by_every_read() {
     ];
 
     let mut minted: Vec<String> = Vec::new();
+    // The row that names a security configuration names one this account HOLDS: the publish
+    // resolves that name.
+    ok(
+        &router,
+        "CreateSecurityConfiguration",
+        &json!({
+            "Name": "dq-security-configuration",
+            "EncryptionConfiguration": { "S3Encryption": [{ "S3EncryptionMode": "SSE-S3" }] },
+        }),
+    )
+    .await;
     for (case, request) in &cases {
         let result_id = publish(&router, request).await;
         assert!(
@@ -380,9 +418,10 @@ async fn every_member_a_publish_carries_is_reported_by_every_read() {
     }
 }
 
-/// An id no publish of this account minted is the modelled miss for the single read and an
-/// entry of `ResultsNotFound` for the batch — never an empty answer — and reading changes
-/// nothing.
+/// An id no publish of this account minted is the modelled miss for the single read; for the
+/// batch it is an entry of `ResultsNotFound` where it carries the grammar a result id carries
+/// and a refusal of the whole batch where it does not — never an empty answer — and reading
+/// changes nothing.
 #[tokio::test]
 async fn an_id_no_publish_minted_is_refused_by_every_read() {
     let router = emulator();
@@ -430,9 +469,20 @@ async fn an_id_no_publish_minted_is_refused_by_every_read() {
     }
 
     // The batch reports the misses BESIDE the results it resolved, one answer per requested id,
-    // in the request's own order.
+    // in the request's own order — for the ids that carry a result id's grammar, which are the
+    // ids a result could have been published under.
+    let missing_inside_the_grammar: Vec<&str> = cases
+        .iter()
+        .map(|(_, id)| id.as_str())
+        .filter(|id| id.starts_with(RESULT_ID_PREFIX))
+        .collect();
+    assert!(
+        missing_inside_the_grammar.len() >= 2,
+        "the rows must cover more than one way an id inside the grammar misses, got \
+         {missing_inside_the_grammar:?}"
+    );
     let requested: Vec<&str> = std::iter::once(known.as_str())
-        .chain(cases.iter().map(|(_, id)| id.as_str()))
+        .chain(missing_inside_the_grammar.iter().copied())
         .collect();
     let batch = batch_get_published(&router, &requested).await;
     assert_eq!(
@@ -448,12 +498,12 @@ async fn an_id_no_publish_minted_is_refused_by_every_read() {
             .iter()
             .filter_map(Value::as_str)
             .collect::<Vec<&str>>(),
-        cases.iter().map(|(_, id)| id.as_str()).collect::<Vec<&str>>(),
+        missing_inside_the_grammar,
         "every missing id is reported once, in the order the request listed them, got {batch}"
     );
 
     // A batch of nothing but misses resolves no result at all, rather than failing.
-    let all_missing = batch_get_published(&router, &["no-such-result-id"]).await;
+    let all_missing = batch_get_published(&router, &[missing_inside_the_grammar[0]]).await;
     assert_eq!(
         all_missing["Results"],
         json!([]),
@@ -461,20 +511,40 @@ async fn an_id_no_publish_minted_is_refused_by_every_read() {
     );
 
     // A malformed id is a bad REQUEST and not a miss: the pattern `HashString` declares admits
-    // no control character other than a tab.
-    for (case, operation, body) in [
+    // no control character other than a tab, and the batch holds every element to the grammar a
+    // result id carries, so one element outside it refuses the whole batch.
+    let outside_the_grammar: Vec<&str> = cases
+        .iter()
+        .map(|(_, id)| id.as_str())
+        .filter(|id| !id.starts_with(RESULT_ID_PREFIX))
+        .collect();
+    let mut malformed: Vec<(String, &str, Value)> = vec![
         (
-            "the single read",
+            "the single read, an id outside the member's pattern".to_string(),
             "GetDataQualityResultV2",
             json!({ "ResultId": "with\na-newline" }),
         ),
         (
-            "the batch read",
+            "the batch read, an id outside the member's pattern".to_string(),
             "BatchGetDataQualityResultV2",
             json!({ "ResultIds": ["with\na-newline"] }),
         ),
-    ] {
-        let (status, parsed) = call(&router, operation, &body).await;
+        (
+            "the batch read, one element outside the grammar beside a minted id".to_string(),
+            "BatchGetDataQualityResultV2",
+            json!({ "ResultIds": [known.clone(), "no-such-result-id"] }),
+        ),
+    ];
+    malformed.extend(outside_the_grammar.iter().map(|id| {
+        (
+            format!("the batch read, {id:?}"),
+            "BatchGetDataQualityResultV2",
+            json!({ "ResultIds": [id] }),
+        )
+    }));
+
+    for (case, operation, body) in &malformed {
+        let (status, parsed) = call(&router, operation, body).await;
         assert_eq!(
             status, 400,
             "case {case:?}: a malformed id is refused, got {status} with {parsed}"
@@ -761,8 +831,9 @@ async fn a_client_token_stands_for_one_publish() {
         );
         assert_eq!(
             error_message(&parsed),
-            "Data Quality Result already submitted with different configuration.",
-            "case {case:?}: the refusal names the resource class and discloses nothing else"
+            "ClientToken was reused with a different request body",
+            "case {case:?}: the refusal names the member that stands for one publish and \
+             discloses nothing of either request"
         );
     }
 

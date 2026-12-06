@@ -1405,13 +1405,42 @@ impl DataQualityRulesetEvaluationRunEntry {
 pub(super) static MINTED_DATA_QUALITY_RESULT_IDS: AtomicU64 = AtomicU64::new(0);
 
 /// A fresh data quality result id: what a finished evaluation run reports in its
-/// `ResultIds`, and the id the data quality result surface addresses one result by.
+/// `ResultIds`, what a publish of a result answers with, and the id the data quality result
+/// surface addresses one result by.
 ///
-/// 32 lowercase hexadecimal characters, i.e. 128 bits, which is inside the
-/// `DataQualityResultIdList` member type's `length 1..255`. It is stored on the run that
-/// minted it, so every later read of that run reports the same ids.
+/// [`DATA_QUALITY_RESULT_ID_PREFIX`] followed by 32 lowercase hexadecimal characters, i.e.
+/// 128 bits, which is inside the `DataQualityResultIdList` member type's `length 1..255`.
+/// The bits come from [`mint_hex_id`], so two results recorded in the same nanosecond cannot
+/// be given the same id. It is stored on the result, so every later read reports the same
+/// id.
 pub fn new_data_quality_result_id() -> String {
-    mint_hex_id(&MINTED_DATA_QUALITY_RESULT_IDS, DATA_QUALITY_RUN_ID_WORDS)
+    format!(
+        "{DATA_QUALITY_RESULT_ID_PREFIX}{}",
+        mint_hex_id(&MINTED_DATA_QUALITY_RESULT_IDS, DATA_QUALITY_RUN_ID_WORDS)
+    )
+}
+
+/// What every data quality RESULT id begins with — the results an evaluation run produces
+/// ([`crate::state::DataQualityResultEntry`]) and the ones a client publishes
+/// ([`crate::state::PublishedDataQualityResultEntry`]) alike, because both are results of
+/// this service's data quality surface and are minted by
+/// [`new_data_quality_result_id`].
+///
+/// Each kind of data quality record is identified by the kind of record it is followed by
+/// that record's own token — a run is `dqrun-…` ([`DATA_QUALITY_RUN_ID_PREFIX`]), a ruleset
+/// `dqruleset-…` — so a result carries the kind tag of a data quality result.
+pub const DATA_QUALITY_RESULT_ID_PREFIX: &str = "dqresult-";
+
+/// Whether `result_id` has the grammar a data quality result id has
+/// ([`DATA_QUALITY_RESULT_ID_PREFIX`]).
+///
+/// The one question the V2 reads ask before they look anything up: an id outside the grammar
+/// names no result that could ever exist, so it is a malformed request rather than a miss —
+/// the same reading the reads of a data quality RUN apply to a `RunId`
+/// ([`is_data_quality_run_id`]).
+#[must_use]
+pub fn is_data_quality_result_id(result_id: &str) -> bool {
+    result_id.starts_with(DATA_QUALITY_RESULT_ID_PREFIX)
 }
 
 /// The most bytes a recommended ruleset may carry: the model's own `length 1..65536` on

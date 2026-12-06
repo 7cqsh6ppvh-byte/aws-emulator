@@ -28,6 +28,7 @@
 //! The due instants the run lifecycle turns on are read and moved THROUGH THE STORE rather
 //! than slept for, so nothing here waits on the wall clock.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -240,10 +241,23 @@ async fn get_result(router: &MultiServiceRouter, result_id: &str) -> Value {
     .await
 }
 
+/// How many publishes this suite has made: the source of the `ClientToken`
+/// [`publish_result`] fills in, so two publishes are never read as each other's retry.
+static PUBLISHES: AtomicU64 = AtomicU64::new(0);
+
 /// Publish one data quality result through `PublishDataQualityResultV2` and answer the
 /// `ResultId` it minted — the other family of this account's one result namespace.
+///
+/// The `ClientToken` the publish requires is filled in per call, a fresh one each time, as an
+/// SDK fills an `@idempotencyToken` member — so two publishes of one test are never read as
+/// each other's retry.
 async fn publish_result(router: &MultiServiceRouter, request: &Value) -> String {
-    let published = ok(router, "PublishDataQualityResultV2", request).await;
+    let mut body = request.clone();
+    if body.get("ClientToken").is_none() {
+        let minted = PUBLISHES.fetch_add(1, Ordering::Relaxed);
+        body["ClientToken"] = json!(format!("batch-suite-token-{minted}"));
+    }
+    let published = ok(router, "PublishDataQualityResultV2", &body).await;
     published
         .get("ResultId")
         .and_then(Value::as_str)

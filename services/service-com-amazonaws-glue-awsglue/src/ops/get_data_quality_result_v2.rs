@@ -9,12 +9,15 @@
 //! Nothing is computed here; the evaluation ran wherever the publisher ran it.
 //!
 //! An id no publish of this account minted is this operation's modelled
-//! `EntityNotFoundException`, worded as every other data quality miss is, and a `ResultId`
-//! outside the `@pattern` its member declares is a MALFORMED request rather than a miss, so it
-//! is refused with the modelled `InvalidInputException` — carrying AWS's constraint envelope
-//! for the clause that fired — BEFORE the store is read at all
-//! ([`crate::service::hash_string_pattern_refusal`]), exactly as the V1 result read refuses
-//! one.
+//! `EntityNotFoundException`, worded as every other data quality miss is — including an id
+//! outside the grammar this service MINTS a result id with
+//! ([`crate::state::DATA_QUALITY_RESULT_ID_PREFIX`]), which the read that addresses ONE result
+//! answers as the miss it is, where the BATCH read refuses it: this read models the miss and
+//! the batch models none. A `ResultId` outside the `@pattern` its member declares is a
+//! MALFORMED request rather than a miss, so it is refused with the modelled
+//! `InvalidInputException` — carrying AWS's constraint envelope for the clause that fired —
+//! BEFORE the store is read at all ([`crate::service::hash_string_pattern_refusal`]), exactly
+//! as the V1 result read refuses one.
 //!
 //! ## Shape of an operation
 //!

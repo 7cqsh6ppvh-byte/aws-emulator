@@ -2556,10 +2556,14 @@ fn data_quality_not_found(resource: &str, id: &str) -> String {
 /// spelling of it — so the stated grammar and the minted one cannot disagree. It echoes
 /// nothing of the request, so one wording answers every value outside the grammar.
 pub fn invalid_data_quality_run_id() -> String {
-    format!(
-        "Invalid RunId: must start with '{}'",
-        crate::state::DATA_QUALITY_RUN_ID_PREFIX
-    )
+    invalid_data_quality_id("RunId", crate::state::DATA_QUALITY_RUN_ID_PREFIX)
+}
+
+/// The sentence this surface states the grammar of a minted data quality identifier with: the
+/// member that was validated and the one prefix the store mints that kind of id with, so the
+/// stated grammar and the minted one cannot disagree.
+fn invalid_data_quality_id(member: &str, prefix: &str) -> String {
+    format!("Invalid {member}: must start with '{prefix}'")
 }
 
 /// A `ProfileId` that is no data quality profile id at all — one outside the grammar the
@@ -2718,12 +2722,43 @@ pub fn data_quality_result_not_found(result_id: &str) -> String {
 /// `PublishDataQualityResultV2` whose `ClientToken` an earlier publish of this account
 /// already used for a DIFFERENT result.
 ///
-/// The template every create that treats an identifier as its idempotency token words that
-/// case with ([`already_submitted_with_different_configuration`]), under the resource class a
-/// data quality result miss names ([`DATA_QUALITY_RESULT`]) — so one spelling of the class
-/// serves both the miss and the mismatch.
-pub fn data_quality_result_published_with_different_configuration() -> String {
-    already_submitted_with_different_configuration(DATA_QUALITY_RESULT)
+/// RECORDED constant, and the whole message: it names the member that stands for one publish
+/// and states what was done with it, and carries neither the token itself nor anything else
+/// of either request — so one wording answers every reuse. The refusal is the operation's
+/// modelled `IdempotentParameterMismatchException` ("the same unique identifier was
+/// associated with two different records").
+pub const CLIENT_TOKEN_REUSED_WITH_A_DIFFERENT_BODY: &str =
+    "ClientToken was reused with a different request body";
+
+/// How the data quality publish words a refusal of its own input: the fixed opening
+/// `Invalid request: ` and then the clause that failed.
+///
+/// RECORDED envelope, shared by every clause below, so the requirement this operation states
+/// for one member reads exactly like the one it states for another.
+fn invalid_request(clause: &str) -> String {
+    format!("Invalid request: {clause}")
+}
+
+/// A member this service REQUIRES that its model leaves optional, left out of the request:
+/// the `ClientToken` `PublishDataQualityResultV2` keys one publish by.
+///
+/// RECORDED template: the fixed text `Invalid request: ` and ` is required` around its one
+/// variable part, the member the request supplied no value for, named as the model spells it.
+/// The refusal is the reading operation's own modelled `InvalidInputException`, answered
+/// before anything is recorded.
+pub fn invalid_request_member_required(member: &str) -> String {
+    invalid_request(&format!("{member} is required"))
+}
+
+/// `PublishDataQualityResultV2` whose execution window runs backwards: the instant the run it
+/// publishes COMPLETED sits before the instant that run STARTED, which no run's window does.
+///
+/// RECORDED constant, and the whole clause: it names the two members of the window in the
+/// order the service's own sentence names them and quotes neither instant, so one wording
+/// answers every pair that runs backwards. The refusal is the operation's own modelled
+/// `InvalidInputException`, answered before anything is recorded.
+pub fn execution_window_out_of_order() -> String {
+    invalid_request("ExecutionCompletedOn should be before ExecutionStartedOn")
 }
 
 /// The two reads of the anomaly-detection model (`GetDataQualityModel`,
@@ -2934,6 +2969,19 @@ pub fn partition_to_update_not_found(values: &[String]) -> String {
 /// 400, `AlreadyExistsException`, and no disclosure of the requested name.
 pub const SECURITY_CONFIGURATION_ALREADY_EXISTS: &str =
     "Security configuration already exists.";
+
+/// A request naming a security configuration this account holds none under, on an operation
+/// that resolves that name while it is being served
+/// (`PublishDataQualityResultV2$DataQualitySecurityConfiguration`).
+///
+/// RECORDED template: the fixed text `Security configuration not found: ` and `. Verify that
+/// it exists.` around its one variable part, the name the request itself sent, which is the
+/// whole address of a security configuration. The refusal is the reading operation's own
+/// modelled `InvalidInputException` — a name nothing was registered under is a bad REQUEST and
+/// not a miss of the record the call addresses.
+pub fn security_configuration_not_found(name: &str) -> String {
+    format!("Security configuration not found: {name}. Verify that it exists.")
+}
 
 /// A resource-policy read or delete (`GetResourcePolicy`, `DeleteResourcePolicy`) for
 /// a resource that carries no policy. RECORDED constant: the refusal names neither

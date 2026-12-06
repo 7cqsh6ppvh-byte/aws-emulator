@@ -38,7 +38,8 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
     ComAmazonawsGlueAwsglueState, DataQualityRulesetEvaluationRunEntry,
-    DATA_QUALITY_RULESET_EVALUATION_RUN_SETTLES_AFTER, DATA_QUALITY_RUN_ID_PREFIX,
+    DATA_QUALITY_RESULT_ID_PREFIX, DATA_QUALITY_RULESET_EVALUATION_RUN_SETTLES_AFTER,
+    DATA_QUALITY_RUN_ID_PREFIX,
     DATA_QUALITY_RUN_STATE_FAILED, DATA_QUALITY_RUN_STATE_STARTING,
     DATA_QUALITY_RUN_STATE_SUCCEEDED, DEFAULT_DATA_QUALITY_RUN_TIMEOUT_MINUTES,
     DEFAULT_DATA_QUALITY_RUN_WORKERS, MAX_DATA_QUALITY_RULESET_EVALUATION_RUNS,
@@ -253,6 +254,15 @@ fn is_minted_id(id: &str) -> bool {
 /// outside that grammar addresses no run, so the reads refuse it rather than miss.
 fn is_minted_run_id(id: &str) -> bool {
     id.strip_prefix(DATA_QUALITY_RUN_ID_PREFIX)
+        .is_some_and(is_minted_id)
+}
+
+/// Whether `id` is one of this service's minted data quality RESULT ids: the grammar every
+/// result id carries ([`DATA_QUALITY_RESULT_ID_PREFIX`]) over a minted token
+/// ([`is_minted_id`]) — each kind of data quality record is identified by the kind of record
+/// it is, then the token of the one record.
+fn is_minted_result_id(id: &str) -> bool {
+    id.strip_prefix(DATA_QUALITY_RESULT_ID_PREFIX)
         .is_some_and(is_minted_id)
 }
 
@@ -508,9 +518,9 @@ async fn a_started_run_is_read_back_through_get_data_quality_ruleset_evaluation_
         );
         for result_id in &result_ids {
             assert!(
-                is_minted_id(result_id),
-                "case {case:?}: a result id must be 32 lowercase hex characters, got \
-                 {result_id:?}"
+                is_minted_result_id(result_id),
+                "case {case:?}: a result id must be '{DATA_QUALITY_RESULT_ID_PREFIX}' and 32 \
+                 lowercase hex characters, got {result_id:?}"
             );
             assert!(
                 minted_result_ids.insert(result_id.clone()),

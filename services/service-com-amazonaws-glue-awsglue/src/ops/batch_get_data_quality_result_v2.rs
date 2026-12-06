@@ -11,10 +11,11 @@
 //! single-result read projects it ([`crate::state::PublishedDataQualityResultEntry::to_result_v2_item`]),
 //! so a batch cannot report a result the single read reports differently.
 //!
-//! A `ResultIds` element outside the `@pattern` its member declares is a MALFORMED request
-//! rather than a miss, so ONE such element refuses the whole batch with the modelled
-//! `InvalidInputException` — what is malformed is the request's `ResultIds`, not one answer
-//! within it — exactly as the batch read of evaluation runs beside this one refuses one.
+//! A `ResultIds` element outside the `@pattern` its member declares, or outside the grammar
+//! every data quality result id carries ([`crate::state::DATA_QUALITY_RESULT_ID_PREFIX`]), is a
+//! MALFORMED request rather than a miss, so ONE such element refuses the whole batch with the
+//! modelled `InvalidInputException` — what is malformed is the request's `ResultIds`, not one
+//! answer within it — exactly as the batch read of evaluation runs beside this one refuses one.
 //!
 //! ## Shape of an operation
 //!
@@ -160,9 +161,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request's Region.
         let _ = ctx;
         // A malformed address is refused BEFORE anything is read: an element outside the
-        // `@pattern` its member declares names no result that could ever have been published,
-        // so reporting it in `ResultsNotFound` would tell the caller the request was
-        // well-formed and that the result simply does not exist.
+        // `@pattern` its member declares, or without the grammar every data quality result id
+        // carries, names no result that could ever have been published, so reporting it in
+        // `ResultsNotFound` would tell the caller the request was well-formed and that the
+        // result simply does not exist.
         for (index, result_id) in input.result_ids.iter().enumerate() {
             if let Some(message) = crate::service::hash_string_pattern_refusal(
                 &result_ids_member_path(index),
@@ -172,6 +174,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     BatchGetDataQualityResultV2ErrorModeled::InvalidInputException(
                         InvalidInputException {
                             message: Some(message),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+            if !crate::state::is_data_quality_result_id(result_id) {
+                return Err(
+                    BatchGetDataQualityResultV2ErrorModeled::InvalidInputException(
+                        InvalidInputException {
+                            // The recorded refusal of a `ResultIds` this service rejects
+                            // carries the class alone, exactly as the batch read of evaluation
+                            // runs beside this one refuses one. The BATCH is where the grammar
+                            // is stated at all: the read that addresses ONE result models the
+                            // miss (`EntityNotFoundException`) and answers that for such an id,
+                            // where this batch models no miss of a single id.
+                            message: None,
                             from_federation_source: None,
                         },
                     )
@@ -195,7 +214,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `ResultIds` is `@required` with `length 1..100`, and each element `length 1..255`, so
         // a batch too large to serve and an id too long or too short to address a result are
-        // both refused at the request boundary, and each element's pattern was applied above:
+        // both refused at the request boundary, and each element's pattern and grammar were
+        // applied above:
         // reaching here, the only question per id is whether this account holds a published
         // result under it. The walk keeps the request's order and its repeats — one answer per
         // REQUESTED id, not per distinct id — in a critical section scoped to the lookups
