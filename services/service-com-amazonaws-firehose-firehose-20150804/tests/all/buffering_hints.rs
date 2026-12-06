@@ -7,11 +7,10 @@
 //! buffer opened ("Buffer incoming data for the specified period of time, in seconds, before
 //! delivering it to the destination") or as soon as the buffer holds `SizeInMBs` ("Buffer
 //! incoming data to the specified size, in MiBs, before delivering it to the destination"),
-//! and both are HINTS — "these options are treated as hints, and therefore Firehose might
-//! choose to use different values when it is optimal" (`BufferingHints`) — so an interval
-//! longer than the window this emulator chooses gets that window instead, the interval the
-//! configuration states (or the documented 300 s where it states none) being what it reads
-//! back as. Each flushed buffer becomes ONE object. The hints that decide a window are the
+//! with the documented defaults (300 s, 5 MiB) where the configuration states neither. The
+//! configured interval is the WHOLE wait its records get, to the second: a destination asking
+//! for minutes is still holding its buffer while one asking for seconds has delivered. Each
+//! flushed buffer becomes ONE object. The hints that decide a window are the
 //! ones of the destination member the stream was created with, whichever member carries the
 //! Amazon S3 location every record passes through: the plain `S3DestinationConfiguration`,
 //! the extended one, or the `S3Configuration` of an Amazon Redshift destination ("Firehose
@@ -19,22 +18,24 @@
 //!
 //! So a destination's bucket holds NOTHING for a record the put that accepted it did not
 //! already flush, holds one object for that record once its window has passed, and holds one
-//! as soon as the records cross the configured size however long the interval is. The window
-//! a buffer waits out is the interval its hints ask for, to the second, up to the window this
-//! emulator chooses: an interval is neither collapsed into the put that opened the buffer nor
-//! held past the span every destination of this process is served in.
+//! as soon as the records cross the configured size however long the interval is: an interval
+//! is neither collapsed into the put that opened the buffer nor traded for a shorter span a
+//! reader of the destination happens to be waiting on.
 //!
 //! Every row asserts that window rather than any particular latency, and no case waits for a
 //! fixed time or reads the wall clock: a destination whose window is still running is read
-//! right after its own put, where it must hold nothing, and is then polled until it holds its
-//! object.
+//! right after its own put, where it must hold nothing, the rows the case waits out are polled
+//! until they hold their object, and the rows asking for minutes are read again once those
+//! windows have been written — an event, not an instant.
 //!
 //! The rows here vary the HINT VALUES of one destination member; the sibling suite
 //! `buffering_hints_destination_members` varies the MEMBER carrying them, and drives its own
 //! rows through [`assert_window_rule`] below, so there is one table-driver and one reading of
 //! "delivered" and "not delivered yet" between the two. How a minutes-long window is SPELLED
 //! — the documented default stated explicitly, the member left out, the published maximum —
-//! and what each spelling still reads back as are the child suite [`hint_ceiling`];
+//! and what each spelling still reads back as are the child suites [`hint_ceiling`] and
+//! [`long_interval_is_the_whole_wait`]; the span this emulator chooses for a buffer that is
+//! flushed on its first condition is [`window_the_emulator_chooses`];
 //! the ORDER in which destinations fed together are written is [`interval_is_the_wait`]; and
 //! what the destination's own listing reports is [`delivered_listing_entry`].
 
@@ -58,14 +59,20 @@ mod delivered_listing_entry;
 #[path = "buffering_hints/interval_is_the_wait.rs"]
 mod interval_is_the_wait;
 
-/// That a window INSIDE the one this emulator chooses is never shortened, read as an elapsed
+/// That a window of SECONDS is never shortened, read as an elapsed
 /// wait on every member that carries an Amazon S3 location. A child of THIS suite for the same
 /// reason as the modules above.
 #[path = "buffering_hints/window_is_never_shortened.rs"]
 mod window_is_never_shortened;
 
-/// That a window LONGER than the one this emulator chooses gets that window, whatever the
-/// interval asked for. A child of THIS suite for the same reason as the modules above.
+/// That a window of MINUTES is the whole wait its records get, whatever member carries it and
+/// however it is spelled. A child of THIS suite for the same reason as the modules above.
+#[path = "buffering_hints/long_interval_is_the_whole_wait.rs"]
+mod long_interval_is_the_whole_wait;
+
+/// The span this emulator chooses for a buffer that is flushed on the first of its
+/// destination's two conditions, which is the floor under every window. A child of THIS suite
+/// for the same reason as the modules above.
 #[path = "buffering_hints/window_the_emulator_chooses.rs"]
 mod window_the_emulator_chooses;
 
@@ -86,8 +93,8 @@ const BUCKET: &str = "buffering-hints-bucket";
 pub(crate) const SHORT_INTERVAL: i64 = 2;
 
 /// A minutes-long interval, in seconds: inside the same published range, and far longer than
-/// the window this emulator chooses, so a buffer configured with it is delivered on that
-/// window rather than on the interval it asked for.
+/// the case runs, so a buffer configured with it is still being held when every window the
+/// case waits out has been written.
 pub(crate) const LONG_INTERVAL: i64 = 120;
 
 /// How long a stream is polled for `ACTIVE` before a case fails: far longer than the
@@ -96,9 +103,8 @@ pub(crate) const LONG_INTERVAL: i64 = 120;
 const ACTIVE_DEADLINE: Duration = Duration::from_secs(60);
 
 /// How long a delivery that IS due is waited for before a case fails, so a slow machine does
-/// not fail a case the clock would have served. Generous next to [`SHORT_INTERVAL`] and to the
-/// window this emulator chooses, the two windows a row here is awaited on; it bounds nothing a
-/// case measures.
+/// not fail a case the clock would have served. Generous next to [`SHORT_INTERVAL`], the
+/// longest window a row here is awaited on; it bounds nothing a case measures.
 const DELIVERY_DEADLINE: Duration = Duration::from_secs(30);
 
 /// How often a destination, or a stream's status, is polled while waiting.
@@ -143,9 +149,10 @@ pub(crate) enum Due {
     AtOnce,
     /// Only once [`SHORT_INTERVAL`] has passed.
     AfterItsInterval,
-    /// Only once the window this emulator chooses has passed: the row asks for an interval
-    /// longer than that window and its records never reach its size.
-    AfterTheChosenWindow,
+    /// Not while the case runs: the row asks for a minutes-long interval and its records never
+    /// reach its size, so its buffer is still held when every window the case waits out has
+    /// been written.
+    HeldWhileItsWindowRuns,
 }
 
 /// How the row's records are put.
@@ -212,7 +219,7 @@ fn rows() -> Vec<Row> {
             hints: None,
             records: (1, 0),
             put: Put::OneBatch,
-            due: Due::AfterTheChosenWindow,
+            due: Due::HeldWhileItsWindowRuns,
         },
         Row {
             case: "the longest interval the member admits, with a tiny record",
@@ -220,7 +227,7 @@ fn rows() -> Vec<Row> {
             hints: Some((1, 900)),
             records: (1, 0),
             put: Put::OneBatch,
-            due: Due::AfterTheChosenWindow,
+            due: Due::HeldWhileItsWindowRuns,
         },
         Row {
             case: "the longest interval with the largest size, and records far below it",
@@ -228,7 +235,7 @@ fn rows() -> Vec<Row> {
             hints: Some((128, 900)),
             records: (2, BIG_RECORD_BYTES),
             put: Put::OneCallEach,
-            due: Due::AfterTheChosenWindow,
+            due: Due::HeldWhileItsWindowRuns,
         },
         Row {
             case: "records crossing SizeInMBs=1 inside the longest interval",
@@ -354,10 +361,12 @@ pub(crate) async fn assert_window_rule(bucket: &str, stream_prefix: &str, rows: 
     // The buffers configured with the short interval become objects once it has elapsed.
     await_delivered(&emulator, &watches(&legs, Due::AfterItsInterval)).await;
 
-    // And the ones asking for an interval longer than the window this emulator chooses become
-    // objects once THAT window has elapsed: the interval is a hint, so it is honoured to the
-    // second up to that window and never beyond it.
-    await_delivered(&emulator, &watches(&legs, Due::AfterTheChosenWindow)).await;
+    // And the ones asking for a minutes-long interval are STILL holding their records now that
+    // those windows have been written: the configured interval is the whole wait its records
+    // get, so a window of minutes is not traded for the seconds a reader waited.
+    for watch in &watches(&legs, Due::HeldWhileItsWindowRuns) {
+        assert_nothing_delivered(&emulator, watch).await;
+    }
 }
 
 /// Every leg whose destination is due at `due`, as destinations under watch.

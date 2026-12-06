@@ -2,13 +2,12 @@
 
 //! STANDARD LOGGING v2 into a destination that BUFFERS: the access-log record a served viewer
 //! request leaves in an Amazon S3 delivery destination, and in a Firehose delivery destination
-//! whose stream was configured to hold its records for minutes.
+//! whose stream was configured to hold its records for a window of seconds.
 //!
 //! RULE: `BufferingHints$IntervalInSeconds` is how long a destination's records are held
 //! before they are written — "buffer incoming data for the specified period of time, in
 //! seconds, before delivering it to the destination" — so the window a destination asks for is
-//! the wait its records get, up to the window this emulator chooses for a longer one (the
-//! buffering parameters being hints the service "might choose to use different values" for),
+//! the whole wait its records get,
 //! and they are at the destination once that wait has passed. A vended-log pipeline is such a producer — `CreateDelivery`
 //! pairs "exactly one delivery source and one delivery destination", and "a delivery
 //! destination can represent a log group in CloudWatch Logs, an Amazon S3 bucket, a delivery
@@ -22,14 +21,16 @@
 //! Only a cross-service suite can pin this: the sending side is CloudFront's edge over a
 //! private Amazon S3 origin, the pipeline is CloudWatch Logs' own, and the Firehose leg lands in
 //! Amazon S3 only once the stream behind it flushes, under the role IAM holds for it. The
-//! CloudFront crate's `edge_standard_logging_v2` suite pins the fan-out itself over a stream
+//! CloudFront's `edge_standard_logging_v2` suite pins the fan-out itself over a stream
 //! whose hints ask for no wait at all, and the Firehose crate's `buffering_hints` suite pins the
 //! window rule on a producer's own puts; neither states that a record travelling a vended-log
-//! pipeline reaches a destination whose stream asked to hold it for minutes.
+//! pipeline reaches a destination whose stream asked to hold it for a window of its own. What
+//! becomes of the pipeline when one destination's stream asks for MINUTES is the sibling suite
+//! [`super::cloudfront_access_log_join_survives_a_minutes_long_firehose_window`].
 //!
 //! The rows span what the rule generalises over: the `IntervalInSeconds` the destination stream
-//! asks for — the published minimum and three non-zero windows inside the one this emulator
-//! chooses — beside the
+//! asks for — the published minimum and three non-zero windows of seconds the case waits out —
+//! beside the
 //! `SizeInMBs` next to it, none of which two small records come near (the published ranges are
 //! `SizeInMBs` 1..128 and `IntervalInSeconds` 0..900, `smithy_query(query="shape",
 //! shape="SizeInMBs,IntervalInSeconds")`), and the ANSWER each viewer request got (the origin's

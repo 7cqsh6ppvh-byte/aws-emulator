@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A buffering interval INSIDE the window this emulator chooses: it is never shortened — not
+//! A buffering interval of SECONDS: it is never shortened — not
 //! collapsed into the put that opened the buffer, and not traded for a span a reader of the
 //! destination happens to be waiting on.
 //!
@@ -19,9 +19,8 @@
 //! ([`crate::buffering_hints`], [`super::hint_ceiling`], [`super::delivered_listing_entry`],
 //! [`super::interval_is_the_wait`]). Here every window a row asks for is waited out IN FULL, on
 //! each destination member that carries an Amazon S3 location, so the window is read as an
-//! elapsed wait rather than as "nothing yet". What becomes of an interval LONGER than the
-//! window this emulator chooses — the hints being hints it "might choose to use different
-//! values" for — is the sibling suite [`super::window_the_emulator_chooses`].
+//! elapsed wait rather than as "nothing yet". What becomes of an interval of MINUTES is the
+//! sibling suite [`super::long_interval_is_the_whole_wait`].
 //!
 //! No case here sleeps a window out or reads the wall clock. Each destination is read right
 //! after its own put, where its window is still running and it must hold nothing, and is then
@@ -45,11 +44,9 @@ const ONE_SECOND: i64 = 1;
 /// A window of a couple of seconds, inside the same published range.
 const SECONDS: i64 = 2;
 
-/// The longest window this emulator holds a buffer for, in seconds — its own choice, the
-/// buffering parameters being hints ("these options are treated as hints, and therefore
-/// Firehose might choose to use different values when it is optimal", `BufferingHints`). A row
-/// asking for exactly it is the top of the range these cases cover.
-const CHOSEN_WINDOW: i64 = 3;
+/// A window of three seconds, the longest any row here asks for — inside the same published
+/// range.
+const THREE_SECONDS: i64 = 3;
 
 /// How long a row is polled for its object before the case fails: many times the longest window
 /// any row here asks for, so a loaded machine does not fail a delivery the clock would have
@@ -87,7 +84,7 @@ struct Row {
 /// The cases.
 ///
 /// The rows differ along what the rule generalises over: the configured `IntervalInSeconds`
-/// (one second, a couple of seconds, and the longest window this emulator holds a buffer for),
+/// (one second, a couple of seconds, and three seconds),
 /// the `SizeInMBs` beside it (its published minimum 1, the documented default 5 and its
 /// published maximum 128), which destination member carries the hints (the extended Amazon S3
 /// member, the plain one, and the `S3Configuration` every record of an Amazon Redshift
@@ -115,10 +112,10 @@ fn rows() -> Vec<Row> {
             due: Due::AfterItsWholeInterval,
         },
         Row {
-            case: "the longest window this emulator holds a buffer for, on the S3 location of \
-                   an Amazon Redshift destination",
+            case: "a window of three seconds on the S3 location of an Amazon Redshift \
+                   destination",
             member: Member::RedshiftS3,
-            hints: (128, CHOSEN_WINDOW),
+            hints: (128, THREE_SECONDS),
             records: 1,
             filler: 0,
             due: Due::AfterItsWholeInterval,
@@ -126,7 +123,7 @@ fn rows() -> Vec<Row> {
         Row {
             case: "the same window on the extended member, with records far below its size",
             member: Member::ExtendedS3,
-            hints: (128, CHOSEN_WINDOW),
+            hints: (128, THREE_SECONDS),
             records: 3,
             filler: 0,
             due: Due::AfterItsWholeInterval,
@@ -134,7 +131,7 @@ fn rows() -> Vec<Row> {
         Row {
             case: "records crossing the smallest size inside a window of seconds",
             member: Member::ExtendedS3,
-            hints: (1, CHOSEN_WINDOW),
+            hints: (1, THREE_SECONDS),
             records: 2,
             filler: BIG_RECORD_BYTES,
             due: Due::OnItsSize,
@@ -156,7 +153,7 @@ struct Leg {
 }
 
 #[tokio::test]
-async fn an_interval_inside_the_chosen_window_is_the_whole_wait_its_records_get() {
+async fn an_interval_of_seconds_is_the_whole_wait_its_records_get() {
     let emulator = Emulator::new();
     emulator.create_bucket(BUCKET).await;
 

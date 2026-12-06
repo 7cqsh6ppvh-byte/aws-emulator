@@ -16,9 +16,8 @@
 //!
 //! * WHEN — `BufferingHints`, whose `SizeInMBs` and `IntervalInSeconds` decide when a
 //!   buffer is flushed ([`delivery_window`]): the interval a destination asks for is the
-//!   longest its records are held — up to [`MAX_BUFFER_WINDOW`], the window this emulator
-//!   chooses for a longer one, both parameters being hints the service "might choose to use
-//!   different values" for — which is the PERIOD of the stream's own flush cadence
+//!   whole wait its records get, to the second, and the documented default where the
+//!   configuration asks for none — which is the PERIOD of the stream's own flush cadence
 //!   rather than a wait charged to an arrival, so a record that arrives while an interval is
 //!   already running rides the flush that interval ends in and waits only what is left of it
 //!   ([`due_at`]). A buffer that has reached `SizeInMBs` is flushed before the interval
@@ -249,27 +248,6 @@ const DEFAULT_BUFFER_INTERVAL: Duration = Duration::from_secs(300);
 /// `IntervalInSeconds` admits 0, and a zero window would hand a caller a delivery its own
 /// put had not yet returned from.
 pub const FULL_BUFFER_DELIVERY_SPAN: Duration = Duration::from_millis(250);
-
-/// The LONGEST a buffer is held before it is delivered, whatever interval its hints ask for.
-///
-/// The two buffering parameters are HINTS, which the shape that carries them says in as many
-/// words: "Describes hints for the buffering to perform before delivering data to the
-/// destination. These options are treated as hints, and therefore Firehose might choose to
-/// use different values when it is optimal" (`BufferingHints`,
-/// `smithy_query(query="doc",shape="BufferingHints")`). This span is the value this emulator
-/// chooses, and it chooses it because every destination it delivers to is IN THIS PROCESS: a
-/// buffer held for longer saves no request, no byte and no cost, while everything waiting on
-/// the records — the next leg of a vended-log pipeline, a client reading the objects of the
-/// bucket it configured — waits out the whole window for records that are already
-/// deliverable. It is the span this emulator gives a move the clock owes, so a buffer is
-/// still observably held after a put, and a burst of records that arrives inside it is still
-/// delivered as ONE object, which is what buffering is for.
-///
-/// It changes nothing a configuration READS BACK: `DescribeDeliveryStream` reports the
-/// `BufferingHints` the create stated, and the documented defaults where it stated none
-/// (`crate::state::destination_defaults`). An interval SHORTER than this span is the whole
-/// window its destination gets, so a destination asking to be flushed promptly still is.
-pub const MAX_BUFFER_WINDOW: Duration = Duration::from_secs(3);
 
 /// `HttpEndpointRetryOptions$DurationInSeconds` when the configuration names none, and the
 /// same span for every other destination whose buffer is attempted against an endpoint and
@@ -940,14 +918,14 @@ fn buffer_limits(hints: Option<&BufferingHints>) -> (usize, Duration) {
 ///
 /// The configured `IntervalInSeconds` is the window the destination asked for — "buffer
 /// incoming data for the specified period of time, in seconds, before delivering it to the
-/// destination" (`BufferingHints$IntervalInSeconds`) — so that interval is the window its
-/// records are held for, to the second, up to [`MAX_BUFFER_WINDOW`], and
-/// [`DEFAULT_BUFFER_INTERVAL`] is the interval of a destination whose configuration names
-/// none. A buffer that has reached `SizeInMBs` is due at [`FULL_BUFFER_DELIVERY_SPAN`]
-/// instead, whichever interval was configured, because the first of the two conditions
-/// satisfied is what flushes a buffer. That span also floors the window:
-/// `IntervalInSeconds` admits 0, and a zero window would hand a caller a delivery its own
-/// put had not yet returned from.
+/// destination" (`BufferingHints$IntervalInSeconds`) — so that interval is the WHOLE window
+/// its records are held for, to the second and anywhere across that member's published
+/// range, and [`DEFAULT_BUFFER_INTERVAL`] is the interval of a destination whose
+/// configuration names none. Nothing shortens it but the other condition of the same hints:
+/// a buffer that has reached `SizeInMBs` is due at [`FULL_BUFFER_DELIVERY_SPAN`] instead,
+/// whichever interval was configured, because the first of the two conditions satisfied is
+/// what flushes a buffer. That span also floors the window: `IntervalInSeconds` admits 0,
+/// and a zero window would hand a caller a delivery its own put had not yet returned from.
 #[must_use]
 pub fn delivery_window(hints: Option<&BufferingHints>, buffered_bytes: usize) -> Duration {
     let (size, interval) = buffer_limits(hints);
@@ -956,7 +934,7 @@ pub fn delivery_window(hints: Option<&BufferingHints>, buffered_bytes: usize) ->
     } else {
         interval
     };
-    window.clamp(FULL_BUFFER_DELIVERY_SPAN, MAX_BUFFER_WINDOW)
+    window.max(FULL_BUFFER_DELIVERY_SPAN)
 }
 
 /// The bucket name a `BucketARN` names, or `None` when the value carries none.
@@ -4384,32 +4362,32 @@ mod tests {
 
     use super::{
         admissible_program, delivery_window, flush_turn_at_or_after, hadoop_snappy, snappy,
-        BufferingHints, BYTES_PER_MIB, DEFAULT_BUFFER_SIZE_IN_MIB,
-        FULL_BUFFER_DELIVERY_SPAN, MAX_BUFFER_WINDOW, MAX_PROGRAM_CONSTRUCTIONS,
-        MAX_PROGRAM_ITERATIONS, SNAPPY_STREAM_BLOCK_BYTES, SNAPPY_STREAM_MAGIC,
+        BufferingHints, BYTES_PER_MIB, DEFAULT_BUFFER_INTERVAL, DEFAULT_BUFFER_SIZE_IN_MIB,
+        FULL_BUFFER_DELIVERY_SPAN, MAX_PROGRAM_CONSTRUCTIONS, MAX_PROGRAM_ITERATIONS,
+        SNAPPY_STREAM_BLOCK_BYTES, SNAPPY_STREAM_MAGIC,
     };
 
     /// RULE: the window a buffer is held for is the `IntervalInSeconds` its hints ask for, to
-    /// the second, down to the span a buffer that has reached its size is delivered in — which
-    /// is also the floor the shortest interval the member admits gets — and up to
-    /// [`MAX_BUFFER_WINDOW`], the window this emulator chooses for every interval longer than
-    /// it, the one a configuration naming no interval included. A buffer holding at least
-    /// `SizeInMBs` is due in the delivery span whatever interval was asked for, because the
-    /// first of the two conditions satisfied is what flushes a buffer.
+    /// the second and anywhere across that member's published range — the documented default
+    /// where the configuration names no interval — down to the span a buffer that has reached
+    /// its size is delivered in, which is also the floor the shortest interval the member
+    /// admits gets. A buffer holding at least `SizeInMBs` is due in the delivery span whatever
+    /// interval was asked for, because the first of the two conditions satisfied is what
+    /// flushes a buffer.
     #[test]
     fn the_window_is_the_interval_the_hints_ask_for() {
         // (case, the interval the hints ask for in seconds, the bytes the buffer holds, the
         // window the rule gives it). The rows span what the rule generalises over: no hints
         // at all, an interval at each end of the modelled `@range` 0..900 and values across
-        // it — seconds, tens of seconds and minutes, each side of the chosen ceiling — and a
-        // buffer at and past the size threshold.
+        // it — seconds, tens of seconds and minutes — and a buffer at and past the size
+        // threshold.
         let full = DEFAULT_BUFFER_SIZE_IN_MIB * BYTES_PER_MIB;
         let rows: Vec<(&str, Option<i32>, usize, Duration)> = vec![
             (
-                "no hints at all: the interval this emulator chooses",
+                "no hints at all: the documented default interval",
                 None,
                 1,
-                MAX_BUFFER_WINDOW,
+                DEFAULT_BUFFER_INTERVAL,
             ),
             (
                 "the shortest interval the member admits, floored at the delivery span",
@@ -4418,26 +4396,21 @@ mod tests {
                 FULL_BUFFER_DELIVERY_SPAN,
             ),
             ("one second", Some(1), 1, Duration::from_secs(1)),
-            (
-                "the longest interval inside the ceiling",
-                Some(3),
-                1,
-                MAX_BUFFER_WINDOW,
-            ),
-            ("ten seconds", Some(10), 1, MAX_BUFFER_WINDOW),
-            ("half a minute", Some(30), 1, MAX_BUFFER_WINDOW),
-            ("a minute", Some(60), 1, MAX_BUFFER_WINDOW),
+            ("three seconds", Some(3), 1, Duration::from_secs(3)),
+            ("ten seconds", Some(10), 1, Duration::from_secs(10)),
+            ("half a minute", Some(30), 1, Duration::from_secs(30)),
+            ("a minute", Some(60), 1, Duration::from_secs(60)),
             (
                 "the documented default interval stated explicitly",
                 Some(300),
                 1,
-                MAX_BUFFER_WINDOW,
+                DEFAULT_BUFFER_INTERVAL,
             ),
             (
                 "the longest interval the member admits",
                 Some(900),
                 1,
-                MAX_BUFFER_WINDOW,
+                Duration::from_secs(900),
             ),
             (
                 "a buffer at the size threshold, inside the longest interval",
@@ -4464,9 +4437,8 @@ mod tests {
                 "case {case:?}: expected the window {expected:?}, got {window:?}"
             );
             assert!(
-                (FULL_BUFFER_DELIVERY_SPAN..=MAX_BUFFER_WINDOW).contains(&window),
-                "case {case:?}: every window is between the delivery span and the chosen \
-                 ceiling, got {window:?}"
+                window >= FULL_BUFFER_DELIVERY_SPAN,
+                "case {case:?}: no window is shorter than the delivery span, got {window:?}"
             );
         }
     }

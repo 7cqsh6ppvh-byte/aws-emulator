@@ -14,11 +14,11 @@
 //! delivery's own record fields — so the record one request leaves in an Amazon S3 destination
 //! and the one it leaves in a Firehose destination are the same record, joinable on the
 //! identifier the edge handed the viewer. A destination stream holds what it accepted for the
-//! window its `BufferingHints` state — the configured `IntervalInSeconds`, up to the window
-//! this emulator chooses, the two buffering parameters being hints the service "might choose
-//! to use different values" for — so every leg of the pipeline is written into its own
-//! destination while the case runs: the one travelling a stream asking for the shortest window
-//! its member admits, and the one travelling a stream that states no window at all alike.**
+//! window its `BufferingHints` state — the configured `IntervalInSeconds`, or the documented
+//! default of minutes where the configuration states none — so a leg of the pipeline is
+//! written into its own destination once that window has passed and not before: the one
+//! travelling a stream asking for the shortest window its member admits is in its bucket while
+//! the case runs, and the one travelling a stream that states no window at all is still held.**
 //!
 //! Why this suite is on a STARTED emulator rather than on a router a test assembles. The rule is
 //! about an address a client was HANDED: on the emulator a customer runs, the distribution's
@@ -40,8 +40,8 @@
 //! granting only `s3:GetObject` refuses rather than disclosing) — the two KINDS of destination
 //! the one delivery source fans out to, and the window each destination stream asks to hold its
 //! records for before writing them into its own destination (the shortest its member admits,
-//! and none stated at all, which is the documented default of minutes and is therefore the
-//! window this emulator chooses for it).
+//! and none stated at all, which is the documented default of minutes and so a window that
+//! outlasts the case).
 //!
 //! The pipeline is wired in the Region a CloudFront delivery source lives in, while the origin
 //! and the viewer traffic are in another Region, which is the position a client of a global
@@ -121,11 +121,14 @@ struct Stream {
     /// altogether, which is the documented defaults ("The default value is 5", "The default
     /// value is 300").
     hints: Option<(i64, i64)>,
+    /// Whether this stream is still HOLDING what it accepted while the case runs, which is what
+    /// a window of minutes means for a consumer of its destination.
+    held: bool,
 }
 
 /// The destination streams: the shortest window the member admits, and no window stated at all,
-/// which is the documented default of 300 s — minutes away, so that stream is delivered on the
-/// window this emulator chooses for it. The published range of `IntervalInSeconds` is 0..900
+/// which is the documented default of 300 s — minutes away, so that stream is still holding its
+/// records when the other has delivered. The published range of `IntervalInSeconds` is 0..900
 /// (`smithy_query(query="shape",shape="SizeInMBs,IntervalInSeconds")`); what the window rule
 /// itself does with each value is the Firehose crate's `buffering_hints` suite.
 fn streams() -> Vec<Stream> {
@@ -133,11 +136,13 @@ fn streams() -> Vec<Stream> {
         Stream {
             case: "a destination stream asking for the shortest window its member admits",
             hints: Some((1, 0)),
+            held: false,
         },
         Stream {
             case: "a destination stream stating no window at all, so the documented default \
                    stands",
             hints: None,
+            held: true,
         },
     ]
 }
@@ -284,6 +289,9 @@ fn a_started_emulators_published_edge_address_feeds_every_vended_log_destination
         prefix: "AWSLogs/".to_string(),
         gzipped: true,
     }];
+    // Whether each leg above is still holding its records while the case runs, in the same
+    // order: the bucket destination is not.
+    let mut still_holding: Vec<bool> = vec![false];
     let mut wiring: Vec<(&'static str, String, &'static str)> = vec![(
         "the destination bucket",
         format!("arn:aws:s3:::{VENDED_BUCKET}"),
@@ -327,6 +335,7 @@ fn a_started_emulators_published_edge_address_feeds_every_vended_log_destination
             prefix,
             gzipped: false,
         });
+        still_holding.push(stream.held);
         streams_created.push(name);
     }
 
@@ -441,11 +450,15 @@ fn a_started_emulators_published_edge_address_feeds_every_vended_log_destination
         "expected one identifier per served request, got {request_ids:?}"
     );
 
-    // And every destination holds one record per served request,
+    // And every destination whose window the case waits out holds one record per served
+    // request,
     // carrying exactly the fields the deliveries were created with — the same record in both,
     // joinable on the identifier the edge handed the viewer.
     let mut joined: Vec<Vec<Value>> = Vec::new();
-    for leg in &legs {
+    for (leg, holding) in legs.iter().zip(still_holding.iter()) {
+        if *holding {
+            continue;
+        }
         let held = records_until(&started, leg, table.len());
         assert_eq!(
             held.len(),
@@ -498,6 +511,23 @@ fn a_started_emulators_published_edge_address_feeds_every_vended_log_destination
         assert_eq!(
             ordered, &joined[0],
             "the record one request leaves in each destination is the same record, got {joined:?}"
+        );
+    }
+
+    // And the destination of the stream that stated no window at all is still holding its
+    // records now that the others are in: the documented default is minutes, and a window of
+    // minutes is the whole wait its records get.
+    for (leg, holding) in legs.iter().zip(still_holding.iter()) {
+        if !*holding {
+            continue;
+        }
+        let still = records(&started, leg);
+        assert!(
+            still.is_empty(),
+            "case {:?}: a window of minutes is still running once every other destination has \
+             its records, got {still:?}; the log:\n{}",
+            leg.case,
+            started.log()
         );
     }
 }

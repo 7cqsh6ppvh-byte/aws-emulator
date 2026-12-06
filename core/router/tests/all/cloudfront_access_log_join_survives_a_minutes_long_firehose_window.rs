@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! STANDARD LOGGING v2 into a Firehose delivery destination whose stream asks to hold its
-//! records for MINUTES: the join a consumer makes across the pipeline's destinations survives
-//! it, because that window is a hint and nothing waits out the minutes it names.
+//! records for MINUTES: the join a consumer makes across the pipeline's other destinations
+//! survives it, because that window holds up nothing but the destination that asked for it.
 //!
 //! RULE: `BufferingHints$IntervalInSeconds` is how long a destination's records are held before
 //! they are written — "buffer incoming data for the specified period of time, in seconds,
-//! before delivering it to the destination" — and the buffering parameters are hints: "these
-//! options are treated as hints, and therefore Firehose might choose to use different values
-//! when it is optimal" (`BufferingHints`), so an interval longer than the window this emulator
-//! chooses gets that window. A delivery destination is served
+//! before delivering it to the destination" — counted from the instant the buffer opened, with
+//! the documented default where the configuration states none ("The default value is 300"), so
+//! the interval a stream asks for is the whole wait its records get. A delivery destination is
+//! served
 //! INDEPENDENTLY of every other destination of the same source: `CreateDelivery` pairs "exactly
 //! one delivery source and one delivery destination", and a delivery destination "can represent
 //! a log group in CloudWatch Logs, an Amazon S3 bucket, a delivery stream in Firehose, or
@@ -17,8 +17,8 @@
 //! exactly the delivery's own `recordFields` in each destination, written there as soon as that
 //! destination's own buffering allows and no sooner: the bucket destination holds it at once, a
 //! destination whose stream asked for a window of seconds holds it once that window has passed,
-//! and a destination whose stream asked for minutes holds it once the window this emulator
-//! chose for it has — none of which holds up the edge or any other leg. The records of one
+//! and a destination whose stream asked for minutes is still holding its buffer then — none of
+//! which holds up the edge or any other leg. The records of one
 //! request carry the same `x-edge-request-id`
 //! ("an encrypted string that uniquely identifies a request", the value the edge handed the
 //! viewer as `X-Amz-Cf-Id`) in every destination that holds them, so the copy the S3 destination
@@ -46,7 +46,8 @@
 //!
 //! No case sleeps a window out or reads the wall clock. Every wait here is open-handed and waits
 //! on the condition: the stream reaching `ACTIVE`, the distribution reaching `Deployed`, each
-//! destination holding its records.
+//! destination whose window the case waits out holding its records — and what says a
+//! minutes-long window is still running is the reading taken once those are in.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -98,6 +99,9 @@ struct Row {
     /// altogether, which is the documented defaults ("The default value is 5", "The default
     /// value is 300").
     hints: Option<(i64, i64)>,
+    /// Whether this destination is STILL holding its records once the destinations whose
+    /// windows the case waits out have theirs: a window of minutes outlasts the case.
+    held: bool,
 }
 
 /// The rows: the windows a case can wait out, beside every window a client can ask for that no
@@ -107,26 +111,32 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a window of one second under the smallest size the member admits",
             hints: Some((1, 1)),
+            held: false,
         },
         Row {
             case: "a window of a few seconds under the documented default size",
             hints: Some((5, 3)),
+            held: false,
         },
         Row {
             case: "a window of a minute under the smallest size the member admits",
             hints: Some((1, 60)),
+            held: true,
         },
         Row {
             case: "the documented defaults stated explicitly",
             hints: Some((5, 300)),
+            held: true,
         },
         Row {
             case: "no BufferingHints member at all, so the documented default stands unstated",
             hints: None,
+            held: true,
         },
         Row {
             case: "the longest window the member admits, under the largest size it admits",
             hints: Some((128, 900)),
+            held: true,
         },
     ]
 }
@@ -284,7 +294,8 @@ async fn a_minutes_long_window_is_not_the_wait_the_joined_records_get() {
 
     // One delivery per leg: the bucket destination, and one Firehose destination per row. Every
     // destination is read once its own buffering has made the records readable — the bucket at
-    // once, each stream once the window it was given has passed.
+    // once, each stream once the window it asked for has passed, which for a window of minutes
+    // is not while the case runs.
     let mut legs: Vec<Leg> = vec![Leg {
         case: "the destination bucket",
         bucket: VENDED_BUCKET.to_string(),
@@ -292,6 +303,9 @@ async fn a_minutes_long_window_is_not_the_wait_the_joined_records_get() {
         prefix: format!("AWSLogs/{account}/cloudfront/"),
         gzipped: true,
     }];
+    // Whether each leg above is still holding its records while the case runs, in the same
+    // order: the bucket destination is not.
+    let mut still_holding: Vec<bool> = vec![false];
     let mut wiring: Vec<(&'static str, String, &'static str)> = vec![(
         "the destination bucket",
         format!("arn:aws:s3:::{VENDED_BUCKET}"),
@@ -337,6 +351,7 @@ async fn a_minutes_long_window_is_not_the_wait_the_joined_records_get() {
             prefix,
             gzipped: false,
         });
+        still_holding.push(row.held);
     }
     for (index, (leg_case, resource, kind)) in wiring.iter().enumerate() {
         let (status, answered) = logs(
@@ -425,11 +440,15 @@ async fn a_minutes_long_window_is_not_the_wait_the_joined_records_get() {
         "case {case:?}: expected one identifier per served request, got {request_ids:?}"
     );
 
-    // Every destination holds one record per served request — the
-    // bucket at once, and each stream's own destination once the window that stream was given
-    // has passed, whether that is the one it asked for or the one this emulator chose for it.
+    // Every destination whose window the case waits out holds one record per served request —
+    // the bucket at once, and each such stream's own destination once that window has passed.
     let mut joined: BTreeMap<&str, Vec<BTreeMap<String, String>>> = BTreeMap::new();
-    for leg in &legs {
+    let mut joining = 0_usize;
+    for (leg, holding) in legs.iter().zip(still_holding.iter()) {
+        if *holding {
+            continue;
+        }
+        joining += 1;
         let held = records_until(&setup, leg, served.len()).await;
         assert_eq!(
             held.len(),
@@ -479,20 +498,40 @@ async fn a_minutes_long_window_is_not_the_wait_the_joined_records_get() {
         }
     }
 
+    // And every destination whose stream asked for minutes is still holding its records now
+    // that those are in: the interval such a stream asked for is the whole wait its records
+    // get, and it held up no other leg of the pipeline.
+    for (leg, holding) in legs.iter().zip(still_holding.iter()) {
+        if !*holding {
+            continue;
+        }
+        let still = records(&setup, leg).await;
+        assert!(
+            still.is_empty(),
+            "case {:?}: a window of minutes is still running once every other destination has \
+             its records, got {still:?}",
+            leg.case
+        );
+    }
+
     // And the copy each destination holds of one request is the SAME record, which is what a
     // consumer joining the two destinations on the edge request id reads.
     for request in &served {
         let copies = joined.remove(request.case).unwrap_or_default();
         assert_eq!(
             copies.len(),
-            legs.len(),
-            "case {:?}: expected the record of this request in every destination ({}), got \
-             {copies:?}",
+            joining,
+            "case {:?}: expected the record of this request in every destination the case waits \
+             out ({joining}), got {copies:?}",
             request.case,
-            legs.len()
         );
         let first = copies.first().cloned().unwrap_or_default();
-        for (leg, copy) in legs.iter().zip(copies.iter()) {
+        let joined_legs = legs
+            .iter()
+            .zip(still_holding.iter())
+            .filter(|(_, holding)| !**holding)
+            .map(|(leg, _)| leg);
+        for (leg, copy) in joined_legs.zip(copies.iter()) {
             assert_eq!(
                 *copy, first,
                 "case {:?} ({}): every destination's copy of one request is the same record, \
