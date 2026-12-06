@@ -68,16 +68,12 @@ pub fn resolve_resource_arn(
     request_region: &str,
 ) -> Result<TaggedResource, RequestError> {
     let invalid = || invalid_resource_arn(resource_arn);
-    // `arn`, partition, service, region, account, resource — the resource field is
-    // the last one and may itself carry `/`, so the split stops at six.
-    let fields: Vec<&str> = resource_arn.splitn(6, ':').collect();
-    let (partition, service, region, resource) = match fields.as_slice() {
-        ["arn", partition, service, region, _account, resource] => {
-            (*partition, *service, *region, *resource)
-        }
-        _ => return Err(invalid()),
-    };
-    if partition.is_empty() || service != "dynamodb" || region.is_empty() {
+    let ArnFields {
+        partition,
+        region,
+        resource,
+    } = arn_fields(resource_arn).ok_or_else(invalid)?;
+    if partition.is_empty() || region.is_empty() {
         return Err(invalid());
     }
     let path = resource.strip_prefix("table/").ok_or_else(invalid)?;
@@ -114,6 +110,54 @@ pub fn resolve_resource_arn(
     })
 }
 
+/// The fields of a value spelled as an ARN OF THIS SERVICE: its partition, the region it
+/// addresses and its resource field. `None` when the value cannot be read as one at all —
+/// too few or too many fields, or another service's namespace.
+///
+/// The one reading of those fields, so the resolution above and the classification of a
+/// value it refuses ([`invalid_resource_arn_message`]) part the same value the same way.
+struct ArnFields<'a> {
+    partition: &'a str,
+    region: &'a str,
+    resource: &'a str,
+}
+
+/// Read those fields off `resource_arn`.
+fn arn_fields(resource_arn: &str) -> Option<ArnFields<'_>> {
+    // `arn`, partition, service, region, account, resource — the resource field is the last
+    // one and may itself carry `/`, so the split stops at six.
+    let fields: Vec<&str> = resource_arn.splitn(6, ':').collect();
+    match fields.as_slice() {
+        ["arn", partition, "dynamodb", region, _account, resource] => Some(ArnFields {
+            partition,
+            region,
+            resource,
+        }),
+        _ => None,
+    }
+}
+
+/// Whether `resource_arn` READS AS A TABLE ARN of this service — the resource kind this
+/// surface's selector is named after — whatever endpoint that table would belong to and
+/// whether or not the name it carries is one a table may have.
+///
+/// A value whose resource field is `table/<segment>` with a segment no longer than the
+/// maximum a DynamoDB table name may have ([`MAX_TABLE_NAME_LENGTH`], the
+/// `CreateTable$TableName` doc's own bound) is such an ARN: a table ARN is what it is, and
+/// what can be wrong with it is which table it names. A value padded past that maximum is
+/// no table ARN at all, because no table could ever be addressed by it, and neither is a
+/// sub-resource ARN (`…/stream/<label>`, `…/index/<i>`): the kind of resource it names is
+/// not a table's.
+fn reads_as_a_table_arn(resource_arn: &str) -> bool {
+    let Some(fields) = arn_fields(resource_arn) else {
+        return false;
+    };
+    let Some(name) = fields.resource.strip_prefix("table/") else {
+        return false;
+    };
+    !name.contains('/') && name.chars().count() <= MAX_TABLE_NAME_LENGTH
+}
+
 /// The `ResourceNotFoundException` message an ARN-ADDRESSED operation answers with.
 ///
 /// The tagging surface and the resource-policy surface carry no `TableName`: the
@@ -133,17 +177,23 @@ pub fn resource_arn_not_found(resource_arn: &str) -> RequestError {
 /// broke.
 ///
 /// This is an INPUT refusal, not a lookup miss: a value that is not an ARN this
-/// service can address names no resource whose existence could be checked. Two rules
+/// service can address names no resource whose existence could be checked. Three rules
 /// can be broken, and the message states the one that was:
 ///
 /// * a value that is NOT AN ARN AT ALL — it does not begin with the `arn:` every ARN
 ///   begins with — is refused by that rule, with the value the request carried, so a
-///   caller that sent a bare resource name is told what the member takes;
-/// * an ARN that is well formed but addresses no resource of this endpoint (another
-///   service, partition, account or region, or a sub-resource no tag set is held for) is
-///   refused as the ARN it is not — a value this surface can read no addressable DynamoDB
-///   resource out of — because the value IS an ARN and the rule it broke is which resource
-///   it names.
+///   caller that sent a bare resource name is told what the member takes
+///   ([`not_an_arn_message`]);
+/// * a value that READS AS A TABLE ARN of this service ([`reads_as_a_table_arn`]) and
+///   addresses no table of this endpoint — its partition, account or region is not this
+///   one's, or the name it carries is not one a table may have — is refused as the
+///   `TableArn` it failed as ([`invalid_resource_arn_input_message`]): the value took the
+///   shape of this surface's own selector, so what a caller has to correct is WHICH table
+///   it names, and the refusal says the ARN is correctable rather than foreign;
+/// * every other ARN — another service's, a resource field in no form this service mints,
+///   a sub-resource a tag set is not held for — is refused as the ARN it is not, a value
+///   this surface can read no addressable DynamoDB resource out of
+///   ([`not_a_dynamodb_resource_arn_message`]).
 pub fn invalid_resource_arn(resource_arn: &str) -> RequestError {
     RequestError::Validation(invalid_resource_arn_message(resource_arn))
 }
@@ -152,21 +202,40 @@ pub fn invalid_resource_arn(resource_arn: &str) -> RequestError {
 /// member's own bounds are declared by the model, so the validating walk can reach the
 /// value before any handler does, and `src/service.rs` restates the refusal from here
 /// rather than letting the walk's clause stand (see its `SELF_CHECKED_MEMBER_OPERATIONS`).
-///
-/// A value that IS spelled as an ARN is refused by the sentence this service states for a
-/// `ResourceArn` it cannot read a DynamoDB resource out of
-/// ([`not_a_dynamodb_resource_arn_message`]), which is the sentence the resource-POLICY
-/// surface states for the same class — the two ARN-addressed surfaces word that rule from
-/// one place rather than two.
 pub fn invalid_resource_arn_message(resource_arn: &str) -> String {
-    if resource_arn.starts_with(ARN_PREFIX) {
-        not_a_dynamodb_resource_arn_message(resource_arn)
-    } else {
-        format!(
-            "One or more parameter values were invalid: ARNs must start with '{ARN_PREFIX}': \
-             {resource_arn}"
-        )
+    if !resource_arn.starts_with(ARN_PREFIX) {
+        return not_an_arn_message(resource_arn);
     }
+    if reads_as_a_table_arn(resource_arn) {
+        return invalid_resource_arn_input_message(resource_arn);
+    }
+    not_a_dynamodb_resource_arn_message(resource_arn)
+}
+
+/// The sentence a value that is NO ARN AT ALL is refused with, whichever ARN-addressed
+/// surface it was sent to ([`super::resolve_policy_resource_arn`] states it too): the rule
+/// every ARN keeps, over the value the request carried.
+///
+/// Fixed text up to the value, which is echoed exactly as it was sent — a request that
+/// carried the empty string is told the rule with nothing after it.
+pub fn not_an_arn_message(resource_arn: &str) -> String {
+    format!(
+        "One or more parameter values were invalid: ARNs must start with '{ARN_PREFIX}': \
+         {resource_arn}"
+    )
+}
+
+/// The whole message a `ResourceArn` that reads as a table ARN of this service and
+/// addresses no table of this endpoint is refused with: the class sentence of the ARN kind
+/// the member was read as ([`INVALID_TABLE_ARN`]), then the member the value arrived in and
+/// the value itself.
+///
+/// Fixed text `Invalid TableArn: Invalid ResourceArn provided as input ` whichever way the
+/// value failed to address a table — a name outside the form a table name takes, or a
+/// partition, account or Region that is not the one this endpoint answers for; the single
+/// variable part is the `ResourceArn` as the request spelled it.
+fn invalid_resource_arn_input_message(resource_arn: &str) -> String {
+    format!("{INVALID_TABLE_ARN}: Invalid ResourceArn provided as input {resource_arn}")
 }
 
 /// The CLASS sentence a `ResourceArn` the TAGGING surface cannot read as an ARN of a

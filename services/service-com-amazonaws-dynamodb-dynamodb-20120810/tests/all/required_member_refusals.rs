@@ -780,13 +780,19 @@ async fn a_resource_arn_that_is_not_an_arn_is_refused_by_that_rule() {
 
     // A value that IS an ARN and still addresses no resource of this endpoint is refused
     // by the rule its ARN broke. Each surface words that over the resources IT addresses —
-    // a table for the tagging surface, which states one sentence for every such value, and
-    // "a table or stream" (the `PutResourcePolicy` doc) for the policy surface, which says
-    // which of its three rules was broken — so the two sentences are asserted side by side.
+    // a table for the tagging surface, which tells a value it READ AS A TABLE ARN that the
+    // `TableArn` it was given names no table and every other value that it is no DynamoDB
+    // resource ARN, and "a table or stream" (the `PutResourcePolicy` doc) for the policy
+    // surface, which says which of its three rules was broken — so the two sentences are
+    // asserted side by side.
     let arn_shaped = [
         (
             "an ARN of another service",
             format!("arn:aws:sqs:{REGION}:{ACCOUNT}:Addressed"),
+            format!(
+                "One or more parameter values were invalid: Provided Arn is not a DynamoDB \
+                 resource arn: arn:aws:sqs:{REGION}:{ACCOUNT}:Addressed"
+            ),
             format!(
                 "One or more parameter values were invalid: Provided Arn is not a DynamoDB \
                  resource arn: arn:aws:sqs:{REGION}:{ACCOUNT}:Addressed"
@@ -800,6 +806,10 @@ async fn a_resource_arn_that_is_not_an_arn_is_refused_by_that_rule() {
                  table or stream is accepted. Provided resource arn: arn:aws:dynamodb:{REGION}:\
                  {ACCOUNT}:table/Addressed/index/by-rank"
             ),
+            format!(
+                "One or more parameter values were invalid: Provided Arn is not a DynamoDB \
+                 resource arn: arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/Addressed/index/by-rank"
+            ),
         ),
         (
             "an ARN of another region",
@@ -808,18 +818,19 @@ async fn a_resource_arn_that_is_not_an_arn_is_refused_by_that_rule() {
                 "One or more parameter values were invalid: Invalid resource Arn: \
                  arn:aws:dynamodb:eu-west-1:{ACCOUNT}:table/Addressed"
             ),
+            format!(
+                "Invalid TableArn: Invalid ResourceArn provided as input \
+                 arn:aws:dynamodb:eu-west-1:{ACCOUNT}:table/Addressed"
+            ),
         ),
     ];
-    for (case, value, policy_refusal) in &arn_shaped {
+    for (case, value, policy_refusal, tag_refusal) in &arn_shaped {
         for (operation, body) in arn_addressed(value) {
             let (code, stated) = refusal(&router, case, operation, body).await;
             let expected = if operation.ends_with("ResourcePolicy") {
                 policy_refusal.clone()
             } else {
-                format!(
-                    "One or more parameter values were invalid: Provided Arn is not a \
-                     DynamoDB resource arn: {value}"
-                )
+                tag_refusal.clone()
             };
             assert_eq!(
                 (code.as_str(), stated.as_str()),

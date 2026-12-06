@@ -573,10 +573,10 @@ pub fn resolve_policy_resource_arn(
         || RequestError::Validation(not_a_dynamodb_resource_arn_message(resource_arn));
     let unsupported = || RequestError::Validation(only_table_or_stream_message(resource_arn));
     // A value that is not an ARN at all is refused by THAT rule, whichever ARN-addressed
-    // surface it was sent to ([`invalid_resource_arn`]): a caller that sent a bare
+    // surface it was sent to ([`not_an_arn_message`]): a caller that sent a bare
     // resource name is told what the member takes.
     if !resource_arn.starts_with(ARN_PREFIX) {
-        return Err(invalid_resource_arn(resource_arn));
+        return Err(RequestError::Validation(not_an_arn_message(resource_arn)));
     }
     // `arn`, partition, service, region, account, resource — the resource field is the
     // last one and may itself carry `/`, so the split stops at six.

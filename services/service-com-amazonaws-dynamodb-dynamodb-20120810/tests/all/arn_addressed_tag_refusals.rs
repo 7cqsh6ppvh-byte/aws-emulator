@@ -13,7 +13,9 @@
 //!    request is signed for. A value that is not (malformed, another service, a
 //!    sub-resource, another region, another account) names no resource whose existence
 //!    could be checked, so it is an input failure: HTTP 400 `ValidationException`,
-//!    worded over the value the request carried. Only an in-scope ARN reaches the
+//!    worded over the value the request carried and over the CLASS it failed as — a
+//!    value read as a table ARN whose table it cannot address, or a value no DynamoDB
+//!    resource ARN could be read from at all. Only an in-scope ARN reaches the
 //!    lookup, where a table that is not there is HTTP 400 `ResourceNotFoundException`
 //!    naming the `ResourceArn` MEMBER and echoing what was sent — never a table name
 //!    derived from it, which no member of such a request carries.
@@ -172,18 +174,22 @@ async fn a_resource_arn_outside_this_endpoint_s_scope_is_an_input_refusal_naming
     // `tests/all/required_member_refusals.rs` drives it.
     //
     // The two surfaces address different resources, so each says which of its own rules the
-    // value broke: the TAGGING surface takes a table ARN and nothing deeper, and states one
-    // sentence — the value is not a DynamoDB resource ARN it can address — while the
-    // resource-POLICY surface takes "a table or stream" (the `PutResourcePolicy` doc) and
-    // says which of three rules the value broke: no DynamoDB resource can be read from it at
-    // all, it names a DynamoDB resource this surface does not attach policies to, or it is
-    // not a resource of this endpoint.
+    // value broke: the TAGGING surface takes a table ARN and nothing deeper, and says
+    // whether the value was READ AS ONE — a value spelled as a table ARN of this service,
+    // whose name segment is no longer than a table name may be, is told that the `TableArn`
+    // it carried names no table, while a value no table ARN could be read from is told it is
+    // not a DynamoDB resource ARN at all — while the resource-POLICY surface takes "a table
+    // or stream" (the `PutResourcePolicy` doc) and says which of three rules the value
+    // broke: no DynamoDB resource can be read from it at all, it names a DynamoDB resource
+    // this surface does not attach policies to, or it is not a resource of this endpoint.
     let unreadable = |arn: &str| {
         format!(
             "One or more parameter values were invalid: Provided Arn is not a DynamoDB \
              resource arn: {arn}"
         )
     };
+    let invalid_table_arn =
+        |arn: &str| format!("Invalid TableArn: Invalid ResourceArn provided as input {arn}");
     let unsupported = |arn: &str| {
         format!(
             "One or more parameter values were invalid: Invalid resource arn provided, only \
@@ -192,20 +198,31 @@ async fn a_resource_arn_outside_this_endpoint_s_scope_is_an_input_refusal_naming
     };
     let out_of_scope =
         |arn: &str| format!("One or more parameter values were invalid: Invalid resource Arn: {arn}");
-    let cases: Vec<(&str, String, String)> = vec![
+    let cases: Vec<(&str, String, String, String)> = vec![
         {
             let arn = format!("arn:aws:dynamodb:{REGION}:table/scoped-table");
-            ("an ARN with too few fields", arn.clone(), out_of_scope(&arn))
+            (
+                "an ARN with too few fields",
+                arn.clone(),
+                unreadable(&arn),
+                out_of_scope(&arn),
+            )
         },
         {
             let arn = format!("arn:aws:sqs:{REGION}:{ACCOUNT}:scoped-table");
-            ("an ARN of another service", arn.clone(), unreadable(&arn))
+            (
+                "an ARN of another service",
+                arn.clone(),
+                unreadable(&arn),
+                unreadable(&arn),
+            )
         },
         {
             let arn = format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:backup/scoped-table");
             (
                 "an ARN naming another resource type",
                 arn.clone(),
+                unreadable(&arn),
                 unreadable(&arn),
             )
         },
@@ -215,22 +232,34 @@ async fn a_resource_arn_outside_this_endpoint_s_scope_is_an_input_refusal_naming
                 "an ARN with no resource type",
                 arn.clone(),
                 unreadable(&arn),
+                unreadable(&arn),
             )
         },
         {
             let arn = format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/scoped-table/index/by-env");
-            ("an index sub-resource ARN", arn.clone(), unsupported(&arn))
+            (
+                "an index sub-resource ARN",
+                arn.clone(),
+                unreadable(&arn),
+                unsupported(&arn),
+            )
         },
         {
             let arn =
                 format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/scoped-table/backup/01-abcdef12");
-            ("a backup sub-resource ARN", arn.clone(), unsupported(&arn))
+            (
+                "a backup sub-resource ARN",
+                arn.clone(),
+                unreadable(&arn),
+                unsupported(&arn),
+            )
         },
         {
             let arn = format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/scoped-table/");
             (
                 "a trailing slash after the table name",
                 arn.clone(),
+                unreadable(&arn),
                 unreadable(&arn),
             )
         },
@@ -239,6 +268,7 @@ async fn a_resource_arn_outside_this_endpoint_s_scope_is_an_input_refusal_naming
             (
                 "a table name below the documented minimum length",
                 arn.clone(),
+                invalid_table_arn(&arn),
                 unreadable(&arn),
             )
         },
@@ -247,28 +277,61 @@ async fn a_resource_arn_outside_this_endpoint_s_scope_is_an_input_refusal_naming
             (
                 "a table name outside the documented pattern",
                 arn.clone(),
+                invalid_table_arn(&arn),
+                unreadable(&arn),
+            )
+        },
+        {
+            let arn = format!(
+                "arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{}",
+                "z".repeat(256)
+            );
+            (
+                "a table name past the documented maximum length",
+                arn.clone(),
+                unreadable(&arn),
                 unreadable(&arn),
             )
         },
         {
             let arn = format!("arn:aws:dynamodb::{ACCOUNT}:table/scoped-table");
-            ("an ARN with no region", arn.clone(), out_of_scope(&arn))
+            (
+                "an ARN with no region",
+                arn.clone(),
+                invalid_table_arn(&arn),
+                out_of_scope(&arn),
+            )
         },
         {
             let arn = format!("arn:aws:dynamodb:{OTHER_REGION}:{ACCOUNT}:table/scoped-table");
-            ("an ARN of another region", arn.clone(), out_of_scope(&arn))
+            (
+                "an ARN of another region",
+                arn.clone(),
+                invalid_table_arn(&arn),
+                out_of_scope(&arn),
+            )
         },
         {
             let arn = format!("arn:aws:dynamodb:{REGION}:111111111111:table/scoped-table");
-            ("an ARN of another account", arn.clone(), out_of_scope(&arn))
+            (
+                "an ARN of another account",
+                arn.clone(),
+                invalid_table_arn(&arn),
+                out_of_scope(&arn),
+            )
         },
         {
             let arn = format!("arn:aws-cn:dynamodb:{REGION}:{ACCOUNT}:table/scoped-table");
-            ("an ARN of another partition", arn.clone(), out_of_scope(&arn))
+            (
+                "an ARN of another partition",
+                arn.clone(),
+                invalid_table_arn(&arn),
+                out_of_scope(&arn),
+            )
         },
     ];
 
-    for (case, resource_arn, policy_refusal) in &cases {
+    for (case, resource_arn, tag_refusal, policy_refusal) in &cases {
         for (operation, body) in tag_addressed(resource_arn) {
             let (status, answered) = call_in(&router, REGION, operation, body).await;
             assert_eq!(
@@ -278,9 +341,9 @@ async fn a_resource_arn_outside_this_endpoint_s_scope_is_an_input_refusal_naming
                  {resource_arn:?}, got {status} with {answered}"
             );
             assert_eq!(
-                message(&answered),
-                unreadable(resource_arn),
-                "case {case:?} on {operation}: the refusal names the submitted value, got {}",
+                &message(&answered),
+                tag_refusal,
+                "case {case:?} on {operation}: expected {tag_refusal:?}, got {}",
                 message(&answered)
             );
         }
