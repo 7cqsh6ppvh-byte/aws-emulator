@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListChannelsModeratedByAppInstanceUser
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListChannelsModeratedByAppInstanceUser`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListChannelsModeratedByAppInstanceUser::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Pages the channels ONE app instance identity MODERATES — every channel this service
+//! holds a moderator record of that identity on — ordered by channel ARN so successive
+//! pages agree. The identity is the one `AppInstanceUserArn` names, and the caller itself
+//! when the request names none; reading ANOTHER identity's moderated channels is reserved
+//! for an administrator of that identity's app instance, as the model states on the
+//! operation. Each row carries the channel's own summary, which is every member the
+//! modelled summary shape has. Reporting only — it writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -158,20 +157,182 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListChannelsModeratedByAppInstanceUser` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListChannelsModeratedByAppInstanceUserErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListChannelsModeratedByAppInstanceUser"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListChannelsModeratedByAppInstanceUserErrorModeled::ServiceFailureException(
+                ServiceFailureException {
+                    code: Some("ServiceFailure".to_string()),
+                    message: Some("the channel store is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        // Every ARN this request carries must name the KIND of resource its member
+        // addresses, before any identity is resolved: the `ChimeArn` pattern says only
+        // that a value is an ARN, so an `AppInstanceUserArn` that names no app instance
+        // identity — or an `x-amz-chime-bearer` that names none — is refused on the INPUT
+        // rather than answered with the empty page an identity that moderates nothing
+        // owes.
+        if let Some(refusal) = crate::state::input_arn_refusal(&[
+            crate::state::ArnMember::Bearer(Some(&input.chime_bearer)),
+        ]) {
+            return Err(input_arn_refused(refusal));
+        }
+        if let Some(user_arn) = input.app_instance_user_arn.as_deref() {
+            if let Some(refusal) =
+                crate::state::input_arn_refusal(&[crate::state::ArnMember::Identity(user_arn)])
+            {
+                return Err(input_arn_refused(refusal));
+            }
+        }
+
+        // The listing is answered for the identity the request names, and for the CALLER
+        // when it names none: the member is modelled optional, and the one identity every
+        // request carries is the bearer.
+        let moderator = input
+            .app_instance_user_arn
+            .as_deref()
+            .unwrap_or(&input.chime_bearer);
+        // The model states the rule on the operation: only an `AppInstanceAdmin` may call
+        // it with a user ARN that is not its own. The role is granted over an APP
+        // INSTANCE — the one that owns the identity being read — and recorded by the
+        // Chime SDK Identity service in the family's shared directory, so this service
+        // reads it there rather than measuring it.
+        if moderator != input.chime_bearer {
+            let directory = crate::state::app_instance_admins(&*self.engine).ok_or_else(|| {
+                ListChannelsModeratedByAppInstanceUserErrorModeled::ServiceFailureException(
+                    ServiceFailureException {
+                        code: Some("ServiceFailure".to_string()),
+                        message: Some("the AppInstanceAdmin directory is unavailable".to_string()),
+                    },
+                )
+            })?;
+            let administers =
+                crate::state::owning_app_instance(moderator).is_some_and(|instance| {
+                    directory.lock().administers(instance, &input.chime_bearer)
+                });
+            if !administers {
+                return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
+            }
+        }
+
+        // `MaxResults` is modelled `range 1..50`; an omitted page size takes that
+        // maximum, so a caller that asks for no size still gets a bounded page.
+        let requested = input.max_results.unwrap_or(MAX_RESULTS_MAX);
+        if !(1..=MAX_RESULTS_MAX).contains(&requested) {
+            return Err(bad_request(format!(
+                "MaxResults must be between 1 and {MAX_RESULTS_MAX}; got {requested}"
+            )));
+        }
+        let page_size = usize::try_from(requested).unwrap_or(0);
+
+        let store = state.lock();
+        let token_key = store.page_token_key();
+        // One stable ordered view of the channels this identity moderates: a `HashMap` has
+        // no order of its own, so the channel ARN — unique per channel, and carrying at
+        // most one moderator record of this identity — is what makes successive pages
+        // agree. Moderation is held independently of membership, so a channel is in this
+        // view exactly while the moderator record `CreateChannelModerator` wrote is there
+        // and `DeleteChannelModerator` has not removed it.
+        let mut view: Vec<&crate::state::ChannelRecord> = store
+            .channels
+            .values()
+            .filter(|channel| channel.is_moderator(moderator))
+            .collect();
+        view.sort_by(|left, right| left.arn.cmp(&right.arn));
+
+        // A `NextToken` names the last channel of the previous page, so this page resumes
+        // at the one after it in THIS ordered view.
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                let cursor = crate::state::decode_next_token(token_key, token)
+                    .map_err(|refusal| unresolvable_next_token(Self::NAME, &refusal))?;
+                view.iter()
+                    .position(|channel| channel.arn == cursor)
+                    .ok_or_else(|| {
+                        bad_request(
+                            "NextToken does not resume this view: the channel it names is no longer in it"
+                                .to_string(),
+                        )
+                    })?
+                    + 1
+            }
+        };
+
+        let page: Vec<&crate::state::ChannelRecord> =
+            view.iter().skip(start).take(page_size).copied().collect();
+        let next_token = (start + page.len() < view.len())
+            .then(|| {
+                page.last()
+                    .map(|channel| crate::state::encode_next_token(token_key, &channel.arn))
+            })
+            .flatten();
+
+        Ok(ListChannelsModeratedByAppInstanceUserOutput {
+            channels: Some(
+                page.iter()
+                    .map(|channel| ChannelModeratedByAppInstanceUserSummary {
+                        channel_summary: Some(channel.to_summary()),
+                    })
+                    .collect(),
+            ),
+            next_token,
+        })
     }
 }
+
+/// `MaxResults`'s modelled upper bound for this operation (`range 1..50`).
+const MAX_RESULTS_MAX: i32 = 50;
+
+/// Refuse a `NextToken` this service cannot read a cursor out of, with the pagination-token
+/// refusal naming this operation and the reason the token failed
+/// ([`crate::state::pagination_token_exception`]).
+fn unresolvable_next_token(
+    operation: &str,
+    refusal: &crate::state::NextTokenRefusal,
+) -> ListChannelsModeratedByAppInstanceUserError {
+    crate::scaffolded::Scaffolded::validation(crate::state::pagination_token_exception(
+        operation, refusal,
+    ))
+}
+
+/// Refuse the request with this service's own client-input error, HTTP 400.
+fn bad_request(message: String) -> ListChannelsModeratedByAppInstanceUserError {
+    ListChannelsModeratedByAppInstanceUserErrorModeled::BadRequestException(BadRequestException {
+        code: Some("BadRequest".to_string()),
+        message: Some(message),
+    })
+    .into()
+}
+
+/// Refuse the read with the modelled 403 and the sentence the refusal owes.
+fn forbidden(message: &str) -> ListChannelsModeratedByAppInstanceUserError {
+    ListChannelsModeratedByAppInstanceUserErrorModeled::ForbiddenException(ForbiddenException {
+        code: Some("Forbidden".to_string()),
+        message: Some(message.to_string()),
+    })
+    .into()
+}
+
+/// Refuse an input ARN that cannot name the resource KIND its member addresses, with the
+/// error class, `Code` and sentence that refusal owes
+/// ([`crate::state::input_arn_refusal`]).
+fn input_arn_refused(
+    refusal: crate::state::InputArnRefusal,
+) -> ListChannelsModeratedByAppInstanceUserError {
+    match refusal {
+        crate::state::InputArnRefusal::BadRequest(message) => bad_request(message.to_string()),
+        crate::state::InputArnRefusal::UnauthorizedClient(message) => {
+            ListChannelsModeratedByAppInstanceUserErrorModeled::UnauthorizedClientException(
+                UnauthorizedClientException {
+                    code: Some("Unauthorized".to_string()),
+                    message: Some(message.to_string()),
+                },
+            )
+            .into()
+        }
+    }
+}
+

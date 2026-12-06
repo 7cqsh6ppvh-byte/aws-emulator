@@ -49,6 +49,15 @@ const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 /// alarm raised it.
 pub(crate) const OPS_ITEM_SOURCE: &str = "CloudWatch Alarm";
 
+/// What Systems Manager's own refusal of a severity OpsCenter does not support states: the
+/// supported range ("Severity options range from 1 to 4", `OpsItem$Severity`) and the client
+/// error the service declares for it. The sentence states the RANGE and does not echo the
+/// value that was rejected, so the error the alarm's history records is matched on the
+/// refusal itself rather than on the value the action named.
+const UNSUPPORTED_SEVERITY_SENTENCE: &str = "Severity should be a number from 1 to 4.";
+/// The error code that refusal carries (`CreateOpsItem`'s `OpsItemInvalidParameterException`).
+const UNSUPPORTED_SEVERITY_CODE: &str = "OpsItemInvalidParameterException";
+
 /// One Systems Manager call over its `awsJson1_1` wire, answering `(status, body)`.
 async fn ssm(
     router: &MultiServiceRouter,
@@ -365,9 +374,11 @@ async fn an_ops_item_alarm_action_opens_the_work_item_and_the_switch_gates_it() 
             );
             let error = data["error"].as_str().unwrap_or_default();
             assert!(
-                error.contains(row.severity),
-                "case {case:?}: expected the recorded error to be the refusal naming the \
-                 severity {:?}, got {error:?}",
+                error.contains(UNSUPPORTED_SEVERITY_SENTENCE)
+                    && error.contains(UNSUPPORTED_SEVERITY_CODE),
+                "case {case:?}: expected the recorded error to be Systems Manager's own \
+                 refusal of the severity {:?} — {UNSUPPORTED_SEVERITY_SENTENCE:?} carrying \
+                 {UNSUPPORTED_SEVERITY_CODE:?} — got {error:?}",
                 row.severity
             );
             let held = ops_items_of(&router, case, region, &armed).await;
