@@ -77,6 +77,12 @@
 //! terms. A destination that admits nothing is reported as a trigger whose record was not
 //! sent, under the one fixed wording CodeCommit states such a destination in
 //! ([`super::trigger_destination_access::DESTINATION_INACCESSIBLE_MESSAGE`]).
+//!
+//! A record is also handed over only to a destination of a TYPE this service delivers to at
+//! all: what a topic destination is, is read before anything is published to it
+//! ([`super::trigger_topic_destination`]), and a trigger naming one of a type CodeCommit does
+//! not deliver to is reported as a trigger whose record was not sent, under that condition's
+//! own fixed wording — rather than publishing to it and reporting what that publish answered.
 
 use super::*;
 
@@ -441,34 +447,51 @@ impl TriggerNotification {
 
     /// Publish the record to the Amazon SNS topic the destination names.
     ///
-    /// The KEY the topic seals its messages under is judged FIRST, and a topic whose key
-    /// admits this service nothing is never published to: the publish CodeCommit makes seals
-    /// the record under that key as it is accepted, so a key policy that withholds the data
-    /// key is a record the topic never receives
-    /// ([`super::trigger_destination_access::topic_publish_grant`]).
+    /// What the destination IS, and what the documents in force over the publish say, are read
+    /// FIRST and nothing is published where either withholds the record
+    /// ([`super::trigger_topic_destination`]): a FIFO topic is a destination type CodeCommit
+    /// does not deliver to at all, and a topic whose own access policy — or the key it seals
+    /// its messages under — admits this service nothing is a topic the record never reaches.
     async fn publish(
         &self,
         callback: &::smithy_server_runtime::EmbeddedEmulator,
         region: &str,
     ) -> Result<(), String> {
-        if super::trigger_destination_access::topic_publish_grant(
+        use super::trigger_topic_destination::TopicDelivery;
+
+        match super::trigger_topic_destination::topic_delivery(
             callback,
             region,
             &self.destination_arn,
             &self.repository_arn,
         )
         .await
-            == super::trigger_destination_access::InvocationGrant::Withheld
         {
-            ::tracing::debug!(
-                destination = %self.destination_arn,
-                trigger = %self.trigger_name,
-                "a repository trigger's topic destination seals its messages under a key that \
-                 does not grant this service the data key, so no record is sent to it"
-            );
-            return Err(
-                super::trigger_destination_access::DESTINATION_INACCESSIBLE_MESSAGE.to_string(),
-            );
+            TopicDelivery::UnsupportedTopicType => {
+                ::tracing::debug!(
+                    destination = %self.destination_arn,
+                    trigger = %self.trigger_name,
+                    "a repository trigger's destination is a topic of a type this service does \
+                     not deliver to, so no record is sent to it"
+                );
+                return Err(
+                    super::trigger_topic_destination::FIFO_TOPIC_UNSUPPORTED_MESSAGE.to_string(),
+                );
+            }
+            TopicDelivery::Withheld => {
+                ::tracing::debug!(
+                    destination = %self.destination_arn,
+                    trigger = %self.trigger_name,
+                    "a repository trigger's topic destination does not grant this service the \
+                     publish, or seals its messages under a key that does not grant it the data \
+                     key, so no record is sent to it"
+                );
+                return Err(
+                    super::trigger_destination_access::DESTINATION_INACCESSIBLE_MESSAGE
+                        .to_string(),
+                );
+            }
+            TopicDelivery::Admitted | TopicDelivery::Unanswered => {}
         }
         ::service_common::sns_client::sns_client(callback, region)
             .publish()

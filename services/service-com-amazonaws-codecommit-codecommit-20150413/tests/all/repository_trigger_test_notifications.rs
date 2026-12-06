@@ -112,7 +112,11 @@ pub(crate) fn emulator() -> MultiServiceRouter {
 
 /// One `awsQuery` call against the Amazon SNS emulator through the same front door,
 /// answering its XML body.
-async fn sns(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)]) -> String {
+pub(crate) async fn sns(
+    router: &MultiServiceRouter,
+    action: &str,
+    params: &[(&str, &str)],
+) -> String {
     let mut body = format!("Action={action}&Version=2010-03-31");
     for (name, value) in params {
         body.push('&');
@@ -150,7 +154,7 @@ fn form_encode(value: &str) -> String {
 }
 
 /// The text of one element of an `awsQuery` XML answer.
-fn element(body: &str, name: &str) -> String {
+pub(crate) fn element(body: &str, name: &str) -> String {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
     let start = body
@@ -164,7 +168,7 @@ fn element(body: &str, name: &str) -> String {
 }
 
 /// One `awsJson1_0` call against the Amazon SQS emulator through the same front door.
-async fn sqs(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
+pub(crate) async fn sqs(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -228,7 +232,7 @@ pub(crate) async fn lambda(
 
 /// The queue policy AWS documents for a queue subscribed to a topic: the
 /// `sns.amazonaws.com` service principal, allowed `sqs:SendMessage` on that queue.
-fn grant_to_sns(queue_arn: &str) -> String {
+pub(crate) fn grant_to_sns(queue_arn: &str) -> String {
     json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -305,7 +309,7 @@ pub(crate) fn function_arn(name: &str) -> String {
 /// visibility timeout passes, which would report a record that arrived once as two. What
 /// this look received is deleted, so what a later look reports is exactly what arrived
 /// SINCE however long the caller took between looks.
-async fn drain_into(router: &MultiServiceRouter, url: &str, records: &mut Vec<Value>) {
+pub(crate) async fn drain_into(router: &MultiServiceRouter, url: &str, records: &mut Vec<Value>) {
     let received = sqs(
         router,
         "ReceiveMessage",
@@ -361,7 +365,11 @@ async fn await_records(
 }
 
 /// Poll the queue at `url` until it has delivered `expected` records, answering them.
-async fn awaited_records(router: &MultiServiceRouter, url: &str, expected: usize) -> Vec<Value> {
+pub(crate) async fn awaited_records(
+    router: &MultiServiceRouter,
+    url: &str,
+    expected: usize,
+) -> Vec<Value> {
     let mut records = Vec::new();
     await_records(router, url, &mut records, expected).await;
     records

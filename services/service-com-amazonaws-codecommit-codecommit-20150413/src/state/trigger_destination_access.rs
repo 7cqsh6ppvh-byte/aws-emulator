@@ -25,15 +25,26 @@
 //! than over one destination kind, so the other destination a trigger may name — an Amazon
 //! SNS topic — is a reader of this same decision rather than a second reading of it.
 //!
-//! For a TOPIC destination the document in force is the one of the KEY the topic seals its
-//! messages under: a topic carrying `KmsMasterKeyId` has every message published to it
-//! encrypted under that customer managed key, and the key is reached as this service's own
-//! principal through Amazon SNS — which is why the permissions AWS documents on such a key
-//! are `kms:GenerateDataKey*` and `kms:Decrypt` for this principal ([`SEALING_OPERATIONS`]).
-//! A key whose own policy admits this principal neither of them seals nothing, so the record
-//! is never published and its trigger did not run ([`topic_publish_grant`]). A topic on no
-//! customer managed key has no such document in force, and a topic's own access policy is not
-//! read here yet, so a trigger to one is still reported with what that service answered.
+//! For a TOPIC destination TWO documents are in force, and the delivery needs both
+//! ([`topic_publish_grant`]). The first is the topic's OWN access policy, on the action the
+//! delivery performs on it ([`PUBLISH_ACTION`]): a publish Amazon SNS accepts is one that
+//! policy admits, so a topic whose document states no grant to this service principal is a
+//! topic the record is never published to — which is the permission an operator adds to a
+//! topic before relying on a trigger that names it. The second is the policy of the KEY the
+//! topic seals its messages under: a topic carrying `KmsMasterKeyId` has every message
+//! published to it encrypted under that customer managed key, and the key is reached as this
+//! service's own principal through Amazon SNS — which is why the permissions AWS documents on
+//! such a key are `kms:GenerateDataKey*` and `kms:Decrypt` for this principal
+//! ([`SEALING_OPERATIONS`]). A key whose own policy admits this principal neither of them
+//! seals nothing, so the record is never published either. A topic on no customer managed key
+//! has no such key document in force, and its access policy alone decides.
+//!
+//! A topic's access policy is scoped by the condition keys the PUBLISH carries
+//! ([`publish_context`]): the repository the delivery is made for and the account that owns it,
+//! which is also the account Amazon SNS's own topic policies are written against
+//! ([`SOURCE_OWNER_CONDITION_KEY`]) — so the document SNS generates for a topic whose owner
+//! has set none admits a delivery made for a repository of that same account, and a document
+//! its owner wrote admits exactly what it states.
 //!
 //! The policy is read FROM THE OWNING SERVICE rather than held a second time here, so a
 //! permission added or removed there takes effect on the next delivery; and the decision is
@@ -46,8 +57,8 @@
 //! itself is what reports how it went.
 //!
 //! Every hop travels the in-process callback into this same emulator — on the client the
-//! sending module builds for a function ([`super::trigger_notifications`]), and on the ones
-//! built here for a topic and for its key: it opens no socket and cannot leave this process,
+//! sending module builds for a function ([`super::trigger_notifications`]), and on the one
+//! built here for a topic's key: it opens no socket and cannot leave this process,
 //! and the ARNs it carries are request members of a call this emulator serves itself rather
 //! than a destination anything dials. The Region each hop is addressed in is the LABEL read
 //! out of the destination's own ARN, so no part of a request can be an authority.
@@ -57,6 +68,11 @@ use ::service_common::iam_authorization::{resource_decision, Decision, Request};
 /// The IAM action a delivery to a FUNCTION destination performs on that function.
 pub const INVOKE_FUNCTION_ACTION: &str = "lambda:InvokeFunction";
 
+/// The IAM action a delivery to a TOPIC destination performs on that topic: the record is
+/// PUBLISHED to it, which is the permission the topic's own access policy has to state for
+/// this service.
+pub const PUBLISH_ACTION: &str = "sns:Publish";
+
 /// The condition key naming the resource a cross-service request was made FOR — the
 /// repository whose trigger is being delivered — which is what a grant to a service principal
 /// is scoped by.
@@ -65,6 +81,17 @@ const SOURCE_ARN_CONDITION_KEY: &str = "aws:SourceArn";
 /// The condition key naming the ACCOUNT that resource belongs to: the other key such a grant
 /// is scoped by.
 const SOURCE_ACCOUNT_CONDITION_KEY: &str = "aws:SourceAccount";
+
+/// The condition key naming the account a PUBLISH is made on behalf of, as Amazon SNS's own
+/// topic policies name it: the document SNS generates for a topic whose owner has set none is
+/// written against it, so a delivery made for a repository of the topic's own account is one
+/// that document admits.
+const SOURCE_OWNER_CONDITION_KEY: &str = "AWS:SourceOwner";
+
+/// The topic attribute carrying the topic's own access policy, as `GetTopicAttributes` reports
+/// it — the document its owner set, or the one Amazon SNS generates for a topic whose owner
+/// set none.
+const POLICY_ATTRIBUTE: &str = "Policy";
 
 /// The condition key naming the service a KMS request was made THROUGH, whose value is that
 /// service's regional endpoint name: a trigger's record is sealed as Amazon SNS publishes it,
@@ -155,21 +182,24 @@ pub async fn function_invocation_grant(
     )
 }
 
-/// Read whether the record a trigger sends to the topic at `topic_arn` may be SEALED for it:
-/// whether the key that topic encrypts its messages with admits this service the data key one
-/// published record needs, for the repository whose ARN is `repository_arn`.
+/// Read whether the record a trigger sends to the topic at `topic_arn` may be PUBLISHED to it:
+/// whether every document in force over that publish admits this service the delivery made for
+/// the repository whose ARN is `repository_arn`.
 ///
+/// `attributes` are the attributes that topic reports, read by
+/// [`super::trigger_topic_destination`], which carry both documents: the topic's own access
+/// policy, and the identifier of the key it seals its messages under.
 /// `region` is the Region the topic's own ARN names, which is the one the delivery is
-/// addressed in and the endpoint both the topic and its key are asked of.
+/// addressed in and the endpoint the key is asked of.
 ///
-/// [`InvocationGrant::Admitted`] for a topic on no customer managed key: no key policy is in
-/// force over such a record, and what the topic itself does with the publish is then the
-/// publish's own answer. [`InvocationGrant::Unanswered`] wherever nothing of the kind can be
-/// shown, so a record is never withheld on a guess — a topic this call could not read, no KMS
-/// to ask, an identifier naming no key, a key Amazon Web Services manages (whose policy AWS
-/// writes for the service that owns it) and a key no cryptographic operation can use right now
-/// at all, which is a different failure from a permission the key withholds and one the publish
-/// itself reports.
+/// The access policy is read FIRST, because a publish the topic does not admit is one no key
+/// is ever asked about. [`InvocationGrant::Admitted`] for a topic whose policy admits the
+/// publish and which is on no customer managed key: no key policy is in force over such a
+/// record. [`InvocationGrant::Unanswered`] wherever nothing of the kind can be shown, so a
+/// record is never withheld on a guess — no KMS to ask, an identifier naming no key, a key
+/// Amazon Web Services manages (whose policy AWS writes for the service that owns it) and a
+/// key no cryptographic operation can use right now at all, which is a different failure from
+/// a permission the key withholds and one the publish itself reports.
 ///
 /// Call it with this service's store guard RELEASED: the reads reach other services' handlers,
 /// which take those services' own locks.
@@ -177,11 +207,16 @@ pub async fn topic_publish_grant(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     topic_arn: &str,
+    attributes: &::std::collections::HashMap<String, String>,
     repository_arn: &str,
 ) -> InvocationGrant {
-    let Some(attributes) = topic_attributes(callback, region, topic_arn).await else {
-        return InvocationGrant::Unanswered;
-    };
+    let document = attributes
+        .get(POLICY_ATTRIBUTE)
+        .map(String::as_str)
+        .unwrap_or_default();
+    if topic_policy_grant(document, topic_arn, repository_arn) == InvocationGrant::Withheld {
+        return InvocationGrant::Withheld;
+    }
     let master_key_id = attributes
         .get(KMS_MASTER_KEY_ID_ATTRIBUTE)
         .map(|value| value.trim())
@@ -192,34 +227,6 @@ pub async fn topic_publish_grant(
         return InvocationGrant::Admitted;
     };
     sealing_grant(callback, region, master_key_id, repository_arn).await
-}
-
-/// The attributes the topic `topic_arn` reports, or `None` when this call could not read them
-/// — where there is nothing to decide and the delivery itself answers.
-async fn topic_attributes(
-    callback: &::smithy_server_runtime::EmbeddedEmulator,
-    region: &str,
-    topic_arn: &str,
-) -> Option<::std::collections::HashMap<String, String>> {
-    let answered = ::service_common::sns_client::sns_client(callback, region)
-        .get_topic_attributes()
-        .topic_arn(topic_arn)
-        .send()
-        .await;
-    match answered {
-        Ok(answer) => Some(answer.attributes.unwrap_or_default()),
-        Err(error) => {
-            // The destination's own ARN is rendered in its escaped `Debug` form, so a trigger
-            // naming one that carries a newline cannot forge a log line.
-            ::tracing::debug!(
-                destination = ?topic_arn,
-                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                "a repository trigger's topic destination could not be read, so the documents \
-                 in force on it are not applied here and the delivery answers for it"
-            );
-            None
-        }
-    }
 }
 
 /// What the KEY the topic seals its messages under says about this service's record: whether
@@ -342,6 +349,25 @@ fn kms_client(
     ::aws_sdk_kms::Client::from_conf(config)
 }
 
+/// What `document` — the topic's own access policy — says about this service publishing one
+/// record to the topic at `topic_arn` for the repository at `repository_arn`.
+///
+/// The same IAM question [`grant_of`] asks of a function's policy, on the action a publish
+/// performs and under the keys a publish carries ([`publish_context`]), so the two destinations
+/// a trigger may name are judged on one reading rather than two.
+pub fn topic_policy_grant(
+    document: &str,
+    topic_arn: &str,
+    repository_arn: &str,
+) -> InvocationGrant {
+    stated_by(
+        document,
+        PUBLISH_ACTION,
+        topic_arn,
+        &publish_context(repository_arn),
+    )
+}
+
 /// What `document` — the destination's own resource-based policy — says about this service
 /// performing `action` on `destination_arn` for the repository at `repository_arn`.
 ///
@@ -372,16 +398,38 @@ fn grant_of(
 /// principal is scoped by. An ARN naming no account declares an empty value rather than a
 /// guess.
 fn source_context(repository_arn: &str) -> Vec<(String, String)> {
-    let account = ::service_common::arn::parse(repository_arn)
-        .map(|arn| arn.account.to_string())
-        .unwrap_or_default();
     vec![
         (
             SOURCE_ARN_CONDITION_KEY.to_string(),
             repository_arn.to_string(),
         ),
-        (SOURCE_ACCOUNT_CONDITION_KEY.to_string(), account),
+        (
+            SOURCE_ACCOUNT_CONDITION_KEY.to_string(),
+            source_account(repository_arn),
+        ),
     ]
+}
+
+/// The condition keys a PUBLISH made for the repository at `repository_arn` carries: the two
+/// keys every delivery is scoped by ([`source_context`]), and the account the publish is made
+/// on behalf of under the name Amazon SNS's own topic policies give it
+/// ([`SOURCE_OWNER_CONDITION_KEY`]).
+fn publish_context(repository_arn: &str) -> Vec<(String, String)> {
+    let mut context = source_context(repository_arn);
+    context.push((
+        SOURCE_OWNER_CONDITION_KEY.to_string(),
+        source_account(repository_arn),
+    ));
+    context
+}
+
+/// The account the repository at `repository_arn` belongs to, which is the account on whose
+/// behalf its triggers are delivered. An ARN naming none answers an empty value rather than a
+/// guess.
+fn source_account(repository_arn: &str) -> String {
+    ::service_common::arn::parse(repository_arn)
+        .map(|arn| arn.account.to_string())
+        .unwrap_or_default()
 }
 
 /// What one resource-based `document` states about this service performing `action` on

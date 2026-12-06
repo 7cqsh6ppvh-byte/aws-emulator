@@ -53,6 +53,9 @@ pub mod trigger_destination_access;
 /// The record a repository trigger sends to its destination, and the one place this
 /// crate sends it.
 pub mod trigger_notifications;
+/// What a trigger's Amazon SNS TOPIC destination is, and what that says about the record
+/// before anything is published to it.
+pub mod trigger_topic_destination;
 
 pub use approval_rule_content::*;
 pub use comment_groups::*;
