@@ -4758,6 +4758,7 @@ pub mod kubernetes_image_pull;
 pub mod kubernetes_impersonation;
 pub mod kubernetes_lists;
 pub mod kubernetes_metadata;
+pub mod kubernetes_node_capacity;
 pub mod kubernetes_nodes;
 pub mod kubernetes_objects;
 pub mod kubernetes_openapi;

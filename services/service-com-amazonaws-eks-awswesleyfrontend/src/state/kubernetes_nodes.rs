@@ -16,6 +16,15 @@
 //! the Kubernetes version its cluster runs, the instance type and Availability
 //! Zone the instance really launched with, the capacity type the node group was
 //! created with, and the labels and taints the node group applies to its nodes.
+//! What it reports it can HOLD — its `status.capacity` and `status.allocatable` —
+//! comes from that same instance type's published facts and the node group's
+//! volume size ([`super::kubernetes_node_capacity`]).
+//!
+//! And WHY a node took no pod is the other half of the same reading: a node's
+//! taints are what the scheduler holds a pod's tolerations against
+//! ([`ClusterNode::admits`]), so the taint that repelled a pod
+//! ([`ClusterNode::repelling_taint`]) is what the scheduler reports for the node it
+//! could not place that pod on ([`unschedulable_sentence`]).
 
 use ::std::collections::BTreeSet;
 
@@ -376,7 +385,15 @@ fn node_json(
     // group reports `ACTIVE` only once its nodes are registered with the cluster,
     // which is the condition `kubelet` posts.
     let joined_at = super::kubernetes_objects::rfc3339_seconds(nodegroup.created_at);
-    ::serde_json::json!({
+    // What the node HOLDS and what of that can be scheduled: computed from the
+    // published facts of the instance type the node really launched as and the
+    // volume size the node group was created with
+    // ([`super::kubernetes_node_capacity`]).
+    let held = super::kubernetes_node_capacity::node_resources(
+        &node.instance_type,
+        nodegroup.disk_size.map(i64::from),
+    );
+    let mut document = ::serde_json::json!({
         "kind": "Node",
         "apiVersion": super::kubernetes_objects::CORE_API_VERSION,
         "metadata": {
@@ -409,7 +426,12 @@ fn node_json(
                 "systemUUID": node.instance_id,
             },
         },
-    })
+    });
+    if let Some(held) = held {
+        document["status"]["capacity"] = ::serde_json::json!(held.capacity);
+        document["status"]["allocatable"] = ::serde_json::json!(held.allocatable);
+    }
+    document
 }
 
 /// The fields a NODE may be SELECTED by, as `(the field label a client writes, the
@@ -480,7 +502,89 @@ impl ClusterNode {
             .filter(|taint| taint.repels_untolerating_pods())
             .all(|taint| tolerations.tolerate(taint))
     }
+
+    /// The taint of this node that REPELLED a pod with these tolerations, and
+    /// `None` for a node that took it: the first of its taints that keeps
+    /// untolerating pods off and that the pod does not tolerate, which is the one
+    /// the scheduler reports for a node it could not place the pod on.
+    #[must_use]
+    pub fn repelling_taint(&self, tolerations: &PodTolerations) -> Option<&NodeTaint> {
+        self.taints
+            .iter()
+            .filter(|taint| taint.repels_untolerating_pods())
+            .find(|taint| !tolerations.tolerate(taint))
+    }
 }
+
+/// How the scheduler names ONE node's taint in the sentence below: the key and the
+/// value of the taint, as a Kubernetes taint is written where one is named.
+#[must_use]
+fn stated_taint(taint: &NodeTaint) -> String {
+    format!("{{{}: {}}}", taint.key, taint.value)
+}
+
+/// The sentence the scheduler reports for a pod it could place on NONE of `nodes`:
+/// how many of the cluster's nodes were available out of how many there are, then
+/// the count of nodes each reason accounts for, and then the same for what
+/// preempting a pod already running would have achieved.
+///
+/// A cluster with NO node at all has nowhere to run any pod, which is the one
+/// sentence the scheduler reports without naming a reason per node
+/// ([`super::kubernetes_objects::POD_UNSCHEDULABLE_MESSAGE`]).
+///
+/// The reasons are a HISTOGRAM — one entry per distinct reason, carrying how many
+/// nodes it accounts for — ordered as the scheduler orders them, which is by the
+/// entry's own text. There are two reasons a node of this cluster rejects a pod, and
+/// every node it holds carries one of them: a taint the pod does not tolerate
+/// ([`ClusterNode::repelling_taint`]), and the pod COUNT of a node that runs exactly
+/// one pod and already has it ([`ClusterNode::dedicated`], which is the AWS Fargate
+/// capacity provisioned for one pod) — the reason the scheduler words a node whose
+/// pods are as many as it takes. Preempting a pod already running frees neither a
+/// node a taint repels the pod from nor one whose single pod is another workload's,
+/// which is what the scheduler reports for such a node.
+#[must_use]
+pub fn unschedulable_sentence(nodes: &[ClusterNode], tolerations: &PodTolerations) -> String {
+    if nodes.is_empty() {
+        return super::kubernetes_objects::POD_UNSCHEDULABLE_MESSAGE.to_string();
+    }
+    let mut rejected: BTreeMap<String, usize> = BTreeMap::new();
+    for node in nodes {
+        // The taint is asked FIRST: a node that repels the pod repels it whether or
+        // not it has room, which is the filter the scheduler reaches first too.
+        let reason = match node.repelling_taint(tolerations) {
+            Some(taint) => format!("{UNTOLERATED_TAINT_REASON} {}", stated_taint(taint)),
+            None if node.dedicated => TOO_MANY_PODS_REASON.to_string(),
+            // Unreachable by construction: a node that neither repels the pod nor
+            // holds its one pod already is a node that TOOK the pod, so the
+            // scheduler is not reporting on it at all
+            // ([`super::kubernetes_fargate::ClusterCapacity::node_for`]).
+            None => continue,
+        };
+        *rejected.entry(reason).or_default() += 1;
+    }
+    let available = format!("0/{} nodes are available", nodes.len());
+    let mut counted: Vec<String> = rejected
+        .into_iter()
+        .map(|(reason, nodes)| format!("{nodes} {reason}"))
+        .collect();
+    counted.sort();
+    if counted.is_empty() {
+        return super::kubernetes_objects::POD_UNSCHEDULABLE_MESSAGE.to_string();
+    }
+    let reasons = counted.join(", ");
+    let unhelpful = format!("{} {NO_PREEMPTION_HELP_REASON}", nodes.len());
+    format!("{available}: {reasons}. preemption: {available}: {unhelpful}.")
+}
+
+/// The reason the scheduler words a node it could not place a pod on because of a
+/// taint the pod does not tolerate, the one it words a node that takes no further
+/// pod, and the one it words the node preempting a pod would not free either — the
+/// reasons [`unschedulable_sentence`] is built from.
+pub const UNTOLERATED_TAINT_REASON: &str = "node(s) had untolerated taint";
+/// See [`UNTOLERATED_TAINT_REASON`].
+pub const TOO_MANY_PODS_REASON: &str = "Too many pods";
+/// See [`UNTOLERATED_TAINT_REASON`].
+pub const NO_PREEMPTION_HELP_REASON: &str = "Preemption is not helpful for scheduling";
 
 impl ComAmazonawsEksAwswesleyfrontendState {
     /// Every node of the cluster `cluster_name` in `region`, in node-name order:

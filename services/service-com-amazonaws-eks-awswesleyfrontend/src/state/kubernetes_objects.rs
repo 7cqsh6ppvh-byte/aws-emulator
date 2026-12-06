@@ -438,7 +438,7 @@ fn scheduling_event(
         ),
         None => (
             SCHEDULING_REASON_FAILED,
-            POD_UNSCHEDULABLE_MESSAGE.to_string(),
+            pod.unschedulable_sentence().to_string(),
             EVENT_TYPE_WARNING,
         ),
     };
@@ -538,6 +538,17 @@ pub struct PodObject {
     /// ([`super::kubernetes_pod_addressing::settle_due_pod_addresses`]); `None`
     /// for a pod no node has taken, and until the plugin has addressed it.
     pub address: Option<PodAddress>,
+    /// WHY the scheduler could place this pod on no node, as it words that
+    /// ([`super::kubernetes_nodes::unschedulable_sentence`]): the sentence the
+    /// scheduler's own event carries and the one the pod's `PodScheduled`
+    /// condition reports, which are one reading rather than two.
+    ///
+    /// Recorded by the placement attempt that failed and cleared by the one that
+    /// binds the pod ([`Self::bind_to`]), so it is the reason of the LAST attempt —
+    /// a pod waiting for capacity reports why the capacity the cluster holds now
+    /// cannot take it. `None` for a pod that was placed, and for one waiting on a
+    /// node it NAMED itself, which no scheduler of the cluster is choosing for.
+    pub unschedulable: Option<String>,
 }
 
 impl PodObject {
@@ -552,6 +563,43 @@ impl PodObject {
         self.spec["nodeName"] = ::serde_json::json!(node.name);
         self.node_name = Some(node.name.clone());
         self.concludes_at = Some(self.created_at.max(node.joined_at) + POD_START_DELAY);
+        // A pod that was placed is a pod nothing is holding back any more.
+        self.unschedulable = None;
+    }
+
+    /// Record WHY the scheduler could place this pod on no node of `capacity`, for
+    /// the event and the condition that report it ([`Self::unschedulable`]).
+    ///
+    /// A pod that NAMES its own node is waiting for that node rather than for the
+    /// scheduler's choice, so nothing is recorded for it: the reasons the scheduler
+    /// gives are about the nodes it was choosing between.
+    pub fn record_unschedulable(&mut self, capacity: &ClusterCapacity) {
+        if self.names_its_own_node() {
+            self.unschedulable = None;
+            return;
+        }
+        let tolerations = super::kubernetes_nodes::PodTolerations::of(&self.spec);
+        self.unschedulable = Some(capacity.unschedulable_sentence(&tolerations));
+    }
+
+    /// Whether the pod's spec NAMES the node it is to run on, which is how a client
+    /// bypasses the cluster's scheduler.
+    #[must_use]
+    fn names_its_own_node(&self) -> bool {
+        self.spec
+            .get("nodeName")
+            .and_then(::serde_json::Value::as_str)
+            .is_some_and(|named| !named.is_empty())
+    }
+
+    /// The sentence a read of this pod reports for its being unscheduled: the one
+    /// the last placement attempt recorded, and the sentence Kubernetes reports for
+    /// a pod nothing can take where no attempt recorded one.
+    #[must_use]
+    pub fn unschedulable_sentence(&self) -> &str {
+        self.unschedulable
+            .as_deref()
+            .unwrap_or(POD_UNSCHEDULABLE_MESSAGE)
     }
 
     /// Unbind this pod from the node it was bound to, which is what the cluster
@@ -896,7 +944,7 @@ impl PodObject {
                 "type": "PodScheduled",
                 "status": "False",
                 "reason": POD_UNSCHEDULABLE_REASON,
-                "message": POD_UNSCHEDULABLE_MESSAGE,
+                "message": self.unschedulable_sentence(),
                 "lastTransitionTime": scheduled_at,
             })),
         }
@@ -1065,6 +1113,12 @@ impl ClusterObjects {
                         namespace.clone(),
                         scheduling_event(namespace, pod_name, pod, now),
                     ));
+                }
+                // A pod still waiting for capacity reports why the capacity the
+                // cluster holds NOW cannot take it, whether this pass found it
+                // unbound or unbound it above.
+                if pod.node_name.is_none() {
+                    pod.record_unschedulable(capacity);
                 }
                 pod.materialize_due_transitions(now);
             }
@@ -1506,6 +1560,8 @@ impl ClusterObjects {
                 // Addressed by the node's networking plugin once the cluster has
                 // placed it ([`super::kubernetes_pod_addressing`]).
                 address: None,
+                // Recorded by the placement below, when it places the pod nowhere.
+                unschedulable: None,
             },
         );
         // Scheduling: the pod is placed on capacity of this CLUSTER, which is what
@@ -1547,6 +1603,17 @@ impl ClusterObjects {
             if let (Some(node), Some(pod)) = (bound, held.pods.get_mut(&name)) {
                 pod.bind_to(node);
             }
+        }
+        // A pod the cluster could place NOWHERE records why, which is what the
+        // scheduler's event and the pod's own condition report
+        // ([`PodObject::record_unschedulable`]).
+        if let Some(pod) = self
+            .namespaces
+            .get_mut(namespace)
+            .and_then(|held| held.pods.get_mut(&name))
+            .filter(|pod| pod.node_name.is_none())
+        {
+            pod.record_unschedulable(capacity);
         }
         if let Some(node) = provisioned {
             self.fargate_nodes.insert(node.name.clone(), node);

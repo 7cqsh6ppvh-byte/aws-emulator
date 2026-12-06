@@ -285,6 +285,17 @@ impl ClusterCapacity {
         }
     }
 
+    /// The sentence the scheduler reports for a pod it could place on NO node of
+    /// this cluster ([`super::kubernetes_nodes::unschedulable_sentence`]), counted
+    /// over every node the cluster holds.
+    #[must_use]
+    pub fn unschedulable_sentence(
+        &self,
+        tolerations: &super::kubernetes_nodes::PodTolerations,
+    ) -> String {
+        super::kubernetes_nodes::unschedulable_sentence(&self.nodes, tolerations)
+    }
+
     /// The profile whose capacity takes a pod of `namespace` carrying `labels`, and
     /// `None` when none of them selects it.
     ///
