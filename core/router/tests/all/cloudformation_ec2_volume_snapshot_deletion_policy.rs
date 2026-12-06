@@ -39,6 +39,12 @@
 //! Beside the data, the stack's own event trail is read: the resource whose policy deleted it
 //! records `DELETE_COMPLETE`, and the `Retain` resource records `DELETE_SKIPPED` and never
 //! `DELETE_COMPLETE` — a resource CloudFormation did not delete is not reported as deleted.
+//!
+//! The router built here, the two query wires it calls over and the volume and snapshot reads it
+//! judges an outcome by are shared with the suite that drives the same rule through a
+//! REPLACEMENT (`cloudformation_ec2_volume_snapshot_on_replacement.rs`): one reading of a
+//! volume, of a snapshot and of a settled stack, so the two suites cannot disagree about what
+//! they read.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -61,8 +67,8 @@ const REGION: &str = "us-east-1";
 /// is taken to be unreachable. Generous: every span this suite waits on (a stack's own, and the
 /// one Amazon EC2 gives a `pending` snapshot) is a small fraction of it, so a loaded host does
 /// not decide the outcome.
-const POLL_INTERVAL: Duration = Duration::from_millis(100);
-const SETTLE_BUDGET: Duration = Duration::from_secs(45);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(100);
+pub(crate) const SETTLE_BUDGET: Duration = Duration::from_secs(45);
 
 /// The stack every row is declared in, and the template parameter its zone travels as.
 const STACK_NAME: &str = "volume-deletion-policies";
@@ -77,11 +83,11 @@ const DELETE_SKIPPED: &str = "DELETE_SKIPPED";
 /// `SnapshotState` catalog (`smithy_query(query="shape",shape="SnapshotState")`): a snapshot
 /// that reaches it is one a restore can be driven from.
 const SNAPSHOT_COMPLETED: &str = "completed";
-const SNAPSHOT_PROGRESS_COMPLETED: &str = "100%";
+pub(crate) const SNAPSHOT_PROGRESS_COMPLETED: &str = "100%";
 
 /// The state Amazon EC2 reports for a volume that is usable
 /// (`smithy_query(query="shape",shape="VolumeState")`).
-const VOLUME_AVAILABLE: &str = "available";
+pub(crate) const VOLUME_AVAILABLE: &str = "available";
 
 /// The tag key every declared volume carries, so the tags a `Retain` volume keeps are the
 /// ones its declaration stated rather than ones the stack happened to add.
@@ -92,7 +98,7 @@ const POLICY_TAG: &str = "Policy";
 /// `core/router/src/lib.rs` mounts them. Request authentication is off, as in every other
 /// suite here; the in-process callback CloudFormation makes signs its request either way (the
 /// credential scope is what routes it).
-fn build_router() -> MultiServiceRouter {
+pub(crate) fn build_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -147,7 +153,7 @@ async fn query(
 }
 
 /// Call one CloudFormation operation over its awsQuery wire.
-async fn cloudformation(
+pub(crate) async fn cloudformation(
     router: &MultiServiceRouter,
     action: &str,
     members: &[(&str, &str)],
@@ -164,7 +170,7 @@ async fn cloudformation(
 }
 
 /// Call one Amazon EC2 operation over its ec2Query wire.
-async fn ec2(
+pub(crate) async fn ec2(
     router: &MultiServiceRouter,
     action: &str,
     members: &[(&str, &str)],
@@ -322,7 +328,11 @@ async fn first_available_zone(router: &MultiServiceRouter) -> String {
 /// Read a stack by its own id until it reports a status that is no longer in progress, and
 /// answer that status. Waits for the CONDITION, not for a span: the deadline is only the point
 /// past which the stack is taken never to settle.
-async fn settled_status(router: &MultiServiceRouter, case: &str, stack_id: &str) -> String {
+pub(crate) async fn settled_status(
+    router: &MultiServiceRouter,
+    case: &str,
+    stack_id: &str,
+) -> String {
     let deadline = Instant::now() + SETTLE_BUDGET;
     loop {
         let (status, body) =
@@ -366,7 +376,7 @@ async fn resource_events(router: &MultiServiceRouter, stack_id: &str) -> Vec<(St
 
 /// The snapshot ids Amazon EC2 holds OF one volume, read through the filtered listing a client
 /// polls with: its own snapshots, narrowed by the source volume.
-async fn snapshot_ids_of(
+pub(crate) async fn snapshot_ids_of(
     router: &MultiServiceRouter,
     case: &str,
     volume_id: &str,
@@ -392,18 +402,18 @@ async fn snapshot_ids_of(
 /// The members Amazon EC2 reports for ONE snapshot, read by the snapshot's own id — the read a
 /// restore flow uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ReportedSnapshot {
-    snapshot_id: String,
-    volume_id: String,
-    volume_size: String,
-    state: String,
-    progress: String,
-    start_time: String,
-    description: String,
+pub(crate) struct ReportedSnapshot {
+    pub(crate) snapshot_id: String,
+    pub(crate) volume_id: String,
+    pub(crate) volume_size: String,
+    pub(crate) state: String,
+    pub(crate) progress: String,
+    pub(crate) start_time: String,
+    pub(crate) description: String,
 }
 
 /// Read one snapshot by its id, so every member asserted is one that read reported.
-async fn snapshot_by_id(
+pub(crate) async fn snapshot_by_id(
     router: &MultiServiceRouter,
     case: &str,
     snapshot_id: &str,
@@ -430,7 +440,7 @@ async fn snapshot_by_id(
 /// in the state its clock owes a finished snapshot, and answer what it reported. Waits for the
 /// CONDITION: the deadline is only the point past which the snapshots are taken never to
 /// arrive.
-async fn snapshots_settled(
+pub(crate) async fn snapshots_settled(
     router: &MultiServiceRouter,
     case: &str,
     volume_id: &str,
@@ -460,7 +470,7 @@ async fn snapshots_settled(
 }
 
 /// Every snapshot id the calling account holds, read through the unfiltered listing.
-async fn every_snapshot_of_the_account(
+pub(crate) async fn every_snapshot_of_the_account(
     router: &MultiServiceRouter,
     case: &str,
 ) -> BTreeSet<String> {
@@ -474,7 +484,10 @@ async fn every_snapshot_of_the_account(
 }
 
 /// The block Amazon EC2 reports for one volume, with the HTTP status the read answered.
-async fn describe_volume(router: &MultiServiceRouter, volume_id: &str) -> (u16, String) {
+pub(crate) async fn describe_volume(
+    router: &MultiServiceRouter,
+    volume_id: &str,
+) -> (u16, String) {
     ec2(router, "DescribeVolumes", &[("VolumeId.1", volume_id)]).await
 }
 
