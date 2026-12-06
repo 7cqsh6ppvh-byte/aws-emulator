@@ -1032,11 +1032,12 @@ async fn a_dry_run_changes_nothing_and_the_revision_after_it_does() {
 
 /// Rule 5, the WORDING of one refusal class: an id no prefix list the caller can see carries
 /// is refused HTTP 400 with that surface's not-found code, and EC2 does not word that refusal
-/// one way for every operation — the operations that resolve a list TO REPORT ON it answer `The
-/// prefix list (<id>) does not exist.`, while THIS operation, which revises the list, answers
-/// `Prefix List <id> not found.` Each sentence carries only the id the request named. The CODE
-/// differs per surface too: the managed prefix list operations answer
-/// `InvalidPrefixListID.NotFound`, the legacy read of a Region's AWS service prefix lists
+/// one way for every operation — the managed-prefix-list operations that resolve a list TO
+/// REPORT ON it answer `The prefix list (<id>) does not exist.`, THIS operation, which revises
+/// the list, answers `Prefix List <id> not found.`, and the legacy read of a Region's AWS
+/// service prefix lists answers `The Prefix List Id '<id>' does not exist`. Each sentence
+/// carries only the id the request named. The CODE differs per surface too: the managed prefix
+/// list operations answer `InvalidPrefixListID.NotFound`, the legacy read
 /// `InvalidPrefixListId.NotFound`.
 #[tokio::test]
 async fn an_unresolvable_prefix_list_id_is_refused_with_one_wording() {
@@ -1049,6 +1050,7 @@ async fn an_unresolvable_prefix_list_id_is_refused_with_one_wording() {
     for unknown in ["pl-0a1b2c3d", "pl-00000000000000000"] {
         let revised = format!("Prefix List {unknown} not found.");
         let reported = format!("The prefix list ({unknown}) does not exist.");
+        let service_reported = format!("The Prefix List Id '{unknown}' does not exist");
         let calls: Vec<(&str, Vec<Field>, &String, &str)> = vec![
             (
                 "ModifyManagedPrefixList",
@@ -1080,7 +1082,7 @@ async fn an_unresolvable_prefix_list_id_is_refused_with_one_wording() {
             (
                 "DescribePrefixLists",
                 vec![param("PrefixListId.1", unknown)],
-                &reported,
+                &service_reported,
                 service_read,
             ),
             (

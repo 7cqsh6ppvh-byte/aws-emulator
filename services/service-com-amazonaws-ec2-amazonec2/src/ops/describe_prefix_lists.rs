@@ -280,11 +280,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let published = service_prefix_lists_in_region(&region);
 
         // An id that names none of the Region's prefix lists is an error, not an absent
-        // row — the same answer `DescribeVpcs` gives for an unknown VPC id. Worded the way
-        // EC2 words this class for the operations that resolve a prefix list to report on it,
-        // under the CODE this legacy service-prefix-list read is recorded answering
-        // (`crate::state::service_prefix_list_does_not_exist`), which is not the spelling the
-        // managed prefix list surface answers.
+        // row — the same answer `DescribeVpcs` gives for an unknown VPC id. Worded and coded
+        // the way this legacy service-prefix-list read is recorded answering it
+        // (`crate::state::service_prefix_list_does_not_exist`): `The Prefix List Id '<id>'
+        // does not exist`, which is neither the sentence nor the code the managed prefix list
+        // surface answers.
         if let Some(unknown) = requested_ids.iter().find(|id| {
             !published
                 .iter()

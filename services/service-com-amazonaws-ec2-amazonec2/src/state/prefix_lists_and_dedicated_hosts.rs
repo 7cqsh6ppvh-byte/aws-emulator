@@ -150,7 +150,7 @@ pub fn invalid_prefix_list_id_not_found<E>(prefix_list_id: &str) -> Scaffolded<E
 /// code: the delete of a list, the read of its entries, the describe that reports it, the
 /// restore of an earlier version of its entries, and the transit gateway reference that points
 /// at it. The id is the one the REQUEST named and nothing else is in the text. The legacy read
-/// of a Region's AWS SERVICE prefix lists answers the same sentence under its own code
+/// of a Region's AWS SERVICE prefix lists words the same class its own way, under its own code
 /// ([`service_prefix_list_does_not_exist`]).
 ///
 /// EC2 does NOT word this code one way everywhere, so an operation recorded answering another
@@ -173,18 +173,36 @@ pub fn prefix_list_does_not_exist<E>(prefix_list_id: &str) -> Scaffolded<E> {
 
 /// Refuse a prefix list id the legacy read of a Region's AWS SERVICE prefix lists
 /// (`DescribePrefixLists`) cannot resolve: HTTP 400
-/// [`INVALID_PREFIX_LIST_ID_NOT_FOUND_SERVICE_READ`] with the sentence every operation that
-/// resolves a prefix list to REPORT ON it answers ([`prefix_list_does_not_exist_message`]).
+/// [`INVALID_PREFIX_LIST_ID_NOT_FOUND_SERVICE_READ`] with `The Prefix List Id '<id>' does not
+/// exist` — the id in single quotes, with no terminating full stop.
 ///
-/// Same class and same sentence as [`prefix_list_does_not_exist`], under the CODE this surface
-/// is recorded answering — the `Id` spelling rather than the managed surface's `ID`. The
-/// sentence comes from the one place it lives, so the two cannot word one refusal differently.
+/// The same CLASS as [`prefix_list_does_not_exist`], in the wording this surface is recorded
+/// answering: EC2 words a not-found by the surface that was asked, and the legacy service read
+/// words it in the `The <kind> '<id>' does not exist` family every other id this service cannot
+/// resolve is reported in ([`id_not_found_message`]), with this surface's own spelling of the
+/// kind ([`SERVICE_PREFIX_LIST_ID_KIND`]) — not the parenthesised sentence the managed prefix
+/// list surface answers. Built through that one writer, so the family cannot drift apart.
 pub fn service_prefix_list_does_not_exist<E>(prefix_list_id: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_PREFIX_LIST_ID_NOT_FOUND_SERVICE_READ,
         400,
-        prefix_list_does_not_exist_message(prefix_list_id),
+        service_prefix_list_does_not_exist_message(prefix_list_id),
     )
+}
+
+/// The kind the legacy service read names an unresolvable prefix list id by, as its recorded
+/// refusal spells it — the ID of the prefix list, capitalised the way that surface's sentence
+/// capitalises it.
+pub const SERVICE_PREFIX_LIST_ID_KIND: &str = "Prefix List Id";
+
+/// EC2's sentence for a prefix list id the legacy read of a Region's AWS SERVICE prefix lists
+/// cannot resolve: `The Prefix List Id '<id>' does not exist`.
+///
+/// The one place that sentence is built, from [`id_not_found_message`] — so the only variable
+/// part is the id the REQUEST named, quoted through [`echoed_resource_id`] like every other id
+/// this crate names back.
+pub fn service_prefix_list_does_not_exist_message(prefix_list_id: &str) -> String {
+    id_not_found_message(SERVICE_PREFIX_LIST_ID_KIND, prefix_list_id)
 }
 
 /// The kind of id a prefix list refusal names: the resource as EC2 names it in the sentence of
@@ -194,9 +212,9 @@ pub const PREFIX_LIST_ID_KIND: &str = "prefix list ID";
 /// EC2's sentence for a prefix list id it cannot resolve for an operation that resolves one to
 /// REPORT ON it: `The prefix list (<id>) does not exist.`
 ///
-/// The one place that sentence lives, for both codes it is answered under
-/// ([`prefix_list_does_not_exist`], [`service_prefix_list_does_not_exist`]). Fixed text around
-/// the id the REQUEST named, quoted through [`echoed_resource_id`].
+/// The one place that sentence lives, for the managed-prefix-list surface's code
+/// ([`prefix_list_does_not_exist`]). Fixed text around the id the REQUEST named, quoted through
+/// [`echoed_resource_id`].
 pub fn prefix_list_does_not_exist_message(prefix_list_id: &str) -> String {
     format!(
         "The prefix list ({echoed}) does not exist.",

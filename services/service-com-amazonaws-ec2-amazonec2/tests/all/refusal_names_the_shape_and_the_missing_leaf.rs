@@ -15,11 +15,11 @@
 //!    `InvalidIpv4PoolCoipId.Malformed`, with the crate's one malformed-id sentence for the
 //!    resource kind. The digit COUNT is not part of the question.
 //! 2. A prefix list id that names no prefix list the caller can see is refused with the
-//!    not-found code that surface answers — `InvalidPrefixListID.NotFound` for the managed
-//!    prefix list surface, `InvalidPrefixListId.NotFound` for the legacy read of a Region's
-//!    AWS service prefix lists — and the operations that resolve a list to REPORT ON or REMOVE
-//!    it all answer one sentence — `The prefix list (<id>) does not exist.` — while the
-//!    revise (`ModifyManagedPrefixList`) answers its own.
+//!    not-found code and the sentence that surface answers — `InvalidPrefixListID.NotFound`
+//!    with `The prefix list (<id>) does not exist.` for the managed prefix list operations that
+//!    REPORT ON or REMOVE a list, `InvalidPrefixListId.NotFound` with `The Prefix List Id
+//!    '<id>' does not exist` for the legacy read of a Region's AWS service prefix lists —
+//!    while the revise (`ModifyManagedPrefixList`) answers its own.
 //! 3. A network ACL rule whose protocol needs a port range, or an ICMP type and code, and
 //!    carries none names the LEAF member the caller has to fill in (`portRange.from`) rather
 //!    than the structure around it, and nothing else.
@@ -228,38 +228,44 @@ async fn create_prefix_list(router: &MultiServiceRouter, case: &str, name: &str)
 }
 
 /// The operations that resolve ONE prefix list to report on or remove it, with the field each
-/// names it through and the CODE each answers: the reads of a list's entries and of what
-/// references it, the two describes that take a prefix-list-id selector, and the delete.
+/// names it through, the CODE each answers and whether it is the legacy read of a Region's AWS
+/// service prefix lists: the reads of a list's entries and of what references it, the two
+/// describes that take a prefix-list-id selector, and the delete.
 ///
-/// EC2 is not uniform about the spelling of this code: the managed-prefix-list surface answers
-/// `InvalidPrefixListID.NotFound` and the legacy read of a Region's AWS service prefix lists
-/// answers `InvalidPrefixListId.NotFound`, so the code is a column of the table rather than one
-/// value for every row.
-const PREFIX_LIST_READERS: [(&str, &str, &str); 5] = [
+/// EC2 is uniform about neither the code nor the sentence here: the managed-prefix-list surface
+/// answers `InvalidPrefixListID.NotFound` with `The prefix list (<id>) does not exist.` and the
+/// legacy read answers `InvalidPrefixListId.NotFound` with `The Prefix List Id '<id>' does not
+/// exist`, so both are columns of the table rather than one value for every row.
+const PREFIX_LIST_READERS: [(&str, &str, &str, bool); 5] = [
     (
         "GetManagedPrefixListEntries",
         "PrefixListId",
         ec2::state::INVALID_PREFIX_LIST_ID_NOT_FOUND,
+        false,
     ),
     (
         "GetManagedPrefixListAssociations",
         "PrefixListId",
         ec2::state::INVALID_PREFIX_LIST_ID_NOT_FOUND,
+        false,
     ),
     (
         "DescribeManagedPrefixLists",
         "PrefixListId.1",
         ec2::state::INVALID_PREFIX_LIST_ID_NOT_FOUND,
+        false,
     ),
     (
         "DescribePrefixLists",
         "PrefixListId.1",
         ec2::state::INVALID_PREFIX_LIST_ID_NOT_FOUND_SERVICE_READ,
+        true,
     ),
     (
         "DeleteManagedPrefixList",
         "PrefixListId",
         ec2::state::INVALID_PREFIX_LIST_ID_NOT_FOUND,
+        false,
     ),
 ];
 
@@ -318,7 +324,7 @@ async fn a_prefix_list_read_names_the_list_it_could_not_resolve() {
         tokio::time::sleep(POLL_INTERVAL).await;
     }
 
-    for (action, member, expected_code) in PREFIX_LIST_READERS {
+    for (action, member, expected_code, service_read) in PREFIX_LIST_READERS {
         for unknown in never_existed
             .iter()
             .map(|id| (*id).to_string())
@@ -336,7 +342,11 @@ async fn a_prefix_list_read_names_the_list_it_could_not_resolve() {
                 "case {action:?} with {unknown:?}: expected {expected_code}, got {body}"
             );
             let message = error_message(&body);
-            let expected_message = format!("The prefix list ({unknown}) does not exist.");
+            let expected_message = if service_read {
+                format!("The Prefix List Id '{unknown}' does not exist")
+            } else {
+                format!("The prefix list ({unknown}) does not exist.")
+            };
             assert_eq!(
                 message, expected_message,
                 "case {action:?} with {unknown:?}: expected {expected_message:?}, got \

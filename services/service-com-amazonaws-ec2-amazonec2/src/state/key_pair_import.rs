@@ -44,10 +44,20 @@ use super::{
     KEY_TYPE_RSA,
 };
 
-/// The RSA key lengths an import admits, in bits: "supported lengths: 1024, 2048, and 4096"
-/// (Amazon EC2 User Guide, "Create a key pair and import the public key to Amazon EC2" —
-/// the key requirements `ImportKeyPair` points a caller at).
-pub const IMPORTABLE_RSA_KEY_BITS: [usize; 3] = [1024, 2048, 4096];
+/// The shortest RSA modulus an import admits, in bits — the smallest of the lengths the key
+/// requirements publish: "supported lengths: 1024, 2048, and 4096" (Amazon EC2 User Guide,
+/// "Create a key pair and import the public key to Amazon EC2", the requirements
+/// `ImportKeyPair` points a caller at).
+pub const MIN_IMPORTABLE_RSA_KEY_BITS: usize = 1024;
+
+/// The longest RSA modulus an import admits, in bits — the largest of those same published
+/// lengths.
+///
+/// The published lengths are the BOUNDS of what an import takes and not an enumeration of it:
+/// EC2 is recorded importing a key between two of them (a 3072-bit modulus) and answering its
+/// fingerprint, so any modulus from [`MIN_IMPORTABLE_RSA_KEY_BITS`] through this one is a key
+/// EC2 reads ([`read_public_key_material`]).
+pub const MAX_IMPORTABLE_RSA_KEY_BITS: usize = 4096;
 
 /// The most bytes of public key material an import reads.
 ///
@@ -68,8 +78,8 @@ pub const INVALID_KEY_FORMAT: &str = "InvalidKey.Format";
 /// [`INVALID_KEY_FORMAT`].
 ///
 /// ONE sentence for every way the material fails [`read_public_key_material`] — not a key at
-/// all, a key of an algorithm an import does not take, an RSA key of a length the
-/// requirements do not list, material longer than any of them — because what EC2 reports is
+/// all, a key of an algorithm an import does not take, an RSA key whose modulus is outside the
+/// lengths the requirements bound, material longer than any of them — because what EC2 reports is
 /// that the key it was given is not one it can read: the sentence names neither which clause
 /// failed nor the material itself, and carries no variable part.
 pub fn invalid_key_format<E>() -> crate::scaffolded::Scaffolded<E> {
@@ -105,9 +115,10 @@ pub struct ImportedPublicKey {
 /// take.
 ///
 /// Exactly two algorithms are read, because `ImportKeyPair` imports "the public key from an
-/// RSA or ED25519 key pair", and the key must be a real key OF that algorithm: an RSA key of
-/// one of the lengths the requirements list ([`IMPORTABLE_RSA_KEY_BITS`]) and with a modulus
-/// and exponent an RSA key has, an ED25519 key whose bytes encode a point on that curve.
+/// RSA or ED25519 key pair", and the key must be a real key OF that algorithm: an RSA key whose
+/// modulus lies within the lengths the requirements publish
+/// ([`MIN_IMPORTABLE_RSA_KEY_BITS`] through [`MAX_IMPORTABLE_RSA_KEY_BITS`]) and which carries a
+/// modulus and exponent an RSA key has, an ED25519 key whose bytes encode a point on that curve.
 /// Which FORM each is read in is the algorithm's too ([`PublicKeyForm`]). Anything else —
 /// material that is not UTF-8, is longer than [`MAX_PUBLIC_KEY_MATERIAL_BYTES`], is no key at
 /// all, is more than one key or a key with anything else beside it ([`parse_public_key`]), is
@@ -127,7 +138,12 @@ pub fn read_public_key_material(material: &[u8], key_name: &str) -> Option<Impor
     let (form, key) = parse_public_key(text.trim_end())?;
     let key_type = match key.key_data() {
         ::ssh_key::public::KeyData::Rsa(rsa) => {
-            if !IMPORTABLE_RSA_KEY_BITS.contains(&integer_bits(rsa.n.as_positive_bytes()?))
+            // The length is held to the RANGE the published lengths bound rather than to the
+            // three values they list: a key of any modulus length between them is one EC2
+            // reads, so a caller that generated its own key is not told a well-formed key is
+            // malformed because its length is not one of three.
+            let bits = integer_bits(rsa.n.as_positive_bytes()?);
+            if !(MIN_IMPORTABLE_RSA_KEY_BITS..=MAX_IMPORTABLE_RSA_KEY_BITS).contains(&bits)
                 || !is_rsa_public_key(rsa)?
             {
                 return None;

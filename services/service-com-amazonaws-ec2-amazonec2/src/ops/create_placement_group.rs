@@ -223,12 +223,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (state::PLACEMENT_STRATEGY_PARTITION, None) => {
                 Some(state::DEFAULT_PLACEMENT_GROUP_PARTITION_COUNT)
             }
-            (_, Some(count)) => {
+            (_, Some(_)) => {
                 return Err(strategy_scoped_member_refusal(
-                    "partitionCount",
-                    &count.to_string(),
+                    PARTITION_COUNT_PARAMETER,
                     state::PLACEMENT_STRATEGY_PARTITION,
-                ))
+                ));
             }
             (_, None) => None,
         };
@@ -249,12 +248,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })?)
             }
             (state::PLACEMENT_STRATEGY_SPREAD, None) => Some(state::SPREAD_LEVEL_RACK),
-            (_, Some(requested)) => {
+            (_, Some(_)) => {
                 return Err(strategy_scoped_member_refusal(
-                    "spreadLevel",
-                    requested,
+                    SPREAD_LEVEL_PARAMETER,
                     state::PLACEMENT_STRATEGY_SPREAD,
-                ))
+                ));
             }
             (_, None) => None,
         };
@@ -309,8 +307,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(parent) => {
                 if strategy != state::PLACEMENT_STRATEGY_CLUSTER {
                     return Err(strategy_scoped_member_refusal(
-                        "parentGroupId",
-                        parent,
+                        PARENT_GROUP_ID_PARAMETER,
                         state::PLACEMENT_STRATEGY_CLUSTER,
                     ));
                 }
@@ -378,10 +375,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// `PartitionCount` as EC2's refusal of a strategy-scoped member names it: the parameter in the
+/// hyphenated lower-case spelling EC2's own sentence for this rule uses, which is neither the
+/// modelled member name nor the ec2Query field.
+pub const PARTITION_COUNT_PARAMETER: &str = "partition-count";
+
+/// `SpreadLevel` in that same spelling.
+pub const SPREAD_LEVEL_PARAMETER: &str = "spread-level";
+
+/// `ParentGroupId` in that same spelling.
+pub const PARENT_GROUP_ID_PARAMETER: &str = "parent-group-id";
+
 /// Refuse a member the model documents as "valid only when `Strategy` is set to
 /// `<required_strategy>`" that arrived with another strategy: HTTP 400
-/// `InvalidParameterValue`, naming the member, the value it carried and the strategy it holds
-/// for.
+/// `InvalidParameterValue` with EC2's sentence for this rule — `<parameter> is only available
+/// with the '<strategy>' strategy.`
 ///
 /// Each of this operation's three strategy-scoped members carries that rule —
 /// `PartitionCount` is "valid only when Strategy is set to `partition`", `SpreadLevel`
@@ -389,18 +397,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `cluster`" — and all three are refused HERE, so one rule has one implementation and one
 /// wording.
 ///
-/// The CLASS is the value's and not the combination's: the strategy the request asked for is
-/// one EC2 serves, so what the caller has to repair is the member that does not belong to it —
-/// a value EC2 cannot use for that parameter. Both variable parts come from the request; the
-/// strategy word comes from this crate's own catalog constants.
+/// The sentence states the RULE and nothing of the request: the parameter in the hyphenated
+/// spelling EC2 names it by ([`PARTITION_COUNT_PARAMETER`] and its siblings) and the strategy
+/// word out of this crate's own catalog constants. Neither the value the member carried nor the
+/// strategy the request asked for is interpolated — a caller reading the text is told which
+/// parameter belongs to which strategy, which is the whole of what it has to repair.
 fn strategy_scoped_member_refusal<E>(
-    member: &str,
-    value: &str,
+    parameter: &str,
     required_strategy: &str,
 ) -> crate::scaffolded::Scaffolded<E> {
     crate::state::invalid_parameter_value(format!(
-        "Value ({value}) for parameter {member} is invalid. \
-         {declared} is valid only when Strategy is set to {required_strategy}.",
-        declared = crate::state::declared_member_name(member),
+        "{parameter} is only available with the '{required_strategy}' strategy."
     ))
 }

@@ -333,7 +333,9 @@ async fn await_revisable(router: &MultiServiceRouter, case: &str, prefix_list_id
 /// Rule 3: each of `CreatePlacementGroup`'s strategy-scoped members — the partition count, the
 /// spread level and the parent group — is "valid only when Strategy is set to" one strategy, so
 /// carrying it with any other strategy is a value that operation cannot use:
-/// `InvalidParameterValue`, naming the member, the value and the strategy it holds for.
+/// `InvalidParameterValue` with EC2's sentence for the rule — `<parameter> is only available
+/// with the '<strategy>' strategy.`, which names the parameter and the strategy it belongs to
+/// and nothing of the request.
 ///
 /// The rows differ along the MEMBER and along the strategy the request asked for, covering
 /// every (member, other strategy) pair the three published strategies admit — so the rule is
@@ -343,30 +345,44 @@ async fn await_revisable(router: &MultiServiceRouter, case: &str, prefix_list_id
 async fn a_placement_group_member_outside_its_strategy_is_a_parameter_value_refusal() {
     let (router, _engine) = super::ec2_query::emulator();
 
-    // (the member as the wire spells it, the value, the strategy it is valid for)
-    let scoped: [(&str, &str, &str); 3] = [
-        ("partitionCount", "3", "partition"),
-        ("spreadLevel", "rack", "spread"),
-        ("parentGroupId", "pg-00000000000000001", "cluster"),
+    // (the member as the wire spells it, the parameter as EC2's sentence names it, the value,
+    // the strategy it is valid for)
+    let scoped: [(&str, &str, &str, &str); 3] = [
+        (
+            "partitionCount",
+            ec2::ops::create_placement_group::PARTITION_COUNT_PARAMETER,
+            "3",
+            "partition",
+        ),
+        (
+            "spreadLevel",
+            ec2::ops::create_placement_group::SPREAD_LEVEL_PARAMETER,
+            "rack",
+            "spread",
+        ),
+        (
+            "parentGroupId",
+            ec2::ops::create_placement_group::PARENT_GROUP_ID_PARAMETER,
+            "pg-00000000000000001",
+            "cluster",
+        ),
     ];
-    // The member as the REQUEST names it, beside the wire spelling the refusal uses.
+    // The member as the REQUEST names it, beside the wire spelling the row is keyed by.
     let requested_name = |member: &str| match member {
         "partitionCount" => "PartitionCount",
         "spreadLevel" => "SpreadLevel",
         _ => "ParentGroupId",
     };
 
-    for (member_name, value, valid_for) in scoped {
+    for (member_name, parameter, value, valid_for) in scoped {
         for strategy in ["cluster", "partition", "spread"] {
             if strategy == valid_for {
                 continue;
             }
             let case = format!("{member_name} on a {strategy} group");
-            let expected = format!(
-                "Value ({value}) for parameter {member_name} is invalid. \
-                 {declared} is valid only when Strategy is set to {valid_for}.",
-                declared = ec2::state::declared_member_name(member_name),
-            );
+            // The sentence states the RULE: the parameter in EC2's hyphenated spelling and the
+            // strategy it belongs to, with nothing of the request interpolated.
+            let expected = format!("{parameter} is only available with the '{valid_for}' strategy.");
             assert_refusal(
                 &case,
                 &router,
@@ -384,7 +400,7 @@ async fn a_placement_group_member_outside_its_strategy_is_a_parameter_value_refu
 
     // The member carried WITH the strategy it belongs to: served, so the rows above are
     // refused for the pairing and not for the member.
-    for (member_name, value, valid_for) in scoped.into_iter().take(2) {
+    for (member_name, _parameter, value, valid_for) in scoped.into_iter().take(2) {
         let case = format!("{member_name} on a {valid_for} group");
         let body = ok(
             &case,
@@ -628,8 +644,8 @@ async fn public_key_material_that_is_no_key_is_an_invalid_key_format() {
 
 /// Rule 7: a prefix list id that resolves to nothing is refused with the not-found code of the
 /// SURFACE that was asked — the legacy read of a Region's AWS service prefix lists spells the
-/// id part `Id`, the managed prefix list surface spells it `ID` — under the one sentence both
-/// answer.
+/// id part `Id`, the managed prefix list surface spells it `ID` — and each surface words the
+/// sentence its own way too.
 ///
 /// The rows differ along the id FORM (EC2's two published id lengths) and along the operation
 /// asked, so neither spelling can be answered by the other surface. A request naming no id at
@@ -639,10 +655,9 @@ async fn a_service_prefix_list_id_that_resolves_to_nothing_carries_the_service_r
     let (router, _engine) = super::ec2_query::emulator();
 
     for unknown in ["pl-0f1e2d3c", "pl-0123456789abcdef0"] {
-        // Both surfaces word the class the same way — the sentence every operation that
-        // resolves a prefix list to report on it answers — so the CODE is the only thing that
-        // differs between them.
-        let expected = ec2::state::prefix_list_does_not_exist_message(unknown);
+        // Each surface words the class its own way as well: the legacy service read answers the
+        // `The <kind> '<id>' does not exist` family, the managed read the parenthesised
+        // sentence of the managed surface — so the row asserts the pair, code and sentence.
         assert_refusal(
             &format!("the service read asked about {unknown}"),
             &router,
@@ -650,7 +665,7 @@ async fn a_service_prefix_list_id_that_resolves_to_nothing_carries_the_service_r
             &indexed("PrefixListId", &[unknown]),
             (
                 ec2::state::INVALID_PREFIX_LIST_ID_NOT_FOUND_SERVICE_READ,
-                expected.as_str(),
+                ec2::state::service_prefix_list_does_not_exist_message(unknown).as_str(),
             ),
         )
         .await;
@@ -661,10 +676,15 @@ async fn a_service_prefix_list_id_that_resolves_to_nothing_carries_the_service_r
             &indexed("PrefixListId", &[unknown]),
             (
                 ec2::state::INVALID_PREFIX_LIST_ID_NOT_FOUND,
-                expected.as_str(),
+                ec2::state::prefix_list_does_not_exist_message(unknown).as_str(),
             ),
         )
         .await;
+        assert_ne!(
+            ec2::state::service_prefix_list_does_not_exist_message(unknown),
+            ec2::state::prefix_list_does_not_exist_message(unknown),
+            "the two surfaces word one class their own way"
+        );
     }
     assert_eq!(
         ec2::state::INVALID_PREFIX_LIST_ID_NOT_FOUND_SERVICE_READ,

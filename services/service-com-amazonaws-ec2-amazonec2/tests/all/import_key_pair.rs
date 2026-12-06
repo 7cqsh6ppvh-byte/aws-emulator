@@ -348,31 +348,50 @@ struct ImportCase {
     public_key: String,
 }
 
-/// The import table: the two algorithms an import takes, each published RSA length, both
-/// public-key forms the requirements name, and a key line with no comment.
+/// The RSA modulus lengths an import takes, each with the key name and the case name of its
+/// row: both published bounds, a length between two of the published values, and the most
+/// common one.
+///
+/// "Supported lengths: 1024, 2048, and 4096" (Amazon EC2 User Guide, "Create a key pair and
+/// import the public key to Amazon EC2") BOUND what an import takes rather than enumerate it —
+/// EC2 imports a 3072-bit key and answers its fingerprint — so the lengths here are the two
+/// published bounds, which `ec2::state::MIN_IMPORTABLE_RSA_KEY_BITS` and
+/// `ec2::state::MAX_IMPORTABLE_RSA_KEY_BITS` are this crate's reading of (asserted below), plus
+/// lengths inside them that no published list names.
+const IMPORTED_RSA_LENGTHS: [(usize, &str, &str); 4] = [
+    (1024, "fixture-rsa-1024", "rsa-1024 openssh line"),
+    (2048, "fixture-rsa-2048", "rsa-2048 openssh line"),
+    (3072, "fixture-rsa-3072", "rsa-3072 openssh line"),
+    (4096, "fixture-rsa-4096", "rsa-4096 openssh line"),
+];
+
+/// The import table: the two algorithms an import takes, the RSA lengths of
+/// [`IMPORTED_RSA_LENGTHS`], both public-key forms the requirements name, and a key line with
+/// no comment.
 ///
 /// Every row's `public_key` is the key it imports under that row's own key NAME, because that
 /// is the comment EC2 reports a stored public key under whatever the material carried — the
 /// rule [`super::import_key_pair_material`] covers over the forms a comment arrives in.
 fn import_table() -> Vec<ImportCase> {
     let mut rows = Vec::new();
-    // "Supported lengths: 1024, 2048, and 4096" (Amazon EC2 User Guide, "Create a key pair
-    // and import the public key to Amazon EC2"), which `ec2::state::IMPORTABLE_RSA_KEY_BITS`
-    // is this emulator's reading of.
-    for (index, bits) in ec2::state::IMPORTABLE_RSA_KEY_BITS.into_iter().enumerate() {
+    // The bounds of the table are the crate's own, so no row writes a length of its own next to
+    // the rule the handler reads.
+    assert_eq!(
+        (
+            IMPORTED_RSA_LENGTHS[0].0,
+            IMPORTED_RSA_LENGTHS[IMPORTED_RSA_LENGTHS.len() - 1].0
+        ),
+        (
+            ec2::state::MIN_IMPORTABLE_RSA_KEY_BITS,
+            ec2::state::MAX_IMPORTABLE_RSA_KEY_BITS
+        ),
+        "the table must span the published bounds an import takes"
+    );
+    for (index, (bits, key_name, case)) in IMPORTED_RSA_LENGTHS.into_iter().enumerate() {
         let seed = 7u8.wrapping_add(index as u8);
         let blob = rsa_blob(bits, seed);
-        let key_name = match bits {
-            1024 => "fixture-rsa-1024",
-            2048 => "fixture-rsa-2048",
-            _ => "fixture-rsa-4096",
-        };
         rows.push(ImportCase {
-            case: match bits {
-                1024 => "rsa-1024 openssh line",
-                2048 => "rsa-2048 openssh line",
-                _ => "rsa-4096 openssh line",
-            },
+            case,
             key_name,
             material: openssh_line("ssh-rsa", &blob, "fixture@example.com"),
             key_type: ec2::state::KEY_TYPE_RSA,
@@ -658,7 +677,7 @@ fn refusal_table() -> Vec<RefusalCase> {
             400,
         ),
         (
-            "an rsa key shorter than every supported length",
+            "an rsa key far below the published minimum length",
             import_params(
                 "rsa-512",
                 &openssh_line("ssh-rsa", &rsa_blob(512, 22), ""),
@@ -668,17 +687,35 @@ fn refusal_table() -> Vec<RefusalCase> {
             400,
         ),
         (
-            "an rsa key between two supported lengths",
+            "an rsa key one byte below the published minimum length",
             import_params(
-                "rsa-3072",
-                &openssh_line("ssh-rsa", &rsa_blob(3072, 23), ""),
+                "rsa-just-under-the-floor",
+                &openssh_line(
+                    "ssh-rsa",
+                    &rsa_blob(ec2::state::MIN_IMPORTABLE_RSA_KEY_BITS - 8, 23),
+                    "",
+                ),
                 &[],
             ),
             ec2::state::INVALID_KEY_FORMAT,
             400,
         ),
         (
-            "an rsa key longer than every supported length",
+            "an rsa key one byte above the published maximum length",
+            import_params(
+                "rsa-just-over-the-ceiling",
+                &openssh_line(
+                    "ssh-rsa",
+                    &rsa_blob(ec2::state::MAX_IMPORTABLE_RSA_KEY_BITS + 8, 26),
+                    "",
+                ),
+                &[],
+            ),
+            ec2::state::INVALID_KEY_FORMAT,
+            400,
+        ),
+        (
+            "an rsa key far above the published maximum length",
             import_params(
                 "rsa-8192",
                 &openssh_line("ssh-rsa", &rsa_blob(8192, 24), ""),
