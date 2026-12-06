@@ -48,6 +48,12 @@ mod public_ip_status;
 #[path = "global_resolver_lifecycle/access_sources.rs"]
 mod access_sources;
 
+// The ROUTABILITY of an access source's IP address range — the one member-level rule a
+// create decides before it resolves the view it names — as a sixth child module of this
+// suite, in the same directory and reusing this file's emulator for the same reason.
+#[path = "global_resolver_lifecycle/cidr_routability.rs"]
+mod cidr_routability;
+
 /// The Region the request's SigV4 credential scope names. Route 53 Global
 /// Resolver's own docs tell callers to use US East (Ohio).
 const REGION: &str = "us-east-2";

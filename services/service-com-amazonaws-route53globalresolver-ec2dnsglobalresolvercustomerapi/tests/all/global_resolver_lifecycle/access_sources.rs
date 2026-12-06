@@ -151,14 +151,14 @@ async fn a_created_access_source_reads_back_out_of_every_route_that_reports_it()
                 "dnsViewId": view_id,
                 "protocol": "DO53",
                 "ipAddressType": "IPV4",
-                "cidr": "10.0.0.0/8",
+                "cidr": "52.94.0.0/16",
                 "name": "office-range",
             }),
             json!({
                 "dnsViewId": view_id,
                 "protocol": "DO53",
                 "ipAddressType": "IPV4",
-                "cidr": "10.0.0.0/8",
+                "cidr": "52.94.0.0/16",
                 "name": "office-range",
                 "coreNetworkEndpointId": Value::Null,
                 "segment": Value::Null,
@@ -347,7 +347,7 @@ async fn the_list_narrows_by_the_members_an_access_source_is_spelled_with() {
             "dnsViewId": first_view,
             "protocol": "DO53",
             "ipAddressType": "IPV4",
-            "cidr": "10.0.0.0/8",
+            "cidr": "52.94.0.0/16",
             "name": "alpha",
         }))
         .await;
@@ -486,7 +486,7 @@ async fn walking_the_pages_of_a_view_reports_every_source_once() {
             .create_source(json!({
                 "dnsViewId": view_id,
                 "protocol": "DO53",
-                "cidr": format!("10.{index}.0.0/16"),
+                "cidr": format!("52.{index}.0.0/16"),
             }))
             .await;
         assert_eq!(
@@ -715,7 +715,7 @@ async fn a_replayed_client_token_answers_with_the_one_source_it_minted() {
         "dnsViewId": view_id,
         "protocol": "DO53",
         "ipAddressType": "IPV4",
-        "cidr": "10.0.0.0/8",
+        "cidr": "52.94.0.0/16",
         "clientToken": "a-token-of-this-caller",
     });
 
@@ -775,7 +775,7 @@ async fn the_clock_alone_turns_a_creating_source_operational() {
         .create_source(json!({
             "dnsViewId": view_id,
             "protocol": "DO53",
-            "cidr": "10.0.0.0/8",
+            "cidr": "52.94.0.0/16",
         }))
         .await;
     assert_eq!(
@@ -832,7 +832,7 @@ async fn an_access_source_is_addressed_by_its_own_arn_through_the_tag_family() {
         .create_source(json!({
             "dnsViewId": view_id,
             "protocol": "DO53",
-            "cidr": "10.0.0.0/8",
+            "cidr": "52.94.0.0/16",
             "tags": { "created-with": "a-tag" },
         }))
         .await;

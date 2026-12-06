@@ -25,6 +25,9 @@ tracing = { workspace = true }
 # — the model's text without the whole-value anchors it writes around it — so this
 # service's refusal wording cannot drift from the other services that state it.
 service-common = { path = "../common" }
+# `IpNet` — the parsing of an access source's `cidr` and whether a reserved block contains
+# it, so this crate derives no network mask of its own.
+ipnet = "2"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

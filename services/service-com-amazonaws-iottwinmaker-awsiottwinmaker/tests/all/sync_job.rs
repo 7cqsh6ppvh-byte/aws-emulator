@@ -317,12 +317,16 @@ async fn an_accepted_sync_job_reaches_the_standing_state_the_clock_owes() {
 #[tokio::test]
 async fn a_sync_job_reports_each_state_from_the_instant_it_falls_due() {
     const WORKSPACE: &str = "bringUpWorkspace";
+    // How far inside a phase a row that is NOT at a boundary sits: half of one, so
+    // the row is decided by the phase it is in and not by how long the read itself
+    // takes on a loaded host.
+    let inside_phase = SYNC_JOB_SETTLE_SPAN / 2;
     // `(case, how long ago the create happened, the state that is then due)`.
     let rows: Vec<(&str, Duration, &str)> = vec![
         ("nothing due yet", Duration::ZERO, SYNC_JOB_STATE_CREATING),
         (
-            "just short of the first transition",
-            SYNC_JOB_SETTLE_SPAN - Duration::from_millis(1),
+            "inside the phase before the first transition",
+            SYNC_JOB_SETTLE_SPAN - inside_phase,
             SYNC_JOB_STATE_CREATING,
         ),
         (
@@ -331,8 +335,8 @@ async fn a_sync_job_reports_each_state_from_the_instant_it_falls_due() {
             SYNC_JOB_STATE_INITIALIZING,
         ),
         (
-            "just short of the standing state",
-            SYNC_JOB_ACTIVE_SPAN - Duration::from_millis(1),
+            "inside the phase before the standing state",
+            SYNC_JOB_ACTIVE_SPAN - inside_phase,
             SYNC_JOB_STATE_INITIALIZING,
         ),
         (

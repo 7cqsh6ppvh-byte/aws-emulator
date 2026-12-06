@@ -200,10 +200,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // What the request asks this service to hold, before any id it names is resolved: a
         // request that does not describe an access source is refused for its own members
         // rather than for the DNS View it points at.
-        let asked = crate::state::RequestedAccessSource::of(&input).map_err(|refusal| {
-            CreateAccessSourceError::from(CreateAccessSourceErrorModeled::ValidationException(
-                refusal,
-            ))
+        let asked = crate::state::RequestedAccessSource::of(&input).map_err(|refusal| match refusal
+        {
+            crate::state::AccessSourceRefusal::Member(refusal) => CreateAccessSourceError::from(
+                CreateAccessSourceErrorModeled::ValidationException(refusal),
+            ),
+            // A range that names no reachable client is refused with this service's own coded
+            // sentence ALONE: the body carries `message` and nothing else, which the modelled
+            // shape cannot express, since its `reason` is `@required`.
+            crate::state::AccessSourceRefusal::NonRoutableCidr(message) => {
+                crate::scaffolded::Scaffolded::validation(message)
+            }
         })?;
 
         let region = crate::state::request_region(ctx.parts());
