@@ -405,7 +405,7 @@ fn echoed(case: &str, turn: &Value, attribute: &str) -> Value {
 #[tokio::test]
 async fn a_turn_reports_the_sentiment_its_alias_asks_amazon_comprehend_for() {
     let router = build_router();
-    let lambda_arn = crate::appsync_lambda_data_source_and_authorizer::create_function(
+    let lambda_arn = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
         &router,
         "lex-sentiment-hook",
         HANDLER_SOURCE,
@@ -518,7 +518,7 @@ async fn a_turn_reports_the_sentiment_its_alias_asks_amazon_comprehend_for() {
 #[tokio::test]
 async fn a_function_that_raises_is_not_answered_as_a_served_turn() {
     let router = build_router();
-    let lambda_arn = crate::appsync_lambda_data_source_and_authorizer::create_function(
+    let lambda_arn = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
         &router,
         "lex-sentiment-raiser",
         "def handler(event, context):\n    raise KeyError(\"sentimentResponse\")\n",
@@ -549,7 +549,7 @@ async fn a_function_that_raises_is_not_answered_as_a_served_turn() {
 #[tokio::test]
 async fn both_passes_of_one_turn_are_handed_the_same_reading() {
     let router = build_router();
-    let lambda_arn = crate::appsync_lambda_data_source_and_authorizer::create_function(
+    let lambda_arn = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
         &router,
         "lex-sentiment-trail",
         TRAIL_HANDLER_SOURCE,

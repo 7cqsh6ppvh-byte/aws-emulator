@@ -436,7 +436,7 @@ fn echoed(case: &str, turn: &Value, name: &str) -> Value {
 #[tokio::test]
 async fn an_event_carries_its_transcription_step_label_and_canonical_content_type() {
     let router = build_router();
-    let function = crate::appsync_lambda_data_source_and_authorizer::create_function(
+    let function = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
         &router,
         "lex-event-members",
         HANDLER_SOURCE,
@@ -544,7 +544,7 @@ async fn an_event_carries_its_transcription_step_label_and_canonical_content_typ
 #[tokio::test]
 async fn a_reply_carries_its_contexts_forward_and_replaces_the_session_attributes() {
     let router = build_router();
-    let function = crate::appsync_lambda_data_source_and_authorizer::create_function(
+    let function = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
         &router,
         "lex-event-reply",
         HANDLER_SOURCE,

@@ -15,6 +15,8 @@
 //! answer with, [`bot_model`], the built bot locale a call is served against,
 //! [`bot_definition`], what that bot says about a dialog state a caller seeds,
 //! [`code_hook`], the Lambda function the addressed alias runs for a turn,
+//! [`code_hook_grant`], whether that function admits the alias's invocation of
+//! it, [`code_hook_reply`], what its reply has to be for a turn to apply it,
 //! [`sentiment`], the reading Amazon Comprehend makes of an utterance when that
 //! alias asks for one, [`speech`], the two ends of a SPOKEN turn — what the audio
 //! of a request is heard as, and the speech an audio `responseContentType` is
@@ -27,6 +29,8 @@ pub mod bot_model;
 pub mod built_in_slot_types;
 pub mod built_in_utterances;
 pub mod code_hook;
+pub mod code_hook_grant;
+pub mod code_hook_reply;
 pub mod conversation_log;
 pub mod headers;
 pub mod nlu;
@@ -536,6 +540,7 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
         now: SystemTime,
         supplied_state: Option<SessionState>,
     ) -> Result<OpenedTurn, TurnRefused> {
+        let seeded = supplied_state.is_some();
         // Refuse an attribute map this turn may not store BEFORE anything is
         // prepared, so a refused turn leaves the conversation exactly as it was.
         // The session attributes accumulate over the turns of a session, which is
@@ -561,12 +566,14 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
         // expired (that is what makes room), and a turn that would push the map
         // past [`MAX_SESSIONS`] is refused instead of allocating.
         self.expire_idle_sessions(now);
+        let mut started = false;
         let mut session = match self.sessions.get(key) {
             Some(session) => session.clone(),
             None => {
                 if self.sessions.len() >= MAX_SESSIONS {
                     return Err(TurnRefused::StoreFull(SessionStoreFull));
                 }
+                started = true;
                 // The session a first utterance starts carries the
                 // `originatingRequestId` every state it reports is stamped with,
                 // minted here because this is where the conversation comes into
@@ -596,6 +603,8 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
             state: session.visible_session_state(now),
             elicitation: session.elicitation.clone(),
             session,
+            started,
+            seeded,
         })
     }
 
@@ -753,6 +762,8 @@ pub fn take_turn(
     Ok(PlannedTurn {
         key,
         session: opened.session,
+        started: opened.started,
+        seeded: opened.seeded,
         plan,
     })
 }
@@ -768,6 +779,10 @@ pub fn take_turn(
 pub struct PlannedTurn {
     key: SessionKey,
     session: Session,
+    /// Whether this turn STARTED the conversation (see [`OpenedTurn::started`]).
+    started: bool,
+    /// Whether the request SUPPLIED a dialog state (see [`OpenedTurn::seeded`]).
+    seeded: bool,
     plan: nlu::TurnPlan,
 }
 
@@ -775,6 +790,28 @@ impl PlannedTurn {
     /// The intent this turn decided on, with the state the dialog left it in.
     pub fn intent(&self) -> &Intent {
         &self.plan.intent
+    }
+
+    /// What the conversation holds if this turn is refused AFTER it was stored.
+    ///
+    /// Some of a turn is decided by a dependency the turn reaches once it has
+    /// been stored — the Lambda code hook the bot's intent hands the dialog or
+    /// the fulfilment to ([`code_hook::run_code_hooks`]) — and a turn that
+    /// dependency refuses is a turn Amazon Lex V2 never settled: NOTHING the
+    /// recognition decided is what the conversation holds, so the session keeps
+    /// only what the REQUEST put there — the dialog state and attributes it
+    /// supplied — and none of the intent, dialog step, messages or
+    /// interpretations of the turn. A turn that STARTED the conversation and
+    /// supplied no state of its own leaves no session at all, exactly as a turn
+    /// refused before it was stored does: "Amazon Lex V2 creates a session when
+    /// the user starts a conversation", and this conversation never started.
+    /// Taken BEFORE the turn is committed, applied with [`RefusedTurn::restore`]
+    /// when the dependency refuses it.
+    pub fn refused(&self) -> RefusedTurn {
+        RefusedTurn {
+            key: self.key.clone(),
+            session: (!self.started || self.seeded).then(|| self.session.clone()),
+        }
     }
 
     /// STORE the turn and report what it left on the session.
@@ -788,6 +825,47 @@ impl PlannedTurn {
         store
             .lock()
             .record_turn(self.key, now, self.plan, self.session)
+    }
+}
+
+/// The conversation as a turn that was stored and then REFUSED leaves it (see
+/// [`PlannedTurn::refused`]).
+#[derive(Debug, Clone)]
+pub struct RefusedTurn {
+    key: SessionKey,
+    /// The session as the turn opened it, or `None` where the turn STARTED the
+    /// conversation and supplied no state of its own, so a refusal leaves none.
+    session: Option<Session>,
+}
+
+impl RefusedTurn {
+    /// Put the conversation back to what it holds for a refused turn.
+    ///
+    /// A session another request DELETED while this turn was in flight is not
+    /// resurrected: a refused turn writes nothing, which includes writing no
+    /// conversation back into existence. A turn ANOTHER request committed on the
+    /// same session while this one was waiting on its code hook is overwritten by
+    /// this snapshot, the same way two turns of one session race anywhere else in
+    /// this store: a conversation is held by one client, and the alternative —
+    /// holding the turn uncommitted until the hook has answered — is a change to
+    /// the hook leg itself, which reads the stored session the turn wrote.
+    pub fn restore(
+        self,
+        store: &::engine::ServiceState<
+            ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State,
+        >,
+    ) {
+        let mut store = store.lock();
+        match self.session {
+            Some(session) => {
+                if let Some(stored) = store.sessions.get_mut(&self.key) {
+                    *stored = session;
+                }
+            }
+            None => {
+                store.sessions.remove(&self.key);
+            }
+        }
     }
 }
 
@@ -1154,6 +1232,18 @@ pub struct OpenedTurn {
     /// dialog state the request supplied — PREPARED and not stored, so a turn
     /// that is never recorded changes nothing.
     pub session: Session,
+    /// Did THIS turn start the conversation — was there no such session when the
+    /// turn opened? "Amazon Lex V2 creates a session when the user starts a
+    /// conversation", so a turn that is refused after it was stored has to leave
+    /// no session at all where it started one and the request supplied no state
+    /// of its own ([`RefusedTurn`]).
+    pub started: bool,
+    /// Did the request SUPPLY a dialog state with the utterance
+    /// (`RecognizeTextRequest$sessionState`, "the current state of the dialog
+    /// between the user and the bot")? What a caller supplies is the caller's
+    /// own assertion about the conversation rather than anything the turn
+    /// recognized, so it is what a refused turn leaves behind ([`RefusedTurn`]).
+    pub seeded: bool,
 }
 
 /// What one conversation turn left behind, read back off the stored session:

@@ -392,13 +392,13 @@ fn hook_report(case: &str, turn: &Value) -> Value {
 #[tokio::test]
 async fn a_turn_invokes_the_function_the_addressed_alias_names() {
     let router = build_router();
-    let north = crate::appsync_lambda_data_source_and_authorizer::create_function(
+    let north = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
         &router,
         "lex-hook-north",
         &handler_source("north"),
     )
     .await;
-    let south = crate::appsync_lambda_data_source_and_authorizer::create_function(
+    let south = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
         &router,
         "lex-hook-south",
         &handler_source("south"),
@@ -606,13 +606,13 @@ async fn a_turn_invokes_the_function_the_addressed_alias_names() {
 #[tokio::test]
 async fn repointing_an_alias_moves_its_next_turn_onto_the_other_function() {
     let router = build_router();
-    let north = crate::appsync_lambda_data_source_and_authorizer::create_function(
+    let north = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
         &router,
         "lex-repoint-north",
         &handler_source("north"),
     )
     .await;
-    let south = crate::appsync_lambda_data_source_and_authorizer::create_function(
+    let south = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
         &router,
         "lex-repoint-south",
         &handler_source("south"),
@@ -783,7 +783,7 @@ async fn a_turn_whose_hook_answers_no_response_is_refused() {
     let router = build_router();
     // A handler that returns a bare JSON string: a reply with no `sessionState` and no
     // `messages` in it, which is not the response format at all.
-    let broken = crate::appsync_lambda_data_source_and_authorizer::create_function(
+    let broken = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
         &router,
         "lex-hook-broken",
         "\ndef handler(event, context):\n    return \"fulfilled\"\n",

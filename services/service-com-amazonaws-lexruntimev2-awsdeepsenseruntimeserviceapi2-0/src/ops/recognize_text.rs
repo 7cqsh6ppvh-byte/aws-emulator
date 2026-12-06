@@ -191,9 +191,12 @@ fn turn_refused(error: TurnRefused) -> RecognizeTextError {
 /// is the modelled `DependencyFailedException` (HTTP 424): what the function was
 /// to decide — the dialog state, the messages, the fulfilment — is unknown, and
 /// answering the engine's own half-finished turn would report a conversation
-/// Amazon Lex V2 never settled. A failure of THIS service — the event it owes the
-/// function could not be written — is its own modelled server error instead,
-/// since nothing about the request or the function is wrong with it.
+/// Amazon Lex V2 never settled. Two failures are not the dependency's: a reply
+/// that names a dialog the bot does not declare is the modelled
+/// `ValidationException` (HTTP 400), the same class any other state naming an
+/// undeclared slot earns, and a failure of THIS service — the event it owes the
+/// function could not be written — is its own modelled server error, since
+/// nothing about the request or the function is wrong with it.
 fn code_hook_failed(error: CodeHookFailed) -> RecognizeTextError {
     let message = error.message();
     if error.is_internal() {
@@ -201,6 +204,10 @@ fn code_hook_failed(error: CodeHookFailed) -> RecognizeTextError {
             message,
         })
         .into();
+    }
+    if error.is_rejected() {
+        return RecognizeTextErrorModeled::ValidationException(ValidationException { message })
+            .into();
     }
     RecognizeTextErrorModeled::DependencyFailedException(DependencyFailedException { message })
         .into()
@@ -378,6 +385,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(fulfillment_hook_missing(message));
         }
+        // What the conversation holds if the code-hook leg below refuses the
+        // turn: a turn the function never settled leaves the session with what
+        // the REQUEST supplied and none of what the recognition decided
+        // ([`crate::state::PlannedTurn::refused`]).
+        let refused = planned.refused();
         let turn = planned.commit(&state, now);
 
         // The LAMBDA CODE HOOK the turn owes, which the bot alias this request
@@ -387,7 +399,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // than the step the dialog engine settled on with no hook
         // ([`crate::state::code_hook`], which the sibling `RecognizeUtterance`
         // drives the same way).
-        let turn = crate::state::code_hook::run_code_hooks(
+        let turn = match crate::state::code_hook::run_code_hooks(
             &*self.engine,
             &state,
             ctx,
@@ -405,7 +417,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             turn,
         )
         .await
-        .map_err(code_hook_failed)?;
+        {
+            Ok(turn) => turn,
+            Err(error) => {
+                refused.restore(&state);
+                return Err(code_hook_failed(error));
+            }
+        };
 
         // The CONVERSATION LOG the addressed alias configures: with text logging
         // enabled, every turn appends its own record to the log group the alias

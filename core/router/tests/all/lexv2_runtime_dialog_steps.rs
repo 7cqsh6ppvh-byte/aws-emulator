@@ -450,7 +450,7 @@ def handler(event, context):
 #[tokio::test]
 async fn a_multi_valued_slot_is_held_as_a_list_of_the_values_heard_for_it() {
     let router = build_router();
-    let function = crate::appsync_lambda_data_source_and_authorizer::create_function(
+    let function = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
         &router,
         "lex-shape-hook",
         &shape_reporting_handler("Base", "rowboat"),
@@ -834,7 +834,7 @@ def handler(event, context):
 #[tokio::test]
 async fn the_fulfilment_response_plays_for_the_outcome_the_turn_reached() {
     let router = build_router();
-    let function = crate::appsync_lambda_data_source_and_authorizer::create_function(
+    let function = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
         &router,
         "lex-fulfilment-hook",
         &fulfilment_handler(),
@@ -954,7 +954,7 @@ def handler(event, context):
 #[tokio::test]
 async fn a_delegating_dialog_hook_is_shown_a_proposal_only_while_there_is_one() {
     let router = build_router();
-    let function = crate::appsync_lambda_data_source_and_authorizer::create_function(
+    let function = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
         &router,
         "lex-delegate-hook",
         &delegating_handler(),
@@ -1070,7 +1070,7 @@ def handler(event, context):
 #[tokio::test]
 async fn a_later_turn_of_a_session_invokes_the_matched_intents_hooks_again() {
     let router = build_router();
-    let function = crate::appsync_lambda_data_source_and_authorizer::create_function(
+    let function = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
         &router,
         "lex-ticket-hook",
         &ticket_handler(),

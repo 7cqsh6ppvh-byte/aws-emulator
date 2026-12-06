@@ -513,7 +513,7 @@ type SpokenRow = (
 #[tokio::test]
 async fn a_spoken_answer_is_synthesized_in_the_locales_voice() {
     let router = build_router();
-    let function = crate::appsync_lambda_data_source_and_authorizer::create_function(
+    let function = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
         &router,
         "lex-spoken-hook",
         HANDLER_SOURCE,
@@ -662,7 +662,7 @@ async fn the_synthesized_speech_follows_what_the_turn_says() {
     let router = build_router();
     // A handler whose message is the slot value it was handed, so what is spoken
     // differs from row to row by exactly that word.
-    let function = crate::appsync_lambda_data_source_and_authorizer::create_function(
+    let function = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
         &router,
         "lex-spoken-echo",
         r#"
@@ -754,7 +754,7 @@ def handler(event, context):
 #[tokio::test]
 async fn a_spoken_answer_from_a_voiceless_locale_is_refused_before_the_hook_runs() {
     let router = build_router();
-    let function = crate::appsync_lambda_data_source_and_authorizer::create_function(
+    let function = crate::lexv2_runtime_code_hook_refusals::create_granted_function(
         &router,
         "lex-voiceless-hook",
         HANDLER_SOURCE,

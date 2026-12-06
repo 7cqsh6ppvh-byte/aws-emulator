@@ -257,20 +257,37 @@ pub struct CodeHookReply {
 
 /// Why a turn whose intent enables a code hook could not be served.
 ///
-/// The first two are a failure of the DEPENDENCY the turn reached, not of the
-/// request: nothing the function was supposed to decide is known, so the turn is
-/// refused rather than answered as if no hook were configured. The third is this
-/// emulator's own fault.
+/// All but the last two are a failure of the DEPENDENCY the turn reached, not of
+/// the request: nothing the function was supposed to decide is known, so the turn
+/// is refused rather than answered as if no hook were configured.
+/// [`Self::Rejected`] is the REQUEST's own failure, and [`Self::Internal`] is
+/// this emulator's own fault.
 #[derive(Debug, Clone)]
 pub enum CodeHookFailed {
     /// The function answered something that is not an Amazon Lex V2 code-hook
-    /// response: not a JSON object, or a member that is not the shape the
-    /// response format declares. The detail is the reader's own account of what
-    /// it could not read, so it names the offending member.
+    /// response: not a JSON object, a member that is not the shape the response
+    /// format declares, an enum-typed member outside its enum, or a dialog
+    /// action missing a member that action requires
+    /// ([`super::code_hook_reply::check_readable`]). The detail is the reader's
+    /// own account of what it could not read, so it names the offending member.
     InvalidResponse(String),
+    /// The function answered MORE than Amazon Lex V2 reads from a code hook
+    /// ([`MAX_CODE_HOOK_RESPONSE_BYTES`]), carrying the byte length it answered
+    /// with. Its own sentence rather than [`Self::InvalidResponse`]'s: the reply
+    /// was never read at all, so there is no member to name.
+    ResponseTooLarge(usize),
     /// The function produced no reply at all: it could not be invoked, its run
     /// ended in an error, or it had not answered within [`CODE_HOOK_DEADLINE`].
     NotAnswered(String),
+    /// The bot's own configuration does not let the turn invoke the function the
+    /// addressed alias names: the function's resource policy admits this service
+    /// nothing for that alias ([`super::code_hook_grant`]), so nothing ran.
+    NotPermitted(String),
+    /// The reply deserialized and then named something the built locale does not
+    /// declare, which is the REQUEST's own failure rather than the dependency's:
+    /// answered as the modelled `ValidationException`, with the sentence Amazon
+    /// Lex V2 words that refusal with.
+    Rejected(String),
     /// The event this service owes the function could not be written, so the
     /// function was never handed the turn: an internal fault of this emulator,
     /// answered as such rather than by handing a function a member Amazon Lex V2
@@ -285,14 +302,24 @@ impl CodeHookFailed {
             Self::InvalidResponse(detail) => {
                 format!("Invalid Lambda Response: Received invalid response from Lambda: {detail}")
             }
-            // The wording of these two is this emulator's own: the sentence
-            // Amazon Lex V2 answers for a code hook it could not invoke, whose
-            // run ended in an error, or that did not answer in time is not one
-            // this service has a recorded or documented form of, unlike the
-            // `InvalidResponse` lead above. What they state is built from the
+            // The size the reply exceeded is reported as Amazon Lex V2 words
+            // it — in whole kibibytes of the bound itself — beside the byte
+            // length the function actually answered with.
+            Self::ResponseTooLarge(answered) => format!(
+                "Invalid Lambda Response: Lambda response exceeds maximum size ({answered} vs. \
+                 {}K)",
+                MAX_CODE_HOOK_RESPONSE_BYTES / 1024
+            ),
+            // The wording of these is this emulator's own where the sentence is
+            // not one this service has a recorded or documented form of: for a
+            // code hook it could not invoke, whose run ended in an error, or
+            // that did not answer in time. What they state is built from the
             // request and this emulator's own state — the function the alias
             // names and the budget it was held to — and nothing of one run.
-            Self::NotAnswered(detail) | Self::Internal(detail) => detail.clone(),
+            Self::NotAnswered(detail)
+            | Self::NotPermitted(detail)
+            | Self::Rejected(detail)
+            | Self::Internal(detail) => detail.clone(),
         }
     }
 
@@ -301,6 +328,13 @@ impl CodeHookFailed {
     /// dependency failure a hook that answered badly earns.
     pub fn is_internal(&self) -> bool {
         matches!(self, Self::Internal(_))
+    }
+
+    /// Is this the REQUEST's own failure — a reply that named something the bot
+    /// does not declare — rather than the dependency's? Such a failure is the
+    /// operation's modelled `ValidationException` (HTTP 400).
+    pub fn is_rejected(&self) -> bool {
+        matches!(self, Self::Rejected(_))
     }
 }
 
@@ -465,6 +499,11 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
             request_attributes,
         )
         .await?;
+        // What the reply names has to be a dialog of the BUILT LOCALE: a slot it
+        // elicits has to be one the intent declares
+        // ([`super::code_hook_reply::check_declared_slots`]). Checked before the
+        // reply is applied, so a refused turn writes none of it.
+        super::code_hook_reply::check_declared_slots(model, &reply, turn_intent(&turn))?;
         let delegated = delegates(&reply);
         turn = record_reply(store, key, now, model, &reply, turn);
         taken_at = step;
@@ -503,9 +542,19 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
             request_attributes,
         )
         .await?;
+        super::code_hook_reply::check_declared_slots(model, &reply, turn_intent(&turn))?;
         turn = record_reply(store, key, now, model, &reply, turn);
     }
     Ok((turn, taken_at))
+}
+
+/// The name of the intent the turn is on, where it is on one: the dialog a
+/// reply that names no intent of its own belongs to.
+fn turn_intent(turn: &Turn) -> Option<&str> {
+    turn.session_state
+        .intent
+        .as_ref()
+        .map(|intent| intent.name.as_str())
 }
 
 /// Does this reply hand the next step back to Amazon Lex V2 — is its dialog
@@ -836,6 +885,12 @@ fn authored_arity(model: &BotLocaleModel, intent: Intent) -> Intent {
 
 /// Invoke `hook`'s function with the event for `invocation_source` and read the
 /// reply it answered with.
+///
+/// The invocation is AUTHORIZED first: Amazon Lex V2 invokes the function as its
+/// own service principal on behalf of the addressed alias, so the function's own
+/// resource policy is what admits the call
+/// ([`super::code_hook_grant::invocation_refused`]) — and a function that admits
+/// it nothing is never invoked, rather than run and then reported.
 #[allow(clippy::too_many_arguments)]
 async fn invoke_code_hook(
     ctx: &smithy_server_runtime::OperationContext<'_>,
@@ -847,6 +902,11 @@ async fn invoke_code_hook(
     response_content_type: &str,
     request_attributes: Option<&HashMap<String, String>>,
 ) -> Result<CodeHookReply, CodeHookFailed> {
+    if let Some(refusal) =
+        super::code_hook_grant::invocation_refused(ctx, hook, &request_region(ctx)).await
+    {
+        return Err(CodeHookFailed::NotPermitted(refusal));
+    }
     let event = code_hook_event(
         hook,
         invocation_source,
@@ -1104,10 +1164,7 @@ fn event_not_written(member: &str, detail: &str) -> CodeHookFailed {
 /// silently ignores.
 fn read_reply(payload: &[u8]) -> Result<CodeHookReply, CodeHookFailed> {
     if payload.len() > MAX_CODE_HOOK_RESPONSE_BYTES {
-        return Err(CodeHookFailed::InvalidResponse(format!(
-            "the response is longer than the {MAX_CODE_HOOK_RESPONSE_BYTES} bytes Amazon Lex \
-             V2 accepts from a Lambda function"
-        )));
+        return Err(CodeHookFailed::ResponseTooLarge(payload.len()));
     }
     let document: Value = serde_json::from_slice(payload).map_err(|error| {
         CodeHookFailed::InvalidResponse(format!("the response is not JSON ({error})"))
@@ -1135,10 +1192,18 @@ fn read_reply(payload: &[u8]) -> Result<CodeHookReply, CodeHookFailed> {
             ))
         }
     };
-    Ok(CodeHookReply {
+    let reply = CodeHookReply {
         session_state,
         messages,
-    })
+    };
+    // What the reply has to BE for the response to be constructed from it at
+    // all: every enum-typed member inside its enum, and a dialog action carrying
+    // the members that action requires
+    // ([`super::code_hook_reply::check_readable`]). Checked here, where the reply
+    // is read, so neither recognition encoding can apply a reply the other would
+    // refuse.
+    super::code_hook_reply::check_readable(&reply)?;
+    Ok(reply)
 }
 
 /// One member of a reply, read into the modelled shape it has to be.
@@ -1156,6 +1221,20 @@ fn read_struct<T: DeserializableStruct>(
         .map_err(|error| CodeHookFailed::InvalidResponse(format!("{member}: {error}")))
 }
 
+/// The Region this turn is served in, which is the one the ARN of the bot alias
+/// it was addressed to carries.
+///
+/// Read off the SigV4 credential scope — where a request states the Region it is
+/// for — through the control plane's own reader of it
+/// ([`lexmodels::state::request_region`]), so the Region a bot's ARN is minted in
+/// by that plane and the Region this one builds an alias ARN in cannot differ;
+/// that reader answers [`lexmodels::state::DEFAULT_REGION`] for a request that
+/// states none, and holds the value to the Region-label grammar, so nothing of a
+/// caller's own text reaches an ARN from here.
+fn request_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> String {
+    lexmodels::state::request_region(ctx.parts())
+}
+
 /// The Lambda client one code-hook invocation is made with.
 ///
 /// The transport is this emulator's own, in process, so the invocation is served
@@ -1165,7 +1244,11 @@ fn read_struct<T: DeserializableStruct>(
 /// configured for — the transport serves it in process whatever that label says
 /// — and is read off the function's ARN rather than taken from the request,
 /// because that is the endpoint the function lives behind.
-fn lambda_client(
+///
+/// Shared with the policy read that AUTHORIZES the invocation
+/// ([`super::code_hook_grant`]), so both legs of one code hook reach the same
+/// function over the same transport.
+pub(crate) fn lambda_client(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     lambda_arn: &str,
 ) -> ::aws_sdk_lambda::Client {
@@ -1544,6 +1627,9 @@ mod tests {
             ),
             (
                 // One byte past the quota, so the bound itself is what refuses it.
+                // Its sentence is the quota's own — the reply was never read, so
+                // there is no member to name — and it reports the byte length the
+                // function answered with.
                 "a reply one byte over the quota",
                 json!({
                     "messages": [{
@@ -1552,7 +1638,7 @@ mod tests {
                     }],
                 })
                 .to_string(),
-                "longer than",
+                "exceeds maximum size",
             ),
             (
                 // And one that fills it: the quota is a ceiling the reply under it
@@ -1575,6 +1661,32 @@ mod tests {
             assert!(
                 message.starts_with("Invalid Lambda Response: "),
                 "case {case:?}: expected the documented lead, got {message:?}"
+            );
+        }
+    }
+
+    /// RULE: a reply longer than the quota is refused with the quota's own
+    /// sentence, carrying the byte length the function answered with — whatever
+    /// that length is.
+    #[test]
+    fn an_oversize_reply_reports_the_bytes_it_answered_with() {
+        // The rows differ along HOW FAR past the quota the reply is, which is the
+        // only thing the sentence varies with.
+        for over in [1_usize, 64, 4_096] {
+            let case = format!("{over} bytes past the quota");
+            let payload = vec![b'x'; MAX_CODE_HOOK_RESPONSE_BYTES + over];
+            let message = match read_reply(&payload) {
+                Ok(read) => panic!("case {case:?}: expected a refusal, got {read:?}"),
+                Err(failure) => failure.message(),
+            };
+            assert_eq!(
+                message,
+                format!(
+                    "Invalid Lambda Response: Lambda response exceeds maximum size ({} vs. \
+                     50K)",
+                    payload.len()
+                ),
+                "case {case:?}: the sentence the refusal carries"
             );
         }
     }

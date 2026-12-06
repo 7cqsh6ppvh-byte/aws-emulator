@@ -369,12 +369,16 @@ fn content_type_refused(refused: ResponseContentTypeRefused) -> RecognizeUtteran
 /// read, or nothing at all: the modelled dependency failure, worded by
 /// [`CodeHookFailed`] — the same refusal the sibling `RecognizeText` gives, since
 /// the reason belongs to the hook and not to the encoding that carried the turn.
-/// A failure of THIS service — the event it owes the function could not be
-/// written — is its own modelled server error instead.
+/// A reply that names a dialog the bot does not declare is the modelled
+/// `ValidationException` instead, and a failure of THIS service — the event it
+/// owes the function could not be written — is its own modelled server error.
 fn code_hook_failed(error: CodeHookFailed) -> RecognizeUtteranceError {
     let message = error.message();
     if error.is_internal() {
         return internal(message);
+    }
+    if error.is_rejected() {
+        return invalid(message);
     }
     RecognizeUtteranceErrorModeled::DependencyFailedException(DependencyFailedException {
         message,
@@ -672,6 +676,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(fulfillment_hook_missing(message));
         }
+        // What the conversation holds if the code-hook leg below refuses the
+        // turn — the same rollback the sibling `RecognizeText` applies
+        // ([`crate::state::PlannedTurn::refused`]).
+        let refused = planned.refused();
         let turn = planned.commit(&state, now);
 
         // The LAMBDA CODE HOOK the turn owes, read off the alias this request
@@ -679,7 +687,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // runs ([`crate::state::code_hook`]), so a bot whose intent enables a
         // code hook is served the same way whichever encoding carried the
         // utterance.
-        let turn = crate::state::code_hook::run_code_hooks(
+        let turn = match crate::state::code_hook::run_code_hooks(
             &*self.engine,
             &state,
             ctx,
@@ -696,7 +704,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             turn,
         )
         .await
-        .map_err(code_hook_failed)?;
+        {
+            Ok(turn) => turn,
+            Err(error) => {
+                refused.restore(&state);
+                return Err(code_hook_failed(error));
+            }
+        };
 
         // The CONVERSATION LOG the addressed alias configures: the same record
         // the sibling `RecognizeText` appends, so a turn is logged the same way
