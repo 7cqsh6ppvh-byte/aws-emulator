@@ -442,7 +442,7 @@ async fn every_non_terminal_state_takes_the_deletion() {
         (CampaignState::Initialized, true),
         (CampaignState::Running, true),
         (CampaignState::Paused, true),
-        (CampaignState::Stopped, true),
+        (CampaignState::Stopped, false),
         (CampaignState::Completed, false),
         (CampaignState::Failed, false),
     ];
@@ -463,16 +463,20 @@ async fn every_non_terminal_state_takes_the_deletion() {
     let created = time_config(COMMUNICATION_TIME_CONFIG_TYPE_VALUES, "Asia/Kolkata");
     let id = create_campaign(&router, region, instance, "stateful", Some(&created)).await;
 
-    // Each lifecycle action the emulator's state machine offers, the state it leaves
-    // the campaign in, and the channel deleted there.
-    let walk: &[(&str, CampaignState, &str)] = &[
-        ("", CampaignState::Initialized, "EMAIL"),
-        ("start", CampaignState::Running, "SMS"),
-        ("pause", CampaignState::Paused, "TELEPHONY"),
-        ("stop", CampaignState::Stopped, "WHATSAPP"),
+    // Each lifecycle action the emulator's state machine offers that leaves the campaign
+    // somewhere the lifecycle can still move it, the state it leaves it in, and the
+    // channel deleted there. A campaign the lifecycle moves nothing out of takes no
+    // deletion, which `campaign_configuration_is_one_rule.rs` drives over the wire for
+    // this operation beside every other configuration operation.
+    let walk: &[(&str, CampaignState, &[&str])] = &[
+        ("", CampaignState::Initialized, &["EMAIL"]),
+        ("start", CampaignState::Running, &["SMS"]),
+        // The last state the lifecycle can still move the campaign out of takes the
+        // windows that are left, so every channel's window is deleted across the walk.
+        ("pause", CampaignState::Paused, &["TELEPHONY", "WHATSAPP"]),
     ];
     let mut expected = created.clone();
-    for (action, state, target) in walk {
+    for (action, state, targets) in walk {
         if !action.is_empty() {
             let (status, body) = call(
                 &router,
@@ -508,21 +512,24 @@ async fn every_non_terminal_state_takes_the_deletion() {
             read["state"]
         );
 
-        let (status, body) = delete_window(&router, region, &id, target).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected the deletion to be accepted, got {status} {body}"
-        );
-        expected
-            .as_object_mut()
-            .expect("a communication time config is an object")
-            .remove(member_of(target));
-        let campaign = describe(&router, region, &id, &case).await;
-        assert_eq!(
-            campaign["communicationTimeConfig"], expected,
-            "case {case:?}: expected {expected}, got {:?}",
-            campaign["communicationTimeConfig"]
-        );
+        for target in *targets {
+            let (status, body) = delete_window(&router, region, &id, target).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?} ({target}): expected the deletion to be accepted, \
+                 got {status} {body}"
+            );
+            expected
+                .as_object_mut()
+                .expect("a communication time config is an object")
+                .remove(member_of(target));
+            let campaign = describe(&router, region, &id, &case).await;
+            assert_eq!(
+                campaign["communicationTimeConfig"], expected,
+                "case {case:?} ({target}): expected {expected}, got {:?}",
+                campaign["communicationTimeConfig"]
+            );
+        }
     }
 
     // Every channel's window is gone and the required time zone config is still

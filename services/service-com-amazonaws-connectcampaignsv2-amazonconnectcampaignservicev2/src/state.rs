@@ -1212,6 +1212,9 @@ impl CampaignState {
     /// as `Completed` and `Failed` are not. No action is a no-op either: repeating one
     /// is refused rather than silently accepted.
     ///
+    /// This table is where the terminal states are stated: [`Self::is_terminal`] reads
+    /// them off it, so no other rule of this service restates which states they are.
+    ///
     /// A call is judged against the state the campaign is at NOW, which the clock
     /// has a say in — see [`StoredCampaign::state_at`], the one place a caller reads
     /// a campaign's state from.
@@ -1225,22 +1228,43 @@ impl CampaignState {
         }
     }
 
+    /// Whether this state is TERMINAL: the campaign's run is over for good, because no
+    /// lifecycle action moves a campaign out of here.
+    ///
+    /// Read off [`Self::after`] — the one transition table this service's lifecycle is —
+    /// over the whole action catalog ([`CampaignAction::ALL`]), rather than restated as a
+    /// second list of states beside it, so the crate cannot come to hold two different
+    /// sets of terminal states: a state the table moves nothing out of is terminal by
+    /// that table alone, and `Stopped` is one for exactly the reason `Completed` and
+    /// `Failed` are.
+    ///
+    /// A campaign is judged against the state it is at NOW, which the clock has a say in
+    /// — see [`StoredCampaign::state_at`].
+    pub fn is_terminal(self) -> bool {
+        CampaignAction::ALL
+            .iter()
+            .all(|action| self.after(*action).is_none())
+    }
+
     /// Whether a campaign in this state still takes a change to its configuration
     /// (the flow it is associated with, its source, its schedule, its limits).
     ///
-    /// `Completed` and `Failed` are the terminal states — [`Self::after`] moves
-    /// nothing out of either — so a campaign in one of them will never run again and
-    /// its configuration can no longer affect anything; a configuration change is
-    /// refused there with `InvalidCampaignStateException`, which is exactly the error
-    /// the model declares for every campaign-configuration operation
-    /// (`UpdateCampaignFlowAssociation`, `UpdateCampaignSource`, …) and does NOT
-    /// declare for `UpdateCampaignName`, the one update that is independent of how
-    /// the campaign runs. Every non-terminal state takes the change.
+    /// A campaign in a TERMINAL state ([`Self::is_terminal`]) will never run again, so
+    /// its configuration can no longer affect anything: the change is refused there with
+    /// `InvalidCampaignStateException`, which is exactly the error the model declares for
+    /// every campaign-configuration operation (`UpdateCampaignFlowAssociation`,
+    /// `UpdateCampaignSource`, …) and does NOT declare for `UpdateCampaignName`, the one
+    /// update that is independent of how the campaign runs. Every state whose run the
+    /// lifecycle can still move takes the change.
+    ///
+    /// Which states those are is the lifecycle table's own answer and not a second list
+    /// here, so this gate cannot take a change to a campaign whose run that table has
+    /// already ended.
     ///
     /// Shared by the configuration operations so two of them cannot disagree about
     /// which states are still configurable.
     pub fn accepts_configuration_change(self) -> bool {
-        !matches!(self, Self::Completed | Self::Failed)
+        !self.is_terminal()
     }
 
     /// Whether a campaign in this state takes a batch of outbound requests into one of
@@ -1268,6 +1292,16 @@ pub enum CampaignAction {
     Pause,
     Resume,
     Stop,
+}
+
+impl CampaignAction {
+    /// Every action the lifecycle plane offers — one per lifecycle operation the model
+    /// binds (`StartCampaign`, `PauseCampaign`, `ResumeCampaign`, `StopCampaign`).
+    ///
+    /// The catalog [`CampaignState::is_terminal`] weighs a state against, so "the
+    /// lifecycle moves nothing out of this state" is read off the WHOLE of
+    /// [`CampaignState::after`] rather than off a subset of its verbs.
+    pub const ALL: &'static [Self] = &[Self::Start, Self::Pause, Self::Resume, Self::Stop];
 }
 
 /// A configuration structure every one of whose modelled members is optional, so a

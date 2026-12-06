@@ -484,7 +484,7 @@ async fn every_non_terminal_state_takes_an_association() {
         (CampaignState::Initialized, true),
         (CampaignState::Running, true),
         (CampaignState::Paused, true),
-        (CampaignState::Stopped, true),
+        (CampaignState::Stopped, false),
         (CampaignState::Completed, false),
         (CampaignState::Failed, false),
     ];
@@ -504,13 +504,15 @@ async fn every_non_terminal_state_takes_an_association() {
     onboard(&router, region, instance).await;
     let id = create_campaign(&router, region, instance, "stateful", None).await;
 
-    // Each lifecycle action the emulator's state machine offers, with the state it
-    // leaves the campaign in: the update is accepted in every one of them.
+    // Each lifecycle action the emulator's state machine offers that leaves the campaign
+    // somewhere the lifecycle can still move it, with the state it leaves it in: the
+    // update is accepted in every one of them. A campaign the lifecycle moves nothing
+    // out of takes no update, which `campaign_configuration_is_one_rule.rs` drives over
+    // the wire for this operation beside every other configuration operation.
     let walk: &[(&str, CampaignState)] = &[
         ("", CampaignState::Initialized),
         ("start", CampaignState::Running),
         ("pause", CampaignState::Paused),
-        ("stop", CampaignState::Stopped),
     ];
     for (action, state) in walk {
         if !action.is_empty() {

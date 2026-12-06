@@ -377,7 +377,7 @@ async fn every_non_terminal_state_takes_the_entry_limits_deletion() {
         (CampaignState::Initialized, true),
         (CampaignState::Running, true),
         (CampaignState::Paused, true),
-        (CampaignState::Stopped, true),
+        (CampaignState::Stopped, false),
         (CampaignState::Completed, false),
         (CampaignState::Failed, false),
     ];
@@ -396,14 +396,17 @@ async fn every_non_terminal_state_takes_the_entry_limits_deletion() {
     let instance = "entry-limits-deletion-state-instance";
     let id = create_campaign(&router, region, instance, "stateful", None).await;
 
-    // Each lifecycle action the emulator's state machine offers, with the state it
-    // leaves the campaign in: the deletion is accepted in every one of them. The count
-    // differs per step so each assertion observes that step's own write being removed.
+    // Each lifecycle action the emulator's state machine offers that leaves the campaign
+    // somewhere the lifecycle can still move it, with the state it leaves it in: the
+    // deletion is accepted in every one of them. The count differs per step so each
+    // assertion observes that step's own write being removed. A campaign the lifecycle
+    // moves nothing out of takes no deletion, which
+    // `campaign_configuration_is_one_rule.rs` drives over the wire for this operation
+    // beside every other configuration operation.
     let walk: &[(&str, CampaignState, i64)] = &[
         ("", CampaignState::Initialized, 1),
         ("start", CampaignState::Running, 2),
         ("pause", CampaignState::Paused, 3),
-        ("stop", CampaignState::Stopped, 4),
     ];
     for (action, state, max_entry_count) in walk {
         if !action.is_empty() {

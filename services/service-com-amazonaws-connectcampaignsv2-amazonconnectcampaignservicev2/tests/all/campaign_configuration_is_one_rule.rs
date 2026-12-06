@@ -9,10 +9,13 @@
 //! on this service's store, so these cases hold every one of them to that rule rather
 //! than to one copy of it:
 //!
-//! * a campaign the clock has in a state that takes no further configuration change is
-//!   refused with HTTP 409 `InvalidCampaignStateException` naming that state, with the
-//!   same sentence from every one of the operations, and nothing about the campaign is
-//!   written;
+//! * a campaign in a state the LIFECYCLE moves nothing out of — whether a call wrote it
+//!   there or the clock did — takes no further configuration change: it is refused with
+//!   HTTP 409 `InvalidCampaignStateException` naming that state, with the same sentence
+//!   from every one of the operations, and nothing about the campaign is written. Which
+//!   states those are is the lifecycle transition table's own answer, read off it rather
+//!   than listed a second time, so this gate and the lifecycle cannot come to disagree
+//!   about which campaigns are past running;
 //! * a campaign in any state that still takes the change is served, and the call moves
 //!   no lifecycle;
 //! * an id the request's region holds no campaign under is HTTP 404
@@ -30,8 +33,10 @@
 //! they are driven here beside the operations the state rule above covers.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::ops::types::CAMPAIGN_STATE_VALUES;
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::state::{
-    campaign_id_not_found_message, CAMPAIGN_NOT_FOUND_MESSAGE, TAG_KEY_MAX_LENGTH,
+    campaign_id_not_found_message, CampaignAction, CampaignState, CAMPAIGN_NOT_FOUND_MESSAGE,
+    TAG_KEY_MAX_LENGTH,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -219,54 +224,65 @@ async fn configured_campaign(
     id
 }
 
-/// A state a campaign still takes a configuration change in, and how a case gets it
-/// there: the run window it is created with (`None` for no schedule at all) and the
-/// lifecycle actions driven over it.
+/// A state a case drives a campaign to, and how it gets there: the run window the
+/// campaign is created with (`None` for no schedule at all) and the lifecycle actions
+/// driven over it.
 #[derive(Debug, Clone, Copy)]
-struct Configurable {
+struct StateFixture {
     state: &'static str,
     window: Option<(f64, f64)>,
     setup: &'static [&'static str],
 }
 
-/// Every non-terminal value of the model's `CampaignState` catalog the API can reach:
-/// `Initialized` before any action, and the three a lifecycle call writes. `Failed` is
-/// the one value no call in this slice reaches.
-const CONFIGURABLE: &[Configurable] = &[
-    Configurable {
+/// Every value of the model's `CampaignState` catalog the API can reach whose run the
+/// lifecycle can still move: `Initialized` before any action, and the two a lifecycle
+/// call writes without ending the run. `Failed` is the one value no call in this slice
+/// reaches, and the states the lifecycle moves nothing out of are [`TERMINAL`].
+const CONFIGURABLE: &[StateFixture] = &[
+    StateFixture {
         state: "Initialized",
         window: None,
         setup: &[],
     },
-    Configurable {
+    StateFixture {
         state: "Running",
         window: None,
         setup: &["start"],
     },
-    Configurable {
+    StateFixture {
         state: "Paused",
         window: None,
         setup: &["start", "pause"],
     },
-    Configurable {
-        state: "Stopped",
-        window: None,
-        setup: &["start", "stop"],
-    },
     // Started inside a window that is still OPEN: the clock has not finished this
     // campaign, so it is still configurable.
-    Configurable {
+    StateFixture {
         state: "Running",
         window: Some((-60.0, 7_200.0)),
         setup: &["start"],
     },
 ];
 
-/// Every configuration operation refuses a campaign the CLOCK has in a terminal state,
-/// with one status, one code, one reported state and one sentence — and writes nothing.
-///
-/// The state is reached without any call having written it: the campaign was started
-/// inside a run window that has since closed, which is the terminal `Completed`.
+/// Every state the API can reach that the lifecycle moves nothing out of, and how a case
+/// gets a campaign there — one written by a CALL (`StopCampaign` ends the run) and one
+/// the CLOCK wrote on its own (a run window that has closed), so the rule is read the
+/// same whoever left the campaign where it is.
+const TERMINAL: &[StateFixture] = &[
+    StateFixture {
+        state: "Stopped",
+        window: None,
+        setup: &["start", "stop"],
+    },
+    StateFixture {
+        state: "Completed",
+        window: Some((-7_200.0, -3_600.0)),
+        setup: &["start"],
+    },
+];
+
+/// Every configuration operation refuses a campaign in a state the lifecycle moves
+/// nothing out of, with one status, one code, one reported state and one sentence — and
+/// writes nothing.
 #[tokio::test]
 async fn every_configuration_operation_refuses_a_terminal_campaign_alike() {
     let region = "us-west-2";
@@ -274,54 +290,270 @@ async fn every_configuration_operation_refuses_a_terminal_campaign_alike() {
     let router = router();
 
     for op in configuration_operations() {
-        let case = format!("{} on a Completed campaign", op.operation);
+        for (index, row) in TERMINAL.iter().enumerate() {
+            let case = format!("{} on a {} campaign", op.operation, row.state);
+            let id = configured_campaign(
+                &router,
+                region,
+                instance,
+                &format!("one-rule-terminal-{}-{index}", op.operation),
+                row.window,
+                row.setup,
+                &case,
+            )
+            .await;
+            let state = campaign_state(&router, region, &id, &case).await;
+            assert_eq!(
+                state, row.state,
+                "case {case:?}: expected the setup to leave the campaign at {:?}, got {state:?}",
+                row.state
+            );
+            let before = describe_campaign(&router, region, &id, &case).await;
+
+            let (status, body) = configure(&router, region, &id, &op).await;
+            assert_eq!(
+                status, 409,
+                "case {case:?}: expected HTTP 409, got {status} {body}"
+            );
+            assert!(
+                error_code(&body).ends_with("InvalidCampaignStateException"),
+                "case {case:?}: expected InvalidCampaignStateException, got {}",
+                error_code(&body)
+            );
+            assert_eq!(
+                body["state"].as_str(),
+                Some(row.state),
+                "case {case:?}: expected the refusal to name state {:?}, got {:?}",
+                row.state,
+                body["state"]
+            );
+            let expected_message =
+                format!("A campaign in state {} cannot be reconfigured", row.state);
+            assert_eq!(
+                body["message"].as_str(),
+                Some(expected_message.as_str()),
+                "case {case:?}: expected {expected_message:?}, got {:?}",
+                body["message"]
+            );
+
+            let after = describe_campaign(&router, region, &id, &case).await;
+            assert_eq!(
+                after, before,
+                "case {case:?}: a refusal must write nothing, got {after}"
+            );
+        }
+    }
+}
+
+/// The set of states this gate refuses in is the LIFECYCLE table's own set of states
+/// nothing moves out of — not a second set beside it.
+///
+/// The table spans the whole `CampaignState` catalog (source: `CAMPAIGN_STATE_VALUES`,
+/// the model's `CampaignState` enum) against the whole action catalog
+/// (`CampaignAction::ALL`, one action per lifecycle operation the model binds), so a
+/// state the lifecycle moves nowhere is exactly a state no configuration change is taken
+/// in, whichever side a maintainer reads first.
+#[tokio::test]
+async fn the_configuration_gate_refuses_exactly_the_states_the_lifecycle_moves_nothing_out_of() {
+    let catalog = [
+        CampaignState::Initialized,
+        CampaignState::Running,
+        CampaignState::Paused,
+        CampaignState::Stopped,
+        CampaignState::Completed,
+        CampaignState::Failed,
+    ];
+    for state in catalog {
+        let moves_nowhere = CampaignAction::ALL
+            .iter()
+            .all(|action| state.after(*action).is_none());
+        let case = state.as_wire();
+        assert_eq!(
+            state.is_terminal(),
+            moves_nowhere,
+            "case {case:?}: expected is_terminal {moves_nowhere}, got {}",
+            state.is_terminal()
+        );
+        assert_eq!(
+            state.accepts_configuration_change(),
+            !moves_nowhere,
+            "case {case:?}: expected accepts_configuration_change {}, got {}",
+            !moves_nowhere,
+            state.accepts_configuration_change()
+        );
+    }
+
+    // Exhaustive over the model's own catalog, so a state the model gains cannot slip
+    // past this unjudged.
+    let judged: Vec<&str> = catalog.iter().map(|state| state.as_wire()).collect();
+    assert_eq!(
+        judged.len(),
+        CAMPAIGN_STATE_VALUES.len(),
+        "case \"the catalog\": expected {CAMPAIGN_STATE_VALUES:?} to be judged, got {judged:?}"
+    );
+    for value in CAMPAIGN_STATE_VALUES {
+        assert!(
+            judged.contains(value),
+            "case {value:?}: expected the state to be judged, got {judged:?}"
+        );
+    }
+}
+
+/// A state the API can reach as the STORE's own value, beside how a case gets a campaign
+/// there: a row weighed against [`CampaignState::after`] as well as against the wire.
+#[derive(Debug, Clone, Copy)]
+struct Reachable {
+    state: CampaignState,
+    window: Option<(f64, f64)>,
+    setup: &'static [&'static str],
+}
+
+/// The same one set, read over the WIRE: in every state the API can reach, whether a
+/// lifecycle call still moves the campaign and whether a configuration change is taken
+/// are the same answer.
+///
+/// Each row is driven on a campaign of its own, so a lifecycle call that IS accepted
+/// cannot carry the next row's campaign somewhere else: for every state the slice
+/// reaches, every one of the four lifecycle actions is called from it and weighed
+/// against `CampaignState::after`, and `UpdateCampaignSource` is weighed against the
+/// gate — served, with the new source stored, exactly where some action still moves the
+/// campaign, and refused as HTTP 409 with the stored source untouched exactly where none
+/// does.
+#[tokio::test]
+async fn a_lifecycle_that_moves_nothing_and_a_configuration_change_refused_are_one_answer() {
+    let region = "ca-central-1";
+    let instance = "configuration-one-rule-terminality";
+    let router = router();
+
+    // Every reachable state, with the setup that gets a campaign there — `Failed` is the
+    // one catalog value no call in this slice reaches.
+    let reachable: &[Reachable] = &[
+        Reachable {
+            state: CampaignState::Initialized,
+            window: None,
+            setup: &[],
+        },
+        Reachable {
+            state: CampaignState::Running,
+            window: None,
+            setup: &["start"],
+        },
+        Reachable {
+            state: CampaignState::Paused,
+            window: None,
+            setup: &["start", "pause"],
+        },
+        Reachable {
+            state: CampaignState::Stopped,
+            window: None,
+            setup: &["start", "stop"],
+        },
+        Reachable {
+            state: CampaignState::Completed,
+            window: Some((-7_200.0, -3_600.0)),
+            setup: &["start"],
+        },
+    ];
+    // The wire path each action is asked for on, beside the action the store reads.
+    let actions: &[(CampaignAction, &str)] = &[
+        (CampaignAction::Start, "start"),
+        (CampaignAction::Pause, "pause"),
+        (CampaignAction::Resume, "resume"),
+        (CampaignAction::Stop, "stop"),
+    ];
+
+    for (index, row) in reachable.iter().enumerate() {
+        let (state, window, setup) = (row.state, row.window, row.setup);
+        for (action, path) in actions {
+            let case = format!("{path} on a {} campaign", state.as_wire());
+            let id = configured_campaign(
+                &router,
+                region,
+                instance,
+                &format!("terminality-{index}-{path}"),
+                window,
+                setup,
+                &case,
+            )
+            .await;
+            let reported = campaign_state(&router, region, &id, &case).await;
+            assert_eq!(
+                reported,
+                state.as_wire(),
+                "case {case:?}: expected the setup to leave the campaign at {:?}, got {reported:?}",
+                state.as_wire()
+            );
+
+            let (status, body) = call(
+                &router,
+                region,
+                "POST",
+                &format!("/v2/campaigns/{id}/{path}"),
+                &Value::Null,
+            )
+            .await;
+            let expected = if state.after(*action).is_some() { 200 } else { 409 };
+            assert_eq!(
+                status, expected,
+                "case {case:?}: expected HTTP {expected}, got {status} {body}"
+            );
+        }
+
+        let case = format!("UpdateCampaignSource on a {} campaign", state.as_wire());
         let id = configured_campaign(
             &router,
             region,
             instance,
-            &format!("one-rule-terminal-{}", op.operation),
-            Some((-7_200.0, -3_600.0)),
-            &["start"],
+            &format!("terminality-{index}-source"),
+            window,
+            setup,
             &case,
         )
         .await;
-        let state = campaign_state(&router, region, &id, &case).await;
-        assert_eq!(
-            state, "Completed",
-            "case {case:?}: expected the closed run window to leave the campaign Completed, \
-             got {state:?}"
-        );
+        let source = json!({"customerProfilesSegmentArn": format!(
+            "arn:aws:profile:ca-central-1:000000000000:segment/{}",
+            state.as_wire()
+        )});
         let before = describe_campaign(&router, region, &id, &case).await;
-
-        let (status, body) = configure(&router, region, &id, &op).await;
-        assert_eq!(
-            status, 409,
-            "case {case:?}: expected HTTP 409, got {status} {body}"
-        );
-        assert!(
-            error_code(&body).ends_with("InvalidCampaignStateException"),
-            "case {case:?}: expected InvalidCampaignStateException, got {}",
-            error_code(&body)
-        );
-        assert_eq!(
-            body["state"].as_str(),
-            Some("Completed"),
-            "case {case:?}: expected the refusal to name state \"Completed\", got {:?}",
-            body["state"]
-        );
-        let expected_message = "A campaign in state Completed cannot be reconfigured";
-        assert_eq!(
-            body["message"].as_str(),
-            Some(expected_message),
-            "case {case:?}: expected {expected_message:?}, got {:?}",
-            body["message"]
-        );
-
+        let (status, body) = call(
+            &router,
+            region,
+            "POST",
+            &format!("/v2/campaigns/{id}/source"),
+            &json!({"source": source}),
+        )
+        .await;
+        let moves = CampaignAction::ALL
+            .iter()
+            .any(|action| state.after(*action).is_some());
         let after = describe_campaign(&router, region, &id, &case).await;
-        assert_eq!(
-            after, before,
-            "case {case:?}: a refusal must write nothing, got {after}"
-        );
+        if moves {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a campaign the lifecycle still moves takes the change, \
+                 got {status} {body}"
+            );
+            assert_eq!(
+                after["source"], source,
+                "case {case:?}: expected the source {source}, got {:?}",
+                after["source"]
+            );
+        } else {
+            assert_eq!(
+                status, 409,
+                "case {case:?}: a campaign the lifecycle moves nowhere takes no change, \
+                 got {status} {body}"
+            );
+            assert!(
+                error_code(&body).ends_with("InvalidCampaignStateException"),
+                "case {case:?}: expected InvalidCampaignStateException, got {}",
+                error_code(&body)
+            );
+            assert_eq!(
+                after, before,
+                "case {case:?}: a refusal must write nothing, got {after}"
+            );
+        }
     }
 }
 

@@ -577,7 +577,7 @@ async fn every_non_terminal_state_takes_a_communication_limits_update() {
         (CampaignState::Initialized, true),
         (CampaignState::Running, true),
         (CampaignState::Paused, true),
-        (CampaignState::Stopped, true),
+        (CampaignState::Stopped, false),
         (CampaignState::Completed, false),
         (CampaignState::Failed, false),
     ];
@@ -599,14 +599,16 @@ async fn every_non_terminal_state_takes_a_communication_limits_update() {
 
     let day = COMMUNICATION_LIMIT_TIME_UNIT_VALUES[0];
 
-    // Each lifecycle action the emulator's state machine offers, with the state it
-    // leaves the campaign in: the update is accepted in every one of them. The
-    // frequency differs per step so each assertion observes that step's own write.
+    // Each lifecycle action the emulator's state machine offers that leaves the campaign
+    // somewhere the lifecycle can still move it, with the state it leaves it in: the
+    // update is accepted in every one of them. The frequency differs per step so each
+    // assertion observes that step's own write. A campaign the lifecycle moves nothing
+    // out of takes no update, which `campaign_configuration_is_one_rule.rs` drives over
+    // the wire for this operation beside every other configuration operation.
     let walk: &[(&str, CampaignState, i64)] = &[
         ("", CampaignState::Initialized, 1),
         ("start", CampaignState::Running, 2),
         ("pause", CampaignState::Paused, 3),
-        ("stop", CampaignState::Stopped, 4),
     ];
     for (action, state, frequency) in walk {
         if !action.is_empty() {

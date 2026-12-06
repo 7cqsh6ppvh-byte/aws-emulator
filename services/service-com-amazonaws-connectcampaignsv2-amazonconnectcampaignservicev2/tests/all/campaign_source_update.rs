@@ -384,15 +384,15 @@ async fn a_request_without_a_source_is_refused() {
     }
 }
 
-/// Which lifecycle states take a change of source: every non-terminal one, and
-/// neither terminal one.
+/// Which lifecycle states take a change of source: every state the lifecycle can still
+/// move the campaign out of, and none it moves nothing out of.
 ///
 /// The table spans the whole `CampaignState` catalog (source: `CAMPAIGN_STATE_VALUES`,
 /// the model's `CampaignState` enum) against the shared predicate the configuration
 /// operations refuse through, then drives the update over HTTP in each state the
-/// campaign lifecycle can actually reach, and finally against a campaign the CLOCK has
-/// carried into a terminal state — where the operation's
-/// `InvalidCampaignStateException` is observable.
+/// campaign lifecycle can actually reach — the stopped campaign among them, whose run is
+/// over for good — and finally against a campaign the CLOCK has carried into a terminal
+/// state, where the operation's `InvalidCampaignStateException` is observable as well.
 #[tokio::test]
 async fn every_non_terminal_state_takes_a_source_and_a_terminal_one_refuses_it() {
     // (state, takes a configuration change)
@@ -400,7 +400,7 @@ async fn every_non_terminal_state_takes_a_source_and_a_terminal_one_refuses_it()
         (CampaignState::Initialized, true),
         (CampaignState::Running, true),
         (CampaignState::Paused, true),
-        (CampaignState::Stopped, true),
+        (CampaignState::Stopped, false),
         (CampaignState::Completed, false),
         (CampaignState::Failed, false),
     ];
@@ -435,7 +435,8 @@ async fn every_non_terminal_state_takes_a_source_and_a_terminal_one_refuses_it()
     let id = create_sourced_campaign(&router, region, instance, "stateful", None, None).await;
 
     // Each lifecycle action the emulator's state machine offers, with the state it
-    // leaves the campaign in: the update is accepted in every one of them.
+    // leaves the campaign in: the update is taken in every state the lifecycle can still
+    // move the campaign out of, and refused once stopping has ended its run for good.
     let walk: &[(&str, CampaignState)] = &[
         ("", CampaignState::Initialized),
         ("start", CampaignState::Running),
@@ -454,22 +455,47 @@ async fn every_non_terminal_state_takes_a_source_and_a_terminal_one_refuses_it()
             state.as_wire()
         );
 
+        let held = describe_campaign(&router, region, &id, &case).await["source"].clone();
         let source = json!({"customerProfilesSegmentArn": format!(
             "arn:aws:profile:ap-south-1:000000000000:domains/d-1/segments/{}",
             state.as_wire()
         )});
         let (status, body) =
             update_source(&router, region, &id, &json!({"source": source})).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected the source to be accepted, got {status} {body}"
-        );
         let campaign = describe_campaign(&router, region, &id, &case).await;
-        assert_eq!(
-            campaign["source"], source,
-            "case {case:?}: expected the source {source}, got {:?}",
-            campaign["source"]
-        );
+        if state.accepts_configuration_change() {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the source to be accepted, got {status} {body}"
+            );
+            assert_eq!(
+                campaign["source"], source,
+                "case {case:?}: expected the source {source}, got {:?}",
+                campaign["source"]
+            );
+        } else {
+            assert_eq!(
+                status, 409,
+                "case {case:?}: expected HTTP 409, got {status} {body}"
+            );
+            assert!(
+                error_code(&body).ends_with("InvalidCampaignStateException"),
+                "case {case:?}: expected InvalidCampaignStateException, got {}",
+                error_code(&body)
+            );
+            assert_eq!(
+                body["state"].as_str(),
+                Some(state.as_wire()),
+                "case {case:?}: expected the refusal to name the state the campaign is at, \
+                 got {:?}",
+                body["state"]
+            );
+            assert_eq!(
+                campaign["source"], held,
+                "case {case:?}: expected the refusal to leave {held} stored, got {:?}",
+                campaign["source"]
+            );
+        }
     }
 
     // A campaign started while its run window was open, whose window has since

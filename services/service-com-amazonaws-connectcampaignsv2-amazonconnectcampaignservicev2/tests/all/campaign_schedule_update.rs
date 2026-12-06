@@ -436,7 +436,7 @@ async fn every_non_terminal_state_takes_the_update_and_a_terminal_one_refuses_it
         (CampaignState::Initialized, true),
         (CampaignState::Running, true),
         (CampaignState::Paused, true),
-        (CampaignState::Stopped, true),
+        (CampaignState::Stopped, false),
         (CampaignState::Completed, false),
         (CampaignState::Failed, false),
     ];
@@ -455,14 +455,16 @@ async fn every_non_terminal_state_takes_the_update_and_a_terminal_one_refuses_it
     let instance = "schedule-update-lifecycle-instance";
     let id = create_campaign(&router, region, instance, "stateful", None).await;
 
-    // Each lifecycle action the emulator's state machine offers, the state it leaves
-    // the campaign in, and the window the update written there carries — each one
-    // still open, so the walk is not cut short by the clock.
+    // Each lifecycle action the emulator's state machine offers that leaves the campaign
+    // somewhere the lifecycle can still move it, the state it leaves it in, and the
+    // window the update written there carries — each one still open, so the walk is not
+    // cut short by the clock. A campaign the lifecycle moves nothing out of takes no
+    // update, which `campaign_configuration_is_one_rule.rs` drives over the wire for
+    // this operation beside every other configuration operation.
     let walk: &[(&str, CampaignState, (f64, f64))] = &[
         ("", CampaignState::Initialized, (-60.0, 3_600.0)),
         ("start", CampaignState::Running, (-30.0, 7_200.0)),
         ("pause", CampaignState::Paused, (60.0, 10_800.0)),
-        ("stop", CampaignState::Stopped, (-3_600.0, 14_400.0)),
     ];
     for (action, state, window) in walk {
         if !action.is_empty() {

@@ -565,7 +565,7 @@ async fn every_non_terminal_state_takes_the_update() {
         (CampaignState::Initialized, true),
         (CampaignState::Running, true),
         (CampaignState::Paused, true),
-        (CampaignState::Stopped, true),
+        (CampaignState::Stopped, false),
         (CampaignState::Completed, false),
         (CampaignState::Failed, false),
     ];
@@ -585,13 +585,15 @@ async fn every_non_terminal_state_takes_the_update() {
     onboard(&router, region, instance).await;
     let id = create_campaign(&router, region, instance, "stateful", None).await;
 
-    // Each lifecycle action the emulator's state machine offers, the state it leaves
-    // the campaign in, and the channel the config written there opens.
+    // Each lifecycle action the emulator's state machine offers that leaves the campaign
+    // somewhere the lifecycle can still move it, the state it leaves it in, and the
+    // channel the config written there opens. A campaign the lifecycle moves nothing out
+    // of takes no update, which `campaign_configuration_is_one_rule.rs` drives over the
+    // wire for this operation beside every other configuration operation.
     let walk: &[(&str, CampaignState, &str)] = &[
         ("", CampaignState::Initialized, "EMAIL"),
         ("start", CampaignState::Running, "SMS"),
         ("pause", CampaignState::Paused, "TELEPHONY"),
-        ("stop", CampaignState::Stopped, "WHATSAPP"),
     ];
     for (shape, (action, state, channel)) in walk.iter().enumerate() {
         if !action.is_empty() {
