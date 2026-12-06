@@ -6,6 +6,11 @@
 //! it under this account, so a later `GetDeploymentStrategy` — and every
 //! `StartDeployment` naming the minted id — reads the record this call persisted.
 //!
+//! A request whose `ReplicateTo` asks for it also SAVES the strategy as a Systems Manager
+//! document named after it, written through that service before the strategy is stored
+//! ([`crate::state::strategy_documents`]), so a name that service already holds refuses
+//! this call with nothing left behind.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -186,7 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateDeploymentStrategyErrorModeled::InternalServerException(
@@ -213,13 +218,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let mut store = state.lock();
-
         // Every bound the model declares on these members — the 0..1440 minutes, the
         // 1..100 growth factor, the name's and the description's lengths, the two enums
         // and the tag map's size — is refused by the schema walk before this handler
         // runs, so what is left to decide here is what an ABSENT optional member means.
-        let id = store.mint_id();
+        let id = state.lock().mint_id();
         let strategy = crate::state::DeploymentStrategy {
             id: id.clone(),
             name: input.name,
@@ -245,12 +248,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: input.tags.unwrap_or_default(),
         };
 
+        // `ReplicateTo` asks for the strategy to be SAVED to a Systems Manager document,
+        // and that document is Systems Manager's resource: it is written through that
+        // service ([`crate::state::strategy_documents`]), in the Region this call was made
+        // in, BEFORE the strategy is stored here. Which is what makes the document name a
+        // name this call has to be given rather than one it assumes is free — a name that
+        // service already holds refuses this create, and nothing of the strategy has been
+        // written at that point.
+        let region = crate::state::request_region(ctx.parts());
+        let replicated = crate::state::strategy_documents::replicates_to_document(
+            &strategy.replicate_to,
+        );
+        if replicated {
+            if let Err(refusal) =
+                crate::state::strategy_documents::write(ctx.callback(), &region, &strategy).await
+            {
+                // `BadRequestException` is "the input fails to satisfy the constraints
+                // specified by an Amazon Web Services service" (its own documentation),
+                // which is exactly this: the name the request asked to be saved under is
+                // one the document service will not give out.
+                return Err(CreateDeploymentStrategyErrorModeled::BadRequestException(
+                    BadRequestException {
+                        message: Some(refusal),
+                        reason: None,
+                        details: None,
+                    },
+                )
+                .into());
+            }
+        }
+        // The name the document above was written under, kept for the one case that has to
+        // take it back out again: the quota refusal below, which leaves no strategy for the
+        // document to be the mirror of.
+        let document_name = strategy.name.clone();
+
         // `try_insert_strategy` is the only way into the created-strategy map, and it
         // refuses a write past `state::MAX_DEPLOYMENT_STRATEGIES` so a loop of create
         // calls cannot grow this emulator's heap without limit. `mint_id` never answers
         // an id another resource already holds, so a refusal here is that bound and
         // nothing else.
-        if !store.try_insert_strategy(strategy) {
+        let inserted = state.lock().try_insert_strategy(strategy);
+        if !inserted {
+            if replicated {
+                // Nothing is replicated to a strategy that was not created, so the
+                // document this call wrote a moment ago goes back out with the refusal.
+                // A removal the owning service refuses leaves a document holding a name
+                // for a strategy that does not exist, which the caller cannot be told
+                // about through this refusal — it is the quota that refused them — so it
+                // is TRACED rather than dropped.
+                if let Err(refusal) = crate::state::strategy_documents::remove(
+                    ctx.callback(),
+                    &region,
+                    &document_name,
+                )
+                .await
+                {
+                    ::tracing::warn!(
+                        document = %document_name,
+                        %refusal,
+                        "the Systems Manager document written for a deployment strategy the \
+                         quota then refused could not be removed"
+                    );
+                }
+            }
             return Err(
                 CreateDeploymentStrategyErrorModeled::ServiceQuotaExceededException(
                     ServiceQuotaExceededException {
@@ -267,7 +327,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Answered by reading the strategy back out of the store, so this response
         // cannot report anything a later `GetDeploymentStrategy` does not.
-        let Some(stored) = store.resolve_strategy(&id) else {
+        let Some(stored) = state.lock().resolve_strategy(&id) else {
             return Err(CreateDeploymentStrategyErrorModeled::InternalServerException(
                 InternalServerException {
                     message: Some(

@@ -2,7 +2,9 @@
 
 //! @op DeleteDeploymentStrategy
 //! IMPLEMENTED: takes a deployment strategy this account created out of the store, so
-//! every later reader of that id misses on it.
+//! every later reader of that id misses on it — and, for a strategy that was saved to a
+//! Systems Manager document, deletes that document with it
+//! ([`crate::state::strategy_documents`]), freeing the name it held.
 //!
 //! ## Shape of an operation
 //!
@@ -153,7 +155,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
@@ -167,47 +169,82 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
-        let mut store = state.lock();
-
-        // The delete IS the removal of the stored record. Every reader of a strategy —
-        // `GetDeploymentStrategy`, `StartDeployment`, the tagging operations — resolves
-        // it out of the one map this takes it out of, so once this answers 204 none of
-        // them can report it any more.
-        if store.remove_strategy(&input.deployment_strategy_id).is_some() {
-            return Ok(DeleteDeploymentStrategyOutput);
-        }
+        // What this id answers to, decided before anything is removed: the strategy this
+        // account created, one of AppConfig's own, or nothing.
+        let (created, published) = {
+            let mut store = state.lock();
+            let created = store
+                .created_strategy_mut(&input.deployment_strategy_id)
+                .cloned();
+            let published = created.is_none()
+                && store.resolve_strategy(&input.deployment_strategy_id).is_some();
+            (created, published)
+        };
 
         // An `AppConfig.*` strategy — the second branch of this member's own pattern —
         // is AppConfig's, not this account's: no `CreateDeploymentStrategy` call made it
         // and no delete unmakes it. Refusing it with the modelled 400 is what keeps this
         // operation honest both ways: a 204 would claim a deletion that removed nothing,
         // and a 404 would deny a strategy `GetDeploymentStrategy` still reports.
-        if store.resolve_strategy(&input.deployment_strategy_id).is_some() {
-            return Err(DeleteDeploymentStrategyErrorModeled::BadRequestException(
-                BadRequestException {
-                    message: Some(crate::state::predefined_deployment_strategy_immutable(
-                        crate::state::StrategyMutation::Delete,
-                        &input.deployment_strategy_id,
-                    )),
-                    reason: None,
-                    details: None,
-                },
-            )
-            .into());
+        let Some(strategy) = created else {
+            if published {
+                return Err(DeleteDeploymentStrategyErrorModeled::BadRequestException(
+                    BadRequestException {
+                        message: Some(crate::state::predefined_deployment_strategy_immutable(
+                            crate::state::StrategyMutation::Delete,
+                            &input.deployment_strategy_id,
+                        )),
+                        reason: None,
+                        details: None,
+                    },
+                )
+                .into());
+            }
+            // Nothing answers to this id — including a strategy a previous call already
+            // deleted, which is exactly what a reader of it now sees too.
+            return Err(
+                DeleteDeploymentStrategyErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::deployment_strategy_not_found(
+                            &input.deployment_strategy_id,
+                        )),
+                        resource_name: Some(input.deployment_strategy_id),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // A strategy saved to a Systems Manager document goes WITH that document: the
+        // mirror is of a strategy that is being deleted, and the document NAME it held is
+        // free again for whoever asks for it next
+        // ([`crate::state::strategy_documents`]). The document goes first, so a removal
+        // the owning service refuses is relayed with the strategy still standing, rather
+        // than answering a delete that left its mirror behind.
+        if crate::state::strategy_documents::replicates_to_document(&strategy.replicate_to) {
+            let region = crate::state::request_region(ctx.parts());
+            if let Err(refusal) =
+                crate::state::strategy_documents::remove(ctx.callback(), &region, &strategy.name)
+                    .await
+            {
+                return Err(DeleteDeploymentStrategyErrorModeled::BadRequestException(
+                    BadRequestException {
+                        message: Some(refusal),
+                        reason: None,
+                        details: None,
+                    },
+                )
+                .into());
+            }
         }
 
-        // Nothing answers to this id — including a strategy a previous call already
-        // deleted, which is exactly what a reader of it now sees too.
-        Err(
-            DeleteDeploymentStrategyErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::deployment_strategy_not_found(
-                        &input.deployment_strategy_id,
-                    )),
-                    resource_name: Some(input.deployment_strategy_id),
-                },
-            )
-            .into(),
-        )
+        // The delete IS the removal of the stored record. Every reader of a strategy —
+        // `GetDeploymentStrategy`, `StartDeployment`, the tagging operations — resolves
+        // it out of the one map this takes it out of, so once this answers 204 none of
+        // them can report it any more. A record some concurrent delete removed in the
+        // meantime is a record this id no longer answers to either, which is what this
+        // call asked for.
+        state.lock().remove_strategy(&input.deployment_strategy_id);
+        Ok(DeleteDeploymentStrategyOutput)
     }
 }
