@@ -17,6 +17,15 @@
 //! second past each end, instants far outside that range in both directions, instants whose
 //! millisecond count saturates an `i64` in both directions, and one carrying a subsecond
 //! part.
+//!
+//! The second half of the suite pins the SOURCE of that instant, over events whose
+//! occurrence instant is nowhere near the moment their batch is received: every instant the
+//! reported document carries — `event_timestamp` and the `log_stream` instant beside it —
+//! is the one the delivering client supplied for THAT event, so the receipt clock reaches
+//! neither of them. An event whose instant is years before (or after) the moment its batch
+//! arrives is therefore reported by a window covering the instant SUPPLIED and by no window
+//! that covers only the moment of receipt, and two deliveries of the one event report the
+//! same instants.
 
 use serde_json::{json, Value};
 
@@ -42,21 +51,34 @@ struct Row {
 }
 
 impl Row {
-    /// This row's event id: 36 characters matching `RumEvent$id`'s pattern
-    /// `^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$`.
+    /// This row's event id.
     fn event_id(&self, index: usize) -> String {
-        format!("{index:08x}-1234-4234-8234-123456789012")
+        event_id(index)
     }
 
     /// This row's event as `PutRumEvents` carries it.
     fn event(&self, index: usize) -> Value {
-        json!({
-            "id": self.event_id(index),
-            "timestamp": self.delivered,
-            "type": "com.amazon.rum.page_view_event",
-            "details": "{\"pageId\":\"/home\"}",
-        })
+        event_at(&event_id(index), &self.delivered)
     }
+}
+
+/// The event id of the row at `index`: 36 characters matching `RumEvent$id`'s pattern
+/// `^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$`. ONE
+/// definition, so every table in this suite delivers ids of the one shape.
+fn event_id(index: usize) -> String {
+    format!("{index:08x}-1234-4234-8234-123456789012")
+}
+
+/// One event carrying `id` and the occurrence instant `timestamp`, as `PutRumEvents` carries
+/// it: the ONE event builder this suite's tables deliver through, so a row differs from
+/// another only in the instant under test.
+fn event_at(id: &str, timestamp: &Value) -> Value {
+    json!({
+        "id": id,
+        "timestamp": timestamp.clone(),
+        "type": "com.amazon.rum.page_view_event",
+        "details": "{\"pageId\":\"/home\"}",
+    })
 }
 
 /// The instants every case delivers.
@@ -416,4 +438,298 @@ async fn every_delivered_instant_reaches_the_cloudwatch_logs_copy() {
             copies[index]["event_timestamp"]
         );
     }
+}
+
+/// How many milliseconds one second is: the scale `event_timestamp` is on, while the
+/// `log_stream` instant beside it carries whole seconds.
+const MILLIS_PER_SECOND: i64 = 1_000;
+
+/// How many nanoseconds one millisecond is: the scale the subsecond half of that
+/// `log_stream` instant is on.
+const NANOS_PER_MILLI: i64 = 1_000_000;
+
+/// One event whose occurrence instant sits far from the moment its batch is received, and
+/// every instant the reported document must then carry for it.
+///
+/// Its own table rather than more columns on [`Row`]: that one varies the VALUE of the
+/// instant (the unit it is carried in and the bounds it saturates at), while these rows vary
+/// the DIRECTION and distance from the moment of receipt, which is what tells the instant the
+/// client supplied apart from the one the service received the batch at — and a saturated
+/// instant, which `Row` needs, has no window past it to ask the exclusion question with.
+struct BackDated {
+    case: &'static str,
+    /// `RumEvent$timestamp` as the wire carries it: the epoch seconds restJson1 carries a
+    /// `Timestamp` as.
+    delivered: Value,
+    /// The document's `event_timestamp`: that instant in epoch milliseconds.
+    millis: i64,
+    /// The whole seconds the document's `log_stream` instant carries...
+    seconds: i64,
+    /// ...and the nanoseconds within that second.
+    nanos: i64,
+    /// Whether the instant is BEFORE the moment the batch is received. Every row below sits
+    /// decades from any run's clock, so this is a property of the row rather than of when
+    /// the suite runs.
+    before_receipt: bool,
+}
+
+/// The occurrence instants the rows deliver: a decade before the batch is received, the
+/// epoch, a day before it, one carrying a subsecond part, and one far after the batch is
+/// received — so the rows span both directions away from the receipt moment, both sides of
+/// the epoch, and both halves of the `log_stream` instant.
+fn back_dated() -> Vec<BackDated> {
+    vec![
+        BackDated {
+            // 2015-01-01T00:00:00Z.
+            case: "a decade before the batch is received",
+            delivered: json!(1_420_070_400_i64),
+            millis: 1_420_070_400_000,
+            seconds: 1_420_070_400,
+            nanos: 0,
+            before_receipt: true,
+        },
+        BackDated {
+            case: "the epoch itself",
+            delivered: json!(0_i64),
+            millis: 0,
+            seconds: 0,
+            nanos: 0,
+            before_receipt: true,
+        },
+        BackDated {
+            case: "a day before the epoch",
+            delivered: json!(-86_400_i64),
+            millis: -86_400_000,
+            seconds: -86_400,
+            nanos: 0,
+            before_receipt: true,
+        },
+        BackDated {
+            case: "an instant carrying a subsecond part",
+            delivered: json!(1_420_070_400.5_f64),
+            millis: 1_420_070_400_500,
+            seconds: 1_420_070_400,
+            nanos: 500_000_000,
+            before_receipt: true,
+        },
+        BackDated {
+            // 2100-01-01T00:00:00Z: a client whose own clock runs ahead of the service's.
+            case: "an instant far after the batch is received",
+            delivered: json!(4_102_444_800_i64),
+            millis: 4_102_444_800_000,
+            seconds: 4_102_444_800,
+            nanos: 0,
+            before_receipt: false,
+        },
+    ]
+}
+
+/// A window that covers the moment the batch was received but NOT the instant the client
+/// supplied for the event.
+///
+/// For an instant before that moment it is the window that starts one millisecond after the
+/// event and extends to the instant the query runs at ([`window_after`]); for one after it,
+/// it starts at the epoch and ends at that same instant, which is still before the event.
+fn window_excluding(millis: i64, before_receipt: bool) -> Value {
+    if before_receipt {
+        window_after(millis)
+    } else {
+        json!({"After": 0})
+    }
+}
+
+/// The one instant a document carries, read off its `log_stream` member and put on the
+/// millisecond scale `event_timestamp` is expressed on. A member the document does not
+/// carry as an integer is no instant at all, so it fails the case rather than reading as
+/// zero.
+fn log_stream_millis(case: &str, document: &Value) -> i64 {
+    let half = |member: &str| {
+        document["log_stream"][member].as_i64().unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the log_stream instant must carry {member} as an integer, got \
+                 {}",
+                document["log_stream"]
+            )
+        })
+    };
+    half("seconds")
+        .saturating_mul(MILLIS_PER_SECOND)
+        .saturating_add(half("nanos") / NANOS_PER_MILLI)
+}
+
+#[tokio::test]
+async fn the_reported_instants_are_the_supplied_occurrence_instant_not_the_receipt_clock() {
+    let emulator = Emulator::new();
+    for (index, row) in back_dated().iter().enumerate() {
+        // One monitor per row, so each window selects from that row's event alone.
+        let monitor = format!("occurrence-{index}");
+        let monitor_id = emulator.create_monitor(&monitor).await;
+        let event_id = event_id(index);
+        deliver(
+            &emulator,
+            row.case,
+            &monitor_id,
+            batch(
+                "33333333-2222-4333-8444-555555555555",
+                &monitor,
+                &monitor_id,
+                vec![event_at(&event_id, &row.delivered)],
+            ),
+        )
+        .await;
+
+        // The window covering the instant the CLIENT supplied reports the event, and the
+        // document places it at that instant on both of the scales it carries it on.
+        let reported = collected(&emulator, row.case, &monitor, window_covering(row.millis)).await;
+        assert_eq!(
+            reported.len(),
+            1,
+            "case {:?}: the window covering the supplied instant must report the one \
+             accepted event, got {reported:?}",
+            row.case
+        );
+        let document = &reported[0];
+        assert_eq!(
+            document["event_id"].as_str(),
+            Some(event_id.as_str()),
+            "case {:?}: expected the accepted event to be reported, got {document}",
+            row.case
+        );
+        assert_eq!(
+            document["event_timestamp"].as_i64(),
+            Some(row.millis),
+            "case {:?}: expected event_timestamp to be the supplied instant as {} \
+             milliseconds since the epoch, got {:?}",
+            row.case,
+            row.millis,
+            document["event_timestamp"]
+        );
+        assert_eq!(
+            document["log_stream"]["seconds"].as_i64(),
+            Some(row.seconds),
+            "case {:?}: expected the log_stream instant to carry the supplied instant's {} \
+             whole seconds, got {}",
+            row.case,
+            row.seconds,
+            document["log_stream"]
+        );
+        assert_eq!(
+            document["log_stream"]["nanos"].as_i64(),
+            Some(row.nanos),
+            "case {:?}: expected the log_stream instant to carry the supplied instant's {} \
+             nanoseconds within that second, got {}",
+            row.case,
+            row.nanos,
+            document["log_stream"]
+        );
+        assert_eq!(
+            log_stream_millis(row.case, document),
+            document["event_timestamp"].as_i64().unwrap_or_default(),
+            "case {:?}: the document's two instants are the ONE supplied instant on two \
+             scales, got {document}",
+            row.case
+        );
+
+        // And a window that covers the moment the batch was RECEIVED, but not the instant
+        // the client supplied, reports nothing: the receipt clock stamped neither member.
+        let outside = collected(
+            &emulator,
+            row.case,
+            &monitor,
+            window_excluding(row.millis, row.before_receipt),
+        )
+        .await;
+        assert!(
+            outside.is_empty(),
+            "case {:?}: a window covering the moment of receipt but not the supplied \
+             instant must report nothing, got {outside:?}",
+            row.case
+        );
+
+        // Reading it again reports the same document: a read replays what was stored
+        // instead of re-deriving any instant at the moment it runs.
+        let again = collected(&emulator, row.case, &monitor, window_covering(row.millis)).await;
+        assert_eq!(
+            again, reported,
+            "case {:?}: expected a second read to report the same document, got {again:?} \
+             after {reported:?}",
+            row.case
+        );
+    }
+}
+
+#[tokio::test]
+async fn two_deliveries_of_one_event_report_the_one_supplied_instant() {
+    let emulator = Emulator::new();
+    // 2015-01-01T00:00:00Z: decades from any run's clock, so neither delivery can be
+    // mistaken for it.
+    let supplied_seconds = 1_420_070_400_i64;
+    let supplied = json!(supplied_seconds);
+    let supplied_millis = supplied_seconds * MILLIS_PER_SECOND;
+    let event_id = "0000beef-2234-4234-8234-123456789012";
+
+    // The SAME event — one id, one instant — delivered twice: in a batch of its own to a
+    // monitor of its own, created and written one after the other, so the two deliveries
+    // are received at different moments.
+    let mut reported: Vec<(&str, Value, Value)> = Vec::new();
+    for (case, monitor, batch_id) in [
+        (
+            "the first delivery",
+            "repeated-first",
+            "44444444-2222-4333-8444-555555555555",
+        ),
+        (
+            "the second delivery",
+            "repeated-second",
+            "55555555-2222-4333-8444-555555555555",
+        ),
+    ] {
+        let monitor_id = emulator.create_monitor(monitor).await;
+        deliver(
+            &emulator,
+            case,
+            &monitor_id,
+            batch(
+                batch_id,
+                monitor,
+                &monitor_id,
+                vec![event_at(event_id, &supplied)],
+            ),
+        )
+        .await;
+        let documents = collected(&emulator, case, monitor, window_covering(supplied_millis)).await;
+        assert_eq!(
+            documents.len(),
+            1,
+            "case {case:?}: the window covering the supplied instant must report the one \
+             accepted event, got {documents:?}"
+        );
+        assert_eq!(
+            documents[0]["event_timestamp"].as_i64(),
+            Some(supplied_millis),
+            "case {case:?}: expected event_timestamp to be the supplied instant as \
+             {supplied_millis} milliseconds since the epoch, got {:?}",
+            documents[0]["event_timestamp"]
+        );
+        reported.push((
+            case,
+            documents[0]["event_timestamp"].clone(),
+            documents[0]["log_stream"].clone(),
+        ));
+    }
+
+    let (first_case, first_millis, first_log_stream) = &reported[0];
+    let (second_case, second_millis, second_log_stream) = &reported[1];
+    assert_eq!(
+        first_millis, second_millis,
+        "case {first_case:?} vs {second_case:?}: the instant is the event's, so two \
+         deliveries of it must report one event_timestamp, got {first_millis} and \
+         {second_millis}"
+    );
+    assert_eq!(
+        first_log_stream, second_log_stream,
+        "case {first_case:?} vs {second_case:?}: the instant is the event's, so two \
+         deliveries of it must report one log_stream instant, got {first_log_stream} and \
+         {second_log_stream}"
+    );
 }

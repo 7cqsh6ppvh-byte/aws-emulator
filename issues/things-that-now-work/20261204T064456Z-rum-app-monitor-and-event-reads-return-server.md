@@ -12,6 +12,72 @@ Issue-Commit: 3f3f3fc9fc3f62d283b3f5fa0915cc904fcdfcc0
 
 # RUM app-monitor and event reads return server-recomputed values instead of the stored ones
 
+## Resolution (both causes declined: per-run values, the rule is already implemented)
+
+Neither cause is a defect in this checkout: both reads already answer from the value that was
+stored for the resource/event, and each expected side is ONE recorded run's generated value.
+The resolution adds the tests that pin the second rule end to end, beside the suite that
+already pins the first.
+
+Cause 1 — `GetAppMonitor`'s `DataStorage.CwLog.CwLogGroup` — DECLINED, for the fifth filing of
+this one cluster and for the reason the fourth
+(`20261130T121642Z-rum-getappmonitor-s-vended-cwloggroup-still-fails-the-corpus.md`) recorded.
+(a) The replay reports `value_mismatch` whose EXPECTED side is the raw, unresolved binding
+`{{cw_log_group}}`: nothing in the replay ever bound it, so the corpus obtained no value to
+compare against. (b) The rule: the log-group name a read reports for an app monitor is the one
+name the service vended for THAT monitor when copies were turned on — minted once, held in
+state, equal to the name of the group the service provisioned in CloudWatch Logs, stable across
+every read for the life of the monitor and distinct per monitor. (c) There is no root cause left
+in the code: `state.rs` (`mint_cw_log_group`, `AppMonitorRecord::vended_log_group`,
+`AppMonitorRecord::cw_log_group`) mints the name once and every read projects that stored value,
+`state/cw_log_delivery.rs` (`provision_log_group`) creates the group under exactly it, and
+`tests/all/vended_cw_log_group.rs` pins the family, the stability, the per-monitor distinctness,
+the identity with the group CloudWatch Logs holds, and that the service-chosen part is drawn for
+the monitor rather than computed from the request. `CwLog$CwLogGroup` is an unconstrained
+`String` in the model ("The name of the log group where the copies are stored"), so the part the
+service draws is a server-generated per-run value of the modelled type: the recorded literal is
+one run's, and deriving it from the request or from the recording to make the comparison match is
+exactly what must not be done. Four behaviours (a 12-hex run, the creation instant in epoch
+milliseconds, a 36-character UUID, a name carrying no monitor name) replay identically, and the
+name is observable in this API only through `GetAppMonitor` of a monitor that keeps copies
+(`CreateAppMonitor` answers `Id` alone, `UpdateAppMonitor` an empty body, `AppMonitorSummary` no
+`DataStorage`) — which is the step that diverges.
+
+Cause 2 — `GetAppMonitorData`'s `Events[*]` `event_timestamp` — DECLINED: the report's premise
+does not hold. (a) The replay's actual `event_timestamp` equals the replayed batch's own
+`RumEvent$timestamp`, not the emulator's receipt clock; the expected side is the literal the
+recording captured for the run that was recorded. (b) The rule: a reported RUM event document
+carries the occurrence instant the delivering client supplied for that event, in epoch
+milliseconds, so the receipt clock reaches no instant of the document and a back-dated or
+buffered batch is placed, reported and copied at the instant SUPPLIED. (c) No root cause in the
+code: `PutRumEvents` enriches each event once at ingestion and stores the bytes
+(`src/ops/put_rum_events.rs`), `event_document` writes `event_timestamp` from
+`event.timestamp` through the single codec `event_timestamp_millis`
+(`src/state/rum_event.rs`), and `GetAppMonitorData` replays the stored document without
+re-rendering it (`src/ops/get_app_monitor_data.rs`). The identity the report reads as proof of
+ingest-stamping — `event_timestamp == log_stream.seconds * 1000` — holds in the RECORDED document
+as well: the evidence of `20261119T125459Z-rum-service-derived-response-fields-diverge-from-aws.md`
+has the recorded `event_timestamp` at 1793914958000 beside a recorded `log_stream` whose
+`seconds` "tracked the timestamp the replayed request submitted", i.e. both of the recorded
+document's instants are the one instant the client sent, on the two scales the document carries
+it on. What moves is the REQUEST: that same report and the one after it recorded this key's
+actual at 1795092508000 and then 1796040534000 across two replays while the expected side stayed
+at the recorded literal, so the batch is replayed with a freshly stamped `timestamp` each run —
+a per-run client-supplied value, which is why the expected side of `event_timestamp` can only be
+matched by writing one recording's literal into the handler.
+
+What the resolution adds: two tests in `tests/all/event_instant_round_trip.rs`, the suite that
+owns this instant. Over a table of occurrence instants nowhere near any run's clock — a decade
+before the batch is received, the epoch, a day before the epoch, one carrying a subsecond part,
+and one far after the batch is received — a delivered event is reported with `event_timestamp`
+and the `log_stream` instant both equal to the instant SUPPLIED, is reported by the window
+covering that instant, is reported by NO window that covers the moment of receipt but not that
+instant, and reports the same document on a second read; and two deliveries of one event, in two
+batches received one after the other, report the one instant. The metadata members the service
+resolves from the caller's address (`countryCode`/`subdivisionCode`/`localityName`) and the
+batch's own `BatchId` stay excluded, as the two previous reports excluded them: their presence is
+the requirement and their values are the environment's and the caller's.
+
 > _Note: this issue was identified against the code base at commit `3f3f3fc9fc3f62d283b3f5fa0915cc904fcdfcc0`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
