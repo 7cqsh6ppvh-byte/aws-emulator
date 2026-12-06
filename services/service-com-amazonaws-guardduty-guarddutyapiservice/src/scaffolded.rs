@@ -321,10 +321,11 @@ pub const RESOURCE_NOT_FOUND_EXCEPTION: &str = "ResourceNotFoundException";
 /// carried the id nor the value itself.
 ///
 /// It is the ENTITY-SET families' absence refusal — a trusted entity set and a
-/// threat entity set, read, updated or deleted — carried by the client rejection
-/// this service answers under HTTP 400, in the modelled
-/// [`BAD_REQUEST_EXCEPTION`] envelope ([`crate::state::entity_set_not_found`]),
-/// because that 400 is the only client error those operations model. It is the same
+/// threat entity set, read, updated or deleted — carried by the missing-resource
+/// shape this service models, under its own HTTP 404 and the
+/// [`RESOURCE_NOT_FOUND_EXCEPTION`] class ([`crate::state::entity_set_not_found`]),
+/// rather than by the [`BAD_REQUEST_EXCEPTION`] envelope an unacceptable input
+/// gets. It is the same
 /// sentence whatever the FORM of the id and whoever minted it: a value no create
 /// ever minted, one minted under another detector, one whose delete has already been
 /// accepted and one a delete has taken away for good are the same absence.

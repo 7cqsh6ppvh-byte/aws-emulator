@@ -6,7 +6,8 @@
 //! member is constrained to is refused with the constraint-violation template
 //! ([`crate::scaffolded::entity_set_id_constraint_rejection`]); an id of the right form
 //! that names no set — one no create minted, one minted under another detector and one
-//! a delete has taken away for good — is refused with the family's own absence
+//! a delete has taken away for good — is refused as the MISSING RESOURCE it is,
+//! HTTP 404 `ResourceNotFoundException` with the family's own absence wording
 //! ([`crate::state::entity_set_not_found`]). A set whose delete has been ACCEPTED is
 //! still reported, with the status the removal has got to
 //! (`DELETE_PENDING`, then `DELETED`), until the clock takes the record away. It is a
@@ -91,6 +92,10 @@
 //!
 //! * `BadRequestException` (HTTP 400) — A bad request exception object.
 //! * `InternalServerErrorException` (HTTP 500) — An internal server error exception object.
+//! * `ResourceNotFoundException` (HTTP 404) — The requested resource can't be found.
+//!   Widened onto the error enum through `extra_errors` (see below): the shape is one
+//!   this SERVICE models, and it is what an entity-set id that resolves to no record is
+//!   refused with ([`crate::state::entity_set_not_found`]).
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -106,11 +111,23 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-guardduty-guarddutyapis
 // here — hence the `GetThreatEntitySetError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.guardduty#GetThreatEntitySet")]
+//
+// `ResourceNotFoundException` is widened in through `extra_errors`: this operation's
+// own `errors` list omits it, but the shape is one this SERVICE models (`httpError`
+// 404, members `message` and `type` —
+// `smithy_query(shape="ResourceNotFoundException")`) and it is the one an id that
+// resolves to no entity set is refused with, so a caller's not-found branch fires
+// instead of its malformed-request one. What the list decides is which envelope an
+// SDK can unmarshal, not which resources the service holds.
+#[smithy_macros::operation_error(
+    "com.amazonaws.guardduty#GetThreatEntitySet",
+    extra_errors = ["ResourceNotFoundException"]
+)]
 #[derive(Debug)]
 pub enum GetThreatEntitySetErrorModeled {
     BadRequestException(BadRequestException),
     InternalServerErrorException(InternalServerErrorException),
+    ResourceNotFoundException(ResourceNotFoundException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -205,9 +222,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(set) = detector.threat_entity_sets.get(&input.threat_entity_set_id) else {
             // The one refusal BOTH entity-set families word an id that resolves to
             // nothing with ([`crate::state::entity_set_not_found`]) — which names
-            // neither the member nor the value — under the status and the envelope
-            // this operation's only client error carries.
-            return Err(crate::state::entity_set_not_found());
+            // neither the member nor the value — under the status and the code the
+            // missing-resource shape this service models carries: a resource the
+            // service does not hold, not a request it cannot accept.
+            return Err(GetThreatEntitySetErrorModeled::ResourceNotFoundException(
+                crate::state::entity_set_not_found(),
+            )
+            .into());
         };
 
         Ok(GetThreatEntitySetOutput {

@@ -15,8 +15,8 @@
 //! [`settle_entity_sets`]). Until then the id is READABLE and reports where the
 //! removal has got to; from the instant the record is gone every operation that
 //! carries that id refuses it exactly as it refuses an id no create ever minted
-//! ([`entity_set_not_found`]), which is what lets a client confirm a deletion by
-//! reading until the read is refused.
+//! ([`entity_set_not_found`]) — as the resource it no longer holds — which is what
+//! lets a client confirm a deletion by reading until the read is refused.
 //!
 //! A set whose delete has been accepted is no longer one the detector HOLDS,
 //! though: it occupies no slot the live allowance bounds, no listing names it, a
@@ -72,7 +72,7 @@ pub const ENTITY_SET_DELETE_PENDING: &str = "DELETE_PENDING";
 pub const ENTITY_SET_DELETED: &str = "DELETED";
 
 /// How long a record the clock has settled on [`ENTITY_SET_DELETED`] is RETAINED
-/// before it leaves the store for good, after which its id resolves to nothing
+/// before it leaves the store for good, after which its id resolves to no resource
 /// ([`entity_set_not_found`]).
 ///
 /// The two delete statuses are members of the status enum and `Status` is a
@@ -97,26 +97,41 @@ pub const ENTITY_SET_DELETED_RETENTION_MILLIS: i64 = 5_000;
 pub const DELETED_ENTITY_SETS_RETAINED: usize = THREAT_ENTITY_SETS_PER_DETECTOR;
 
 /// The absence refusal BOTH entity-set families answer an id they hold no set
-/// for with: the client rejection this service answers under HTTP 400
-/// ([`crate::scaffolded::Scaffolded::invalid_input`]), enveloped in the
-/// `BadRequestException` shape an SDK resolves from `x-amzn-errortype`, carrying
-/// the family's one fixed sentence
-/// ([`crate::scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE`]).
+/// for with: the MISSING-RESOURCE shape this service models
+/// ([`crate::scaffolded::RESOURCE_NOT_FOUND_EXCEPTION`] — `errorKind` client,
+/// `httpError` 404, members `message` and `type`,
+/// `smithy_query(shape="ResourceNotFoundException")`), carrying the family's one
+/// fixed sentence ([`crate::scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE`]).
 ///
-/// The status and the envelope are the MODEL's: each entity-set read, update and
-/// delete declares exactly `BadRequestException` (`httpError` 400) and
-/// `InternalServerErrorException` (`httpError` 500)
-/// (`smithy_query(operation="GetThreatEntitySet")`), so the only client error these
-/// operations can answer with is the 400 one, and a caller's typed handler for it is
-/// the one that has to fire.
+/// "This resource does not exist" is a different claim from "this request cannot be
+/// accepted", so it is answered under the shape the service models for it — HTTP
+/// 404 with that code — and never under the 400 `BadRequestException` an
+/// unacceptable input gets ([`crate::scaffolded::Scaffolded::invalid_input`]): a
+/// caller's not-found branch is what has to fire, so that a deletion waiter reads a
+/// removal it confirmed as success rather than as a caller bug, and the SDKs'
+/// retry classification sees the status the live service sends.
+///
+/// Each entity-set operation's own `errors` list omits the shape — a read, an
+/// update and a delete of either family declare exactly `BadRequestException`
+/// (`httpError` 400) and `InternalServerErrorException` (`httpError` 500)
+/// (`smithy_query(operation="GetThreatEntitySet")`) — so each widens it into its
+/// error channel with `#[operation_error]`'s `extra_errors` and answers the variant
+/// built here: what that list decides is which envelope an SDK can unmarshal, not
+/// which resources the service holds.
 ///
 /// Built HERE, beside the records it speaks about, so the read, the update and the
 /// delete of either family cannot drift on how an id that resolves to nothing is
 /// refused: an id no create minted, one minted under another detector, one whose
 /// delete has already been accepted and one a delete has taken away for good are
 /// one absence, and none of them is a claim about the request's form.
-pub fn entity_set_not_found<E>() -> crate::scaffolded::Scaffolded<E> {
-    crate::scaffolded::Scaffolded::invalid_input(crate::scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE)
+pub fn entity_set_not_found() -> crate::ops::types::shared_types::ResourceNotFoundException {
+    crate::ops::types::shared_types::ResourceNotFoundException {
+        message: Some(crate::scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE.to_string()),
+        // `Type` is "The error type" — the error class, the same value the body's
+        // `__type` discriminator carries, which is how [`account_limit_exceeded`]
+        // fills it too.
+        r#type: Some(crate::scaffolded::RESOURCE_NOT_FOUND_EXCEPTION.to_string()),
+    }
 }
 
 /// The wire name of the `TrustedEntitySetId` member, as the request carries it in

@@ -9,7 +9,8 @@
 //! ([`crate::scaffolded::entity_set_id_constraint_rejection`]); an id of the right form
 //! that names no set at all — one no create minted, one minted under another detector,
 //! one whose delete has already been accepted and one a delete has taken away for good
-//! — is refused with the family's own absence
+//! — is refused as the MISSING RESOURCE it is, HTTP 404
+//! `ResourceNotFoundException` with the family's own absence wording
 //! ([`crate::state::entity_set_not_found`]).
 //!
 //! This is the ONLY file to touch for this operation.
@@ -79,6 +80,10 @@
 //!
 //! * `BadRequestException` (HTTP 400) — A bad request exception object.
 //! * `InternalServerErrorException` (HTTP 500) — An internal server error exception object.
+//! * `ResourceNotFoundException` (HTTP 404) — The requested resource can't be found.
+//!   Widened onto the error enum through `extra_errors` (see below): the shape is one
+//!   this SERVICE models, and it is what an entity-set id that resolves to no record it
+//!   holds is refused with ([`crate::state::entity_set_not_found`]).
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -94,11 +99,23 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-guardduty-guarddutyapis
 // here — hence the `UpdateTrustedEntitySetError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.guardduty#UpdateTrustedEntitySet")]
+//
+// `ResourceNotFoundException` is widened in through `extra_errors`: this operation's
+// own `errors` list omits it, but the shape is one this SERVICE models (`httpError`
+// 404, members `message` and `type` —
+// `smithy_query(shape="ResourceNotFoundException")`) and it is the one an id that
+// resolves to no entity set is refused with, so a caller's not-found branch fires
+// instead of its malformed-request one. What the list decides is which envelope an
+// SDK can unmarshal, not which resources the service holds.
+#[smithy_macros::operation_error(
+    "com.amazonaws.guardduty#UpdateTrustedEntitySet",
+    extra_errors = ["ResourceNotFoundException"]
+)]
 #[derive(Debug)]
 pub enum UpdateTrustedEntitySetErrorModeled {
     BadRequestException(BadRequestException),
     InternalServerErrorException(InternalServerErrorException),
+    ResourceNotFoundException(ResourceNotFoundException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -230,7 +247,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(&input.trusted_entity_set_id)
             .filter(|set| !set.is_deleting())
         else {
-            return Err(crate::state::entity_set_not_found());
+            return Err(
+                UpdateTrustedEntitySetErrorModeled::ResourceNotFoundException(
+                    crate::state::entity_set_not_found(),
+                )
+                .into(),
+            );
         };
 
         // Whether this request changes the set at all is decided HERE, over the

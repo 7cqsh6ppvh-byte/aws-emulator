@@ -84,12 +84,40 @@ struct Row {
     body: Option<Value>,
 }
 
-/// The HTTP status every refusal in this suite carries: HTTP 400, the client rejection
+/// The HTTP status most refusals in this suite carry: HTTP 400, the client rejection
 /// this service answers an unacceptable request with — for a sub-resource id the
 /// detector does not hold as much as for a `DetectorId` the store does not hold.
 /// The clock rule is the same whichever family is addressed, which is what this suite
 /// asserts.
 const REFUSED_STATUS: u16 = 400;
+
+/// The status the ENTITY-SET families answer an id they hold no record for with
+/// instead: a resource the service does not hold is refused as the missing resource
+/// it is, HTTP 404 under the modelled `ResourceNotFoundException`. A refused call
+/// writes nothing under either status, which is the rule here.
+const ENTITY_SET_ABSENCE_STATUS: u16 = 404;
+
+/// The collection segments of the two entity-set families, whose absence carries
+/// [`ENTITY_SET_ABSENCE_STATUS`].
+const ENTITY_SET_SEGMENTS: [&str; 2] = ["threatentityset/", "trustedentityset/"];
+
+impl Row {
+    /// The status this row's refusal carries. A row addressed to a `DetectorId` the
+    /// store does not hold is refused by the DETECTOR family before the sub-resource
+    /// is resolved at all, so it keeps the client rejection's status whatever
+    /// collection it names.
+    fn refused_status(&self) -> u16 {
+        if !self.absent_detector
+            && ENTITY_SET_SEGMENTS
+                .iter()
+                .any(|segment| self.suffix.starts_with(segment))
+        {
+            ENTITY_SET_ABSENCE_STATUS
+        } else {
+            REFUSED_STATUS
+        }
+    }
+}
 
 /// Every detector-scoped mutation that acts on something the request NAMES, refused
 /// in each of the ways these handlers refuse one: a `DetectorId` the store does not
@@ -294,9 +322,10 @@ async fn refused_mutations_leave_the_clock_where_the_wall_clock_is() {
         let before_burst = detector_updated_at(&router, &detector_id, case).await;
         let wall_before = now_millis();
 
-        // What this row's refusal answers: every family refuses a request it will
-        // not perform under this service's one client-rejection status.
-        let expected_status = REFUSED_STATUS;
+        // What this row's refusal answers: a request the service will not perform is
+        // refused under this service's client-rejection status, and an entity-set id
+        // that resolves to no record under the modelled missing-resource one.
+        let expected_status = row.refused_status();
         for attempt in 0..REFUSALS_PER_BURST {
             let (status, refusal) =
                 call(&router, row.method, &refused_path, row.body.clone()).await;

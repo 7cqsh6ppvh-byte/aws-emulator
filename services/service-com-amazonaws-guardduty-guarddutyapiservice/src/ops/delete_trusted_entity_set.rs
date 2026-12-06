@@ -8,8 +8,10 @@
 //! the store and the id resolves to nothing. The set stops being one the detector
 //! HOLDS at once, though: `ListTrustedEntitySets` stops naming it, the detector's
 //! single trusted-entity-set slot is freed, so a later create succeeds, and
-//! `UpdateTrustedEntitySet` and a second `DeleteTrustedEntitySet` refuse it with the
-//! entity-set families' absence ([`crate::state::entity_set_not_found`]) — the same
+//! `UpdateTrustedEntitySet` and a second `DeleteTrustedEntitySet` refuse it as the
+//! MISSING RESOURCE it is — HTTP 404 `ResourceNotFoundException` with the
+//! entity-set families' absence wording
+//! ([`crate::state::entity_set_not_found`]) — the same
 //! refusal `GetTrustedEntitySet` answers once the record is finally gone. An id outside
 //! the alphabet the member is constrained to never reaches that lookup: it is refused
 //! with the constraint-violation template
@@ -69,6 +71,10 @@
 //!
 //! * `BadRequestException` (HTTP 400) — A bad request exception object.
 //! * `InternalServerErrorException` (HTTP 500) — An internal server error exception object.
+//! * `ResourceNotFoundException` (HTTP 404) — The requested resource can't be found.
+//!   Widened onto the error enum through `extra_errors` (see below): the shape is one
+//!   this SERVICE models, and it is what an entity-set id that resolves to no record it
+//!   holds is refused with ([`crate::state::entity_set_not_found`]).
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -84,11 +90,23 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-guardduty-guarddutyapis
 // here — hence the `DeleteTrustedEntitySetError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.guardduty#DeleteTrustedEntitySet")]
+//
+// `ResourceNotFoundException` is widened in through `extra_errors`: this operation's
+// own `errors` list omits it, but the shape is one this SERVICE models (`httpError`
+// 404, members `message` and `type` —
+// `smithy_query(shape="ResourceNotFoundException")`) and it is the one an id that
+// resolves to no entity set is refused with, so a caller's not-found branch fires
+// instead of its malformed-request one. What the list decides is which envelope an
+// SDK can unmarshal, not which resources the service holds.
+#[smithy_macros::operation_error(
+    "com.amazonaws.guardduty#DeleteTrustedEntitySet",
+    extra_errors = ["ResourceNotFoundException"]
+)]
 #[derive(Debug)]
 pub enum DeleteTrustedEntitySetErrorModeled {
     BadRequestException(BadRequestException),
     InternalServerErrorException(InternalServerErrorException),
+    ResourceNotFoundException(ResourceNotFoundException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -178,8 +196,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An entity-set id this detector holds no LIVE set for is the absence BOTH
         // entity-set families report the same way
         // ([`crate::state::entity_set_not_found`]): one fixed sentence under the
-        // status and the envelope the operation's only client error carries,
-        // whatever the form of the id and whoever minted it.
+        // status and the code the missing-resource shape this service models
+        // carries, whatever the form of the id and whoever minted it.
         //
         // A set an earlier delete already accepted is that same absence: the
         // deletion is already running, so there is no second one to perform and
@@ -194,7 +212,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(&input.trusted_entity_set_id)
             .is_none_or(crate::state::EntitySetRecord::is_deleting)
         {
-            return Err(crate::state::entity_set_not_found());
+            return Err(
+                DeleteTrustedEntitySetErrorModeled::ResourceNotFoundException(
+                    crate::state::entity_set_not_found(),
+                )
+                .into(),
+            );
         }
 
         // Past the refusals this is a MUTATION, so it advances this state's clock:

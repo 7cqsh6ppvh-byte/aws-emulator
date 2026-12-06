@@ -19,10 +19,11 @@
 //!    create stored, for as long as the family keeps it.
 //! 2. An id the detector holds no record for is refused with its family's own
 //!    absence refusal, and the SAME one whatever put the id out of reach — a value
-//!    no create ever minted, or one whose delete has been accepted: HTTP 400 under the
-//!    `InvalidInputException` class in the modelled `BadRequestException` envelope,
-//!    with the uploaded lists' one fixed sentence ([`assert_absence_refusal`]) or the
-//!    entity sets' own ([`assert_entity_set_absent`]) — except that
+//!    no create ever minted, or one whose delete has been accepted. The uploaded
+//!    lists word it as the client rejection this service answers under HTTP 400 in
+//!    the modelled `BadRequestException` envelope ([`assert_absence_refusal`]); the
+//!    entity sets word it as the MISSING RESOURCE it is, HTTP 404 under the modelled
+//!    `ResourceNotFoundException` ([`assert_entity_set_absent`]) — except that
 //!    an id outside the alphabet an
 //!    entity-set id is constrained to is refused as a CONSTRAINT violation there,
 //!    before anything is resolved.
@@ -38,6 +39,7 @@ use crate::detector_lifecycle::{call, enabled_detector, error_code, error_shape,
 use crate::entity_set_id_refusal_classes::assert_entity_set_id_constraint_violation;
 use service_com_amazonaws_guardduty_guarddutyapiservice::scaffolded::{
     BAD_REQUEST_EXCEPTION, ENTITY_SET_NOT_FOUND_MESSAGE, INVALID_INPUT_EXCEPTION,
+    RESOURCE_NOT_FOUND_EXCEPTION,
 };
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     ENTITY_SET_ACTIVE, ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
@@ -59,19 +61,63 @@ const SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
 /// Assert `status`/`body` is the absence refusal BOTH ENTITY-SET families answer an
-/// id they hold no record for with: HTTP 400 under the `InvalidInputException` class
-/// in the body's `__type` and its `type` member, enveloped in the modelled
-/// `BadRequestException` shape the `x-amzn-errortype` header carries, with the
-/// entity sets' one fixed sentence.
+/// id they hold no record for with: the MISSING-RESOURCE refusal this service models
+/// — HTTP 404, the `ResourceNotFoundException` class in the body's `__type` and its
+/// `type` member and in the `x-amzn-errortype` header an SDK resolves the error shape
+/// from — carrying the entity sets' one fixed sentence.
 ///
-/// The status and the envelope are the MODEL's: each entity-set read, update and
-/// delete declares exactly `BadRequestException` (`httpError` 400) and
-/// `InternalServerErrorException` (`httpError` 500)
-/// (`smithy_query(operation="GetThreatEntitySet")`), so the 400 is the only client
-/// error an SDK can unmarshal from these operations. It differs from the uploaded
-/// lists' refusal ([`assert_absence_refusal`]) only in the sentence it carries.
+/// It differs from the uploaded lists' refusal ([`assert_absence_refusal`]) in the
+/// CLAIM it makes and not only in the sentence: a resource the service does not hold
+/// is answered under the 404 shape this service models for exactly that, never under
+/// the 400 an unacceptable request earns, so a caller's not-found branch fires and a
+/// deletion waiter reads a confirmed removal as success. The shape is widened onto
+/// each entity-set operation's error channel with `#[operation_error]`'s
+/// `extra_errors`, because the operations' own `errors` lists omit it.
 pub(crate) fn assert_entity_set_absent(case: &str, status: u16, body: &Value, id: &str) {
-    assert_absence_refusal(case, status, body, id, ENTITY_SET_NOT_FOUND_MESSAGE);
+    assert_not_found_refusal(case, status, body, id, ENTITY_SET_NOT_FOUND_MESSAGE);
+}
+
+/// Assert `status`/`body` is the MISSING-RESOURCE refusal this service answers an
+/// identifier that resolves to no resource with, carrying `expected_message`: HTTP
+/// 404, the `ResourceNotFoundException` class in the body's `__type` and its `type`
+/// member, the same shape in `x-amzn-errortype`, and a fixed sentence that names
+/// neither the member nor the caller's value.
+pub(crate) fn assert_not_found_refusal(
+    case: &str,
+    status: u16,
+    body: &Value,
+    id: &str,
+    expected_message: &str,
+) {
+    assert_eq!(
+        status, 404,
+        "case {case:?}: expected 404, got {status} {body:?}"
+    );
+    let class = error_code(body);
+    assert_eq!(
+        class, RESOURCE_NOT_FOUND_EXCEPTION,
+        "case {case:?}: expected the {RESOURCE_NOT_FOUND_EXCEPTION} class, got {class:?} {body:?}"
+    );
+    assert_eq!(
+        body["type"].as_str().unwrap_or_default(),
+        RESOURCE_NOT_FOUND_EXCEPTION,
+        "case {case:?}: expected the class in the body's type member, got {body:?}"
+    );
+    let shape = error_shape(body);
+    assert_eq!(
+        shape, RESOURCE_NOT_FOUND_EXCEPTION,
+        "case {case:?}: expected the {RESOURCE_NOT_FOUND_EXCEPTION} shape in x-amzn-errortype, \
+         got {shape:?} {body:?}"
+    );
+    let message = body["message"].as_str().unwrap_or_default();
+    assert_eq!(
+        message, expected_message,
+        "case {case:?}: expected {expected_message:?}, got {message:?}"
+    );
+    assert!(
+        !message.contains(id),
+        "case {case:?}: the refusal must not echo the id {id:?}, got {message:?}"
+    );
 }
 
 /// Read the entity set `set_id` of the family whose collection is `segment` until
@@ -178,6 +224,9 @@ enum Absence {
     /// The client rejection this service answers under the `InvalidInputException`
     /// class in the `BadRequestException` envelope, carrying this sentence.
     Classified(&'static str),
+    /// The missing-resource refusal this service answers under HTTP 404 and the
+    /// modelled `ResourceNotFoundException`, carrying this sentence.
+    NotFound(&'static str),
 }
 
 /// One set family: the route it hangs off a detector, the members its create and its
@@ -214,8 +263,9 @@ struct Family {
 /// Every detector-scoped set family. All four RETAIN a readable record when a delete
 /// is served, reporting the delete member of their own status enum; the entity sets
 /// then let the clock take that record away, after which their id stops resolving.
-/// They differ too in the sentence an id they hold no record for earns and in
-/// whether that id's form is constrained.
+/// They differ too in how an id they hold no record for is refused — the uploaded
+/// lists' classified 400 against the entity sets' modelled 404 — in the sentence it
+/// earns, and in whether that id's form is constrained.
 fn families() -> Vec<Family> {
     vec![
         Family {
@@ -265,7 +315,7 @@ fn families() -> Vec<Family> {
                 removed_after_retention: true,
             },
             constrains_id_form: true,
-            absence: Absence::Classified(ENTITY_SET_NOT_FOUND_MESSAGE),
+            absence: Absence::NotFound(ENTITY_SET_NOT_FOUND_MESSAGE),
         },
         Family {
             case: "trustedentityset",
@@ -281,7 +331,7 @@ fn families() -> Vec<Family> {
                 removed_after_retention: true,
             },
             constrains_id_form: true,
-            absence: Absence::Classified(ENTITY_SET_NOT_FOUND_MESSAGE),
+            absence: Absence::NotFound(ENTITY_SET_NOT_FOUND_MESSAGE),
         },
     ]
 }
@@ -332,6 +382,9 @@ impl Family {
         match self.absence {
             Absence::Classified(message) => {
                 assert_absence_refusal(case, status, body, id, message);
+            }
+            Absence::NotFound(message) => {
+                assert_not_found_refusal(case, status, body, id, message);
             }
         }
     }
