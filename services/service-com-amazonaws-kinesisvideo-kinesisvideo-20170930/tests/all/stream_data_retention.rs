@@ -808,3 +808,310 @@ async fn a_retention_write_to_a_record_on_its_way_out_is_refused_and_then_not_fo
         );
     }
 }
+
+/// The retention a stream in the family case below is created with: a positive value
+/// well inside the published 0..87600 hours, so the operations that additionally refuse
+/// a stream retaining nothing are past that condition and the status is the only thing
+/// left to refuse on.
+const FAMILY_RETENTION: i32 = 24;
+
+/// One write of a stored stream RECORD, as the state gate is driven over it.
+struct GatedWrite {
+    /// The case name every assertion of the row reports.
+    case: &'static str,
+    /// The request path the operation is bound to.
+    path: &'static str,
+    /// The members the request carries besides the stream identifier and, where the
+    /// operation models one, `CurrentVersion`.
+    members: serde_json::Value,
+    /// Whether the operation's input models `CurrentVersion`. A row that quotes one
+    /// quotes the record's LIVE token, so what refuses it cannot be the version guard.
+    quotes_version: bool,
+    /// Whether the row addresses the stream by `StreamARN` rather than by `StreamName`:
+    /// the rule is about the record's status, not about how the request names it.
+    by_arn: bool,
+}
+
+/// The implemented operations of this service that WRITE a stored stream record and
+/// model `ResourceInUseException` (HTTP 400) — the family one record state has to get
+/// one answer from.
+///
+/// The catalog is each operation whose `errors` carries that shape in
+/// `smithy_query(query="operation", operation="UpdateDataRetention,UpdateStreamStorageConfiguration,UpdateNotificationConfiguration,UpdateImageGenerationConfiguration,StartEdgeConfigurationUpdate")`
+/// and whose subject is the stream record itself. Two neighbours are deliberately
+/// outside it: `TagStream`/`UntagStream` write the record's tags but model no
+/// `ResourceInUseException` at all, and `UpdateStream` models one but is still a
+/// scaffold answering 501, so it has no behaviour to pin here. `DeleteStream`, the one
+/// member whose documented semantics differ ("marks the stream for deletion", so it is
+/// served inside the creation window), is driven as the contrast at the end of the case.
+///
+/// Every structure a row carries satisfies its member's modeled constraints, so the
+/// boundary validator passes it through to the rule under test.
+fn gated_stream_writes() -> Vec<GatedWrite> {
+    vec![
+        GatedWrite {
+            case: "a retention increase",
+            path: "/updateDataRetention",
+            members: serde_json::json!({
+                "Operation": "INCREASE_DATA_RETENTION",
+                "DataRetentionChangeInHours": 1
+            }),
+            quotes_version: true,
+            by_arn: false,
+        },
+        GatedWrite {
+            case: "a storage-tier write",
+            path: "/updateStreamStorageConfiguration",
+            members: serde_json::json!({
+                "StreamStorageConfiguration": { "DefaultStorageTier": "WARM" }
+            }),
+            quotes_version: true,
+            by_arn: true,
+        },
+        GatedWrite {
+            case: "a notification-configuration write",
+            path: "/updateNotificationConfiguration",
+            members: serde_json::json!({
+                "NotificationConfiguration": {
+                    "Status": "ENABLED",
+                    "DestinationConfig": {
+                        "Uri": "arn:aws:sns:us-east-1:000000000000:kvs-family-gate"
+                    }
+                }
+            }),
+            quotes_version: false,
+            by_arn: false,
+        },
+        GatedWrite {
+            case: "an image-generation-configuration write",
+            path: "/updateImageGenerationConfiguration",
+            members: serde_json::json!({
+                "ImageGenerationConfiguration": {
+                    "Status": "ENABLED",
+                    "ImageSelectorType": "SERVER_TIMESTAMP",
+                    "DestinationConfig": {
+                        "Uri": "s3://kvs-family-gate/stream",
+                        "DestinationRegion": "us-east-1"
+                    },
+                    "SamplingInterval": 3000,
+                    "Format": "JPEG"
+                }
+            }),
+            quotes_version: false,
+            by_arn: true,
+        },
+        GatedWrite {
+            case: "an edge-configuration submission",
+            path: "/startEdgeConfigurationUpdate",
+            members: serde_json::json!({
+                "EdgeConfig": {
+                    "HubDeviceArn": "arn:aws:iot:us-east-1:000000000000:thing/kvs-family-hub",
+                    "RecorderConfig": {
+                        "MediaSourceConfig": {
+                            "MediaUriSecretArn":
+                                "arn:aws:secretsmanager:us-east-1:000000000000:secret:camera",
+                            "MediaUriType": "RTSP_URI"
+                        }
+                    }
+                }
+            }),
+            quotes_version: false,
+            by_arn: false,
+        },
+    ]
+}
+
+/// The request one row sends: the identifier half it addresses the stream by, the live
+/// `CurrentVersion` where the operation models one, and the row's own members.
+fn gated_write_request(
+    write: &GatedWrite,
+    name: &str,
+    arn: &str,
+    live_version: &str,
+) -> serde_json::Value {
+    let mut request = if write.by_arn {
+        serde_json::json!({ "StreamARN": arn })
+    } else {
+        serde_json::json!({ "StreamName": name })
+    };
+    if write.quotes_version {
+        request["CurrentVersion"] = serde_json::json!(live_version);
+    }
+    if let (Some(target), Some(source)) = (request.as_object_mut(), write.members.as_object()) {
+        for (member, value) in source {
+            target.insert(member.clone(), value.clone());
+        }
+    }
+    request
+}
+
+/// Assert `answered` is the ONE refusal a write addressed to a stream record the store
+/// holds in a status other than `ACTIVE` gets: HTTP 400, the modeled
+/// `ResourceInUseException`, and this service's single non-active sentence.
+fn assert_in_use_refusal(
+    case: &str,
+    record_status: &str,
+    status: u16,
+    answered: &serde_json::Value,
+) {
+    assert_eq!(
+        (
+            status,
+            error_code(answered).as_str(),
+            error_message(answered).as_str()
+        ),
+        (400, "ResourceInUseException", NOT_ACTIVE_MESSAGE),
+        "case {case} on a {record_status} record: expected HTTP 400 \
+         ResourceInUseException {NOT_ACTIVE_MESSAGE:?}, got {status} with {answered:?}"
+    );
+}
+
+/// RULE: the status of the stream record is read by EVERY operation that writes it, so
+/// one record state gets one answer from the whole family: a record the store holds in
+/// any status other than `ACTIVE` is the modeled `ResourceInUseException` (HTTP 400)
+/// with this service's non-active sentence — the condition the shape is documented for
+/// ("if the provided input StreamARN or ChannelARN is not in Active status … The
+/// DescribeStream … API to determine the status of the resource") — and nothing of the
+/// record moves, neither the value the write carried nor the `Version` a caller has to
+/// quote for its next call. The gate is read before the version guard, so a request
+/// quoting the record's live token is answered about the record's status.
+///
+/// The rows differ along which operation of the family the write belongs to
+/// ([`gated_stream_writes`]), whether that operation's input models `CurrentVersion`,
+/// and which half of the identifier pair addresses the stream; each row is driven in
+/// both non-terminal statuses a stream record carries. The contrast at the end is
+/// `DeleteStream`, the one member of the family whose documented semantics differ: it is
+/// SERVED on a record whose creation is still under way and refused only once the
+/// removal it starts is already owed, which is why the rule is stated over writes of the
+/// record's stored values rather than over every operation that names a stream.
+#[tokio::test]
+async fn one_non_active_record_gets_the_same_refusal_from_every_write_of_it() {
+    let router = harness();
+    let writes = gated_stream_writes();
+
+    // 1. Inside the creation window, one fresh record per row: the write is refused, and
+    //    once the clock has settled the record the refused write is nowhere in it — the
+    //    retention is the create's own and the `Version` is the token minted for it,
+    //    which every accepted write of the record would have re-minted.
+    let mut settled: Vec<(String, String)> = Vec::new();
+    for (index, write) in writes.iter().enumerate() {
+        // `StreamName`'s modeled pattern is ^[a-zA-Z0-9_.-]+$, so the row index names
+        // the stream rather than the prose label.
+        let name = format!("family-{index}");
+        let arn = create_unsettled_stream(&router, &name, FAMILY_RETENTION).await;
+        let created = stream_info(&router, &name).await;
+        assert_eq!(
+            created.get("Status").and_then(serde_json::Value::as_str),
+            Some("CREATING"),
+            "case {}: the row must drive the stream into CREATING, got {created:?}",
+            write.case
+        );
+        let minted = created
+            .get("Version")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_else(|| panic!("case {}: no Version in {created:?}", write.case))
+            .to_string();
+
+        let (status, answered) = call(
+            &router,
+            write.path,
+            gated_write_request(write, &name, &arn, &minted),
+        )
+        .await;
+        assert_in_use_refusal(write.case, "CREATING", status, &answered);
+
+        crate::stream_configuration::poll_until_active(&router, &name).await;
+        let after = stream_info(&router, &name).await;
+        assert_eq!(
+            (
+                after.get("Version").cloned(),
+                after.get("DataRetentionInHours").cloned()
+            ),
+            (
+                Some(serde_json::json!(minted)),
+                Some(serde_json::json!(FAMILY_RETENTION))
+            ),
+            "case {}: a refused write must store nothing and mint no version, expected \
+             Version {minted:?} and DataRetentionInHours {FAMILY_RETENTION}, got {after:?}",
+            write.case
+        );
+        settled.push((name, arn));
+    }
+
+    // 2. The other non-terminal status, on the same records now that they are ACTIVE:
+    //    `DeleteStream` marks each one, and the same write is refused again — with the
+    //    whole `StreamInfo` projection, the marked status included, left as it was.
+    for (write, (name, arn)) in writes.iter().zip(settled.iter()) {
+        let (status, body) = call(
+            &router,
+            "/deleteStream",
+            serde_json::json!({ "StreamARN": arn }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {}: DeleteStream of the settled stream: expected HTTP 200, got {status} \
+             with {body:?}",
+            write.case
+        );
+        let marked = stream_info(&router, name).await;
+        assert_eq!(
+            marked.get("Status").and_then(serde_json::Value::as_str),
+            Some("DELETING"),
+            "case {}: an accepted delete marks the record DELETING, got {marked:?}",
+            write.case
+        );
+        let live = marked
+            .get("Version")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_else(|| panic!("case {}: no Version in {marked:?}", write.case))
+            .to_string();
+
+        let (status, answered) = call(
+            &router,
+            write.path,
+            gated_write_request(write, name, arn, &live),
+        )
+        .await;
+        assert_in_use_refusal(write.case, "DELETING", status, &answered);
+        let after = stream_info(&router, name).await;
+        assert_eq!(
+            after, marked,
+            "case {}: a refused write must leave the record as it was, expected \
+             {marked:?}, got {after:?}",
+            write.case
+        );
+    }
+
+    // 3. The contrast that bounds the rule: `DeleteStream` reads the same status and
+    //    answers differently, because what it writes is the mark itself — it is served on
+    //    a record whose creation the clock still owes, and only a removal already under
+    //    way is the in-use refusal.
+    let name = "family-delete-contrast";
+    let arn = create_unsettled_stream(&router, name, FAMILY_RETENTION).await;
+    let (status, body) = call(
+        &router,
+        "/deleteStream",
+        serde_json::json!({ "StreamARN": &arn }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case \"the delete of a record still being created\": expected HTTP 200, got \
+         {status} with {body:?}"
+    );
+    let marked = stream_info(&router, name).await;
+    assert_eq!(
+        marked.get("Status").and_then(serde_json::Value::as_str),
+        Some("DELETING"),
+        "case \"the delete of a record still being created\": the accepted delete marks \
+         the record DELETING, got {marked:?}"
+    );
+    let (status, answered) = call(
+        &router,
+        "/deleteStream",
+        serde_json::json!({ "StreamARN": &arn }),
+    )
+    .await;
+    assert_in_use_refusal("a second delete", "DELETING", status, &answered);
+}
