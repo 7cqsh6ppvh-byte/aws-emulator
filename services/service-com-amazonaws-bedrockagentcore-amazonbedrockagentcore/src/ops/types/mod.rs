@@ -29,11 +29,13 @@
 //   (`src/ops/SKIPPED_STUBS.md`).
 // * `payment_intent_wire` — the same timestamp-format compensation as `date_time_wire`, for
 //   the payment-intent family.
+// * `recommendation_wire` — the same compensation again, for the recommendation responses.
 pub mod date_time_wire;
 pub mod invoke_agent_runtime_command_types;
 pub mod invoke_code_interpreter_types;
 pub mod invoke_harness_types;
 pub mod payment_intent_wire;
+pub mod recommendation_wire;
 pub mod validation_refusal;
 
 pub mod authorize_payment_intent_types;
@@ -289,6 +291,7 @@ pub use invoke_code_interpreter_types::*;
 pub use invoke_harness_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use payment_intent_wire::*;
+pub use recommendation_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use validation_refusal::*;
 

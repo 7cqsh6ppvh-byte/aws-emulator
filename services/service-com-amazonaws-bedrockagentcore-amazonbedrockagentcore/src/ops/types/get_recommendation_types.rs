@@ -17,7 +17,10 @@ pub struct GetRecommendationInput {
     pub recommendation_id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#GetRecommendationResponse")]
+/// `GetRecommendationResponse`. Its schema and serializer come from
+/// [`super::recommendation_wire`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `createdAt` and `updatedAt` carry `@timestampFormat("date-time")`, and the derive
+/// does not put that trait on a member schema — see `types/recommendation_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct GetRecommendationOutput {
     pub recommendation_id: String,

@@ -23,7 +23,10 @@ pub struct StartRecommendationInput {
     pub tags: Option<std::collections::HashMap<String, String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#StartRecommendationResponse")]
+/// `StartRecommendationResponse`. Its schema and serializer come from
+/// [`super::recommendation_wire`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `createdAt` and `updatedAt` carry `@timestampFormat("date-time")`, and the derive
+/// does not put that trait on a member schema — see `types/recommendation_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct StartRecommendationOutput {
     pub recommendation_id: String,

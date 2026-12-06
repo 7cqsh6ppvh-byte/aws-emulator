@@ -193,6 +193,11 @@ pub use resource_payment_tokens::*;
 mod batch_evaluations;
 pub use batch_evaluations::*;
 
+/// The recommendation plane: [`RecommendationRecord`], the job records
+/// `StartRecommendation` writes and `GetRecommendation` reports back.
+mod recommendations;
+pub use recommendations::*;
+
 /// The evaluator an on-demand evaluation runs: [`resolve_custom_evaluator`], the evaluator
 /// an `evaluatorId` of the customer-evaluator family names, and [`invoke_code_evaluator`],
 /// which runs the function a code-based one evaluates with.
@@ -675,6 +680,14 @@ pub struct ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
     /// started, so a replayed token answers with that job instead of starting a second
     /// one. Bounded by [`MAX_BATCH_EVALUATION_IDEMPOTENCY_RECORDS`].
     pub batch_evaluation_idempotency: BTreeMap<String, String>,
+    /// The recommendation jobs `StartRecommendation` started, keyed by the
+    /// `recommendationId` this emulator minted for each one. Bounded by
+    /// [`MAX_RECOMMENDATIONS`]; see [`recommendations`].
+    pub recommendations: BTreeMap<String, RecommendationRecord>,
+    /// The `recommendationId` each `StartRecommendation` `clientToken` already started, so
+    /// a replayed token answers with that job instead of starting a second one. Bounded by
+    /// [`MAX_RECOMMENDATION_IDEMPOTENCY_RECORDS`].
+    pub recommendation_idempotency: BTreeMap<String, String>,
     /// The payment sessions `CreatePaymentSession` opened, keyed by the
     /// `paymentSessionId` this emulator minted for each one. Bounded by
     /// [`MAX_PAYMENT_SESSIONS`]; see [`payment_sessions`].
@@ -2446,6 +2459,8 @@ pub enum NotFoundResource {
     Browser,
     /// A batch evaluation job, addressed by `batchEvaluationId`.
     BatchEvaluation,
+    /// A recommendation job, addressed by `recommendationId`.
+    Recommendation,
     /// A payment session a payment manager owns, addressed by `paymentSessionId`.
     PaymentSession,
     /// A payment intent a payment manager owns, addressed by `paymentIntentId`.
@@ -2467,6 +2482,7 @@ impl NotFoundResource {
             Self::CustomEvaluator => "Custom evaluator",
             Self::Browser => "Browser",
             Self::BatchEvaluation => "Batch Evaluation",
+            Self::Recommendation => "Recommendation",
             Self::PaymentSession => "Payment session",
             Self::PaymentIntent => "Payment intent",
             Self::ExtractionJob => "Extraction job",

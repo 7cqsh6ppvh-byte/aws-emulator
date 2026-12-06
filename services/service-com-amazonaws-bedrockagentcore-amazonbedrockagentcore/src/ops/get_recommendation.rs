@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetRecommendation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetRecommendation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetRecommendation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports one recommendation job of this service's recommendation plane
+//! ([`crate::state::recommendations`]) back: the record `StartRecommendation` persisted,
+//! with the lifecycle status the clock has made due for it.
 //!
 //! ## Shape of an operation
 //!
@@ -144,6 +138,31 @@ impl From<GetRecommendationErrorModeled> for GetRecommendationError {
     }
 }
 
+/// A stored recommendation job as this operation reports it, as of `now`.
+///
+/// `recommendationResult` is absent however far the job's lifecycle has run: the result is
+/// an optimized system prompt or tool description, which is a generative model's output, and
+/// no model runs in this emulator — the same reason the sibling batch-evaluation surface
+/// reports no `evaluationResults`.
+fn read_output(
+    record: &crate::state::RecommendationRecord,
+    now: ::std::time::SystemTime,
+) -> GetRecommendationOutput {
+    GetRecommendationOutput {
+        recommendation_id: record.recommendation_id.clone(),
+        recommendation_arn: record.recommendation_arn.clone(),
+        name: record.name.clone(),
+        description: record.description.clone(),
+        r#type: record.r#type.clone(),
+        recommendation_config: record.recommendation_config.clone(),
+        status: record.status_as_of(now).to_string(),
+        created_at: ::aws_smithy_types::DateTime::from(record.created_at),
+        updated_at: ::aws_smithy_types::DateTime::from(record.updated_at_as_of(now)),
+        recommendation_result: None,
+        kms_key_arn: record.kms_key_arn.clone(),
+    }
+}
+
 /// The `GetRecommendation` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -180,18 +199,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetRecommendation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetRecommendationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetRecommendation"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetRecommendationErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the shared engine does not carry this service's state".to_string()),
+            })
+        })?;
+        let _ = ctx;
+
+        let store = state.lock();
+        let record = store
+            .resolve_recommendation(&input.recommendation_id)
+            .map_err(|message| {
+                GetRecommendationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(message),
+                    },
+                )
+            })?;
+
+        Ok(read_output(record, ::std::time::SystemTime::now()))
     }
 }
