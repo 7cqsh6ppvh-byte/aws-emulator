@@ -91,6 +91,10 @@ pub mod message_delivery;
 /// configured function evaluate that account before it is stored.
 pub mod pre_sign_up;
 
+/// Which of the triggers a sign-in fires the request's own `ClientMetadata` reaches: the
+/// allow-list the sign-in operations' `ClientMetadata` member states, in one place.
+pub mod sign_in_metadata;
+
 /// What a pre-token-generation function's answer changes about the tokens that generation
 /// mints: the claims, the scopes and the group configuration it asked them to carry.
 pub mod token_overrides;
@@ -100,6 +104,8 @@ pub mod token_overrides;
 pub mod user_migration;
 
 pub use token_overrides::TokenOverrides;
+
+pub use sign_in_metadata::{SignInMetadata, Trigger as SignInTrigger};
 
 /// This service's state, as the operation that fires a trigger holds it under the lock.
 type State = super::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState;

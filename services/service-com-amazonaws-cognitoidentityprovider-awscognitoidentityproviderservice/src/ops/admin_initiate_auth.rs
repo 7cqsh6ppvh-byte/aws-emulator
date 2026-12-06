@@ -238,6 +238,11 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+// Which of the triggers this sign-in fires its `ClientMetadata` reaches, and which of them
+// it is withheld from: the allow-list this request's own member states, kept in one place
+// ([`crate::state::lambda_triggers::sign_in_metadata`]).
+use crate::state::lambda_triggers::{SignInMetadata, SignInTrigger};
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -523,7 +528,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
 
         let now = ::std::time::SystemTime::now();
         let auth_parameters = input.auth_parameters.unwrap_or_default();
-        let client_metadata = input.client_metadata.as_ref();
+        let client_metadata = SignInMetadata::of(input.client_metadata.as_ref());
         // The app client this sign-in names is the client the event's caller context
         // reports: `callerContext.clientId` is "the ID of the client associated with the user
         // pool", and this request names one — only an operation that names NO app client is
@@ -573,7 +578,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
                     crate::state::lambda_triggers::user_migration::MigrationSource::Authentication,
                     Some(&password),
                     caller,
-                    client_metadata,
+                    client_metadata.of_trigger(SignInTrigger::UserMigration),
                 )
                 .await
                 .map_err(trigger_failed)?;
@@ -603,7 +608,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
                         &input.user_pool_id,
                         &username,
                         caller,
-                        client_metadata,
+                        client_metadata.of_trigger(SignInTrigger::PreAuthentication),
                     )
                     .await
                     .map_err(trigger_failed)?;
@@ -629,7 +634,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
             &input.user_pool_id,
             &signing_in,
             caller,
-            client_metadata,
+            client_metadata.of_trigger(SignInTrigger::PreAuthentication),
         )
         .await
         .map_err(trigger_failed)?;
@@ -723,7 +728,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
                         &attribute,
                         crate::state::lambda_triggers::message_delivery::Stage::Authentication,
                         caller,
-                        client_metadata,
+                        // The message triggers of this stage — the pool's custom message
+                        // function and the custom sender of the medium — are among those
+                        // this request "invokes … but doesn't pass `ClientMetadata`" to
+                        // (`AdminInitiateAuth$ClientMetadata` in this service's model).
+                        client_metadata.of_trigger(SignInTrigger::MessageDelivery),
                         &delivered,
                     )
                     .await
@@ -752,8 +761,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
                     caller,
                     // Post authentication is among the triggers this request "invokes … but
                     // doesn't pass `ClientMetadata`" to
-                    // (`AdminInitiateAuth.ClientMetadata` in this service's model).
-                    None,
+                    // (`AdminInitiateAuth$ClientMetadata` in this service's model).
+                    client_metadata.of_trigger(SignInTrigger::PostAuthentication),
                 )
                 .await
                 .map_err(trigger_failed)?;
@@ -770,9 +779,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
                     caller,
                     // This request "also invokes the functions for the following triggers,
                     // but doesn't pass `ClientMetadata`: Post authentication … Pre token
-                    // generation …" (`AdminInitiateAuth.ClientMetadata` in this service's
+                    // generation …" (`AdminInitiateAuth$ClientMetadata` in this service's
                     // model), so the function this generation fires sees none of it.
-                    None,
+                    client_metadata.of_trigger(SignInTrigger::PreTokenGeneration),
                 )
                 .await
                 .map_err(trigger_failed)?;
@@ -989,6 +998,7 @@ async fn refresh_sign_in(
 ) -> Result<AdminInitiateAuthOutput, AdminInitiateAuthError> {
     let now = ::std::time::SystemTime::now();
     let auth_parameters = input.auth_parameters.clone().unwrap_or_default();
+    let client_metadata = SignInMetadata::of(input.client_metadata.as_ref());
     let refresh_token = auth_parameters
         .get(REFRESH_TOKEN)
         .ok_or_else(|| missing_auth_parameter(REFRESH_TOKEN))?
@@ -1055,8 +1065,8 @@ async fn refresh_sign_in(
         caller,
         // The pre-token-generation function of an `AdminInitiateAuth` is one of the triggers
         // this request "invokes … but doesn't pass `ClientMetadata`" to
-        // (`AdminInitiateAuth.ClientMetadata` in this service's model).
-        None,
+        // (`AdminInitiateAuth$ClientMetadata` in this service's model).
+        client_metadata.of_trigger(SignInTrigger::PreTokenGeneration),
     )
     .await
     .map_err(trigger_failed)?;
@@ -1103,7 +1113,7 @@ async fn custom_sign_in(
 ) -> Result<AdminInitiateAuthOutput, AdminInitiateAuthError> {
     let now = ::std::time::SystemTime::now();
     let auth_parameters = input.auth_parameters.clone().unwrap_or_default();
-    let client_metadata = input.client_metadata.as_ref();
+    let client_metadata = SignInMetadata::of(input.client_metadata.as_ref());
     // An `Admin*` operation is authorized by IAM credentials rather than by an app client,
     // so the event a trigger receives names no caller client id.
     let caller = crate::state::lambda_triggers::Caller::of(ctx.parts(), None);
@@ -1175,7 +1185,7 @@ async fn custom_sign_in(
         &input.user_pool_id,
         &presented,
         caller,
-        client_metadata,
+        client_metadata.of_trigger(SignInTrigger::PreAuthentication),
     )
     .await
     .map_err(trigger_failed)?;
@@ -1187,7 +1197,10 @@ async fn custom_sign_in(
         &input.client_id,
         &presented,
         caller,
-        client_metadata,
+        // The define- and create-auth-challenge functions of this sequence are among the
+        // triggers this request "invokes … but doesn't pass `ClientMetadata`" to
+        // (`AdminInitiateAuth$ClientMetadata` in this service's model).
+        client_metadata.of_trigger(SignInTrigger::CustomAuthChallenge),
         now,
     )
     .await
@@ -1217,7 +1230,7 @@ async fn custom_sign_in(
                 &username,
                 auth_parameters.get(DEVICE_KEY).map(String::as_str),
                 caller,
-                client_metadata,
+                client_metadata.of_trigger(SignInTrigger::PostAuthentication),
             )
             .await
             .map_err(trigger_failed)?;
@@ -1228,7 +1241,7 @@ async fn custom_sign_in(
                 &username,
                 crate::state::lambda_triggers::TokenGeneration::Authentication,
                 caller,
-                client_metadata,
+                client_metadata.of_trigger(SignInTrigger::PreTokenGeneration),
             )
             .await
             .map_err(trigger_failed)?;

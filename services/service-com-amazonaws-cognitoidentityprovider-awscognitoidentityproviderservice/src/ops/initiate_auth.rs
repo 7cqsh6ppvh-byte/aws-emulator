@@ -232,6 +232,11 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+// Which of the triggers this sign-in fires its `ClientMetadata` reaches, and which of them
+// it is withheld from: the allow-list this request's own member states, kept in one place
+// ([`crate::state::lambda_triggers::sign_in_metadata`]).
+use crate::state::lambda_triggers::{SignInMetadata, SignInTrigger};
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -501,7 +506,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> InitiateAuth<Eng>
 
         let now = ::std::time::SystemTime::now();
         let auth_parameters = input.auth_parameters.unwrap_or_default();
-        let client_metadata = input.client_metadata.as_ref();
+        let client_metadata = SignInMetadata::of(input.client_metadata.as_ref());
         // The app client in the body names the pool, and is the client id the event a
         // trigger receives reports as its caller; `ClientMetadata` is the "input for any
         // custom workflows that this action triggers" that reaches the function too.
@@ -547,7 +552,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> InitiateAuth<Eng>
                         &issued.attribute,
                         crate::state::lambda_triggers::message_delivery::Stage::Authentication,
                         caller,
-                        client_metadata,
+                        // The message triggers of this stage — the pool's custom message
+                        // function and the custom sender of the medium — are among those
+                        // this request "invokes … but doesn't pass `ClientMetadata`" to
+                        // (`InitiateAuth$ClientMetadata` in this service's model).
+                        client_metadata.of_trigger(SignInTrigger::MessageDelivery),
                         &issued.code,
                     )
                     .await
@@ -738,7 +747,7 @@ async fn password_sign_in(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     client_id: &str,
     auth_parameters: &::std::collections::HashMap<String, String>,
-    client_metadata: Option<&::std::collections::HashMap<String, String>>,
+    client_metadata: SignInMetadata<'_>,
     caller: crate::state::lambda_triggers::Caller<'_>,
     now: ::std::time::SystemTime,
 ) -> Result<InitiateAuthOutput, InitiateAuthError> {
@@ -777,7 +786,7 @@ async fn password_sign_in(
                 crate::state::lambda_triggers::user_migration::MigrationSource::Authentication,
                 Some(password),
                 caller,
-                client_metadata,
+                client_metadata.of_trigger(SignInTrigger::UserMigration),
             )
             .await
             .map_err(trigger_failed)?;
@@ -807,7 +816,7 @@ async fn password_sign_in(
                     &user_pool_id,
                     username,
                     caller,
-                    client_metadata,
+                    client_metadata.of_trigger(SignInTrigger::PreAuthentication),
                 )
                 .await
                 .map_err(trigger_failed)?;
@@ -844,7 +853,7 @@ async fn password_sign_in(
         &user_pool_id,
         &username,
         caller,
-        client_metadata,
+        client_metadata.of_trigger(SignInTrigger::PreAuthentication),
     )
     .await
     .map_err(trigger_failed)?;
@@ -937,7 +946,11 @@ async fn password_sign_in(
                     &attribute,
                     crate::state::lambda_triggers::message_delivery::Stage::Authentication,
                     caller,
-                    client_metadata,
+                    // The message triggers of this stage — the pool's custom message
+                    // function and the custom sender of the medium — are among those this
+                    // request "invokes … but doesn't pass `ClientMetadata`" to
+                    // (`InitiateAuth$ClientMetadata` in this service's model).
+                    client_metadata.of_trigger(SignInTrigger::MessageDelivery),
                     &delivered,
                 )
                 .await
@@ -968,9 +981,9 @@ async fn password_sign_in(
                 auth_parameters.get(DEVICE_KEY).map(String::as_str),
                 caller,
                 // Post authentication is among the triggers this request "invokes … but
-                // doesn't pass `ClientMetadata`" to (`InitiateAuth.ClientMetadata` in this
+                // doesn't pass `ClientMetadata`" to (`InitiateAuth$ClientMetadata` in this
                 // service's model).
-                None,
+                client_metadata.of_trigger(SignInTrigger::PostAuthentication),
             )
             .await
             .map_err(trigger_failed)?;
@@ -987,9 +1000,9 @@ async fn password_sign_in(
                 caller,
                 // This request "also invokes the functions for the following triggers, but
                 // doesn't pass `ClientMetadata`: Post authentication … Pre token
-                // generation …" (`InitiateAuth.ClientMetadata` in this service's model),
+                // generation …" (`InitiateAuth$ClientMetadata` in this service's model),
                 // so the function this generation fires sees none of it.
-                None,
+                client_metadata.of_trigger(SignInTrigger::PreTokenGeneration),
             )
             .await
             .map_err(trigger_failed)?;
@@ -1186,7 +1199,7 @@ async fn custom_sign_in(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     client_id: &str,
     auth_parameters: &::std::collections::HashMap<String, String>,
-    client_metadata: Option<&::std::collections::HashMap<String, String>>,
+    client_metadata: SignInMetadata<'_>,
     caller: crate::state::lambda_triggers::Caller<'_>,
     now: ::std::time::SystemTime,
 ) -> Result<InitiateAuthOutput, InitiateAuthError> {
@@ -1253,7 +1266,7 @@ async fn custom_sign_in(
         &user_pool_id,
         &presented,
         caller,
-        client_metadata,
+        client_metadata.of_trigger(SignInTrigger::PreAuthentication),
     )
     .await
     .map_err(trigger_failed)?;
@@ -1265,7 +1278,10 @@ async fn custom_sign_in(
         client_id,
         &presented,
         caller,
-        client_metadata,
+        // The define- and create-auth-challenge functions of this sequence are among the
+        // triggers this request "invokes … but doesn't pass `ClientMetadata`" to
+        // (`InitiateAuth$ClientMetadata` in this service's model).
+        client_metadata.of_trigger(SignInTrigger::CustomAuthChallenge),
         now,
     )
     .await
@@ -1295,7 +1311,7 @@ async fn custom_sign_in(
                 &username,
                 auth_parameters.get(DEVICE_KEY).map(String::as_str),
                 caller,
-                client_metadata,
+                client_metadata.of_trigger(SignInTrigger::PostAuthentication),
             )
             .await
             .map_err(trigger_failed)?;
@@ -1306,7 +1322,7 @@ async fn custom_sign_in(
                 &username,
                 crate::state::lambda_triggers::TokenGeneration::Authentication,
                 caller,
-                client_metadata,
+                client_metadata.of_trigger(SignInTrigger::PreTokenGeneration),
             )
             .await
             .map_err(trigger_failed)?;
@@ -1768,10 +1784,10 @@ async fn refresh_sign_in(
     auth_parameters: &::std::collections::HashMap<String, String>,
     // This flow's own `ClientMetadata` reaches no trigger it fires: the pre-token-generation
     // function is one this request "invokes … but doesn't pass `ClientMetadata`" to
-    // (`InitiateAuth.ClientMetadata` in this service's model), and it is the only trigger a
-    // refresh fires. The member is kept so every flow of this operation takes the same
-    // request parts.
-    _client_metadata: Option<&::std::collections::HashMap<String, String>>,
+    // (`InitiateAuth$ClientMetadata` in this service's model), and it is the only trigger a
+    // refresh fires — which is what the allow-list this metadata is asked through answers
+    // for that trigger.
+    client_metadata: SignInMetadata<'_>,
     caller: crate::state::lambda_triggers::Caller<'_>,
     // The `AuthFlowType` member the request named — `REFRESH_TOKEN_AUTH` or its
     // `REFRESH_TOKEN` alias. The flow is served identically under either spelling and no
@@ -1852,8 +1868,8 @@ async fn refresh_sign_in(
         caller,
         // The pre-token-generation function of an `InitiateAuth` is one of the triggers
         // this request "invokes … but doesn't pass `ClientMetadata`" to
-        // (`InitiateAuth.ClientMetadata` in this service's model).
-        None,
+        // (`InitiateAuth$ClientMetadata` in this service's model).
+        client_metadata.of_trigger(SignInTrigger::PreTokenGeneration),
     )
     .await
     .map_err(trigger_failed)?;
