@@ -3188,6 +3188,17 @@ mod oid {
         ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.48.1");
     pub const CPS_QUALIFIER: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.2.1");
 
+    // The access methods a `subjectInformationAccess` description names, from the
+    // `AccessMethodType` members this model publishes: `id-ad-caRepository` (RFC 5280
+    // section 4.2.2.2), `id-ad-rpkiManifest` (RFC 6487 section 4.8.8.1) and
+    // `id-ad-rpkiNotify` (RFC 8182 section 3.2), all of the same `id-ad` arc.
+    pub const CA_REPOSITORY_ACCESS_METHOD: ObjectIdentifier =
+        ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.48.5");
+    pub const RESOURCE_PKI_MANIFEST_ACCESS_METHOD: ObjectIdentifier =
+        ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.48.10");
+    pub const RESOURCE_PKI_NOTIFY_ACCESS_METHOD: ObjectIdentifier =
+        ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.48.13");
+
     // Certificate and CRL extensions: RFC 5280 sections 4.2.1, 5.2 and 5.3 (`2.5.29.*`).
     pub const SUBJECT_DIRECTORY_ATTRIBUTES: ObjectIdentifier =
         ObjectIdentifier::new_unwrap("2.5.29.9");

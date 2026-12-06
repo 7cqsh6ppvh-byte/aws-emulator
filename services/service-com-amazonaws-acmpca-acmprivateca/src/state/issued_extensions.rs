@@ -283,7 +283,11 @@ fn subject_alternative_name_extension(names: Option<&[ApiGeneralName]>) -> Optio
 /// "Only one of the following naming options should be provided" (`GeneralName` docs), so the
 /// first option the structure carries is the name it states, read in the order the shape
 /// declares its members.
-fn general_name(name: &ApiGeneralName) -> Option<GeneralName> {
+///
+/// The ONE encoder of a supplied general name: the names an issued certificate carries are
+/// built from it, and so are the locations the access descriptions of a published
+/// certification request name ([`super::csr_extensions`]).
+pub(crate) fn general_name(name: &ApiGeneralName) -> Option<GeneralName> {
     if let Some(other) = name.other_name.as_ref() {
         return Some(GeneralName::OtherName(OtherName {
             type_id: ObjectIdentifier::new(&other.type_id).ok()?,
