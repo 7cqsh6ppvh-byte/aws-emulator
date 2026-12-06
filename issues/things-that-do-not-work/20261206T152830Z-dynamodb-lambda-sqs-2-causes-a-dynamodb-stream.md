@@ -1,0 +1,57 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: dynamodb__lambda__sqs.ddb-stream-esm-filter-criteria-insert-only-not-invoked dynamodb__lambda__sqs.queue-policy-deny-suppresses-esm-delivery
+Issue-Key: dynamodb__lambda__sqs.ddb-stream-esm-filter-criteria-insert-only-not-invoked|_collect#19|Timeout|resp = sqs.receive_message(
+Issue-Key: dynamodb__lambda__sqs.queue-policy-deny-suppresses-esm-delivery|_assert_absent_for#30|Timeout|time.sleep(interval_s)
+Issue-Commit: 79242e49dfeb1303cb0edfb71a31c1b32f9c23f7
+
+# dynamodb__lambda__sqs: 2 causes — a DynamoDB-stream ESM with FilterCriteria never invokes its function at all, and an SQS queue-policy Deny is not enforced against the ESM poller or the caller's own ReceiveMessage
+
+> _Note: this issue was identified against the code base at commit `79242e49dfeb1303cb0edfb71a31c1b32f9c23f7`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateEventSourceMapping
+
+## Description
+Two net-new root causes under the service heading dynamodb__lambda__sqs. Both checks are cut off at the harness cap (Error: Check timed out after 60.0s), so each reports the cutoff rather than a named assertion; the hypotheses below are labelled as such.
+
+Cause 1 of 2: a DynamoDB-stream event source mapping carrying FilterCriteria delivers nothing — not even the records its filter admits — so the filter's selectivity can never be observed.
+Failing check: dynamodb__lambda__sqs.ddb-stream-esm-filter-criteria-insert-only-not-invoked.
+AWS: Smithy lambda CreateEventSourceMapping accepts EventSourceArn (a DynamoDB stream ARN), StartingPosition TRIM_HORIZON, BatchSize, MaximumBatchingWindowInSeconds and FilterCriteria{Filters:[{Pattern}]}; GetEventSourceMapping reports State, which must reach "Enabled" for a stream mapping that is wired. The filtering semantics themselves are recorded/documented behavior only: a mapping whose single filter Pattern is {"eventName":["INSERT"]} reading from TRIM_HORIZON over a stream holding an INSERT followed by a MODIFY for the same key must invoke the function with the INSERT record (Records[0].eventName == "INSERT", dynamodb.Keys.pk.S == the written key) and must NOT invoke it for the MODIFY record — the poller still reads past the MODIFY on the shard, it simply drops it before invoking.
+Emulator: after the mapping reports State "Enabled", a 180 s poll for the admitted INSERT record's forwarded message never sees one, and the check is terminated at the 60 s cap, so neither the positive control (the INSERT arrives) nor the negative claim (no MODIFY arrives) is reported. Hypothesis: the DynamoDB-stream ESM invokes the function for no record at all when FilterCriteria is present, which makes the filter's selectivity unobservable in both directions. Note open issue 20261109T172142Z-dynamodb-lambda-sqs-dynamodb-stream-records-never-reach-net-java-or.md covers DynamoDB stream records not reaching .NET/Java/Ruby handlers for three other checks and does not carry this check's replay key; this cause is a python3.12 handler with an unfiltered-vs-filtered discriminator, so a runtime-specific defect does not explain it.
+
+Cause 2 of 2: an SQS resource policy that explicitly Denies sqs:ReceiveMessage is not enforced — neither against the ESM poller nor against the policy-setting caller itself — so the suppression differential cannot be established.
+Failing check: dynamodb__lambda__sqs.queue-policy-deny-suppresses-esm-delivery.
+AWS: recorded/documented behavior only (the SQS Smithy model expresses the Policy queue attribute but not its evaluation). (a) A queue Policy whose statement is {"Effect":"Deny","Principal":"*","Action":"sqs:ReceiveMessage","Resource":<queue arn>} makes the queue owner's own ReceiveMessage fail with HTTP 403, Error.Code "AccessDenied" and the message "User: <caller arn> is not authorized to perform: sqs:receivemessage on resource: <queue arn> with an explicit deny in a resource-based policy" — whose fixed text is "User: ", " is not authorized to perform: sqs:receivemessage on resource: " and " with an explicit deny in a resource-based policy", with the caller ARN taken from the request's credentials and the queue ARN from the queue's state (the action is rendered lower-cased). (b) While that unscoped Deny is in force, a Lambda SQS event source mapping over the queue delivers nothing, the undelivered message stays in the queue (ApproximateNumberOfMessages >= 1), and the suppression is SILENT: GetEventSourceMapping still reports State "Enabled" and no LastProcessingResult. (c) By contrast, a Deny scoped to Principal {"AWS": <the function's execution-role ARN>} does NOT suppress delivery, because the ESM poller's receive is not authorized as that role. (d) Clearing the Policy resumes delivery of the same, still-queued message.
+Emulator: the check is terminated at the 60 s cap. Hypothesis: the unscoped-Deny leg never takes effect — the check re-issues SetQueueAttributes and ReceiveMessage on a 300 s poll waiting for its OWN receive to start failing, and that poll (the step immediately before the AccessDenied code/status/message assertions) is where the cap lands, so the queue policy is not being evaluated on ReceiveMessage at all. If instead the role-scoped leg were inverted (suppressing delivery when AWS does not), the check would have failed earlier on that 180 s poll; either way the queue-policy evaluation path is what is at fault, and the resource-policy Deny semantics above are unenforced.
+
+Why: (1) a client that relies on ESM FilterCriteria to keep a consumer off records it must not process gets a consumer that processes nothing, so the pipeline is dead rather than selective — and a team that "verifies" the filter by observing no MODIFY invocations gets a false pass from a mapping that invokes for nothing. (2) a client that uses an SQS resource policy as a kill switch or a least-privilege perimeter gets a queue that keeps serving receives it was told are denied: the kill switch does not stop the consumer, the perimeter does not hold, and an application written against AWS's 403 AccessDenied path never sees that error.
+
+Fix: (1) the DynamoDB-stream event-source-mapping poller — its record batching and FilterCriteria evaluation, and the invoke it must perform for an admitted record; scope is the stream-poller side of the mapping, not the Lambda invoke surface, which other checks under this heading exercise successfully. (2) the SQS authorization path that evaluates a queue's Policy attribute on ReceiveMessage — the explicit-Deny decision, the 403/AccessDenied refusal and its message rendering — plus the SQS-ESM poller's receive so it is gated by that same decision while remaining unaffected by a Deny scoped to the execution-role principal.
+
+Traces: dynamodb__lambda__sqs.ddb-stream-esm-filter-criteria-insert-only-not-invoked (cause 1); dynamodb__lambda__sqs.queue-policy-deny-suppresses-esm-delivery (cause 2).
+
+## Evidence
+Cause 1 — Replay verdict: [mismatch] dynamodb__lambda__sqs.ddb-stream-esm-filter-criteria-insert-only-not-invoked — `Error: Check timed out after 60.0s`.
+Expected (AWS): with a table whose StreamSpecification is {StreamEnabled:true, StreamViewType:"NEW_AND_OLD_IMAGES"}, two PutItems on key pk="row-1" written BEFORE the mapping exists, and a mapping created with StartingPosition="TRIM_HORIZON", BatchSize=10, MaximumBatchingWindowInSeconds=1, FilterCriteria={"Filters":[{"Pattern":"{\"eventName\": [\"INSERT\"]}"}]}: after GetEventSourceMapping reports State "Enabled", the handler forwards exactly one message with {"eventName":"INSERT","pk":"row-1"} and never one with eventName "MODIFY".
+Actual (emulator): the 180 s poll for the INSERT-bearing message returns nothing on every probe and the check is cut off at 60 s, so neither the control nor the MODIFY-absence claim is reported.
+
+Cause 2 — Replay verdict: [mismatch] dynamodb__lambda__sqs.queue-policy-deny-suppresses-esm-delivery — `Error: Check timed out after 60.0s`.
+Expected (AWS), in order: (i) the ESM delivers a first message to the function, which writes a DynamoDB item whose `source` is the resolved queue ARN; (ii) with Policy Sid "DenyEsmRoleReceive" denying sqs:ReceiveMessage to Principal {"AWS": <execution role arn>}, a second message is STILL delivered; (iii) with Policy Sid "DenyAllReceive" denying sqs:ReceiveMessage to Principal "*", the caller's own ReceiveMessage answers HTTP 403 / Code "AccessDenied" / message "User: <caller arn> is not authorized to perform: sqs:receivemessage on resource: <queue arn> with an explicit deny in a resource-based policy"; (iv) a third message is NOT delivered for a 120 s watched window, ApproximateNumberOfMessages >= 1, GetEventSourceMapping State == "Enabled" with LastProcessingResult empty; (v) clearing Policy resumes delivery of that same third message.
+Actual (emulator): cut off at the 60 s cap with none of (i)-(v) reported; the check's declared budgets are 180 s (i/ii), 300 s (iii), 120 s (iv) and 300 s (v).
+
+## Steps to Reproduce
+Cause 1:
+1. dynamodb.CreateTable(KeySchema=[{pk,HASH}], BillingMode="PAY_PER_REQUEST", StreamSpecification={StreamEnabled:true, StreamViewType:"NEW_AND_OLD_IMAGES"}); poll DescribeTable until TableStatus ACTIVE with a LatestStreamArn.
+2. Create an SQS output queue and a python3.12 Lambda whose handler forwards each record's eventName and dynamodb.Keys.pk.S to that queue, with an execution role allowing dynamodb:DescribeStream/GetRecords/GetShardIterator/ListStreams on the stream and sqs:SendMessage on the queue.
+3. PutItem {pk:"row-1", v:"first"} then PutItem {pk:"row-1", v:"second"} — both BEFORE the mapping exists.
+4. lambda.CreateEventSourceMapping(EventSourceArn=<stream arn>, FunctionName=<fn>, StartingPosition="TRIM_HORIZON", BatchSize=10, MaximumBatchingWindowInSeconds=1, FilterCriteria={"Filters":[{"Pattern":"{\"eventName\": [\"INSERT\"]}"}]}); poll GetEventSourceMapping until State == "Enabled".
+5. Poll the output queue. Observe no message at all arrives — expected one with {"eventName":"INSERT","pk":"row-1"} and none with eventName "MODIFY".
+
+Cause 2:
+1. Create an SQS queue, a DynamoDB table, and a Lambda that writes each received SQS record into the table keyed by the message body, with an SQS event source mapping over the queue; confirm the first SendMessage is delivered.
+2. sqs.SetQueueAttributes(Policy={"Version":"2012-10-17","Statement":[{"Sid":"DenyEsmRoleReceive","Effect":"Deny","Principal":{"AWS":<execution role arn>},"Action":"sqs:ReceiveMessage","Resource":<queue arn>}]}); SendMessage again and confirm it IS still delivered.
+3. sqs.SetQueueAttributes(Policy={..."Sid":"DenyAllReceive","Effect":"Deny","Principal":"*","Action":"sqs:ReceiveMessage","Resource":<queue arn>...}); then sqs.ReceiveMessage on that same queue as the owner. Observe it SUCCEEDS — expected HTTP 403 with Error.Code "AccessDenied" and message "User: <caller arn> is not authorized to perform: sqs:receivemessage on resource: <queue arn> with an explicit deny in a resource-based policy". This is where the check hangs.
+4. SendMessage once more and watch the table for 120 s: expected no item, ApproximateNumberOfMessages >= 1, GetEventSourceMapping State "Enabled" and LastProcessingResult empty.
+5. sqs.SetQueueAttributes(Policy="") and confirm that same message is then delivered.
