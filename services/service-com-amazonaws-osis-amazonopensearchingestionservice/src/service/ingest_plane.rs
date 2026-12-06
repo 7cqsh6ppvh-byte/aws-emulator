@@ -5,19 +5,20 @@
 //!
 //! A pipeline publishes the address its records go to — `Pipeline$IngestEndpointUrls`, "the
 //! ingestion endpoints for the pipeline, which you can send data to" — and a client READS
-//! that address and POSTs to it. That address is a bare HOST naming the pipeline
-//! ([`crate::state::ingest_endpoint_host`]), in the zone this emulator may announce a name of
-//! its own in and on the port it is served at, and the path a client POSTs to under it is the
-//! pipeline's own Data Prepper source path. Neither the host nor that path names any modelled
+//! that address and POSTs to it. That address is one on a host and port THIS emulator answers
+//! on, naming the pipeline behind the reserved data-plane path
+//! ([`crate::state::published_endpoint`]), and the path a client POSTs to below it is the
+//! pipeline's own Data Prepper source path. Neither that path nor the pipeline-named host the
+//! endpoint is also served at ([`crate::state::ingest_endpoint_host`]) names any modelled
 //! operation of this service: the front door could resolve no operation for such a request and
 //! answered a routing failure, for the one address this service told the caller to send data
 //! to. So this plane claims it ([`claims_parts`], read by `Service::can_handle`) and serves it
 //! ([`IngestPlane`], returned by `Service::override_operation`).
 //!
 //! Both addressings of the plane ([`crate::state::ingest_endpoint`]) resolve here through the
-//! one [`resolve`] — the published host with the source path at its root, and the unpublished
-//! path-style address on the emulator's own endpoint — so the two cannot disagree about which
-//! pipeline a request reached or which path within its endpoint it asked for.
+//! one [`resolve`] — the published path-style address on the emulator's own endpoint, and the
+//! pipeline's own host with the source path at its root — so the two cannot disagree about
+//! which pipeline a request reached or which path within its endpoint it asked for.
 //!
 //! What it serves is what the pipeline's own CONFIGURATION says
 //! ([`crate::state::ingest_routes`]): the paths its `http` sources accept records at, and
@@ -176,8 +177,8 @@ fn resolve<Eng: Send + Sync + 'static>(
     engine: &Eng,
     addressed: &Addressing<'_>,
 ) -> Option<Resolved> {
-    // PATH-STYLE, the addressing that is explicit about naming this plane, and so the one
-    // read whatever host the request reached.
+    // PATH-STYLE, which is the addressing a pipeline PUBLISHES, and so the one read whatever
+    // host the request reached.
     if let Some((named, path)) = addressed_pipeline(addressed.path) {
         let state = service_state(engine)?;
         let store = state.lock();
@@ -198,8 +199,8 @@ fn resolve<Eng: Send + Sync + 'static>(
     {
         return None;
     }
-    // HOST-STYLE, which is the addressing a pipeline PUBLISHES: the host is one some pipeline
-    // of this store published, and the whole path is the source path within its endpoint.
+    // HOST-STYLE: the host is the one some pipeline of this store is served at, and the whole
+    // path is the source path within its endpoint.
     let authority = addressed.host?;
     if !ingest_address_shaped(authority) {
         return None;
@@ -209,19 +210,16 @@ fn resolve<Eng: Send + Sync + 'static>(
     let pipeline = store
         .pipelines
         .values()
-        .find(|pipeline| publishes_host(pipeline, authority))?;
+        .find(|pipeline| served_at_host(pipeline, authority))?;
     Some(Resolved {
         pipeline_name: pipeline.pipeline_name.clone(),
         source_path: addressed.path.to_string(),
     })
 }
 
-/// Whether `pipeline` published an ingestion endpoint `authority` addresses.
-fn publishes_host(pipeline: &StoredPipeline, authority: &str) -> bool {
-    pipeline
-        .ingest_endpoint_urls
-        .iter()
-        .any(|published| addresses_endpoint(published, authority))
+/// Whether `pipeline`'s ingestion endpoint is served at the host `authority` addresses.
+fn served_at_host(pipeline: &StoredPipeline, authority: &str) -> bool {
+    addresses_endpoint(&pipeline.ingest_endpoint_host, authority)
 }
 
 /// Whether this plane serves the request `parts` addresses: an ingest address naming a

@@ -1,26 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ingestion endpoint a pipeline PUBLISHES, and the addressing that endpoint is served
+//! The ingestion endpoint a pipeline PUBLISHES, and the addressings that endpoint is served
 //! at.
 //!
 //! `Pipeline$IngestEndpointUrls` is "The ingestion endpoints for the pipeline, which you can
 //! send data to": not a label a caller reads back, but an address a client then POSTS its
-//! records to. A client reads that value as a HOST — it prepends the scheme itself, appends
-//! the Data Prepper source path its own configuration declares, and signs the POST with the
-//! value as the `Host` it addressed — so the published value has to be a BARE HOST naming the
-//! pipeline, with no scheme and no path of its own, and the emulator has to answer the
-//! pipeline's own source paths at the ROOT of it. A value carrying a path segment is unusable
-//! to every such client, however reachable it is for one that merely concatenates.
+//! records to, with the path its own Data Prepper `http` source declares appended. A published
+//! address is only worth anything if the client can REACH it, so the value has to name a host
+//! and port THIS EMULATOR ANSWERS ON: a client of this emulator resolves no name but the
+//! endpoint it is already talking to, and a name in any other zone resolves nowhere near this
+//! process — or, in a zone AWS serves, at genuine AWS infrastructure.
 //!
-//! So a pipeline publishes the host [`ingest_endpoint_host`] mints for it —
-//! `<pipeline-name>-<id>.<region>.osis.<zone>`, the shape the real service publishes — in the
-//! zone THIS emulator may announce a name of its own in
-//! (`service_common::data_plane_addressing::announced_zone_of_authority`: the name the request
-//! reached it at, and the loopback zone, which a resolver answers with the interface the
-//! emulator is bound on, for a request that reached an address). The port the emulator is
-//! served on follows the host when it is served on one, so a client that resolves the name
-//! dials the endpoint this emulator answers at. A name in a zone AWS serves is never
-//! published: it resolves nowhere near this process, or at genuine AWS infrastructure.
+//! So a pipeline publishes the EMULATOR's own endpoint — the one the request that created it
+//! reached, else the port this process is served on
+//! (`service_common::data_plane_addressing::reached_emulator_endpoint` /
+//! `served_endpoint_authority`) — with the pipeline named behind the reserved segment this
+//! tree addresses a data plane under (`https://<emulator endpoint>/_aws/osis/<pipeline-name>`,
+//! [`published_endpoint`]). Appending the source path the pipeline's configuration declares
+//! then addresses that source (`/_aws/osis/<pipeline-name>/events`), which is exactly what a
+//! client that reads the member and sends data there composes.
 //!
 //! The list is resolved ONCE, by the create that mints the pipeline, and stored: the member is
 //! an address a client keeps, so every later reporter answers the one address rather than
@@ -29,20 +27,22 @@
 //! Two addressings reach the surface served there ([`crate::service::ingest_plane`]), and both
 //! answer out of the same records:
 //!
-//! * HOST-style, which is the one published: the pipeline's own host, carrying the source path
-//!   the pipeline's configuration declares at the root of it
-//!   (`POST https://<published host>/events`), resolved by [`addresses_endpoint`];
-//! * PATH-style on the emulator's own endpoint, the addressing of this tree's shared reading
+//! * PATH-style, which is the one PUBLISHED: the addressing of this tree's shared reading
 //!   (`service_common::data_plane_addressing`, "a client on the machine this emulator runs on
 //!   … reaches the emulator's own endpoint and carries in the PATH what it cannot carry in the
-//!   host"): the pipeline named behind the reserved namespace segment
-//!   (`/_aws/osis/<pipeline-name>`), resolved by [`addressed_pipeline`]. It is not published —
-//!   the published value is the host above — and it is served so an in-process client that
-//!   resolves no name at all still reaches the plane.
+//!   host"), resolved by [`addressed_pipeline`];
+//! * HOST-style: the pipeline-named host the real service publishes an ingestion endpoint at,
+//!   [`ingest_endpoint_host`], carrying the pipeline's source paths at the ROOT of it, resolved
+//!   by [`addresses_endpoint`]. Nothing in this emulator makes a NAME resolve, so that host is
+//!   not what a client is handed; it is served for a client that resolves it here by other
+//!   means (a hosts-file entry, a proxy), and it is published only where there is no own
+//!   address to publish at all — a request that addressed one of AWS's own hosts on an emulator
+//!   served on no port — since it is then the one address naming the pipeline this emulator
+//!   answers.
 
 use ::service_common::data_plane_addressing::{
-    addressed_port, announced_zone_of_authority, dns_label, first_segment, host_only,
-    reached_emulator_endpoint, served_endpoint_authority, EMULATOR_PATH_NAMESPACE, LOOPBACK_ZONE,
+    announced_zone_of_authority, dns_label, first_segment, host_only, reached_emulator_endpoint,
+    served_endpoint_authority, EMULATOR_PATH_NAMESPACE, LOOPBACK_ZONE,
 };
 
 use super::ARN_SERVICE;
@@ -56,18 +56,31 @@ pub const DATA_PLANE_SEGMENT: &str = ARN_SERVICE;
 /// `<pipeline-name>-<id>`, the Region, and this service's own name.
 const LABELS_BEFORE_ZONE: usize = 3;
 
-/// The ingestion endpoints a pipeline publishes: ONE bare host naming the pipeline (see the
-/// module docs), carrying the port this emulator is served on when it is served on one.
-///
-/// One endpoint per pipeline, which is what the real service publishes for a pipeline with a
-/// public (non-VPC) source.
-pub fn ingest_endpoint_urls(
+/// The scheme a published ingestion endpoint carries. This emulator serves its whole
+/// surface over TLS, and the records a client sends to an ingestion endpoint go over TLS.
+const PUBLISHED_SCHEME: &str = "https";
+
+/// One pipeline's ingestion endpoint: the address it PUBLISHES, and the pipeline-named host
+/// this emulator also answers that endpoint at (see the module docs).
+#[derive(Debug, Clone)]
+pub struct IngestEndpoint {
+    /// `Pipeline$IngestEndpointUrls`: ONE address a client sends data to, which is what the
+    /// real service publishes for a pipeline with a public (non-VPC) source.
+    pub published: Vec<String>,
+    /// The host the same endpoint is served at host-style, which is not published unless it
+    /// is the only address naming the pipeline this emulator can give.
+    pub host: String,
+}
+
+/// The ingestion endpoint of the pipeline a create has just minted: the address this
+/// emulator answers it on for the client that made that request, resolved once and stored.
+pub fn ingest_endpoint(
     parts: &::http::request::Parts,
     served_base: &str,
     region: &str,
     pipeline_name: &str,
     pipeline_arn: &str,
-) -> Vec<String> {
+) -> IngestEndpoint {
     let authority = emulator_authority(parts, served_base);
     // The zone this emulator may announce a name of its own in, read off the address the
     // request reached it at — never a zone AWS serves.
@@ -75,12 +88,33 @@ pub fn ingest_endpoint_urls(
         .as_deref()
         .map_or_else(|| LOOPBACK_ZONE.to_string(), announced_zone_of_authority);
     let host = ingest_endpoint_host(region, pipeline_name, pipeline_arn, &zone);
-    // The port the client reaches this emulator at, so the published host is dialable as
-    // given; a host alone for an emulator served on no port, which has no port to name.
-    vec![match addressed_port(authority.as_deref()) {
-        Some(port) => format!("{host}:{port}"),
-        None => host,
-    }]
+    // The emulator's own endpoint with the pipeline named in the path, which is an address
+    // the client that made this request reaches; the pipeline's own host for a caller there
+    // is no own address to give at all, which is the one address naming the pipeline left.
+    let published = authority.as_deref().map_or_else(
+        || host.clone(),
+        |authority| published_endpoint(authority, pipeline_name),
+    );
+    IngestEndpoint {
+        published: vec![published],
+        host,
+    }
+}
+
+/// `https://<authority>/_aws/osis/<pipeline name>` — one pipeline's ingest base on an
+/// address this emulator answers on, in the path-style addressing [`addressed_pipeline`]
+/// resolves, so appending the source path the pipeline's configuration declares addresses
+/// that source.
+///
+/// The pipeline's own NAME is the segment, so the plane resolves the very pipeline whose
+/// record published the value: `PipelineName` is `^[a-z][a-z0-9\-]+$` (smithy_query: shape
+/// PipelineName), which carries no authority or path delimiter, so a name cannot make the
+/// published address name an authority or a path the caller chose.
+pub fn published_endpoint(authority: &str, pipeline_name: &str) -> String {
+    format!(
+        "{PUBLISHED_SCHEME}://{authority}/{EMULATOR_PATH_NAMESPACE}/{DATA_PLANE_SEGMENT}/\
+         {pipeline_name}"
+    )
 }
 
 /// The address this emulator answers on for the client that made this request: the
@@ -98,10 +132,15 @@ pub fn emulator_authority(parts: &::http::request::Parts, served_base: &str) -> 
     .or_else(|| served_endpoint_authority(served_base))
 }
 
-/// The ingestion endpoint HOST a pipeline publishes, shaped
-/// `<pipeline-name>-<id>.<region>.osis.<zone>` — the form the real service publishes, with
-/// the zone AWS serves its own endpoints in replaced by `zone`, the zone this emulator may
-/// announce a name of its own in.
+/// The ingestion endpoint HOST this emulator ALSO answers a pipeline's endpoint at, shaped
+/// `<pipeline-name>-<id>.<region>.osis.<zone>` — the form the real service publishes an
+/// ingestion endpoint at, with the zone AWS serves its own endpoints in replaced by `zone`,
+/// the zone this emulator may announce a name of its own in.
+///
+/// It is served rather than published (see the module docs): a NAME resolves to this process
+/// only where something outside this emulator makes it, so the value a client is HANDED is
+/// the address this emulator answers on ([`published_endpoint`]), and this host stands in
+/// `IngestEndpointUrls` only for a caller there is no own address to give.
 ///
 /// The fixed text is this service's own name and the separating dots; the variable parts are
 /// the pipeline's name, the id minted for it, the Region the pipeline lives in and that zone.
@@ -132,17 +171,17 @@ fn endpoint_id(pipeline_arn: &str) -> String {
     ::hex::encode(&digest[..5])
 }
 
-/// Whether `authority` addresses the published endpoint `published`: the same host, whatever
-/// port either names.
+/// Whether `authority` addresses the endpoint host `served`: the same host, whatever port
+/// either names.
 ///
 /// The HOST is what identifies the pipeline — it is the pipeline's own name that is in it —
 /// and the port is only where this emulator is reached, which a front end re-addressing the
-/// request may have changed. So a client that dials the published value as given, and one
-/// that reaches this emulator's endpoint on another of its ports carrying the published host,
-/// both reach the pipeline that published it.
+/// request may have changed. So a client that dials the host as the pipeline's record holds
+/// it, and one that reaches this emulator's endpoint on another of its ports carrying that
+/// host, both reach the pipeline it belongs to.
 #[must_use]
-pub fn addresses_endpoint(published: &str, authority: &str) -> bool {
-    let published = host_only(published).trim_end_matches('.');
+pub fn addresses_endpoint(served: &str, authority: &str) -> bool {
+    let published = host_only(served).trim_end_matches('.');
     let addressed = host_only(authority).trim_end_matches('.');
     !published.is_empty() && published.eq_ignore_ascii_case(addressed)
 }
@@ -169,7 +208,7 @@ pub fn ingest_address_shaped(authority: &str) -> bool {
 /// endpoint — the path the pipeline's own Data Prepper source is read against — or `None`
 /// when the path does not address this plane at all.
 ///
-/// The addressing is the unpublished one the module docs describe: `/_aws/osis/<pipeline-name>`
+/// The addressing is the published one the module docs describe: `/_aws/osis/<pipeline-name>`
 /// and then the source's own path, so `/_aws/osis/my-pipeline/ingest` addresses `/ingest` of
 /// `my-pipeline`.
 pub fn addressed_pipeline(path: &str) -> Option<(&str, &str)> {
@@ -200,11 +239,12 @@ mod tests {
             .0
     }
 
-    /// RULE: a pipeline publishes ONE bare host naming the pipeline — no scheme and no path —
-    /// in the zone this emulator may announce a name of its own in, carrying the port it is
-    /// served on when it is served on one.
+    /// RULE: a pipeline publishes ONE address on the emulator's own endpoint — the one the
+    /// request reached, else the port this process is served on — naming the pipeline behind
+    /// the reserved data-plane path, and the pipeline's own host only where there is no such
+    /// address to give at all.
     #[test]
-    fn a_pipeline_publishes_a_bare_host_that_names_it() {
+    fn a_pipeline_publishes_an_address_this_emulator_answers_on() {
         /// One case: who called, where this emulator is served, and the endpoint published.
         struct Row {
             case: &'static str,
@@ -222,19 +262,19 @@ mod tests {
                 case: "a client on the emulator's own loopback endpoint",
                 host: "127.0.0.1:9297",
                 served_base: served,
-                published: format!("{loopback_host}:9297"),
+                published: published_endpoint("127.0.0.1:9297", name),
             },
             Row {
                 case: "a client on a loopback name, this emulator served on no port",
                 host: "localhost:41657",
                 served_base: ::smithy_server_runtime::UNSERVED_URL_BASE,
-                published: format!("{loopback_host}:41657"),
+                published: published_endpoint("localhost:41657", name),
             },
             Row {
                 case: "a client that resolves AWS's own hosts, this emulator served",
                 host: "osis.us-west-2.amazonaws.com",
                 served_base: served,
-                published: format!("{loopback_host}:39355"),
+                published: published_endpoint("127.0.0.1:39355", name),
             },
             Row {
                 case: "a client that resolves AWS's own hosts, served on no port at all",
@@ -250,27 +290,38 @@ mod tests {
             published,
         } in &rows
         {
-            let urls = ingest_endpoint_urls(&addressed(host), served_base, region, name, &arn);
+            let endpoint = ingest_endpoint(&addressed(host), served_base, region, name, &arn);
             assert_eq!(
-                urls,
+                endpoint.published,
                 vec![published.clone()],
-                "case {case:?}: expected the one published endpoint {published:?}, got {urls:?}"
+                "case {case:?}: expected the one published endpoint {published:?}, got {:?}",
+                endpoint.published
             );
-            let only = &urls[0];
+            let only = &endpoint.published[0];
+            // The published value names the pipeline — in the path on the emulator's own
+            // endpoint, and in the host where that is all there is — so a client that reads
+            // it back addresses this pipeline and no other.
             assert!(
-                !only.contains('/') && !only.contains("://"),
-                "case {case:?}: the published endpoint is a bare host, got {only:?}"
+                only.contains(name),
+                "case {case:?}: the published endpoint names the pipeline, got {only:?}"
             );
             assert!(
-                ingest_address_shaped(only),
-                "case {case:?}: the published endpoint is shaped like an ingestion endpoint, \
-                 got {only:?}"
-            );
-            assert!(
-                !::service_common::data_plane_addressing::addresses_an_aws_endpoint(host_only(
-                    only
-                )),
+                !::service_common::data_plane_addressing::addresses_an_aws_endpoint(
+                    ::service_common::data_plane_addressing::url_authority(only)
+                ),
                 "case {case:?}: a zone AWS serves is never published, got {only:?}"
+            );
+            // The host-style address of the same endpoint is the pipeline's own host, which
+            // the plane resolves whatever this emulator published.
+            assert_eq!(
+                endpoint.host, loopback_host,
+                "case {case:?}: expected the pipeline's own host {loopback_host:?}, got {:?}",
+                endpoint.host
+            );
+            assert!(
+                ingest_address_shaped(&endpoint.host),
+                "case {case:?}: that host is shaped like an ingestion endpoint, got {:?}",
+                endpoint.host
             );
         }
     }

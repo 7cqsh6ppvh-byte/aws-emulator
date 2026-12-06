@@ -331,17 +331,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // bounded against the tag ceiling above, so the merged set cannot exceed it.
         let mut tags = Vec::new();
         crate::state::merge_tags(&mut tags, input.tags.unwrap_or_default());
+        // The ingestion endpoint a client POSTs records to: an address on a host and port
+        // THIS emulator answers on, naming this pipeline, resolved once here, so every
+        // reporter of this pipeline answers the one address the ingest plane serves.
+        let endpoint = crate::state::ingest_endpoint(
+            ctx.parts(),
+            ctx.endpoint().as_str(),
+            &region,
+            &pipeline_name,
+            &arn,
+        );
         let record = crate::state::StoredPipeline {
-            // The ingestion endpoint a client POSTs records to: a bare host naming this
-            // pipeline, in a zone THIS emulator answers on, resolved once here, so every
-            // reporter of this pipeline answers the one address the ingest plane serves.
-            ingest_endpoint_urls: crate::state::ingest_endpoint_urls(
-                ctx.parts(),
-                ctx.endpoint().as_str(),
-                &region,
-                &pipeline_name,
-                &arn,
-            ),
+            ingest_endpoint_urls: endpoint.published,
+            ingest_endpoint_host: endpoint.host,
             vpc_endpoints: crate::state::vpc_endpoints_for(&arn, input.vpc_options),
             pipeline_name: pipeline_name.clone(),
             pipeline_arn: arn,

@@ -297,8 +297,12 @@ async fn created_pipelines_read_back_exactly_as_created() {
         // A newly created pipeline is not running yet.
         assert_transient_status(case, &created, "CREATING");
 
-        // One ingestion endpoint per pipeline, derived from the pipeline's own name and
-        // the region it lives in.
+        // One ingestion endpoint per pipeline. These calls address one of AWS's own endpoint
+        // hosts on an emulator served on no port of its own, so there is no address of this
+        // emulator's to publish and the value is the pipeline's own served host, derived from
+        // the pipeline's name and the region it lives in. (A caller that reached an address of
+        // this emulator is published that address with the pipeline named in its path, which
+        // `ingest_data_plane` drives end to end.)
         let urls = created
             .member("IngestEndpointUrls")
             .as_array()
@@ -315,8 +319,8 @@ async fn created_pipelines_read_back_exactly_as_created() {
                 && url.contains(&format!(".{REGION}.osis."))
                 && !url.contains('/')
                 && !url.ends_with("amazonaws.com"),
-            "case {case:?}: the ingestion endpoint must be a bare host derived from the \
-             pipeline name and region, in a zone this emulator serves, got {url:?}"
+            "case {case:?}: the ingestion endpoint must be the host derived from the pipeline \
+             name and region, in a zone this emulator serves, got {url:?}"
         );
 
         // A VPC interface endpoint exists exactly when the create asked for VPC access.
