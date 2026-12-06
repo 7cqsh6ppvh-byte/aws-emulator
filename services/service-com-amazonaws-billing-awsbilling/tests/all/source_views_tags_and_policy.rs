@@ -870,38 +870,41 @@ async fn get_resource_policy_reports_no_document_for_a_view_no_share_shares() {
     let router = emulator();
     let unshared = create_view(&router, "unshared", &[PRIMARY_ARN.to_string()]).await;
 
-    // Nothing has attached a policy document to these ARNs, and each of them
-    // names a view this account HAS: the read reports the ARN it resolved and
-    // omits the member the model does not require.
-    for (case, arn) in [
-        ("the managed PRIMARY view", PRIMARY_ARN.to_string()),
-        ("a custom view no share shares", unshared.clone()),
-    ] {
-        let (status, body) =
-            call(&router, "GetResourcePolicy", &json!({ "resourceArn": arn })).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected HTTP 200, got {status} {body:?}"
-        );
-        assert_eq!(
-            body["resourceArn"].as_str(),
-            Some(arn.as_str()),
-            "case {case:?}: the answer must name the resource it answered for, got {body:?}"
-        );
-        assert!(
-            body.get("policy").is_none(),
-            "case {case:?}: a view carrying no document reports no policy, got {body:?}"
-        );
-    }
+    // Nothing has attached a policy document to this ARN, and it names a CUSTOM
+    // view this account HAS — a resource of the policy surface: the read reports
+    // the ARN it resolved and omits the member the model does not require.
+    let (status, body) = call(
+        &router,
+        "GetResourcePolicy",
+        &json!({ "resourceArn": unshared }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case \"a custom view no share shares\": expected HTTP 200, got {status} {body:?}"
+    );
+    assert_eq!(
+        body["resourceArn"].as_str(),
+        Some(unshared.as_str()),
+        "case \"a custom view no share shares\": the answer must name the resource it \
+         answered for, got {body:?}"
+    );
+    assert!(
+        body.get("policy").is_none(),
+        "case \"a custom view no share shares\": a view carrying no document reports no \
+         policy, got {body:?}"
+    );
 
-    // An ARN naming no billing view at all is the one case the modelled 404
-    // answers, whatever its resource-type segment.
+    // Every ARN that is no custom view of this account is refused instead: one
+    // naming no billing view at all, whatever its resource-type segment, and the
+    // managed PRIMARY view, which exists as a view but can carry no document.
     for (case, arn) in [
         ("an absent billing view", ABSENT_ARN.to_string()),
         (
             "an absent non-billingview resource",
             format!("arn:aws:billing::{ACCOUNT_ID}:budget/none"),
         ),
+        ("the managed PRIMARY view", PRIMARY_ARN.to_string()),
     ] {
         let (status, body) =
             call(&router, "GetResourcePolicy", &json!({ "resourceArn": arn })).await;
@@ -915,8 +918,9 @@ async fn get_resource_policy_reports_no_document_for_a_view_no_share_shares() {
             "case {case:?}: expected ResourceNotFoundException, got {body:?}"
         );
     }
-    // The ARN of the managed view resolves through GetBillingView as well, which
-    // is the read that defines whether a view exists.
+    // The ARN of the managed view still resolves through GetBillingView, which is
+    // the read whose resource is every billing view: the refusal above is about
+    // the policy surface's resource, not about the ARN.
     let (status, _) = call(&router, "GetBillingView", &json!({ "arn": PRIMARY_ARN })).await;
     assert_eq!(
         status, 200,
@@ -925,7 +929,8 @@ async fn get_resource_policy_reports_no_document_for_a_view_no_share_shares() {
 
     // The other half of the rule — a view a resource share DOES share reports the
     // document that share attached to it — is asserted over the wire path that
-    // attaches one, in `tests/all/shared_view_resource_policy.rs`.
+    // attaches one, in `tests/all/shared_view_resource_policy.rs`; which ARNs are
+    // resources of this surface at all is `tests/all/resource_policy_resource_existence.rs`.
 }
 
 #[tokio::test]

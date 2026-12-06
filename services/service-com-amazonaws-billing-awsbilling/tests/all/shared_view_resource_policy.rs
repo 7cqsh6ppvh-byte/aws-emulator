@@ -469,23 +469,22 @@ async fn the_policy_follows_the_shares_the_view_has_now() {
 }
 
 #[tokio::test]
-async fn a_shared_arn_that_is_no_custom_view_of_this_account_carries_no_policy() {
+async fn a_shared_arn_that_is_no_custom_view_of_this_account_is_no_policy_resource() {
     let (router, _engine) = emulator();
 
-    // Each row is an ARN a share CAN hold but whose policy is not a custom view
-    // of this account's: the managed PRIMARY view, whose sharing is the
-    // service's own and which EXISTS, and ARNs no view is stored under, which do
-    // not. Existence decides the answer, not whether a share holds the ARN.
+    // Each row is an ARN a share CAN hold but which is no custom view of this
+    // account: the managed PRIMARY view, whose sharing is the service's own and
+    // which EXISTS as a view, and an ARN no view is stored under, which does
+    // not. What the ARN names decides the answer, not whether a share holds it.
     let rows = [
-        ("the managed PRIMARY view", PRIMARY_ARN.to_string(), true),
+        ("the managed PRIMARY view", PRIMARY_ARN.to_string()),
         (
             "an ARN no billing view answers to",
             format!("arn:aws:billing::{ACCOUNT_ID}:billingview/never-created"),
-            false,
         ),
     ];
 
-    for (index, (case, arn, exists)) in rows.iter().enumerate() {
+    for (index, (case, arn)) in rows.iter().enumerate() {
         share_resource(
             &router,
             case,
@@ -495,15 +494,11 @@ async fn a_shared_arn_that_is_no_custom_view_of_this_account_carries_no_policy()
         )
         .await;
         let (status, body) = get_policy(&router, arn).await;
-        if *exists {
-            assert_no_document(case, arn, status, &body);
-            continue;
-        }
         assert_eq!(
             (status, error_code(&body).as_str()),
             (404, "ResourceNotFoundException"),
-            "case {case:?}: an ARN naming no billing view of this account does not exist, \
-             got {status} {body:?}"
+            "case {case:?}: an ARN that is no custom billing view of this account is no \
+             resource of the policy surface, got {status} {body:?}"
         );
     }
 

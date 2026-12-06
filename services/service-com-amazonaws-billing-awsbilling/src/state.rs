@@ -1573,18 +1573,20 @@ impl ComAmazonawsBillingAwsbillingState {
         Some((account_id.to_string(), name.to_string()))
     }
 
-    /// The stored view `arn` names when it is one this account may edit or
-    /// delete: an existing `CUSTOM` view.
+    /// The stored view `arn` names when it is one this account may edit, delete
+    /// or share: an existing `CUSTOM` view.
     ///
     /// `None` is the answer for both an ARN no view is stored under and one
     /// naming a stored view that is not `CUSTOM` (the account's `PRIMARY`
     /// view), so this says only whether the view is eligible — and that is the
-    /// whole question the edit and the delete ask, because both decide
-    /// ELIGIBILITY before existence and answer [`not_a_custom_view`] for either
-    /// input. Neither of them resolves the ARN first, so no own-account ARN
-    /// reaches [`unresolved_billing_view_arn`] through them, whatever errors
-    /// their models declare. The operations that REPORT the view the ARN names
-    /// resolve it the other way round and answer that not-found instead.
+    /// whole question each caller of it asks, because each decides ELIGIBILITY
+    /// before existence: the edit and the delete answer [`not_a_custom_view`]
+    /// for either input, and the read of the resource-based policy attached to a
+    /// view answers [`no_custom_billing_view`]. None of them resolves the ARN
+    /// first, so no own-account ARN reaches [`unresolved_billing_view_arn`]
+    /// through them, whatever errors their models declare. The operations that
+    /// REPORT the view the ARN names resolve it the other way round and answer
+    /// that not-found instead.
     pub fn custom_view(&self, arn: &str) -> Option<&BillingView> {
         self.billing_views
             .get(arn)
@@ -2273,13 +2275,13 @@ pub fn invalid_billing_view_arn(arn: &str) -> String {
 ///
 /// ONE form for that case, stated once, so an unresolvable ARN of the caller's
 /// own account draws the same refusal whichever operation resolved it to act on
-/// or report that view's own record — including the read that reports the
-/// resource-based policy attached to it, which identifies the same view by
-/// `resourceArn`: the message is this service's ARN-validation sentence
-/// ([`invalid_billing_view_arn`]), and the modeled members report the ARN that
-/// resolved to nothing and the billing-view resource type. The two operations
-/// that EDIT or END the view's life answer [`not_a_custom_view`] for the same
-/// ARN instead, deciding eligibility first. A billing-view ARN a
+/// or report that view's own record: the message is this service's ARN-validation
+/// sentence ([`invalid_billing_view_arn`]), and the modeled members report the
+/// ARN that resolved to nothing and the billing-view resource type. The two
+/// operations that EDIT or END the view's life answer [`not_a_custom_view`] for
+/// the same ARN instead, deciding eligibility first, and so does the read of the
+/// resource-based policy attached to a view, whose resource is the custom views
+/// alone ([`no_custom_billing_view`]). A billing-view ARN a
 /// request names BESIDE that view — a source the view draws from — is a
 /// different refusal, which names the member it arrived in
 /// ([`billing_view_not_found`]).

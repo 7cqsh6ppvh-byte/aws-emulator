@@ -1,22 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What `GetResourcePolicy` treats as an existing resource, end to end over the
-//! awsJson1_0 wire.
+//! What `GetResourcePolicy` treats as a resource of the resource-policy surface,
+//! end to end over the awsJson1_0 wire.
 //!
 //! RULE under test: the read of the resource-based policy attached to a billing
-//! view refuses with its modeled `ResourceNotFoundException` (404) exactly the
-//! ARNs that name no billing view of this account — the error is documented for
-//! "the specified ARN in the request doesn't exist"
-//! (`smithy_query(query="shape", shape="ResourceNotFoundException")`) — and
-//! answers every ARN that names one with 200 reporting that ARN, carrying the
-//! `policy` member only while a document is attached to it:
+//! view has one kind of resource — a `CUSTOM` billing view of the caller's
+//! account, the only view a document can be attached to, since a view the
+//! service manages is shared by the service itself. So every ARN that names no
+//! such view is refused with the modeled `ResourceNotFoundException` (404),
+//! whether it names a managed view or no view at all, and every ARN that names
+//! one is answered 200 reporting that ARN, carrying the `policy` member only
+//! while a document is attached to it:
 //! `GetResourcePolicyResponse$resourceArn` is `@required` and `policy` is not
 //! (`smithy_query(query="operation", operation="GetResourcePolicy")`), so "this
 //! resource carries no document" is a 200 with that member absent.
 //!
-//! Existence is the same question `GetBillingView` answers over the same ARN, so
-//! every row here is cross-checked against that read: the two agree on which
-//! ARNs name a view, and refuse the ones that do not with the identical payload.
+//! Whether a billing VIEW exists is a different question, and the one
+//! `GetBillingView` answers — its resource is every billing view, managed ones
+//! included — so every row here is cross-checked against that read: an ARN this
+//! surface refuses may still resolve there, and the refusals of an ARN naming
+//! nothing are each in their own surface's form.
 //!
 //! The rows span what the rule generalises over: which `BillingViewType` owns
 //! the ARN (the managed `PRIMARY` view, a `CUSTOM` view a caller created, a
@@ -26,7 +29,8 @@
 //! to (the shortest and longest the member's pattern admits, a nested one, one
 //! spelling its punctuation, another partition, another resource-type segment),
 //! and how an ARN stops naming a view (the view is deleted, the projected
-//! group's record is removed).
+//! group's record is removed). The whole `BillingViewType` catalogue is spanned
+//! by `resource_policy_view_type.rs`.
 //!
 //! The `ResourceArn` member's pattern
 //! (`^arn:aws[a-z-]*:(billing)::[0-9]{12}:[a-zA-Z0-9/:_\+=\.\@-]{0,70}[a-zA-Z0-9]$`)
@@ -49,9 +53,15 @@ use crate::rejection_fidelity::message;
 /// The `resourceType` every billing-view refusal of this service reports.
 const BILLING_VIEW_RESOURCE_TYPE: &str = "billingview";
 
-/// The whole sentence a refusal of an ARN naming no billing view must serialize,
-/// written out here independently of the service code that builds it.
-fn expected_message(arn: &str) -> String {
+/// The whole sentence a refusal of the policy surface must serialize, written
+/// out here independently of the service code that builds it: fixed text, so an
+/// ARN is reported in the error's modeled members and never in the message.
+const NO_POLICY_RESOURCE_MESSAGE: &str = "The custom billing view does not exist.";
+
+/// The whole sentence the reads of the view PLANE refuse an ARN naming no
+/// billing view with — a different surface, with its own form, which is why the
+/// policy refusal above is asserted separately.
+fn view_plane_message(arn: &str) -> String {
     format!("[{arn}] is an invalid billing view arn")
 }
 
@@ -70,8 +80,8 @@ async fn get_policy(router: &MultiServiceRouter, resource_arn: &str) -> (u16, Va
     .await
 }
 
-/// The `GetBillingView` answer for `arn` — the read that says whether a billing
-/// view exists, used here as the oracle the policy read must agree with.
+/// The `GetBillingView` answer for `arn` — the read whose resource is every
+/// billing view, used here as the control the policy read is compared against.
 async fn get_view(router: &MultiServiceRouter, arn: &str) -> (u16, Value) {
     call(router, "GetBillingView", &json!({ "arn": arn })).await
 }
@@ -138,13 +148,14 @@ fn forget_group(engine: &Arc<engine::InMemoryEngine>, group_id: &str) {
         .remove(&billing_conductor::billing_group_arn(group_id));
 }
 
-/// Assert the policy read answers `arn` as an EXISTING resource carrying no
-/// attached document, and that the existence oracle agrees.
-async fn assert_exists_without_document(router: &MultiServiceRouter, case: &str, arn: &str) {
+/// Assert the policy read answers `arn` as one of its resources, carrying no
+/// attached document, and that the view-plane read resolves it too.
+async fn assert_is_a_policy_resource(router: &MultiServiceRouter, case: &str, arn: &str) {
     let (status, body) = get_policy(router, arn).await;
     assert_eq!(
         status, 200,
-        "case {case:?}: an ARN that names a billing view is answered, got {status} {body:?}"
+        "case {case:?}: an ARN that names a custom billing view is answered, got {status} \
+         {body:?}"
     );
     assert_eq!(
         body["resourceArn"].as_str(),
@@ -157,17 +168,17 @@ async fn assert_exists_without_document(router: &MultiServiceRouter, case: &str,
          got {body:?}"
     );
 
-    let (oracle_status, oracle_body) = get_view(router, arn).await;
+    let (control_status, control_body) = get_view(router, arn).await;
     assert_eq!(
-        oracle_status, 200,
-        "case {case:?}: GetBillingView must resolve the same ARN, got {oracle_status} \
-         {oracle_body:?}"
+        control_status, 200,
+        "case {case:?}: GetBillingView must resolve the same ARN, got {control_status} \
+         {control_body:?}"
     );
 }
 
-/// Assert the policy read refuses `arn` as naming no billing view at all, in
-/// this service's one form for that case.
-async fn assert_does_not_exist(router: &MultiServiceRouter, case: &str, arn: &str) {
+/// Assert the policy read refuses `arn` as naming no resource of its own, in
+/// this surface's one form for that case.
+async fn assert_is_no_policy_resource(router: &MultiServiceRouter, case: &str, arn: &str) {
     let (status, body) = get_policy(router, arn).await;
     assert_eq!(
         (status, error_code(&body).as_str()),
@@ -176,15 +187,14 @@ async fn assert_does_not_exist(router: &MultiServiceRouter, case: &str, arn: &st
     );
     assert_eq!(
         message(&body),
-        expected_message(arn),
-        "case {case:?}: expected {:?}, got {:?}",
-        expected_message(arn),
+        NO_POLICY_RESOURCE_MESSAGE,
+        "case {case:?}: expected {NO_POLICY_RESOURCE_MESSAGE:?}, got {:?}",
         message(&body)
     );
     assert_eq!(
         body["resourceId"].as_str(),
         Some(arn),
-        "case {case:?}: expected the unresolvable ARN as resourceId, got {body:?}"
+        "case {case:?}: expected the requested ARN as resourceId, got {body:?}"
     );
     assert_eq!(
         body["resourceType"].as_str(),
@@ -198,8 +208,9 @@ async fn assert_does_not_exist(router: &MultiServiceRouter, case: &str, arn: &st
 }
 
 #[tokio::test]
-async fn every_billing_view_of_this_account_is_answered_whether_it_carries_a_document_or_not() {
-    let (router, engine) = emulator_with_engine();
+async fn every_custom_billing_view_of_this_account_is_answered_whether_it_carries_a_document_or_not()
+{
+    let (router, _engine) = emulator_with_engine();
 
     let custom = create_view(
         &router,
@@ -224,26 +235,20 @@ async fn every_billing_view_of_this_account_is_answered_whether_it_carries_a_doc
         &[PRIMARY_ARN.to_string()],
     )
     .await;
-    let projected = record_group(&engine, "1000000001", "finance-group");
 
     let rows = [
-        ("the account's managed PRIMARY view", PRIMARY_ARN.to_string()),
-        ("a CUSTOM view drawing from the PRIMARY view", custom.clone()),
+        ("a CUSTOM view drawing from the PRIMARY view", custom),
         ("a CUSTOM view derived from another CUSTOM view", derived),
         ("a CUSTOM view whose name spells punctuation", punctuated),
-        (
-            "a BILLING_GROUP view projected from a billing group",
-            projected.clone(),
-        ),
     ];
 
     for (case, arn) in rows {
-        assert_exists_without_document(&router, case, &arn).await;
+        assert_is_a_policy_resource(&router, case, &arn).await;
     }
 }
 
 #[tokio::test]
-async fn an_arn_naming_no_billing_view_is_the_only_resource_not_found() {
+async fn an_arn_that_is_no_custom_billing_view_is_refused_whether_it_names_a_view_or_nothing() {
     let (router, engine) = emulator_with_engine();
 
     // The ARN of a view that existed until it was deleted, and of a projected
@@ -261,6 +266,7 @@ async fn an_arn_naming_no_billing_view_is_the_only_resource_not_found() {
         status, 200,
         "setup: expected the delete to answer 200, got {status} {body:?}"
     );
+    let projected = record_group(&engine, "1000000001", "finance-group");
     let forgotten = record_group(&engine, "2000000002", "ops-group");
     forget_group(&engine, "2000000002");
 
@@ -270,6 +276,14 @@ async fn an_arn_naming_no_billing_view_is_the_only_resource_not_found() {
     // character and the longest 71.
     let longest = format!("billingview/{}abcd", "long-".repeat(11));
     let rows = [
+        // Views that DO exist, and are the service's own rather than the
+        // account's: no document can be attached to either.
+        ("the account's managed PRIMARY view", PRIMARY_ARN.to_string()),
+        (
+            "a BILLING_GROUP view projected from a billing group",
+            projected.clone(),
+        ),
+        // ARNs no billing view answers to at all.
         (
             "a billingview resource id never created",
             billing_arn("billingview/never-created"),
@@ -311,11 +325,27 @@ async fn an_arn_naming_no_billing_view_is_the_only_resource_not_found() {
     ];
 
     for (case, arn) in rows {
-        assert_does_not_exist(&router, case, &arn).await;
+        assert_is_no_policy_resource(&router, case, &arn).await;
     }
 
-    // The oracle agrees for every one of those ARNs the `BillingViewArn` member
-    // admits — the two reads cannot disagree about whether a view exists.
+    // The control: the ARNs that name a VIEW still resolve through the read whose
+    // resource is every billing view, so the refusals above are about the policy
+    // surface's resource and not about the ARN being unresolvable.
+    for (case, arn) in [
+        ("the account's managed PRIMARY view", PRIMARY_ARN.to_string()),
+        ("a BILLING_GROUP view projected from a billing group", projected),
+    ] {
+        let (status, body) = get_view(&router, &arn).await;
+        assert_eq!(
+            (status, body["billingView"]["arn"].as_str()),
+            (200, Some(arn.as_str())),
+            "case {case:?}: GetBillingView must resolve the ARN the policy read refused, \
+             got {status} {body:?}"
+        );
+    }
+
+    // And the ARNs that name NO view are refused by that read too, in its own
+    // plane's form: each surface reports its own resource.
     for arn in [
         billing_arn("billingview/never-created"),
         deleted,
@@ -325,12 +355,13 @@ async fn an_arn_naming_no_billing_view_is_the_only_resource_not_found() {
         assert_eq!(
             (status, error_code(&body).as_str()),
             (404, "ResourceNotFoundException"),
-            "case {arn:?}: GetBillingView must refuse the same ARN, got {status} {body:?}"
+            "case {arn:?}: GetBillingView must refuse an ARN naming no view, got {status} \
+             {body:?}"
         );
         assert_eq!(
             message(&body),
-            expected_message(&arn),
-            "case {arn:?}: both reads refuse an unresolvable ARN identically, got {:?}",
+            view_plane_message(&arn),
+            "case {arn:?}: expected the view plane's own sentence, got {:?}",
             message(&body)
         );
     }
@@ -355,15 +386,22 @@ async fn reading_the_policy_of_a_view_carrying_none_changes_nothing() {
     };
     let before = snapshot();
 
-    let first = get_policy(&router, &view).await;
-    let second = get_policy(&router, &view).await;
+    for (case, arn) in [
+        ("a custom view carrying no document", view.as_str()),
+        ("the managed view this surface refuses", PRIMARY_ARN),
+    ] {
+        let first = get_policy(&router, arn).await;
+        let second = get_policy(&router, arn).await;
+        assert_eq!(
+            first, second,
+            "case {case:?}: two identical reads must answer the same, got {first:?} then \
+             {second:?}"
+        );
+    }
+    let (status, body) = get_policy(&router, &view).await;
     assert_eq!(
-        first, second,
-        "two identical reads must answer the same, got {first:?} then {second:?}"
-    );
-    assert_eq!(
-        first.0, 200,
-        "a view that exists and carries no document is answered, got {first:?}"
+        status, 200,
+        "a view that exists and carries no document is answered, got {status} {body:?}"
     );
     assert_eq!(
         snapshot(),

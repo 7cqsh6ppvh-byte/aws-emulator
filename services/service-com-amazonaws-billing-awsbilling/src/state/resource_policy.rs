@@ -17,15 +17,53 @@
 //! A resource carries ONE policy document, while a resource may be shared by
 //! several shares, so the document this reports is the one the statements of
 //! those shares' documents make up — see [`attached_resource_policy`].
+//!
+//! Which ARNs this surface has a resource under at all — only the account's
+//! CUSTOM views, since a managed view's sharing is the service's own — is the
+//! other half of the read, refused by [`no_custom_billing_view`].
 
 use std::time::SystemTime;
 
 use service_com_amazonaws_ram_amazonresourcesharing::state as resource_sharing;
 
+use crate::ops::types::ResourceNotFoundException;
+
 /// The policy-language version element of a policy document, and the element
 /// carrying its statements: the two elements a resource policy is made of.
 const POLICY_VERSION_ELEMENT: &str = "Version";
 const POLICY_STATEMENT_ELEMENT: &str = "Statement";
+
+/// The sentence the resource-policy read answers for an ARN that is no resource
+/// of this surface — fixed text, interpolating nothing from the request or from
+/// the store: the ARN that resolved to no such resource is reported in the
+/// error's own `resourceId`/`resourceType` members instead.
+const NO_CUSTOM_BILLING_VIEW_MESSAGE: &str = "The custom billing view does not exist.";
+
+/// The modeled `ResourceNotFoundException` payload (HTTP 404) the resource-policy
+/// read answers for an ARN this surface holds no resource under.
+///
+/// A resource-based policy is attached to a CUSTOM billing view and to nothing
+/// else — a view the service manages (`PRIMARY`, a `BILLING_GROUP` view
+/// projected from a billing group, a billing-transfer view) is shared by the
+/// service itself, so no document can be attached to it and it is not a resource
+/// of this surface at all. So this ONE refusal answers both an ARN naming no
+/// billing view of the account and an ARN naming a managed one: the read decides
+/// ELIGIBILITY before existence, the way the writers of a view's definition do
+/// ([`super::not_a_custom_view`]), and what it reports is that there is no
+/// custom billing view at the ARN.
+///
+/// The ARN a request named is reported in the modeled members, never in the
+/// sentence, which is why [`NO_CUSTOM_BILLING_VIEW_MESSAGE`] is fixed. An ARN
+/// resolved by the reads of the view PLANE — whose resource is every billing
+/// view, managed ones included — is refused in that plane's ARN-validation form
+/// ([`super::unresolved_billing_view_arn`]) instead.
+pub fn no_custom_billing_view(arn: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: NO_CUSTOM_BILLING_VIEW_MESSAGE.to_string(),
+        resource_id: arn.to_string(),
+        resource_type: super::BILLING_VIEW_RESOURCE_TYPE.to_string(),
+    }
+}
 
 /// The resource-based policy document attached to the billing view `view_arn`,
 /// or `None` while nothing has attached one.
@@ -38,7 +76,11 @@ const POLICY_STATEMENT_ELEMENT: &str = "Statement";
 /// instantiate no statement, and a view read on an engine holding no resource
 /// sharing store at all, all carry none — the case the read reports as the
 /// resolved ARN with its optional `policy` member absent, NOT as the modelled
-/// `ResourceNotFoundException`, which answers an ARN naming no view at all.
+/// `ResourceNotFoundException`, which answers an ARN under which this surface
+/// has no resource ([`no_custom_billing_view`]).
+///
+/// Asked only about an ARN that names a CUSTOM view of the account, since that
+/// is the only resource a document can be attached to.
 ///
 /// `engine` is the handler's own `&*self.engine`, so this reads the one store
 /// the emulator's resource sharing service writes. Every live share there is a
