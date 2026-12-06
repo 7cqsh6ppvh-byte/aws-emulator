@@ -8,9 +8,9 @@
 //! with the status of each feature of it that APPLIES to that zone — which means a zone
 //! none of them applies to is projected with the container EMPTY rather than without it.
 //! Which statuses it carries is the zone's own state: the accelerated-recovery status of a
-//! zone an accepted `UpdateHostedZoneFeatures` (the one operation this API version
-//! configures a feature with) configured the feature on, which is reported by no zone
-//! until such an update is accepted, and the public-DNS fallback posture every zone is in, which the
+//! zone the feature applies to — the OFF posture until an accepted
+//! `UpdateHostedZoneFeatures` (the one operation this API version configures a feature
+//! with) moves it — and the public-DNS fallback posture every zone is in, which the
 //! ACCOUNT-WIDE listing reports for every zone it projects while the single-zone
 //! projections report the fallback status only for a zone the feature was turned on for.
 //! A private hosted zone is answered only inside its VPCs, so neither recovery feature
@@ -375,7 +375,14 @@ async fn get_zone(router: &MultiServiceRouter, zone_id: &str) -> Reply {
 }
 
 /// `UpdateHostedZoneComment` for one zone, which answers with the zone too.
-async fn update_comment(router: &MultiServiceRouter, zone_id: &str, comment: &str) -> Reply {
+///
+/// `pub(crate)` so the sibling hosted-zone suites drive the comment update through the
+/// SAME request body rather than growing another copy of it.
+pub(crate) async fn update_comment(
+    router: &MultiServiceRouter,
+    zone_id: &str,
+    comment: &str,
+) -> Reply {
     call(
         router,
         "POST",
@@ -428,15 +435,15 @@ impl ZoneRow {
     }
 
     /// The `AcceleratedRecoveryStatus` a SINGLE-ZONE projection of this zone must report
-    /// while nothing has configured the feature on it: NONE, on a public zone as on a
-    /// private one — a zone holding no setting of the feature has no status of it to
-    /// report.
+    /// while nothing has configured the feature on it: the OFF status for a zone the
+    /// feature APPLIES to — a public zone has the feature off until an accepted update
+    /// turns it on, so its own read reports that posture from the moment it exists — and
+    /// NOTHING for a private zone, which the feature cannot be configured on at all.
     ///
     /// Kept a row accessor, like [`ZoneRow::expected_fallback`] beside it, so a table row
-    /// names what the projection of THAT row must carry in one place; what it answers is
-    /// the same for every row of this table because no row configures the feature.
+    /// names what the projection of THAT row must carry in one place.
     fn expected_accelerated(&self) -> Option<&'static str> {
-        None
+        (!self.private).then_some(ACCELERATED_RECOVERY_DISABLED)
     }
 
     /// The public-DNS fallback status the ACCOUNT-WIDE listing must report for
@@ -527,9 +534,9 @@ async fn every_projection_of_an_unconfigured_zone_reports_the_statuses_that_appl
             row.case, created.status, created.body
         );
         // A zone is created with no accelerated-recovery setting whatever its config
-        // block says, so no zone of the table reports a status for it — a private zone the
-        // feature does not apply to no more than a public one nothing configured; the
-        // fallback status is reported by neither.
+        // block says, so every PUBLIC row reports the OFF posture of the feature that
+        // applies to it, while a private zone the feature does not apply to reports no
+        // status at all; the fallback status is reported by neither.
         assert_one_zone_features(
             row.case,
             &created,
@@ -603,8 +610,8 @@ async fn every_projection_of_an_unconfigured_zone_reports_the_statuses_that_appl
                     row.expected_fallback()
                 },
                 accelerated: if reports_fallback {
-                    // Nothing configured the one feature this API version
-                    // configures, on any row.
+                    // The account-wide listing reports the status of a zone something
+                    // CONFIGURED the feature on, and nothing configured it on any row.
                     None
                 } else {
                     row.expected_accelerated()
@@ -771,8 +778,9 @@ struct FeatureState {
     /// the zone only reaches once the propagation span is up.
     settled: Option<&'static str>,
     /// The `AcceleratedRecoveryStatus` the `Features` container must report, and
-    /// `None` for a state where nothing has configured the feature — where no zone,
-    /// public or private, reports a status for it.
+    /// `None` for a state the row's own posture decides — where a public zone reports the
+    /// OFF posture of the feature and a private zone, which it does not apply to, reports
+    /// nothing.
     expected: Option<&'static str>,
 }
 
@@ -862,7 +870,7 @@ async fn every_state_of_the_feature_is_reported_in_the_zones_own_container() {
             // A private zone's update was refused, so it is still a zone with no
             // features configuration whatever the row asked for — and the feature does not
             // apply to it at all, so its container reports no status for it; a public zone
-            // with nothing configured reports none either.
+            // with nothing configured reports the OFF posture of the feature instead.
             let expected = if row.private {
                 None
             } else {
@@ -1470,11 +1478,18 @@ impl PostureRow {
     }
 
     /// The `AcceleratedRecoveryStatus` a SINGLE-ZONE read of this zone must report: the
-    /// settled ON status for a zone an accepted update configured, and nothing for a zone
-    /// nothing configured the feature on — a public zone holding no setting of it no more
-    /// than a private zone the feature does not apply to.
+    /// settled ON status for a zone an accepted update configured, the OFF posture for a
+    /// public zone nothing configured the feature on, and nothing for a private zone the
+    /// feature does not apply to.
     fn read_accelerated(&self) -> Option<&'static str> {
-        (!self.private && self.configure).then_some(ACCELERATED_RECOVERY_ENABLED)
+        if self.private {
+            return None;
+        }
+        Some(if self.configure {
+            ACCELERATED_RECOVERY_ENABLED
+        } else {
+            ACCELERATED_RECOVERY_DISABLED
+        })
     }
 }
 
@@ -2130,9 +2145,13 @@ async fn every_listed_zones_features_container_reads_back_as_a_structure() {
 /// (`service_com_amazonaws_route53_awsdnsv20130401::state::CHANGE_GUARDRAILS`), so this
 /// suite pins the names and the ORDER instead of agreeing with whatever the service
 /// holds. Source: the `ChangeGuardrails` container Route 53 answers a hosted-zone
-/// projection with — the set is not in the model, which declares no `ChangeGuardrails`
-/// member or shape at all.
-const PUBLISHED_GUARDRAILS: [&str; 6] = [
+/// projection with, whose entries are the values documented for `ChangeGuardrail$Name`
+/// (`smithy_query(query="doc", shape="ChangeGuardrail", member="Name")`); the set is not
+/// in the model, which declares no `ChangeGuardrails` member or shape at all.
+///
+/// `pub(crate)` so the sibling suite whose subject is the per-zone POSTURE of these
+/// guardrails pins the same names in the same order rather than growing a second copy.
+pub(crate) const PUBLISHED_GUARDRAILS: [&str; 6] = [
     "NS_OCCLUSION_CHECK",
     "NS_DELEGATION_AUTHORITY_CHECK",
     "NS_FORMAT_CHECK",
@@ -2144,8 +2163,9 @@ const PUBLISHED_GUARDRAILS: [&str; 6] = [
 /// Turn one change guardrail ON for one zone of the store, as whatever enables a guardrail
 /// leaves it.
 ///
-/// No operation of this API version turns one on, so the state is written into the store
-/// the router serves from, the way [`turn_fallback_on`] beside it does.
+/// Written into the store the router serves from, the way [`turn_fallback_on`] beside it
+/// does, so this suite's subject stays the CONTAINER rather than the requests that set the
+/// posture — those are the sibling suite `hosted_zone_change_guardrails`'s rule.
 fn turn_guardrail_on(engine: &engine::InMemoryEngine, zone_id: &str, guardrail: &str) {
     let state = service_com_amazonaws_route53_awsdnsv20130401::state::service_state(engine)
         .expect("the shared engine must carry the Route 53 store");

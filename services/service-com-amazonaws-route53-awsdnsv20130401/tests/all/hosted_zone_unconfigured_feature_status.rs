@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end coverage of ONE rule about an optional FEATURE STATUS a hosted-zone
-//! projection reports: a status reports the setting a zone HOLDS for that feature, so a
-//! zone nothing has ever configured the feature on carries NO status member for it — the
-//! `Features` container is still opened, it simply has no status of that feature to report
-//! — while a zone an accepted update configured carries the status that update left, the
-//! OFF one included.
+//! projection reports: a single-zone projection reports the POSTURE of every feature of
+//! the `Features` container that applies to the zone, so a zone nothing has ever
+//! configured accelerated recovery on still reports the OFF status for it — the setting
+//! such a zone implicitly holds — while a zone the feature does not apply to reports no
+//! status for it at all.
 //!
-//! That is what lets a client tell "the feature was turned off for this zone", a
-//! configured state it may re-enable or wait a transition out of, from "the feature was
-//! never touched on this zone". It is also what the WRITE path already assumes: it reads
-//! the same absent setting as "not configured", which is why asking it to disable the
-//! feature on such a zone is refused as invalid input rather than served as a no-op.
+//! The account-wide listing reports less: it carries the accelerated-recovery status of
+//! the zones something CONFIGURED the feature on, which is what lets a client enumerating
+//! the account tell "the feature was configured on this zone" from "this zone was never
+//! touched" without reading each zone. The WRITE path reads the same absent setting as
+//! "not configured", which is why asking it to disable the feature on a fresh zone is
+//! refused as invalid input rather than served as a no-op.
 //!
 //! One zone and one reader are ONE row of that class, so the tables below span it: zones
 //! differing in label count, in trailing dot, in whether they carry a comment, in whether
@@ -32,8 +33,10 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::{
 };
 
 // The settling zone is looked at through the sibling features suite's poll-until-condition
-// helper, so both suites wait on the same deadline rather than on two copies of one loop.
+// helper, and the comment update is driven through the sibling envelope suite's request
+// body, so no copy of either lives here.
 use crate::hosted_zone_features::poll_until_status;
+use crate::hosted_zone_features_envelope::update_comment;
 use crate::hosted_zone_records::{call, router, Reply};
 use crate::vpc_associations::{bare_zone_id, create_zone, get_zone, vpc_block, HOME_REGION};
 
@@ -69,6 +72,14 @@ impl ZoneRow {
             );
         }
         self.config.to_string()
+    }
+
+    /// The `AcceleratedRecoveryStatus` a SINGLE-ZONE projection of this row's zone must
+    /// report while nothing has configured the feature on it: the OFF status for a zone the
+    /// feature applies to, and nothing for a private zone, which it cannot be configured
+    /// on.
+    fn expected_status(&self) -> Option<&'static str> {
+        (!self.private).then_some(ACCELERATED_RECOVERY_DISABLED)
     }
 }
 
@@ -142,21 +153,6 @@ async fn update_features(router: &MultiServiceRouter, zone_id: &str, enable: boo
     .await
 }
 
-/// An `UpdateHostedZoneComment` request, one of the readers that projects a `HostedZone`.
-async fn update_comment(router: &MultiServiceRouter, zone_id: &str, comment: &str) -> Reply {
-    call(
-        router,
-        "POST",
-        &format!("/2013-04-01/hostedzone/{zone_id}"),
-        &format!(
-            "<UpdateHostedZoneCommentRequest \
-             xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">\
-             <Comment>{comment}</Comment></UpdateHostedZoneCommentRequest>"
-        ),
-    )
-    .await
-}
-
 /// The `AcceleratedRecoveryStatus` values a reply reports, in document order — one per
 /// `Features` container that carries the member, and none at all for a reply whose
 /// containers report no status for the feature.
@@ -164,19 +160,21 @@ fn reported_statuses(reply: &Reply) -> Vec<&str> {
     reply.all("Features/AcceleratedRecoveryStatus")
 }
 
-/// Assert no `Features` container of `reply` reports a status for the feature.
-fn assert_no_status(case: &str, reader: &str, reply: &Reply) {
+/// Assert the ONE zone `reply` projects reports `expected` for the feature — and no status
+/// at all when the feature does not apply to that zone.
+fn assert_status(case: &str, reader: &str, reply: &Reply, expected: Option<&str>) {
     let seen = reported_statuses(reply);
-    assert!(
-        seen.is_empty(),
-        "case {case:?} read by {reader}: a zone nothing configured the feature on must report \
-         no AcceleratedRecoveryStatus, got {seen:?} with body {}",
+    let want: Vec<&str> = expected.into_iter().collect();
+    assert_eq!(
+        seen, want,
+        "case {case:?} read by {reader}: expected the Features container to report \
+         {expected:?} for the accelerated-recovery feature, got {seen:?} with body {}",
         reply.body
     );
 }
 
-/// Assert the reply still OPENS the container: it is the status member inside it that is
-/// absent while nothing configured the feature, not the container.
+/// Assert the reply OPENS the container: a zone the feature does not apply to carries the
+/// container with no status inside it rather than no container.
 fn assert_container_present(case: &str, reader: &str, reply: &Reply) {
     // Looked for in the RAW body, because an empty container carries no text to flatten,
     // and `<Features/>` is the same empty container as `<Features></Features>`.
@@ -188,21 +186,23 @@ fn assert_container_present(case: &str, reader: &str, reply: &Reply) {
 }
 
 // ---------------------------------------------------------------------------
-// While nothing configured the feature, no projection reports a status for it
+// While nothing configured the feature, a projection reports the OFF posture
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn no_projection_reports_a_status_for_a_feature_nothing_configured() {
-    // The rule: the status reports the setting the zone holds, so while the zone holds
-    // none, every projection of it reports the member absent and still opens the container.
-    // The rows span the zone; the readers span every projection of a `HostedZone`.
+async fn every_single_zone_projection_reports_the_off_posture_of_an_unconfigured_feature() {
+    // The rule: the status reports the posture of a feature that APPLIES to the zone, so
+    // while nothing has configured it, every single-zone projection of a public zone
+    // reports the OFF status and every projection of a private zone, which the feature
+    // cannot be configured on, reports none. The rows span the zone; the readers span every
+    // single-zone projection of a `HostedZone`.
     let router = router();
     let rows = zone_rows();
     let mut ids = Vec::new();
 
     for (index, row) in rows.iter().enumerate() {
         let (created, zone_id) = create_row(&router, row, &format!("unconfigured-{index}")).await;
-        assert_no_status(row.case, "CreateHostedZone", &created);
+        assert_status(row.case, "CreateHostedZone", &created, row.expected_status());
         assert_container_present(row.case, "CreateHostedZone", &created);
 
         let read = get_zone(&router, &zone_id).await;
@@ -211,7 +211,7 @@ async fn no_projection_reports_a_status_for_a_feature_nothing_configured() {
             "case {:?}: expected 200 from GetHostedZone, got {} with body {}",
             row.case, read.status, read.body
         );
-        assert_no_status(row.case, "GetHostedZone", &read);
+        assert_status(row.case, "GetHostedZone", &read, row.expected_status());
         assert_container_present(row.case, "GetHostedZone", &read);
 
         let updated = update_comment(&router, &zone_id, "a later comment").await;
@@ -220,13 +220,23 @@ async fn no_projection_reports_a_status_for_a_feature_nothing_configured() {
             "case {:?}: expected 200 from UpdateHostedZoneComment, got {} with body {}",
             row.case, updated.status, updated.body
         );
-        assert_no_status(row.case, "UpdateHostedZoneComment", &updated);
+        assert_status(
+            row.case,
+            "UpdateHostedZoneComment",
+            &updated,
+            row.expected_status(),
+        );
         assert_container_present(row.case, "UpdateHostedZoneComment", &updated);
 
         // A read is a report: reading the zone again reports the same thing, so no reader
         // above configured anything on the way past.
         let again = get_zone(&router, &zone_id).await;
-        assert_no_status(row.case, "GetHostedZone, read again", &again);
+        assert_status(
+            row.case,
+            "GetHostedZone, read again",
+            &again,
+            row.expected_status(),
+        );
 
         ids.push(zone_id);
     }
@@ -236,19 +246,39 @@ async fn no_projection_reports_a_status_for_a_feature_nothing_configured() {
         "every row of the table must have created its zone, got {ids:?}"
     );
 
-    // The listings project the same zones, so neither reports a status for any of them.
-    for (reader, uri) in [
-        ("ListHostedZones", "/2013-04-01/hostedzone"),
-        ("ListHostedZonesByName", "/2013-04-01/hostedzonesbyname"),
-    ] {
-        let listed = call(&router, "GET", uri, "").await;
-        assert_eq!(
-            listed.status, 200,
-            "{reader}: expected 200, got {} with body {}",
-            listed.status, listed.body
-        );
-        assert_no_status("the whole account", reader, &listed);
-    }
+    // The ACCOUNT-WIDE listing reports the status of a zone something configured the
+    // feature on, and nothing configured it on any row of the table; the name-ordered
+    // listing projects each zone as the single-zone readers do, so it reports what they
+    // report.
+    let listed = call(&router, "GET", "/2013-04-01/hostedzone", "").await;
+    assert_eq!(
+        listed.status, 200,
+        "ListHostedZones: expected 200, got {} with body {}",
+        listed.status, listed.body
+    );
+    assert!(
+        reported_statuses(&listed).is_empty(),
+        "ListHostedZones: no zone of the account was configured for the feature, so the \
+         listing reports no status for any, got {:?} with body {}",
+        reported_statuses(&listed),
+        listed.body
+    );
+
+    let by_name = call(&router, "GET", "/2013-04-01/hostedzonesbyname", "").await;
+    assert_eq!(
+        by_name.status, 200,
+        "ListHostedZonesByName: expected 200, got {} with body {}",
+        by_name.status, by_name.body
+    );
+    let public_rows = rows.iter().filter(|row| !row.private).count();
+    let reported = reported_statuses(&by_name);
+    assert_eq!(
+        reported,
+        vec![ACCELERATED_RECOVERY_DISABLED; public_rows],
+        "ListHostedZonesByName: expected the OFF posture for each of the {public_rows} public \
+         zone(s) and nothing for the private one, got {reported:?} with body {}",
+        by_name.body
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -260,8 +290,8 @@ async fn a_disable_on_a_zone_nothing_configured_is_refused_and_changes_no_read()
     // The other half of the rule: the absent setting means "not configured", which the
     // write path reads as the feature being off — so a disable against such a zone asks
     // for no change and is refused as invalid input, and the refusal leaves the read
-    // reporting no status. The rows span the zone, over the public rows of the table, which
-    // are the zones the feature applies to.
+    // reporting the same OFF posture. The rows span the zone, over the public rows of the
+    // table, which are the zones the feature applies to.
     let router = router();
     for (index, row) in zone_rows().iter().filter(|row| !row.private).enumerate() {
         let (_, zone_id) = create_row(&router, row, &format!("already-disabled-{index}")).await;
@@ -289,9 +319,14 @@ async fn a_disable_on_a_zone_nothing_configured_is_refused_and_changes_no_read()
             refusal.body
         );
 
-        // Nothing was configured, so the read still reports no status for the feature.
+        // Nothing was configured, so the read still reports the posture it did before.
         let read = get_zone(&router, &zone_id).await;
-        assert_no_status(row.case, "GetHostedZone after the refusal", &read);
+        assert_status(
+            row.case,
+            "GetHostedZone after the refusal",
+            &read,
+            row.expected_status(),
+        );
         assert_container_present(row.case, "GetHostedZone after the refusal", &read);
     }
 }
@@ -348,28 +383,32 @@ async fn a_features_update_for_an_id_that_names_no_zone_is_a_not_found() {
 
     // The real zone is untouched by any of that.
     let read = get_zone(&router, &real).await;
-    assert_no_status(row.case, "GetHostedZone after the not-founds", &read);
+    assert_status(
+        row.case,
+        "GetHostedZone after the not-founds",
+        &read,
+        row.expected_status(),
+    );
 }
 
 // ---------------------------------------------------------------------------
-// A configured OFF is a status; a never-configured feature is not
+// A configured zone and a never-configured one are told apart by the listing
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn an_explicitly_disabled_zone_reports_the_off_status_a_fresh_one_does_not() {
-    // The rule's point: the two states a client has to tell apart are reported
-    // differently. The zone an accepted update configured reports the status that update
-    // left — the moving one first, then the settled one, the OFF status included — while
-    // the zone beside it in the SAME account, which nothing configured, reports no status
-    // at all. The rows are the settings an update can ask for, each read back off the zone
-    // that was asked for it.
+async fn the_account_listing_reports_the_status_of_the_zone_an_update_configured() {
+    // The rule's point: both zones report their posture on their own read, and the
+    // ACCOUNT-WIDE listing reports the status of the one an accepted update configured —
+    // so a client enumerating the account can still tell the two apart. The rows are the
+    // settings an update can ask for, each read back off the zone that was asked for it.
     let router = router();
     let configured = {
         let (_, id) = create_row(&router, &zone_rows()[0], "configured-zone").await;
         id
     };
+    let untouched_row = &zone_rows()[3];
     let untouched = {
-        let (_, id) = create_row(&router, &zone_rows()[3], "untouched-zone").await;
+        let (_, id) = create_row(&router, untouched_row, "untouched-zone").await;
         id
     };
 
@@ -412,14 +451,19 @@ async fn an_explicitly_disabled_zone_reports_the_off_status_a_fresh_one_does_not
             "case {case:?}: the zone must reach {settles_at}, got {settled:?} with body {body}"
         );
 
-        // The zone beside it, which nothing configured, still reports nothing — each
+        // The zone beside it, which nothing configured, reports its own posture — each
         // zone's container is filled from that zone's own state.
         let other = get_zone(&router, &untouched).await;
-        assert_no_status(case, "GetHostedZone on the untouched zone", &other);
+        assert_status(
+            case,
+            "GetHostedZone on the untouched zone",
+            &other,
+            untouched_row.expected_status(),
+        );
     }
 
-    // And the listing tells the two apart as well: exactly one zone of the account holds a
-    // setting of the feature, and the status it reports is that zone's own.
+    // And the listing tells the two apart: exactly one zone of the account holds a setting
+    // of the feature, and the status it reports is that zone's own.
     let listed = call(&router, "GET", "/2013-04-01/hostedzone", "").await;
     assert_eq!(
         reported_statuses(&listed),
