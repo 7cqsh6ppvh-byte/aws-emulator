@@ -230,11 +230,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The stream class the capacity rule below is judged against is the stored
+        // one: this call configures locations on a group that already has a class.
+        let stream_class = group.stream_class.clone();
 
         // A `LocationConfiguration` whose capacities this service cannot store is
-        // refused before any of it reaches state, and so is one naming the same
-        // location twice: one location cannot hold two capacity configurations at
-        // once. Naming a location the group ALREADY holds is NOT a refusal —
+        // refused before any of it reaches state — a negative capacity, and one that
+        // is not a multiple of what this group's stream class runs per GPU — and so is
+        // one naming the same location twice: one location cannot hold two capacity
+        // configurations at once. Naming a location the group ALREADY holds is NOT a
+        // refusal —
         // configuring a location the group's set already satisfies leaves that
         // location exactly as it stands, so a retry or a reconcile that replays the
         // same set is served — and adding is still not how a held location's
@@ -242,7 +247,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // call UpdateStreamGroup").
         let mut configured: ::std::collections::HashSet<&str> = ::std::collections::HashSet::new();
         for configuration in &input.location_configurations {
-            if let Some(message) = crate::state::unstorable_location_configuration(configuration) {
+            if let Some(message) =
+                crate::state::unstorable_location_configuration(configuration, &stream_class)
+            {
                 return Err(AddStreamGroupLocationsErrorModeled::ValidationException(
                     ValidationException {
                         message: crate::state::with_internal_id(message),

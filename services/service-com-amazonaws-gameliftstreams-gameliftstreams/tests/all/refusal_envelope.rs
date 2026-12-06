@@ -542,7 +542,7 @@ fn start_body(application: &str) -> Value {
 fn create_group_body(default_application: &str) -> Value {
     json!({
         "Description": "arn-type-check",
-        "StreamClass": "gen5n_high",
+        "StreamClass": "gen5n_ultra",
         "DefaultApplicationIdentifier": default_application,
         "LocationConfigurations": [{"LocationName": REGION, "AlwaysOnCapacity": 1}],
     })

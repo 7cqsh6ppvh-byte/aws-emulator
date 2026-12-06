@@ -148,7 +148,7 @@ async fn active_group(
         "/streamgroups",
         Some(json!({
             "Description": case,
-            "StreamClass": "gen5n_high",
+            "StreamClass": "gen5n_ultra",
             "DefaultApplicationIdentifier": application,
             "LocationConfigurations": [
                 {"LocationName": REGION, "AlwaysOnCapacity": capacity}

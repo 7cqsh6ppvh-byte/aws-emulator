@@ -111,7 +111,7 @@ async fn group_with_optional_default_application(
         router,
         "POST",
         "/streamgroups",
-        Some(stream_group_body(description, "gen5n_high", default_application)),
+        Some(stream_group_body(description, "gen5n_ultra", default_application)),
     )
     .await;
     assert_eq!(
@@ -347,21 +347,21 @@ async fn a_client_token_replayed_with_other_parameters_conflicts() {
         (
             "CreateStreamGroup Description",
             "/streamgroups",
-            stream_group_body("token-group", "gen4n_high", ""),
-            stream_group_body("token-group-DIFFERENT", "gen4n_high", ""),
+            stream_group_body("token-group", "gen4n_ultra", ""),
+            stream_group_body("token-group-DIFFERENT", "gen4n_ultra", ""),
         ),
         (
             "CreateStreamGroup StreamClass",
             "/streamgroups",
-            stream_group_body("token-group-2", "gen4n_high", ""),
+            stream_group_body("token-group-2", "gen4n_ultra", ""),
             stream_group_body("token-group-2", "gen5n_ultra", ""),
         ),
         (
             "CreateStreamGroup LocationConfigurations",
             "/streamgroups",
-            stream_group_body("token-group-3", "gen4n_high", ""),
+            stream_group_body("token-group-3", "gen4n_ultra", ""),
             {
-                let mut body = stream_group_body("token-group-3", "gen4n_high", "");
+                let mut body = stream_group_body("token-group-3", "gen4n_ultra", "");
                 body["LocationConfigurations"] =
                     json!([{"LocationName": REGION, "AlwaysOnCapacity": 2}]);
                 body
@@ -630,15 +630,13 @@ async fn a_stream_class_outside_the_service_set_is_refused() {
         "gen6e_pro",
         "gen6e_pro_win2022",
     ];
-    // Every accepted value creates a group, and the group reports it back.
+    // Every accepted value creates a group, and the group reports it back. The
+    // capacity is a multiple of every class's streams-per-GPU tenancy (the widest is
+    // 12, `gen6n_small`), which is what each of these creates has to satisfy.
     for stream_class in recorded {
-        let (status, created) = call(
-            &router,
-            "POST",
-            "/streamgroups",
-            Some(stream_group_body("accepted-class", stream_class, "")),
-        )
-        .await;
+        let mut body = stream_group_body("accepted-class", stream_class, "");
+        body["LocationConfigurations"] = json!([{"LocationName": REGION, "AlwaysOnCapacity": 12}]);
+        let (status, created) = call(&router, "POST", "/streamgroups", Some(body)).await;
         assert_eq!(
             status, 201,
             "case {stream_class:?}: expected 201, got {status} {created}"
@@ -818,7 +816,7 @@ async fn associating_applications_persists_the_link() {
         &router,
         "POST",
         "/streamgroups",
-        Some(stream_group_body("activating-group", "gen5n_high", "")),
+        Some(stream_group_body("activating-group", "gen5n_ultra", "")),
     )
     .await;
     assert_eq!(status, 201, "creating an ACTIVATING group: got {created}");
@@ -1038,7 +1036,7 @@ async fn a_client_token_is_scoped_to_one_operation() {
     let (app_id, _) = ready_application(&router, "scoped-token").await;
     let mut application = application_body("scoped-token-app", "s3://my-bucket/build/");
     application["ClientToken"] = json!(TOKEN_B);
-    let mut group = stream_group_body("scoped-token-group", "gen4n_high", &app_id);
+    let mut group = stream_group_body("scoped-token-group", "gen4n_ultra", &app_id);
     group["ClientToken"] = json!(TOKEN_B);
     let (application_status, _) = call(&router, "POST", "/applications", Some(application)).await;
     let (group_status, group_body) = call(&router, "POST", "/streamgroups", Some(group)).await;
@@ -1092,7 +1090,7 @@ async fn a_stored_record_is_reached_by_id_whatever_its_arn_looks_like() {
             &router,
             "POST",
             "/streamgroups",
-            Some(stream_group_body("odd-scope-group", "gen5n_high", "")),
+            Some(stream_group_body("odd-scope-group", "gen5n_ultra", "")),
             scope_region,
         )
         .await;

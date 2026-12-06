@@ -240,6 +240,27 @@ pub(crate) async fn poll_until(
     }
 }
 
+/// Look at `path` again and again until it answers 404, which is how a test waits for
+/// a record the clock is due to release.
+///
+/// Waits for the CONDITION, never for a fixed time, so the outcome does not depend on
+/// how fast the host runs. The complement of [`poll_until`], which waits for a body a
+/// read still answers.
+pub(crate) async fn poll_until_gone(router: &MultiServiceRouter, path: &str, case: &str) {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let (status, body) = call(router, "GET", path, None).await;
+        if status == 404 {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: {path} still answers {status} {body} after {SETTLE_DEADLINE:?}"
+        );
+        std::thread::sleep(LOOK_AGAIN);
+    }
+}
+
 /// The application `identifier` once the clock has made its content `READY`.
 pub(crate) async fn application_in_ready_status(
     router: &MultiServiceRouter,
@@ -568,7 +589,7 @@ async fn replication_rows_follow_the_locations_the_content_can_stream_from() {
             "/streamgroups",
             Some(json!({
                 "Description": format!("replication-group-{index}"),
-                "StreamClass": "gen5n_high",
+                "StreamClass": "gen5n_ultra",
                 "DefaultApplicationIdentifier": application_id.clone(),
                 "LocationConfigurations": configurations,
             })),

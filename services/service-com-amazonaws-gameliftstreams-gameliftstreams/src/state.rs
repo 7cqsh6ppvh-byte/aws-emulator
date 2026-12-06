@@ -297,6 +297,34 @@ pub fn stream_class_accepted(stream_class: &str) -> bool {
     SERVICE_STREAM_CLASSES.contains(&stream_class)
 }
 
+/// How many concurrent stream sessions one GPU runs for each `StreamClass`, with the
+/// service's default for a class this list does not name.
+///
+/// The model documents the tenancy of every stream class on the `StreamClass` member
+/// itself — "Tenancy: Supports up to 2 concurrent stream sessions" (`gen4n_high`,
+/// `gen5n_high`, `gen6n_high`), "up to 4" (`gen6n_medium`), "up to 12"
+/// (`gen6n_small`) and "Supports 1 concurrent stream session" for every other class
+/// (read with
+/// `smithy_query(query="doc", shape="CreateStreamGroupInput", member="StreamClass")`).
+/// A class this list does not name therefore runs one stream per GPU, which is the
+/// value [`streams_per_gpu`] answers with.
+const STREAM_CLASS_TENANCY: &[(&str, i32)] = &[
+    ("gen4n_high", 2),
+    ("gen5n_high", 2),
+    ("gen6n_high", 2),
+    ("gen6n_medium", 4),
+    ("gen6n_small", 12),
+];
+
+/// How many stream sessions `stream_class` runs on one GPU
+/// ([`STREAM_CLASS_TENANCY`]).
+pub fn streams_per_gpu(stream_class: &str) -> i32 {
+    STREAM_CLASS_TENANCY
+        .iter()
+        .find(|(class, _)| *class == stream_class)
+        .map_or(1, |(_, tenancy)| *tenancy)
+}
+
 /// The refusal text for a `StreamClass` outside [`SERVICE_STREAM_CLASSES`].
 ///
 /// Rendered through the framework's own constraint envelope, so a stream class the
@@ -605,8 +633,49 @@ pub fn default_application_not_associated(application_arn: &str) -> ValidationEx
     }
 }
 
-/// The refusal a `DisplayConfiguration` whose `Resolution` breaks one of the two
-/// rules the model states in prose carries, or `None` when the operation may go on.
+/// The refusal a `Locations` entry the addressed stream group does not hold carries.
+///
+/// A stream placed by `CreateStreamUrl` or `StartStreamSession` runs in the stream
+/// group the request addresses, so a location that group does not hold names no
+/// place the stream could run: "A list of locations, in order of preference, where
+/// Amazon GameLift Streams can place the stream session" (`Locations`). Both
+/// operations refuse it with the modelled `ValidationException`, worded here once so
+/// the two cannot drift. The sentence names the stream group by the full ARN the
+/// request's `Identifier` resolves to — the one spelling of it a caller can always
+/// read back — followed by the offending location names from the request, and it
+/// carries the per-request suffix [`with_internal_id`] appends.
+pub fn locations_not_in_stream_group(
+    stream_group_arn: &str,
+    locations: &[String],
+) -> ValidationException {
+    ValidationException {
+        message: with_internal_id(format!(
+            "Locations do not exist in stream group '{stream_group_arn}': {}",
+            locations.join(", ")
+        )),
+    }
+}
+
+/// The refusal a stream group that has not settled into a status it can be changed
+/// from carries.
+///
+/// A stream group is provisioning while it is `ACTIVATING`, and provisioning the
+/// locations it was asked to add or release while it is `UPDATING_LOCATIONS` — "You
+/// cannot stream from, scale the capacity of, or remove this location yet"
+/// (`LocationState::Status`) — so a call that would change or destroy the group is
+/// refused until it settles, with the modelled client-input error. `DeleteStreamGroup`
+/// and `UpdateStreamGroup` word it alike, from here: the sentence names the stream
+/// group by the ARN its `Identifier` resolves to and the status the group holds right
+/// now, plus the per-request suffix [`with_internal_id`] appends.
+pub fn stream_group_not_settled(stream_group_arn: &str, status: &str) -> ValidationException {
+    ValidationException {
+        message: with_internal_id(format!(
+            "Stream group '{stream_group_arn}' is in {status} status"
+        )),
+    }
+}
+
+
 ///
 /// `Resolution` documents both: "The value must be an even number" (`Width`,
 /// `Height`) and the [`MAX_RESOLUTION_PIXELS`] budget. Neither is expressible as a
@@ -789,6 +858,44 @@ pub fn is_s3_uri(uri: &str) -> bool {
 /// The characters a minted `Id` is built from. The model's `Id` shape is
 /// `length 1..32, pattern ^[a-zA-Z0-9-]+$`.
 const ID_ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+/// How many characters an Amazon GameLift Streams resource id carries after its
+/// resource prefix.
+///
+/// Every `Identifier` member of this service's model documents the form of the id it
+/// accepts, and each one shows a body of NINE characters after the prefix —
+/// "Example ARN: arn:aws:gameliftstreams:us-west-2:111122223333:streamgroup/sg-1AB2C3De4.
+/// Example ID: sg-1AB2C3De4" (`DeleteStreamGroup::Identifier`), and the same width on
+/// the application, stream-session and stream-URL identifiers. The `Id` shape itself
+/// only bounds the whole value (`length 1..32, pattern ^[a-zA-Z0-9-]+$`), so the width
+/// is documented behaviour rather than a model constraint — and it is what a client
+/// that parses or slices one of these ids reads.
+const ID_BODY_LENGTH: usize = 9;
+
+/// How many characters a stream session's id carries.
+///
+/// A stream session is the one resource of this service whose id carries NO resource
+/// prefix, and its documented form is wider: "Example ARN:
+/// arn:aws:gameliftstreams:us-west-2:111122223333:streamsession/sg-1AB2C3De4/ABC123def4567.
+/// Example ID: ABC123def4567" (`GetStreamSession::StreamSessionIdentifier`), i.e.
+/// thirteen alphanumeric characters.
+const STREAM_SESSION_ID_LENGTH: usize = 13;
+
+/// `value` rendered over [`ID_ALPHABET`], most significant digit first — the form the
+/// mint counter travels in inside a minted id.
+fn base62(value: u64) -> String {
+    let base = ID_ALPHABET.len() as u64;
+    let mut value = value;
+    let mut digits = Vec::new();
+    loop {
+        digits.push(char::from(ID_ALPHABET[(value % base) as usize]));
+        value /= base;
+        if value == 0 {
+            break;
+        }
+    }
+    digits.iter().rev().collect()
+}
 
 /// One location's share of an application's content replication, as the
 /// application's readers report it in `ReplicationStatuses`.
@@ -1083,12 +1190,26 @@ impl LocationSlot {
 /// The message refusing a `LocationConfiguration` this service cannot store, or
 /// `None` when it can.
 ///
-/// Every capacity member of `LocationConfiguration` is modelled `@range(min: 0)`.
-/// The capacities are stored, echoed and used in this service's capacity
-/// arithmetic, so a negative one is refused by the operation that carries it
-/// rather than carried into state. Shared by `CreateStreamGroup` and
-/// `AddStreamGroupLocations`, which configure a location through the same shape.
-pub fn unstorable_location_configuration(configuration: &LocationConfiguration) -> Option<String> {
+/// Two rules, both over the capacity members `LocationConfiguration` carries, and
+/// `stream_class` is the stream class of the group the configuration is being stored
+/// on — the request's own on a create, the stored one on every later call:
+///
+/// * Every capacity member is modelled `@range(min: 0)`. The capacities are stored,
+///   echoed and used in this service's capacity arithmetic, so a negative one is
+///   refused by the operation that carries it rather than carried into state.
+/// * Capacity is provisioned a GPU at a time, and a stream class that runs more than
+///   one stream session per GPU ([`streams_per_gpu`]) therefore only holds capacity
+///   in multiples of that tenancy, so a value that is not one is refused before any
+///   capacity is written. The sentence names the location from the request and the
+///   tenancy of the stream class, and carries no other value of the request.
+///
+/// Shared by `CreateStreamGroup`, `AddStreamGroupLocations` and `UpdateStreamGroup`,
+/// which configure a location through the same shape.
+pub fn unstorable_location_configuration(
+    configuration: &LocationConfiguration,
+    stream_class: &str,
+) -> Option<String> {
+    let tenancy = streams_per_gpu(stream_class);
     for (member, value) in [
         ("AlwaysOnCapacity", configuration.always_on_capacity),
         ("OnDemandCapacity", configuration.on_demand_capacity),
@@ -1099,6 +1220,12 @@ pub fn unstorable_location_configuration(configuration: &LocationConfiguration) 
             if capacity < 0 {
                 return Some(format!(
                     "LocationConfigurations[{}].{member} must not be negative, got {capacity}",
+                    configuration.location_name
+                ));
+            }
+            if tenancy > 1 && capacity % tenancy != 0 {
+                return Some(format!(
+                    "Capacity values for location '{}' must be multiples of {tenancy}",
                     configuration.location_name
                 ));
             }
@@ -1146,11 +1273,6 @@ pub struct StreamGroup {
     /// ARNs of the applications associated with this stream group.
     pub associated_applications: Vec<String>,
     pub sessions: HashMap<String, StreamSession>,
-    /// The stream URLs this group hands out, by stream URL id. A stream URL is
-    /// scoped to the stream group that runs the sessions it starts — its ARN
-    /// carries both ids, and every operation that addresses one names the group
-    /// too — so the group owns the record, exactly as it owns its sessions.
-    pub stream_urls: HashMap<String, StreamUrl>,
     pub tags: HashMap<String, String>,
     pub created_at: SystemTime,
     pub last_updated_at: SystemTime,
@@ -1229,32 +1351,18 @@ impl StreamGroup {
         false
     }
 
-    /// Make room for one more stream URL, releasing the stream URLs that can no
-    /// longer start a stream session (oldest first) when the store is at
-    /// [`STREAM_URLS_PER_STREAM_GROUP`].
+    /// Has this stream group settled into a status a call may change it from?
     ///
-    /// Answers `false` when every stream URL the bound allows can still start a
-    /// stream, which is the one case the caller must refuse; otherwise the group is
-    /// below the bound on return. The same rule
-    /// [`StreamGroup::make_room_for_a_session`] applies to sessions.
-    pub fn make_room_for_a_stream_url(&mut self) -> bool {
-        if self.stream_urls.len() < STREAM_URLS_PER_STREAM_GROUP {
-            return true;
-        }
-        let mut spent: Vec<(SystemTime, String)> = self
-            .stream_urls
-            .values()
-            .filter(|url| url.is_spent())
-            .map(|url| (url.created_at, url.id.clone()))
-            .collect();
-        spent.sort();
-        for (_, id) in spent {
-            self.stream_urls.remove(&id);
-            if self.stream_urls.len() < STREAM_URLS_PER_STREAM_GROUP {
-                return true;
-            }
-        }
-        false
+    /// A group is still provisioning while it is `ACTIVATING`, and provisioning the
+    /// locations it was asked to add or release while it is `UPDATING_LOCATIONS`, so
+    /// neither status is one an update or a delete acts on
+    /// ([`stream_group_not_settled`]). Every other status is settled: the group is
+    /// serving, already on its way out, or past its lifetime.
+    pub fn is_settled(&self) -> bool {
+        !matches!(
+            self.status.as_str(),
+            STREAM_GROUP_ACTIVATING | STREAM_GROUP_UPDATING_LOCATIONS
+        )
     }
 
     /// One location's `LocationState`: the capacity the request configured, the
@@ -1472,18 +1580,6 @@ impl StreamGroup {
         // A location whose release the clock has completed is not part of the group
         // any more, so it stops being reported and stops taking up room in the set.
         self.locations.retain_mut(|slot| !slot.advance(now));
-        // "streamGroupDeleted: The stream group was deleted, which revoked the
-        // stream URL" (`StreamUrlStatusReason`). The deletion is already under way,
-        // so the revocation it causes is owed at the same instant — whether or not
-        // anybody reads the stream URL.
-        if self.status == STREAM_GROUP_DELETING {
-            for url in self.stream_urls.values_mut() {
-                url.revoke_for(STREAM_URL_REASON_STREAM_GROUP_DELETED);
-            }
-        }
-        for url in self.stream_urls.values_mut() {
-            url.advance(now);
-        }
         if let Some(due) = self.status_due_at {
             if now >= due {
                 // `LastUpdatedAt` moves only when the status actually does.
@@ -1867,11 +1963,16 @@ fn is_session_description(text: &str) -> bool {
         .is_some_and(|version| version.trim_end() == "v=0")
 }
 
-/// A persisted stream URL, stored under the stream group that runs the stream
+/// A persisted stream URL, which names the stream group that runs the stream
 /// sessions it starts.
 ///
 /// The record is what every stream-URL operation reads: `CreateStreamUrl` mints it,
-/// `GetStreamUrl` reports it, and `RevokeStreamUrl` moves it to `REVOKED`.
+/// `GetStreamUrl` reports it, and `RevokeStreamUrl` moves it to `REVOKED`. It is held
+/// in its OWN store rather than inside the stream group's record, because it outlives
+/// that group: "if you delete the stream group or application that backs the stream
+/// URL, this operation updates the status of the stream URL to REVOKED"
+/// (`GetStreamUrl` documentation), so the record is still read — with its status, its
+/// reason and the resources it names — after the group it belongs to is gone.
 #[derive(Debug, Clone)]
 pub struct StreamUrl {
     pub id: String,
@@ -2036,6 +2137,12 @@ pub struct ComAmazonawsGameliftstreamsGameliftstreamsState {
     pub applications: HashMap<String, Application>,
     /// Stream groups by stream group id; each one owns its stream sessions.
     pub stream_groups: HashMap<String, StreamGroup>,
+    /// Stream URLs by stream URL id, each naming the stream group it belongs to.
+    ///
+    /// Beside the stream groups rather than inside them: a stream URL is revoked when
+    /// its stream group is deleted and keeps being reported after that
+    /// ([`StreamUrl`]), so the record cannot be reaped with the group's.
+    pub stream_urls: HashMap<String, StreamUrl>,
     /// `"<operation>:<ClientToken>"` -> what that token already created, so a
     /// replayed `@idempotencyToken` answers with the first result instead of
     /// creating a second resource, and the same token sent with DIFFERENT
@@ -2152,27 +2259,39 @@ impl Fingerprint {
 }
 
 impl ComAmazonawsGameliftstreamsGameliftstreamsState {
-    /// Mint a fresh `Id` with `prefix`: five pseudo-random characters followed by
-    /// this store's mint counter in base62, so the result is unique within the
-    /// store and matches the model's `Id` shape.
+    /// Mint a fresh `Id` with `prefix`: a body of [`ID_BODY_LENGTH`] characters,
+    /// pseudo-random except for its tail, which is this store's mint counter in
+    /// base62 — so every minted id has the width this service's ids are documented
+    /// with and no two ids of one store can collide.
     pub fn mint_id(&mut self, prefix: &str) -> String {
-        let mut id = String::with_capacity(prefix.len() + 11);
+        self.mint_id_of_width(prefix, ID_BODY_LENGTH)
+    }
+
+    /// Mint a fresh stream-session `Id`: [`STREAM_SESSION_ID_LENGTH`] characters and
+    /// NO prefix, which is the form the model documents for this one resource —
+    /// "Example ARN:
+    /// arn:aws:gameliftstreams:us-west-2:111122223333:streamsession/sg-1AB2C3De4/ABC123def4567.
+    /// Example ID: ABC123def4567" (`GetStreamSession::StreamSessionIdentifier`),
+    /// where every other resource of this service carries a prefix and a
+    /// [`ID_BODY_LENGTH`]-character body.
+    pub fn mint_stream_session_id(&mut self) -> String {
+        self.mint_id_of_width("", STREAM_SESSION_ID_LENGTH)
+    }
+
+    /// Mint a fresh id of `prefix` and a body `width` characters wide.
+    fn mint_id_of_width(&mut self, prefix: &str, width: usize) -> String {
+        // Minted first: this is what moves the counter on, so the digits below are
+        // this id's own.
+        let random = self.random_chars(width);
+        let digits = base62(self.mint_counter);
+        // The counter's digits are the TAIL of the body, and the random characters
+        // fill the width ahead of them. A counter wide enough to fill the whole body
+        // keeps its LAST digits, which still differ between two mints of one store.
+        let kept = width.saturating_sub(digits.len());
+        let mut id = String::with_capacity(prefix.len() + width);
         id.push_str(prefix);
-        id.push_str(&self.random_chars(5));
-        let base = ID_ALPHABET.len() as u64;
-        let mut counter = self.mint_counter;
-        let mut digits = Vec::new();
-        loop {
-            digits.push(ID_ALPHABET[(counter % base) as usize]);
-            counter /= base;
-            if counter == 0 {
-                break;
-            }
-        }
-        digits.reverse();
-        for digit in digits {
-            id.push(char::from(digit));
-        }
+        id.push_str(&random[..kept]);
+        id.push_str(&digits[digits.len() - (width - kept)..]);
         id
     }
 
@@ -2215,33 +2334,107 @@ impl ComAmazonawsGameliftstreamsGameliftstreamsState {
         self.applications
             .retain(|_, application| !application.advance(now));
         self.stream_groups.retain(|_, group| !group.advance(now));
-        self.revoke_stream_urls_of_deleted_applications();
+        self.advance_stream_urls(now);
         self.forget_dead_idempotency_keys();
     }
 
-    /// Revoke every stream URL whose application this store no longer holds.
+    /// Advance every stream URL to the status the clock already owed it at `now`:
+    /// expiry, and the revocation the deletion of a resource backing it causes.
     ///
-    /// "applicationDeleted: The application was deleted, which revoked the stream
-    /// URL" (`StreamUrlStatusReason`), and "if you delete the stream group or
-    /// application that backs the stream URL, this operation updates the status of
-    /// the stream URL to REVOKED" (`GetStreamUrl` documentation). The delete already
-    /// happened, so the revocation it causes is owed at the same instant whether or
-    /// not anybody reads the stream URL. The stream-group half of that sentence is
-    /// applied by [`StreamGroup::advance`], which can see its own status; this half
-    /// needs both stores, so it lives here.
-    fn revoke_stream_urls_of_deleted_applications(&mut self) {
-        let live: HashSet<&String> = self
+    /// "If you delete the stream group or application that backs the stream URL, this
+    /// operation updates the status of the stream URL to REVOKED" (`GetStreamUrl`
+    /// documentation), for the reason the model declares for each:
+    /// "streamGroupDeleted: The stream group was deleted, which revoked the stream
+    /// URL" and "applicationDeleted: The application was deleted, which revoked the
+    /// stream URL" (`StreamUrlStatusReason`). A group being deleted is already gone as
+    /// far as its stream URLs are concerned — "this operation stops streams in
+    /// progress and prevents new streams from starting" (`DeleteStreamGroup`) — so a
+    /// `DELETING` group revokes them too, and the revocation stands once the group's
+    /// record is reaped. Each of these deletes already happened, so the revocation it
+    /// causes is owed at the same instant whether or not anybody reads the stream URL.
+    fn advance_stream_urls(&mut self, now: SystemTime) {
+        let live_applications: HashSet<&String> = self
             .applications
             .values()
             .map(|application| &application.arn)
             .collect();
-        for group in self.stream_groups.values_mut() {
-            for url in group.stream_urls.values_mut() {
-                if url.is_usable() && !live.contains(&url.application_arn) {
-                    url.revoke_for(STREAM_URL_REASON_APPLICATION_DELETED);
-                }
+        let live_groups: HashSet<&String> = self
+            .stream_groups
+            .values()
+            .filter(|group| group.status != STREAM_GROUP_DELETING)
+            .map(|group| &group.arn)
+            .collect();
+        for url in self.stream_urls.values_mut() {
+            url.advance(now);
+            if !url.is_usable() {
+                continue;
+            }
+            if !live_groups.contains(&url.stream_group_arn) {
+                url.revoke_for(STREAM_URL_REASON_STREAM_GROUP_DELETED);
+            } else if !live_applications.contains(&url.application_arn) {
+                url.revoke_for(STREAM_URL_REASON_APPLICATION_DELETED);
             }
         }
+        self.forget_oldest_stream_urls_of_deleted_groups();
+    }
+
+    /// Release the stream URLs of deleted stream groups the store holds beyond
+    /// [`STREAM_URLS_PER_STREAM_GROUP`], oldest first.
+    ///
+    /// A stream URL whose stream group is gone is still reported, so no caller-driven
+    /// path releases it any more — this is the emulator's own bound on that set, the
+    /// same role [`STREAM_URLS_PER_STREAM_GROUP`] plays for a live group's stream
+    /// URLs. The records of live groups are never touched by it.
+    fn forget_oldest_stream_urls_of_deleted_groups(&mut self) {
+        let groups: HashSet<&String> = self.stream_groups.keys().collect();
+        let mut orphans: Vec<(SystemTime, String)> = self
+            .stream_urls
+            .values()
+            .filter(|url| !groups.contains(&url.stream_group_id))
+            .map(|url| (url.created_at, url.id.clone()))
+            .collect();
+        if orphans.len() <= STREAM_URLS_PER_STREAM_GROUP {
+            return;
+        }
+        orphans.sort();
+        let surplus = orphans.len() - STREAM_URLS_PER_STREAM_GROUP;
+        for (_, id) in orphans.into_iter().take(surplus) {
+            self.stream_urls.remove(&id);
+        }
+    }
+
+    /// Make room for one more stream URL on the stream group `group_id`, releasing the
+    /// stream URLs of that group which can no longer start a stream session (oldest
+    /// first) when it is at [`STREAM_URLS_PER_STREAM_GROUP`].
+    ///
+    /// Answers `false` when every stream URL the bound allows can still start a
+    /// stream, which is the one case the caller must refuse; otherwise the group is
+    /// below the bound on return. The same rule
+    /// [`StreamGroup::make_room_for_a_session`] applies to sessions.
+    pub fn make_room_for_a_stream_url(&mut self, group_id: &str) -> bool {
+        let mut held = self
+            .stream_urls
+            .values()
+            .filter(|url| url.stream_group_id == group_id)
+            .count();
+        if held < STREAM_URLS_PER_STREAM_GROUP {
+            return true;
+        }
+        let mut spent: Vec<(SystemTime, String)> = self
+            .stream_urls
+            .values()
+            .filter(|url| url.stream_group_id == group_id && url.is_spent())
+            .map(|url| (url.created_at, url.id.clone()))
+            .collect();
+        spent.sort();
+        for (_, id) in spent {
+            self.stream_urls.remove(&id);
+            held -= 1;
+            if held < STREAM_URLS_PER_STREAM_GROUP {
+                return true;
+            }
+        }
+        false
     }
 
     /// Drop the idempotency entries whose resource is gone.
@@ -2254,6 +2447,7 @@ impl ComAmazonawsGameliftstreamsGameliftstreamsState {
     fn forget_dead_idempotency_keys(&mut self) {
         let applications = &self.applications;
         let stream_groups = &self.stream_groups;
+        let self_stream_urls = &self.stream_urls;
         self.idempotency
             .retain(|key, record| match key.split_once(':').map(|(name, _)| name) {
                 Some("CreateApplication") => applications.contains_key(&record.resource_id),
@@ -2261,9 +2455,7 @@ impl ComAmazonawsGameliftstreamsGameliftstreamsState {
                 Some("StartStreamSession") => stream_groups
                     .values()
                     .any(|group| group.sessions.contains_key(&record.resource_id)),
-                Some("CreateStreamUrl") => stream_groups
-                    .values()
-                    .any(|group| group.stream_urls.contains_key(&record.resource_id)),
+                Some("CreateStreamUrl") => self_stream_urls.contains_key(&record.resource_id),
                 // An operation this slice records nothing for: there is nothing to
                 // judge the entry by, so leave it rather than drop it blindly.
                 _ => true,
@@ -2357,9 +2549,17 @@ impl ComAmazonawsGameliftstreamsGameliftstreamsState {
     /// The stored stream URL the two identifiers of a stream-URL operation name: the
     /// stream group that owns it, and the stream URL itself (either of them by bare
     /// id or by ARN).
+    ///
+    /// The record is resolved from the stream-URL store and then checked against the
+    /// group the request addressed, so a stream URL is still read back through the
+    /// group it names after that group's own record is gone — which is what
+    /// `GetStreamUrl` reports as `REVOKED`.
     pub fn stream_url(&self, group_identifier: &str, url_identifier: &str) -> Option<&StreamUrl> {
+        let group_id = identifier_id(group_identifier, STREAM_GROUP_RESOURCE)?;
         let id = identifier_id(url_identifier, STREAM_URL_RESOURCE)?;
-        self.stream_group(group_identifier)?.stream_urls.get(&id)
+        self.stream_urls
+            .get(&id)
+            .filter(|url| url.stream_group_id == group_id)
     }
 
     /// The stored stream URL those two identifiers name, for mutation.
@@ -2368,10 +2568,11 @@ impl ComAmazonawsGameliftstreamsGameliftstreamsState {
         group_identifier: &str,
         url_identifier: &str,
     ) -> Option<&mut StreamUrl> {
+        let group_id = identifier_id(group_identifier, STREAM_GROUP_RESOURCE)?;
         let id = identifier_id(url_identifier, STREAM_URL_RESOURCE)?;
-        self.stream_group_mut(group_identifier)?
-            .stream_urls
+        self.stream_urls
             .get_mut(&id)
+            .filter(|url| url.stream_group_id == group_id)
     }
 
     /// What this call's `ClientToken` means: a token no previous call of

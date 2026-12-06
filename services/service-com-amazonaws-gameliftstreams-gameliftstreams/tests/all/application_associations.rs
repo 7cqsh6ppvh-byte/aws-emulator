@@ -40,6 +40,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use super::application_read_projection::stream_group_fully_active;
 use super::stream_workflow::{
     active_stream_group, as_label, call, emulator, ready_application, text, ACCOUNT,
     PAST_TRANSITION, REGION,
@@ -116,7 +117,7 @@ async fn group_without_a_default_application(
         "/streamgroups",
         Some(json!({
             "Description": description,
-            "StreamClass": "gen5n_high",
+            "StreamClass": "gen5n_ultra",
             "LocationConfigurations": configurations,
         })),
     )
@@ -469,7 +470,7 @@ async fn disassociating_refuses_what_the_documented_rules_forbid() {
             "/streamgroups",
             Some(json!({
                 "Description": "activating-disassoc-group",
-                "StreamClass": "gen5n_high",
+                "StreamClass": "gen5n_ultra",
                 "DefaultApplicationIdentifier": app_id.clone(),
                 "LocationConfigurations": [{"LocationName": REGION, "AlwaysOnCapacity": 1}],
             })),
@@ -514,7 +515,8 @@ async fn disassociating_refuses_what_the_documented_rules_forbid() {
     );
 
     // And once the clock has made the second group ACTIVE, the same call succeeds.
-    std::thread::sleep(PAST_TRANSITION);
+    // Waited for by polling the group's own status rather than for a span of time.
+    stream_group_fully_active(&router, &activating_id, "the group is ACTIVE now").await;
     let (status, got) = call(
         &router,
         "POST",

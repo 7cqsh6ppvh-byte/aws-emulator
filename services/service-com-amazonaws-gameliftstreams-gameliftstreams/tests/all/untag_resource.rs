@@ -122,7 +122,7 @@ async fn taggable_resource(
     );
     let mut group = json!({
         "Description": case,
-        "StreamClass": "gen5n_high",
+        "StreamClass": "gen5n_ultra",
         "DefaultApplicationIdentifier": application_arn,
         "LocationConfigurations": [{"LocationName": REGION, "AlwaysOnCapacity": 1}],
     });

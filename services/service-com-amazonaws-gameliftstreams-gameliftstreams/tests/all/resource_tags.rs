@@ -57,7 +57,7 @@ async fn with_tags(
             "/streamgroups",
             json!({
                 "Description": description,
-                "StreamClass": "gen5n_high",
+                "StreamClass": "gen5n_ultra",
                 "LocationConfigurations": [{"LocationName": REGION, "AlwaysOnCapacity": 1}],
             }),
         ),

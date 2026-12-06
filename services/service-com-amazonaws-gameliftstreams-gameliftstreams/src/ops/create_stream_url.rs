@@ -385,9 +385,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         let replayed = replayed.filter(|url_id| {
-            state.stream_groups[&group_id]
+            state
                 .stream_urls
-                .contains_key(url_id)
+                .get(url_id)
+                .is_some_and(|url| url.stream_group_id == group_id)
         });
 
         let url_id = match replayed {
@@ -432,13 +433,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .collect();
                 if !unknown.is_empty() {
                     return Err(CreateStreamUrlErrorModeled::ValidationException(
-                        ValidationException {
-                            message: crate::state::with_internal_id(format!(
-                                "stream group {} does not hold the requested Locations: {}",
-                                group.id,
-                                unknown.join(", ")
-                            )),
-                        },
+                        crate::state::locations_not_in_stream_group(&group.arn, &unknown),
                     )
                     .into());
                 }
@@ -455,11 +450,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // URLs that can no longer start a stream session are released first
                 // (oldest first); only a group whose USABLE stream URLs fill the
                 // bound is refused.
-                let group = state
-                    .stream_groups
-                    .get_mut(&group_id)
-                    .expect("the stream group was resolved above");
-                if !group.make_room_for_a_stream_url() {
+                if !state.make_room_for_a_stream_url(&group_id) {
                     return Err(CreateStreamUrlErrorModeled::ServiceQuotaExceededException(
                         ServiceQuotaExceededException {
                             message: crate::state::with_internal_id(format!(
@@ -520,11 +511,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 * 60,
                         ),
                 };
-                let group = state
-                    .stream_groups
-                    .get_mut(&group_id)
-                    .expect("the stream group was resolved above");
-                group.stream_urls.insert(url_id.clone(), url);
+                state.stream_urls.insert(url_id.clone(), url);
                 state.remember(
                     Self::NAME,
                     input.client_token.as_deref(),
@@ -535,7 +522,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        let url = &state.stream_groups[&group_id].stream_urls[&url_id];
+        let url = &state.stream_urls[&url_id];
         Ok(CreateStreamUrlOutput {
             arn: url.arn.clone(),
             stream_url_id: Some(url.id.clone()),

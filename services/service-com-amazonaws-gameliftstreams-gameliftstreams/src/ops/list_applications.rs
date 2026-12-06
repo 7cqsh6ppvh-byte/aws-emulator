@@ -167,10 +167,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let ids: Vec<String> = state.applications.keys().cloned().collect();
         // `MaxResults` is modelled `range 1..100`; a request that names no page size
-        // gets a full page.
+        // gets a full page. The boundary travels in the opaque, operation-scoped token
+        // the shared pager issues, so a `NextToken` this operation never handed out
+        // names no position in this set and is refused rather than resumed from.
         let page_size = usize::try_from(input.max_results.unwrap_or(100)).unwrap_or(100);
-        let after = input.next_token.unwrap_or_default();
-        let (page, next_token) = crate::state::page_of_ids(ids, &after, page_size);
+        let Some((page, next_token)) = crate::state::page_of_ids_from_token(
+            Self::NAME,
+            ids,
+            input.next_token.as_deref(),
+            page_size,
+        ) else {
+            return Err(ListApplicationsErrorModeled::ValidationException(
+                crate::state::invalid_next_token(),
+            )
+            .into());
+        };
         let items: Vec<ApplicationSummary> = page
             .iter()
             .map(|id| {

@@ -84,7 +84,7 @@ async fn active_group(
         "/streamgroups",
         Some(json!({
             "Description": description,
-            "StreamClass": "gen5n_high",
+            "StreamClass": "gen5n_ultra",
             "DefaultApplicationIdentifier": application,
             "LocationConfigurations": configurations,
         })),

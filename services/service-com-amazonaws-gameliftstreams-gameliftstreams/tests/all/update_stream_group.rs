@@ -28,9 +28,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
+use super::application_read_projection::stream_group_fully_active;
 use super::stream_workflow::{
     active_stream_group, application_body, as_label, call, emulator, ready_application, text,
-    PAST_TRANSITION,
 };
 
 /// The capacity settings of `LocationConfiguration` a `LocationState` echoes back
@@ -178,7 +178,7 @@ async fn an_update_persists_every_description_the_model_allows() {
                 "case {case:?}: the id must not change, got {updated}"
             );
             assert_eq!(
-                updated["StreamClass"], "gen5n_high",
+                updated["StreamClass"], "gen5n_ultra",
                 "case {case:?}: the stream class must not change, got {updated}"
             );
             assert_eq!(
@@ -502,7 +502,7 @@ async fn a_group_the_clock_has_not_made_active_refuses_the_update() {
         "/streamgroups",
         Some(json!({
             "Description": "activating-group",
-            "StreamClass": "gen5n_high",
+            "StreamClass": "gen5n_ultra",
             "DefaultApplicationIdentifier": app_arn,
             "LocationConfigurations": [{"LocationName": "us-west-2", "AlwaysOnCapacity": 1}],
         })),
@@ -523,8 +523,8 @@ async fn a_group_the_clock_has_not_made_active_refuses_the_update() {
     // "To update a stream group, it must be in ACTIVE status."
     let (status, got) = call(&router, "PATCH", &path, Some(body.clone())).await;
     assert_eq!(
-        status, 409,
-        "case \"group still ACTIVATING\": expected 409 ConflictException, got {status} {got}"
+        status, 400,
+        "case \"group still ACTIVATING\": expected 400 ValidationException, got {status} {got}"
     );
     let (_, unchanged) = call(&router, "GET", &path, None).await;
     assert_eq!(
@@ -532,8 +532,9 @@ async fn a_group_the_clock_has_not_made_active_refuses_the_update() {
         "case \"group still ACTIVATING\": the refusal must persist nothing, got {unchanged}"
     );
 
-    // Once the clock has made the group ACTIVE, the same request is accepted.
-    std::thread::sleep(PAST_TRANSITION);
+    // Once the clock has made the group ACTIVE, the same request is accepted. Waited
+    // for by polling the group's own status rather than for a span of time.
+    stream_group_fully_active(&router, &group_id, "group now ACTIVE").await;
     let (status, updated) = call(&router, "PATCH", &path, Some(body)).await;
     assert_eq!(
         status, 200,
@@ -576,8 +577,8 @@ async fn an_update_waits_for_a_group_that_is_updating_its_locations() {
     });
     let (status, got) = call(&router, "PATCH", &path, Some(body.clone())).await;
     assert_eq!(
-        status, 409,
-        "case \"group UPDATING_LOCATIONS\": expected 409 ConflictException, got {status} {got}"
+        status, 400,
+        "case \"group UPDATING_LOCATIONS\": expected 400 ValidationException, got {status} {got}"
     );
     let (_, unchanged) = call(&router, "GET", &path, None).await;
     assert_eq!(
@@ -598,8 +599,9 @@ async fn an_update_waits_for_a_group_that_is_updating_its_locations() {
     );
 
     // Once the clock has provisioned the new location, the group is ACTIVE again and
-    // the same request scales that location's capacity.
-    std::thread::sleep(PAST_TRANSITION);
+    // the same request scales that location's capacity. Waited for by polling the
+    // group and its locations rather than for a span of time.
+    stream_group_fully_active(&router, &group_id, "locations settled").await;
     let (status, updated) = call(&router, "PATCH", &path, Some(body)).await;
     assert_eq!(
         status, 200,

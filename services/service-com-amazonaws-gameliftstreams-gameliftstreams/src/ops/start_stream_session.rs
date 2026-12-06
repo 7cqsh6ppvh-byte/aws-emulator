@@ -521,6 +521,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // (`requested_locations` is the same list, read before the
                 // `ClientToken` fingerprint above covered it.)
                 let requested = requested_locations.clone();
+                // A location this group does not hold at all names no place the
+                // stream could ever run, which is the refusal `CreateStreamUrl` words
+                // for the same member, from the one place both reach.
+                let unknown: Vec<String> = requested
+                    .iter()
+                    .filter(|location| !group.has_location(location))
+                    .cloned()
+                    .collect();
+                if !unknown.is_empty() {
+                    return Err(StartStreamSessionErrorModeled::ValidationException(
+                        crate::state::locations_not_in_stream_group(&group.arn, &unknown),
+                    )
+                    .into());
+                }
                 let location = if requested.is_empty() {
                     group
                         .locations
@@ -590,7 +604,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into());
                 }
 
-                let session_id = state.mint_id("ss-");
+                let session_id = state.mint_stream_session_id();
                 let arn =
                     crate::state::stream_session_arn(&region, &group_id, &session_id);
                 let session = crate::state::StreamSession {

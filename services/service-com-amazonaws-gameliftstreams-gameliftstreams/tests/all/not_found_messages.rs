@@ -281,7 +281,7 @@ async fn every_not_found_path_names_the_resolved_arn_and_a_per_request_internal_
             "/streamgroups".to_string(),
             Some(json!({
                 "Description": "group-with-a-missing-application",
-                "StreamClass": "gen5n_high",
+                "StreamClass": "gen5n_ultra",
                 "DefaultApplicationIdentifier": "a-gone",
                 "LocationConfigurations": one_location(),
             })),

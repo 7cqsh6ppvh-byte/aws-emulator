@@ -97,7 +97,7 @@ pub(crate) async fn group_with_locations(
         "/streamgroups",
         Some(json!({
             "Description": description,
-            "StreamClass": "gen5n_high",
+            "StreamClass": "gen5n_ultra",
             "DefaultApplicationIdentifier": application,
             "LocationConfigurations": configurations,
         })),
@@ -541,14 +541,14 @@ async fn a_stream_group_read_reports_the_applications_it_is_associated_with() {
             Some(if with_default {
                 json!({
                     "Description": format!("assoc-group-{index}"),
-                    "StreamClass": "gen5n_high",
+                    "StreamClass": "gen5n_ultra",
                     "DefaultApplicationIdentifier": default_id,
                     "LocationConfigurations": [{"LocationName": REGION, "AlwaysOnCapacity": 1}],
                 })
             } else {
                 json!({
                     "Description": format!("assoc-group-{index}"),
-                    "StreamClass": "gen5n_high",
+                    "StreamClass": "gen5n_ultra",
                     "LocationConfigurations": [{"LocationName": REGION, "AlwaysOnCapacity": 1}],
                 })
             }),

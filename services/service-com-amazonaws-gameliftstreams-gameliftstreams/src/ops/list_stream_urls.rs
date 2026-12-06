@@ -199,8 +199,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.materialize(now);
 
         // "Filters the list to stream URLs that belong to the specified stream
-        // group": a group the store does not hold owns no stream URL, and this
-        // operation models no not-found error, so it reports an empty page.
+        // group": a group the store does not hold owns no stream URL — beyond the
+        // stream URLs it handed out before it was deleted, which name it still and
+        // are reported `REVOKED` — and this operation models no not-found error, so
+        // an identifier nothing matches reports an empty page.
         let group_id = input
             .stream_group_identifier
             .as_deref()
@@ -208,9 +210,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::identifier_id(identifier, crate::state::STREAM_GROUP_RESOURCE)
             });
         let urls: ::std::collections::HashMap<&str, &crate::state::StreamUrl> = state
-            .stream_groups
+            .stream_urls
             .values()
-            .flat_map(|group| group.stream_urls.values())
             .filter(|url| {
                 group_id.as_ref().is_none_or(|id| &url.stream_group_id == id)
                     && input
@@ -223,11 +224,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `MaxResults` is modelled `range 1..100`; a request that names no page size
         // gets a full page. The page boundary is the same shared pager every `List*`
-        // of this service uses, over the stream URL ids.
+        // of this service uses, over the stream URL ids: it travels in an opaque,
+        // operation-scoped token, so a `NextToken` this operation never handed out is
+        // refused rather than resumed from.
         let page_size = usize::try_from(input.max_results.unwrap_or(100)).unwrap_or(100);
-        let after = input.next_token.unwrap_or_default();
         let ids: Vec<String> = urls.keys().map(|id| (*id).to_string()).collect();
-        let (page, next_token) = crate::state::page_of_ids(ids, &after, page_size);
+        let Some((page, next_token)) = crate::state::page_of_ids_from_token(
+            Self::NAME,
+            ids,
+            input.next_token.as_deref(),
+            page_size,
+        ) else {
+            return Err(ListStreamUrlsErrorModeled::ValidationException(
+                crate::state::invalid_next_token(),
+            )
+            .into());
+        };
         let items: Vec<StreamUrlSummary> = page
             .iter()
             .filter_map(|id| urls.get(id.as_str()))

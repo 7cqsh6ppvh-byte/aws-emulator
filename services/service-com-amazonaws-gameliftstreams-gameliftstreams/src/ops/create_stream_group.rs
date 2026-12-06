@@ -327,11 +327,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A `LocationConfiguration` whose capacities this service cannot store is
-        // refused before any of it reaches state. Cloned rather than consumed here
-        // because the `ClientToken` fingerprint below covers these members too.
+        // refused before any of it reaches state — including a capacity that is not a
+        // multiple of what the stream class this request names runs per GPU. Cloned
+        // rather than consumed here because the `ClientToken` fingerprint below covers
+        // these members too.
         let configurations = input.location_configurations.clone().unwrap_or_default();
         for configuration in &configurations {
-            if let Some(message) = crate::state::unstorable_location_configuration(configuration) {
+            if let Some(message) = crate::state::unstorable_location_configuration(
+                configuration,
+                &input.stream_class,
+            ) {
                 return Err(CreateStreamGroupErrorModeled::ValidationException(
                     ValidationException {
                         message: crate::state::with_internal_id(message),
@@ -496,7 +501,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     status_reason: None,
                     associated_applications,
                     sessions: ::std::collections::HashMap::new(),
-                    stream_urls: ::std::collections::HashMap::new(),
                     tags: input.tags.unwrap_or_default(),
                     created_at: now,
                     last_updated_at: now,

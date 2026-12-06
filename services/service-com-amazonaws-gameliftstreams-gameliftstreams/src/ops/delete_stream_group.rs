@@ -219,6 +219,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if group.status == crate::state::STREAM_GROUP_DELETING {
             return Ok(DeleteStreamGroupOutput);
         }
+        // A stream group is deleted only once it has SETTLED: while it is still
+        // provisioning — `ACTIVATING`, or `UPDATING_LOCATIONS` while a location it was
+        // asked to add or release is still settling — the delete is refused with the
+        // modelled client-input error rather than served, so the group survives the
+        // call and the same delete is accepted once it has settled. The refusal is
+        // worded where `UpdateStreamGroup` words the same refusal, and it names the
+        // group by the ARN its `Identifier` resolves to. Nothing is written before
+        // this gate.
+        if !group.is_settled() {
+            return Err(DeleteStreamGroupErrorModeled::ValidationException(
+                crate::state::stream_group_not_settled(&group.arn, &group.status),
+            )
+            .into());
+        }
         let group_arn = group.arn.clone();
 
         // "When you delete a stream group, any application associations referring to

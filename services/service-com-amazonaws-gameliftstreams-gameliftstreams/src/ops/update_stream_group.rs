@@ -303,17 +303,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let configurations = input.location_configurations.unwrap_or_default();
         let mut configured: ::std::collections::HashSet<&str> = ::std::collections::HashSet::new();
         for configuration in &configurations {
-            // A `LocationConfiguration` whose capacities this service cannot store is
-            // refused by the operation that carries it, through the same rule
-            // `CreateStreamGroup` and `AddStreamGroupLocations` apply.
-            if let Some(message) = crate::state::unstorable_location_configuration(configuration) {
-                return Err(UpdateStreamGroupErrorModeled::ValidationException(
-                    ValidationException {
-                        message: crate::state::with_internal_id(message),
-                    },
-                )
-                .into());
-            }
             // One location cannot be given two capacity configurations in one request:
             // the list is modelled `@uniqueItems`, but two items that differ only in
             // their capacities are distinct items naming the same location, and there
@@ -349,22 +338,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // scale the capacity of, or remove this location yet": a group holding any
         // location that is still activating or being removed reports
         // `UPDATING_LOCATIONS`, not `ACTIVE` (`StreamGroup::has_settling_location`), so
-        // an `ACTIVE` group's locations are all provisioned and can be scaled.
+        // an `ACTIVE` group's locations are all provisioned and can be scaled. The
+        // refusal is the modelled client-input error, worded where
+        // `DeleteStreamGroup` words the same refusal, and it names the group by the
+        // ARN its `Identifier` resolves to.
         if group.status != crate::state::STREAM_GROUP_ACTIVE {
-            return Err(UpdateStreamGroupErrorModeled::ConflictException(
-                ConflictException {
-                    message: crate::state::with_internal_id(format!(
-                        "stream group {} is in {} status; UpdateStreamGroup requires {} status",
-                        group.id,
-                        group.status,
-                        crate::state::STREAM_GROUP_ACTIVE
-                    )),
-                },
+            return Err(UpdateStreamGroupErrorModeled::ValidationException(
+                crate::state::stream_group_not_settled(&group.arn, &group.status),
             )
             .into());
         }
         let group_id = group.id.clone();
         let associated_applications = group.associated_applications.clone();
+
+        // A `LocationConfiguration` whose capacities this service cannot store is
+        // refused by the operation that carries it, through the same rule
+        // `CreateStreamGroup` and `AddStreamGroupLocations` apply — including a
+        // capacity that is not a multiple of what this group's stream class runs per
+        // GPU, which is read off the stored record.
+        let stream_class = group.stream_class.clone();
+        for configuration in &configurations {
+            if let Some(message) =
+                crate::state::unstorable_location_configuration(configuration, &stream_class)
+            {
+                return Err(UpdateStreamGroupErrorModeled::ValidationException(
+                    ValidationException {
+                        message: crate::state::with_internal_id(message),
+                    },
+                )
+                .into());
+            }
+        }
 
         // `LocationConfiguration` documentation: "To update the capacity for an existing
         // stream group, call UpdateStreamGroup. To add a new location and specify its

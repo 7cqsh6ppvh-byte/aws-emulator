@@ -207,7 +207,7 @@ pub(crate) async fn stream_group(
         "/streamgroups",
         Some(json!({
             "Description": description,
-            "StreamClass": "gen5n_high",
+            "StreamClass": "gen5n_ultra",
             "DefaultApplicationIdentifier": application,
             "LocationConfigurations": configurations,
         })),
@@ -282,7 +282,14 @@ async fn the_core_streaming_workflow_round_trips_through_state() {
 
     // ---- 2. GetApplication reads the same record back, and the clock has moved
     // it on to READY ----
-    std::thread::sleep(PAST_TRANSITION);
+    // Waited for by polling the application's own status rather than for a span of
+    // time, so the outcome does not depend on how fast the host runs.
+    crate::application_read_projection::application_in_ready_status(
+        &router,
+        &app_id,
+        "the new application",
+    )
+    .await;
     let (status, got) = call(&router, "GET", &format!("/applications/{app_id}"), None).await;
     assert_eq!(
         status, 200,
@@ -328,7 +335,7 @@ async fn the_core_streaming_workflow_round_trips_through_state() {
         "/streamgroups",
         Some(json!({
             "Description": "my-group",
-            "StreamClass": "gen5n_high",
+            "StreamClass": "gen5n_ultra",
             "DefaultApplicationIdentifier": app_arn,
             "LocationConfigurations": [{"LocationName": "us-west-2", "AlwaysOnCapacity": 1}],
         })),
@@ -362,7 +369,7 @@ async fn the_core_streaming_workflow_round_trips_through_state() {
         "CreateStreamGroup: expected the default application's ARN, got {group}"
     );
     assert_eq!(
-        group["StreamClass"], "gen5n_high",
+        group["StreamClass"], "gen5n_ultra",
         "CreateStreamGroup: expected the requested stream class, got {group}"
     );
     assert_eq!(
@@ -407,7 +414,13 @@ async fn the_core_streaming_workflow_round_trips_through_state() {
     );
 
     // ---- 4. The clock makes the group ACTIVE and allocates its always-on capacity
-    std::thread::sleep(PAST_TRANSITION);
+    // Waited for by polling the group's own status rather than for a span of time.
+    crate::application_read_projection::stream_group_fully_active(
+        &router,
+        &group_id,
+        "the new stream group",
+    )
+    .await;
     let (status, got) = call(&router, "GET", &format!("/streamgroups/{group_id}"), None).await;
     assert_eq!(
         status, 200,
@@ -539,7 +552,14 @@ async fn the_core_streaming_workflow_round_trips_through_state() {
     // provisioned and its one stream is free, so "Amazon GameLift Streams is
     // successful in finding capacity for the stream" and the session reaches
     // ACTIVE. ----
-    std::thread::sleep(PAST_TRANSITION);
+    // Waited for by polling the session's own status rather than for a span of time.
+    crate::application_read_projection::poll_until(
+        &router,
+        &session_path,
+        "the placed stream session",
+        |body| body["Status"] == json!("ACTIVE"),
+    )
+    .await;
     let (status, got) = call(&router, "GET", &session_path, None).await;
     assert_eq!(
         status, 200,
@@ -609,7 +629,14 @@ async fn the_core_streaming_workflow_round_trips_through_state() {
         status, 204,
         "TerminateStreamSession (replay): expected 204, got {status}"
     );
-    std::thread::sleep(PAST_TRANSITION);
+    // Waited for by polling the session's own status rather than for a span of time.
+    crate::application_read_projection::poll_until(
+        &router,
+        &second_path,
+        "the terminated stream session",
+        |body| body["Status"] == json!("TERMINATED"),
+    )
+    .await;
     let (_, got) = call(&router, "GET", &second_path, None).await;
     assert_eq!(
         got["Status"], "TERMINATED",
@@ -640,7 +667,13 @@ async fn the_core_streaming_workflow_round_trips_through_state() {
         json!([]),
         "GetApplication after DeleteStreamGroup: the association is gone, got {got}"
     );
-    std::thread::sleep(PAST_TRANSITION);
+    // Waited for by polling for the record's release rather than for a span of time.
+    crate::application_read_projection::poll_until_gone(
+        &router,
+        &format!("/streamgroups/{group_id}"),
+        "the deleted stream group",
+    )
+    .await;
     let (status, got) = call(&router, "GET", &format!("/streamgroups/{group_id}"), None).await;
     assert_eq!(
         status, 404,
@@ -674,7 +707,13 @@ async fn the_core_streaming_workflow_round_trips_through_state() {
         status, 204,
         "DeleteApplication: expected 204, got {status} {body}"
     );
-    std::thread::sleep(PAST_TRANSITION);
+    // Waited for by polling for the record's release rather than for a span of time.
+    crate::application_read_projection::poll_until_gone(
+        &router,
+        &format!("/applications/{app_id}"),
+        "the deleted application",
+    )
+    .await;
     let (status, got) = call(&router, "GET", &format!("/applications/{app_id}"), None).await;
     assert_eq!(
         status, 404,
@@ -870,7 +909,7 @@ async fn a_replayed_client_token_does_not_create_a_second_resource() {
     // CreateStreamGroup.
     let group_body = json!({
         "Description": "token-group",
-        "StreamClass": "gen5n_high",
+        "StreamClass": "gen5n_ultra",
         "DefaultApplicationIdentifier": app_id,
         "LocationConfigurations": [{"LocationName": "us-west-2", "AlwaysOnCapacity": 1}],
         "ClientToken": TOKEN_A,
@@ -888,7 +927,14 @@ async fn a_replayed_client_token_does_not_create_a_second_resource() {
         "case \"CreateStreamGroup replay\": expected one stream group, got {first} and {second}"
     );
     let group_id = text(&first, "/Id", "CreateStreamGroup replay");
-    std::thread::sleep(PAST_TRANSITION);
+    // The stream session below needs a group that can host one: waited for by polling
+    // the group's own status rather than for a span of time.
+    crate::application_read_projection::stream_group_fully_active(
+        &router,
+        &group_id,
+        "CreateStreamGroup replay",
+    )
+    .await;
 
     // StartStreamSession.
     let session_body = json!({
@@ -1093,7 +1139,7 @@ async fn starting_a_session_checks_the_group_and_the_application() {
         "/streamgroups",
         Some(json!({
             "Description": "activating-group",
-            "StreamClass": "gen5n_high",
+            "StreamClass": "gen5n_ultra",
             "DefaultApplicationIdentifier": app_id,
             "LocationConfigurations": [{"LocationName": "us-west-2", "AlwaysOnCapacity": 1}],
         })),
@@ -1113,7 +1159,13 @@ async fn starting_a_session_checks_the_group_and_the_application() {
         "case \"group still ACTIVATING\": expected 409 ConflictException, got {status} {got}"
     );
 
-    std::thread::sleep(PAST_TRANSITION);
+    // Waited for by polling the group's own status rather than for a span of time.
+    crate::application_read_projection::stream_group_fully_active(
+        &router,
+        &group_id,
+        "group now ACTIVE",
+    )
+    .await;
     let (status, got) = call(&router, "POST", &path, Some(session_body)).await;
     assert_eq!(
         status, 201,
@@ -1136,11 +1188,14 @@ async fn starting_a_session_checks_the_group_and_the_application() {
             Some(vec!["us-west-2"]),
             201,
         ),
+        // Every entry of the priority list has to name a location the group holds:
+        // one it does not hold names no place the stream could run, whatever stands
+        // beside it in the list.
         (
-            "first held location of a priority list",
+            "priority list carrying a location the group does not hold",
             app_id.as_str(),
             Some(vec!["us-west-2", "eu-west-1"]),
-            201,
+            400,
         ),
     ];
     for (case, application, locations, expected) in cases {
@@ -1187,7 +1242,7 @@ async fn each_resource_store_is_bounded_by_its_quota() {
             body: |index| {
                 json!({
                     "Description": format!("quota-group-{index}"),
-                    "StreamClass": "gen5n_high",
+                    "StreamClass": "gen5n_ultra",
                 })
             },
             quota: STREAM_GROUP_QUOTA,
@@ -1454,7 +1509,7 @@ async fn a_stream_group_refuses_a_negative_location_capacity() {
             "/streamgroups",
             Some(json!({
                 "Description": "capacity-group",
-                "StreamClass": "gen5n_high",
+                "StreamClass": "gen5n_ultra",
                 "DefaultApplicationIdentifier": app_id,
                 "LocationConfigurations": [configuration],
             })),
@@ -1638,7 +1693,7 @@ async fn every_reported_instant_is_an_epoch_number_at_millisecond_resolution() {
         "/streamgroups",
         Some(json!({
             "Description": "instant-group",
-            "StreamClass": "gen5n_high",
+            "StreamClass": "gen5n_ultra",
             "DefaultApplicationIdentifier": app_arn,
             "LocationConfigurations": [{"LocationName": REGION, "AlwaysOnCapacity": 1}],
         })),
