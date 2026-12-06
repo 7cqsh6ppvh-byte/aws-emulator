@@ -11,7 +11,7 @@
 
 use ::service_com_amazonaws_docdb_amazonrdsv19::state::cluster_data_plane as document_engine;
 
-use document_engine::auth::ScramExchange;
+use document_engine::auth::{CredentialFingerprint, ScramExchange};
 use document_engine::commands::Session as EngineSession;
 
 /// One connection on a cluster's socket.
@@ -21,6 +21,11 @@ pub struct ClusterSession {
     pub(super) connection_id: i64,
     /// Who the session has authenticated as, or `None` for one that has not.
     pub(super) authenticated: Option<String>,
+    /// The credential that ADMITTED this session, which every document command is re-judged
+    /// against ([`super::EndpointFacts::still_admits`]): the credential the control plane
+    /// holds is read on every command, so one it changed while this session was open is in
+    /// force on that session's next command. `None` for a session that has not authenticated.
+    pub(super) admitted_by: Option<CredentialFingerprint>,
     /// The SASL exchange in progress, if any.
     pub(super) exchange: Option<ScramExchange>,
     /// Whether the client asked, when it began the exchange, for the closing empty message to
@@ -43,6 +48,7 @@ impl ClusterSession {
         Self {
             connection_id,
             authenticated: None,
+            admitted_by: None,
             exchange: None,
             skip_empty_exchange: false,
             closing: false,
@@ -50,21 +56,25 @@ impl ClusterSession {
         }
     }
 
-    /// Record that this connection authenticated as `username`, and open the command layer's
-    /// session for it.
-    pub(super) fn admit(&mut self, username: &str) {
+    /// Record that this connection authenticated as `username` against the credential
+    /// `admitted_by`, and open the command layer's session for it.
+    pub(super) fn admit(&mut self, username: &str, admitted_by: CredentialFingerprint) {
         self.authenticated = Some(username.to_string());
+        self.admitted_by = Some(admitted_by);
         self.served = Some(EngineSession::authenticated_as(
             self.connection_id,
             username,
+            admitted_by,
         ));
     }
 
-    /// Forget who this connection is, which `logout` does: the cursors of the session it held
-    /// go with it, and the next document command meets the same refusal an unauthenticated
-    /// connection does.
+    /// Forget who this connection is, which `logout` does and a credential that superseded the
+    /// one this session was admitted by does too: the cursors of the session it held go with
+    /// it, and the next document command meets the same refusal an unauthenticated connection
+    /// does — so a client may authenticate again with the credential now in force.
     pub(super) fn forget(&mut self) {
         self.authenticated = None;
+        self.admitted_by = None;
         self.exchange = None;
         self.served = None;
     }

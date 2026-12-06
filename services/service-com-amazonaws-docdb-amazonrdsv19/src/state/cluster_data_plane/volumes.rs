@@ -68,6 +68,18 @@ impl ClusterDocuments {
         self.storage(resource_id).credentials = credentials;
     }
 
+    /// Record the credential of the master user `username` with `password` on the cluster
+    /// `resource_id`, which is what a modify carrying a master password does.
+    ///
+    /// The credential already held is left IN FORCE when it is this same user's and password's
+    /// ([`super::auth::recorded`]), because a credential is superseded by a change to who it
+    /// authenticates and by nothing else — and every session open on the cluster's endpoints is
+    /// judged by the credential in force on its next command ([`super::commands`]).
+    pub fn record_master_credential(&mut self, resource_id: &str, username: &str, password: &str) {
+        let recorded = super::auth::recorded(self.credentials(resource_id), username, password);
+        self.set_credentials(resource_id, Some(recorded));
+    }
+
     /// The credential the cluster's endpoints authenticate a client against.
     #[must_use]
     pub fn credentials(&self, resource_id: &str) -> Option<ScramCredentials> {

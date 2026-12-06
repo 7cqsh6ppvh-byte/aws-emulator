@@ -104,6 +104,43 @@ pub struct ScramCredentials {
     sha_256: MechanismCredential,
 }
 
+/// What a session records of the credential that ADMITTED it, so every later command can ask
+/// whether that credential is still the one its endpoint holds
+/// ([`super::commands::EndpointFacts::still_admits`]).
+///
+/// A digest rather than the credential itself: it is a value a connection may keep and compare,
+/// and neither the password nor the keys a proof is checked against can be read back out of it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct CredentialFingerprint([u8; 32]);
+
+/// Written by hand rather than derived, so nothing that formats a session can print a value
+/// derived from the master password.
+impl std::fmt::Debug for CredentialFingerprint {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("CredentialFingerprint(<redacted>)")
+    }
+}
+
+/// The credential an endpoint holds once the user `username` with `password` is recorded on it:
+/// the one it already holds when that is this same user's and password's credential, and a
+/// freshly salted one otherwise.
+///
+/// Re-recording an unchanged master user therefore leaves the credential every open session was
+/// admitted by IN FORCE, while a changed user or password supersedes it — which is what decides
+/// whether those sessions are still served, because a command is judged by the credential the
+/// control plane holds at the time of that command ([`super::commands`]).
+#[must_use]
+pub fn recorded(
+    held: Option<ScramCredentials>,
+    username: &str,
+    password: &str,
+) -> ScramCredentials {
+    match held {
+        Some(held) if held.authenticates(username, password) => held,
+        _ => ScramCredentials::derive(username, password),
+    }
+}
+
 impl ScramCredentials {
     /// The credentials of the master user `username` with `password`, salted freshly.
     ///
@@ -111,20 +148,13 @@ impl ScramCredentials {
     /// which the password cannot be recovered.
     #[must_use]
     pub fn derive(username: &str, password: &str) -> Self {
-        // The SCRAM-SHA-1 mechanism salts the hex MD5 digest of `<user>:mongo:<password>`,
-        // which is the password form the engine's own SCRAM-SHA-1 credential is built from.
-        let sha_1_password = {
-            use ::md5::Digest;
-            let digest = ::md5::Md5::digest(format!("{username}:mongo:{password}").as_bytes());
-            ::hex::encode(digest)
-        };
         // SCRAM-SHA-256 salts the password itself, prepared with SASLprep (RFC 4013). Every
         // `MasterUserPassword` this service accepts is printable ASCII
         // (`crate::state::validate_master_user_password`), which SASLprep maps to itself, so
         // the prepared form is the value as given.
         Self {
             username: username.to_string(),
-            sha_1: MechanismCredential::derive_sha_1(&sha_1_password),
+            sha_1: MechanismCredential::derive_sha_1(&sha_1_password(username, password)),
             sha_256: MechanismCredential::derive_sha_256(password),
         }
     }
@@ -134,43 +164,97 @@ impl ScramCredentials {
     pub fn username(&self) -> &str {
         &self.username
     }
+
+    /// Whether these are the credentials OF the user `username` with `password`: the same name,
+    /// and each mechanism's stored key the one that password derives at the salt and iteration
+    /// count this credential already carries.
+    ///
+    /// What asks it is a control-plane call that RE-RECORDS a master user on a cluster that
+    /// already holds a credential ([`recorded`]): one naming the password in force changes
+    /// nothing, and one naming another password supersedes it.
+    #[must_use]
+    pub fn authenticates(&self, username: &str, password: &str) -> bool {
+        self.username == username
+            && self.sha_1.is_sha_1_of(&sha_1_password(username, password))
+            && self.sha_256.is_sha_256_of(password)
+    }
+
+    /// What a session records of this credential so a later command can tell it apart from one
+    /// that superseded it ([`CredentialFingerprint`]).
+    #[must_use]
+    pub fn fingerprint(&self) -> CredentialFingerprint {
+        let mut material = Vec::new();
+        material.extend_from_slice(self.username.as_bytes());
+        for mechanism in [&self.sha_1, &self.sha_256] {
+            material.push(0);
+            material.extend_from_slice(&mechanism.salt);
+            material.push(0);
+            material.extend_from_slice(&mechanism.stored_key);
+        }
+        let mut digest = [0u8; 32];
+        digest.copy_from_slice(&sha_256(&material));
+        CredentialFingerprint(digest)
+    }
+}
+
+/// The password form the SCRAM-SHA-1 mechanism salts: the hex MD5 digest of
+/// `<user>:mongo:<password>`, which is the form the engine's own SCRAM-SHA-1 credential is
+/// built from.
+fn sha_1_password(username: &str, password: &str) -> String {
+    use ::md5::Digest;
+    let digest = ::md5::Md5::digest(format!("{username}:mongo:{password}").as_bytes());
+    ::hex::encode(digest)
 }
 
 impl MechanismCredential {
     fn derive_sha_1(password: &str) -> Self {
-        let salt = random_bytes(SALT_BYTES);
+        Self::sha_1_at(password, random_bytes(SALT_BYTES), SHA_1_ITERATIONS)
+    }
+
+    fn derive_sha_256(password: &str) -> Self {
+        Self::sha_256_at(password, random_bytes(SALT_BYTES), SHA_256_ITERATIONS)
+    }
+
+    /// The SHA-1 credential of `password` at a GIVEN salt and iteration count, which is what
+    /// both deriving a fresh one and re-deriving a stored one to compare against go through.
+    fn sha_1_at(password: &str, salt: Vec<u8>, iterations: u32) -> Self {
         let mut salted = [0u8; 20];
-        ::pbkdf2::pbkdf2_hmac::<::sha1::Sha1>(
-            password.as_bytes(),
-            &salt,
-            SHA_1_ITERATIONS,
-            &mut salted,
-        );
+        ::pbkdf2::pbkdf2_hmac::<::sha1::Sha1>(password.as_bytes(), &salt, iterations, &mut salted);
         let client_key = hmac_sha_1(&salted, b"Client Key");
         Self {
             salt,
-            iterations: SHA_1_ITERATIONS,
+            iterations,
             stored_key: sha_1(&client_key),
             server_key: hmac_sha_1(&salted, b"Server Key"),
         }
     }
 
-    fn derive_sha_256(password: &str) -> Self {
-        let salt = random_bytes(SALT_BYTES);
+    /// The SHA-256 credential of `password` at a given salt and iteration count.
+    fn sha_256_at(password: &str, salt: Vec<u8>, iterations: u32) -> Self {
         let mut salted = [0u8; 32];
         ::pbkdf2::pbkdf2_hmac::<::sha2::Sha256>(
             password.as_bytes(),
             &salt,
-            SHA_256_ITERATIONS,
+            iterations,
             &mut salted,
         );
         let client_key = hmac_sha_256(&salted, b"Client Key");
         Self {
             salt,
-            iterations: SHA_256_ITERATIONS,
+            iterations,
             stored_key: sha_256(&client_key),
             server_key: hmac_sha_256(&salted, b"Server Key"),
         }
+    }
+
+    /// Whether this SHA-1 credential is the one `password` derives at the salt it carries.
+    fn is_sha_1_of(&self, password: &str) -> bool {
+        Self::sha_1_at(password, self.salt.clone(), self.iterations).stored_key == self.stored_key
+    }
+
+    /// Whether this SHA-256 credential is the one `password` derives at the salt it carries.
+    fn is_sha_256_of(&self, password: &str) -> bool {
+        Self::sha_256_at(password, self.salt.clone(), self.iterations).stored_key == self.stored_key
     }
 }
 

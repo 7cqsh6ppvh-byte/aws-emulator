@@ -575,20 +575,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A new `MasterUserPassword` replaces the credential a client of this cluster's
         // ENDPOINTS authenticates with, which is held with the cluster's documents under its
         // immutable resource id (`docdb::cluster_data_plane::volumes`) — so a login after this
-        // modify is checked against the new password and no longer against the old one. The
-        // password itself is not stored. The DocumentDB store is held and the shared storage
-        // taken second, the order its doc fixes.
+        // modify is checked against the new password and no longer against the old one, and a
+        // session already open is refused on its next command, because the credential is one of
+        // the facts a command is judged by. A modify naming the password already in force
+        // changes neither. The password itself is not stored. The DocumentDB store is held and
+        // the shared storage taken second, the order its doc fixes.
         if let (Some(username), Some(password)) = (
             stored.master_username.as_deref(),
             input.master_user_password.as_deref(),
         ) {
             if let Some(documents) = docdb::ClusterDocuments::of(&*self.engine) {
-                documents.lock().set_credentials(
-                    &stored.resource_id,
-                    Some(docdb::cluster_data_plane::auth::ScramCredentials::derive(
-                        username, password,
-                    )),
-                );
+                documents
+                    .lock()
+                    .record_master_credential(&stored.resource_id, username, password);
             }
         }
         // A `Port` this modify MOVED moves the address a client composes from the published

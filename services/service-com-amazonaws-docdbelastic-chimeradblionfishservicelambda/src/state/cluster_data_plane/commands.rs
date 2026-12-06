@@ -14,7 +14,8 @@
 //!   (`SCRAM-SHA-1`) and reports a sharded topology, because an elastic cluster distributes a
 //!   collection over its shards;
 //! * the AUTHORIZATION gate: a command outside the handshake is answered for a session that
-//!   has not authenticated with this engine's own `AuthorizationFailed`;
+//!   has not authenticated, or that the credential the cluster holds NOW does not admit, with
+//!   this engine's own `AuthorizationFailed`;
 //! * SHARDING: `shardCollection`, and the rules every document written to a sharded collection
 //!   holds to — that it carries that collection's shard key, that an upsert is targeted by it
 //!   and that it is never altered ([`super::sharding`]).
@@ -23,7 +24,9 @@
 //! rather than captured when the connection was accepted ([`super::ClusterSocket::facts`]), so
 //! a change the control plane makes while a session is open — the cluster stopped, the
 //! administrator's password changed, the cluster deleted — is in force on the next command
-//! that session sends.
+//! that session sends. The CREDENTIAL is one of those facts: a session is authorized by the
+//! one the cluster holds at the time of each command, not by the one it presented when it
+//! connected.
 //!
 //! LOCK ORDER inside one command: the control-plane store first (the facts), then this
 //! cluster's shard keys, then its documents. Nothing here takes them the other way round.
@@ -31,7 +34,7 @@
 use ::bson::{Bson, Document};
 use ::service_com_amazonaws_docdb_amazonrdsv19::state::cluster_data_plane as document_engine;
 
-use document_engine::auth::{self, AuthFailure, ScramCredentials, ScramExchange};
+use document_engine::auth::{self, AuthFailure, ScramExchange};
 use document_engine::commands as engine_commands;
 use document_engine::documents;
 use document_engine::query;
@@ -135,9 +138,15 @@ fn run(
             _ => Ok(Document::new()),
         };
     }
-    // The cluster authorizes nothing for a connection that presented no credential: the
-    // document commands below are reached only by a session that completed the exchange.
-    if !session.is_authenticated() {
+    // The cluster authorizes nothing for a connection that presented no credential, and
+    // nothing for one the credential the cluster holds NOW does not admit: the credential is
+    // read from the control-plane store on every command like every other fact below, so a
+    // change the control plane made while this session was open — the administrator's password
+    // changed, or the authentication type switched to one this emulator holds no password for
+    // — is in force on this command. Such a session is forgotten, so its client may
+    // authenticate again with the credential now in force.
+    if !session.is_authenticated() || !facts.still_admits(session.admitted_by) {
+        session.forget();
         return Err(refusal::authorization_failed());
     }
     // A command outside the handshake is served only while the cluster is up: one still being
@@ -491,18 +500,21 @@ fn sasl_continue(
     if let Some(user) = authenticated {
         // The proof holds for the credential this cluster stores; the NAME the client used has
         // to be the cluster's administrator too, which is what this check is.
-        let administrator = facts
-            .credentials
-            .as_ref()
-            .map(ScramCredentials::username)
-            .unwrap_or_default();
-        if user != administrator {
+        let Some(credentials) = facts.credentials.as_ref() else {
+            return Err(failed_to_authenticate(
+                session,
+                refusal::authentication_failed(),
+            ));
+        };
+        if user != credentials.username() {
             return Err(failed_to_authenticate(
                 session,
                 refusal::authentication_failed(),
             ));
         }
-        session.admit(&user);
+        // The credential the proof held against is what ADMITTED this session, and what every
+        // document command of it is re-judged against.
+        session.admit(&user, credentials.fingerprint());
     }
     if !done {
         session.exchange = Some(exchange);

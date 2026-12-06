@@ -155,16 +155,24 @@ impl ClusterStorage {
 /// administrator's name and the password the control plane holds, and `None` for a cluster
 /// whose `authType` names a secret instead of carrying one ([`AUTH_PLAIN_TEXT`]).
 ///
+/// `held` is the credential that endpoint holds already, which a cluster being created has
+/// none of: one the control plane still names the administrator and password OF is left in
+/// force rather than salted afresh, because a credential is superseded by a change to WHO it
+/// authenticates and by nothing else — and every session open on the endpoint is judged by the
+/// credential in force on its next command ([`commands`]).
+///
 /// The password is used only here: what the storage keeps is the salted, digested form, from
 /// which the password cannot be recovered.
 #[must_use]
 pub fn credentials_for(
+    held: Option<ScramCredentials>,
     auth_type: &str,
     admin_user_name: &str,
     admin_user_password: &str,
 ) -> Option<ScramCredentials> {
     match auth_type.eq_ignore_ascii_case(AUTH_PLAIN_TEXT) {
-        true => Some(ScramCredentials::derive(
+        true => Some(document_engine::auth::recorded(
+            held,
             admin_user_name,
             admin_user_password,
         )),
@@ -442,6 +450,7 @@ pub async fn open_cluster_plane<Eng: Send + Sync + 'static>(
 ) -> Option<ClusterDataPlane> {
     let storage = ClusterStorage::default();
     storage.set_credentials(credentials_for(
+        None,
         auth_type,
         admin_user_name,
         admin_user_password,
@@ -455,13 +464,15 @@ pub async fn open_cluster_plane<Eng: Send + Sync + 'static>(
     open_cluster_data_plane(engine_handle, facts, storage).await
 }
 
-/// Re-derive the credential the cluster `cluster_arn` authenticates a session against, from
-/// the administrator name and password its record holds NOW.
+/// Re-record the credential the cluster `cluster_arn` authenticates a session against, from
+/// the administrator name, password and authentication type its record holds NOW.
 ///
 /// What needs it is `UpdateCluster`: a changed `adminUserPassword` is the password a later
 /// session has to present, and a changed `authType` decides whether there is a password to
 /// present at all. Sessions already open are judged by the credential on their next command,
-/// because the facts are read per command.
+/// because the facts are read per command — so a credential the record still names is left in
+/// force rather than salted afresh ([`credentials_for`]): an update that changed something else
+/// about the cluster is not a change of who may read its documents.
 pub fn refresh_credentials(
     store: &super::ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState,
     cluster_arn: &str,
@@ -472,9 +483,12 @@ pub fn refresh_credentials(
     let Some(record) = store.clusters.get(cluster_arn) else {
         return;
     };
-    plane.storage().set_credentials(credentials_for(
+    let storage = plane.storage();
+    let recorded = credentials_for(
+        storage.credentials(),
         &record.auth_type,
         &record.admin_user_name,
         &record.admin_user_password,
-    ));
+    );
+    storage.set_credentials(recorded);
 }

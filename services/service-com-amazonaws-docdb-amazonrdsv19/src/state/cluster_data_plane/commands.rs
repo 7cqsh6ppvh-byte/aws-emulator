@@ -13,7 +13,10 @@
 //! Every fact a command is judged by is read from the control-plane STORE on each command
 //! rather than captured when the connection was accepted ([`Session::facts`]), so a change
 //! the control plane makes while a session is open — a failover moving the writer role, the
-//! instance deleted — is in force on the next command that session sends.
+//! master user's password changed, the instance deleted — is in force on the next command that
+//! session sends. The credential is one of those facts: a session is authorized by the one the
+//! control plane holds at the time of each command ([`EndpointFacts::still_admits`]), not by
+//! the one it presented when it connected.
 //!
 //! A command this endpoint does not serve is answered with the engine's own
 //! `CommandNotFound` ([`super::fault::command_not_found`]), never with an empty success: a
@@ -24,7 +27,7 @@ use std::collections::BTreeMap;
 
 use ::bson::{Bson, Document};
 
-use super::auth::{self, ScramCredentials, ScramExchange};
+use super::auth::{self, CredentialFingerprint, ScramCredentials, ScramExchange};
 use super::documents::{self, IndexSpec};
 use super::fault::{self, WireFault};
 use super::query;
@@ -125,6 +128,26 @@ pub struct EndpointFacts {
     pub credentials: Option<ScramCredentials>,
 }
 
+impl EndpointFacts {
+    /// Whether the credential this endpoint holds NOW is the one a session was admitted by.
+    ///
+    /// A session is authorized by the credential the control plane holds at the time of each
+    /// command, not by the one it presented when it connected: a cluster whose master password
+    /// changed under an open session no longer holds the credential that admitted it, and one
+    /// that holds no credential at all admits nobody — so that session's next command is
+    /// refused as any unauthorized one is.
+    #[must_use]
+    pub fn still_admits(&self, admitted_by: Option<CredentialFingerprint>) -> bool {
+        match admitted_by {
+            Some(admitted_by) => self
+                .credentials
+                .as_ref()
+                .is_some_and(|held| held.fingerprint() == admitted_by),
+            None => false,
+        }
+    }
+}
+
 /// One cursor a session holds open: the documents of one read it has not yet handed over.
 #[derive(Debug)]
 struct Cursor {
@@ -138,6 +161,10 @@ pub struct Session {
     connection_id: i64,
     /// Who the session has authenticated as, or `None` for one that has not.
     authenticated: Option<String>,
+    /// The credential that ADMITTED this session, which every command outside the handshake is
+    /// re-judged against ([`EndpointFacts::still_admits`]). `None` for a session that has not
+    /// authenticated.
+    admitted_by: Option<CredentialFingerprint>,
     /// The SASL exchange in progress, if any.
     exchange: Option<ScramExchange>,
     /// The cursors this connection holds, by id.
@@ -170,6 +197,7 @@ impl Session {
         Self {
             connection_id,
             authenticated: None,
+            admitted_by: None,
             exchange: None,
             cursors: BTreeMap::new(),
             next_cursor_id: 1,
@@ -187,12 +215,29 @@ impl Session {
     /// authenticated, so the gate below is the same single rule for both — a command outside
     /// the handshake is served only to a session that presented the endpoint's credential, and
     /// no caller can produce one by any other route.
+    ///
+    /// `admitted_by` is the credential that exchange held against, which every command of this
+    /// session is re-judged against as well ([`EndpointFacts::still_admits`]): the endpoint's
+    /// own layer reads it off the credential it authenticated the client with.
     #[must_use]
-    pub fn authenticated_as(connection_id: i64, username: &str) -> Self {
+    pub fn authenticated_as(
+        connection_id: i64,
+        username: &str,
+        admitted_by: CredentialFingerprint,
+    ) -> Self {
         Self {
             authenticated: Some(username.to_string()),
+            admitted_by: Some(admitted_by),
             ..Self::new(connection_id)
         }
+    }
+
+    /// Forget who this connection is: the next command outside the handshake meets the same
+    /// refusal an unauthenticated connection does, and the client may authenticate again.
+    fn forget(&mut self) {
+        self.authenticated = None;
+        self.admitted_by = None;
+        self.exchange = None;
     }
 }
 
@@ -270,6 +315,16 @@ fn run(
         if session.authenticated.is_none() {
             return Err(fault::unauthorized(name));
         }
+        // And the credential it authenticated with, re-judged HERE rather than trusted from
+        // the exchange: the credential is read from the control-plane store on every command
+        // like every other fact, so a master password the control plane changed while this
+        // session was open is in force on this command. A session the endpoint's credential no
+        // longer admits is forgotten, so the client may authenticate again with the credential
+        // now in force.
+        if !facts.still_admits(session.admitted_by) {
+            session.forget();
+            return Err(fault::unauthorized(name));
+        }
         // A command that is not part of the handshake is served only once the resource behind
         // this endpoint is serving: one still being created has no engine to answer out of
         // yet, and a cluster endpoint has none until the member it writes through has one.
@@ -300,8 +355,7 @@ fn run(
         "saslStart" => sasl_start(session, facts, command),
         "saslContinue" => sasl_continue(session, facts, command),
         "logout" => {
-            session.authenticated = None;
-            session.exchange = None;
+            session.forget();
             Ok(Document::new())
         }
         // A driver ends the logical sessions it opened when it closes. This endpoint keeps no
@@ -498,6 +552,9 @@ fn sasl_continue(
             session.exchange = None;
             return Err(fault::authentication_failed());
         }
+        // The credential the proof held against is what this session was admitted by, and what
+        // every later command is re-judged against.
+        session.admitted_by = facts.credentials.as_ref().map(ScramCredentials::fingerprint);
         session.authenticated = Some(user);
     }
     if done {

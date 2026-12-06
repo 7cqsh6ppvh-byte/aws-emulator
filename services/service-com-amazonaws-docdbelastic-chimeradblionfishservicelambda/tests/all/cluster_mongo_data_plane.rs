@@ -29,19 +29,19 @@ use ::tokio::net::TcpStream;
 const REGION: &str = "eu-west-2";
 
 /// The administrator a cluster under test is created with.
-const ADMIN_USER: &str = "clusteradmin";
+pub(crate) const ADMIN_USER: &str = "clusteradmin";
 
 /// Its password, which only this suite and the credential derived from it ever see.
-const ADMIN_PASSWORD: &str = "a-Secret-99";
+pub(crate) const ADMIN_PASSWORD: &str = "a-Secret-99";
 
 /// `OP_MSG`, the message a driver sends every command in.
 const OP_MSG: i32 = 2013;
 
 /// The mechanism an elastic cluster authenticates a client with.
-const SCRAM_SHA_1: &str = "SCRAM-SHA-1";
+pub(crate) const SCRAM_SHA_1: &str = "SCRAM-SHA-1";
 
 /// One emulator: the shared engine plus a router carrying only this service.
-struct Emulator {
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
     /// The ONE shared engine the service was built on, so the suite can reach the register of
     /// the data planes this emulator serves in process — where a client that can open no host
@@ -50,7 +50,7 @@ struct Emulator {
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // These tests exercise handler and data-plane behaviour, not SigV4 verification.
@@ -64,7 +64,7 @@ impl Emulator {
     }
 
     /// Send one request and return its status and parsed JSON body.
-    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    pub(crate) async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
         let payload = body.map(|body| body.to_string()).unwrap_or_default();
         let request = ::http::Request::builder()
             .method(method)
@@ -96,7 +96,13 @@ impl Emulator {
     }
 
     /// Create one cluster and answer the `cluster` the create reported.
-    async fn create_cluster(&self, case: &str, name: &str, admin: &str, password: &str) -> Value {
+    pub(crate) async fn create_cluster(
+        &self,
+        case: &str,
+        name: &str,
+        admin: &str,
+        password: &str,
+    ) -> Value {
         let (status, body) = self
             .call(
                 "POST",
@@ -121,7 +127,7 @@ impl Emulator {
     }
 
     /// Read one cluster back, as a client polling for it does.
-    async fn get_cluster(&self, case: &str, cluster_arn: &str) -> Value {
+    pub(crate) async fn get_cluster(&self, case: &str, cluster_arn: &str) -> Value {
         let (status, body) = self
             .call("GET", &format!("/cluster/{}", label(cluster_arn)), None)
             .await;
@@ -137,7 +143,7 @@ impl Emulator {
 
 /// Percent-encode one `@httpLabel` value the way an AWS SDK does: a label is a single path
 /// segment and an ARN carries both `:` and `/`, so neither may survive raw.
-fn label(value: &str) -> String {
+pub(crate) fn label(value: &str) -> String {
     value
         .bytes()
         .map(|byte| match byte {
@@ -150,7 +156,7 @@ fn label(value: &str) -> String {
 }
 
 /// One member of a cluster projection, as a string.
-fn member(case: &str, cluster: &Value, name: &str) -> String {
+pub(crate) fn member(case: &str, cluster: &Value, name: &str) -> String {
     cluster
         .get(name)
         .and_then(Value::as_str)
@@ -180,7 +186,7 @@ trait Transport: ::tokio::io::AsyncRead + ::tokio::io::AsyncWrite + Unpin + Send
 impl<T: ::tokio::io::AsyncRead + ::tokio::io::AsyncWrite + Unpin + Send> Transport for T {}
 
 /// One client session on a cluster's endpoint.
-struct Session {
+pub(crate) struct Session {
     stream: Stream,
     request_id: i32,
 }
@@ -195,7 +201,7 @@ impl Session {
     /// host socket — the code of a function attached to the cluster's virtual private cloud,
     /// which is the vantage point such an endpoint is reachable from — reaches the same server
     /// at the same address.
-    async fn open(emulator: &Emulator, case: &str, endpoint: &str) -> Self {
+    pub(crate) async fn open(emulator: &Emulator, case: &str, endpoint: &str) -> Self {
         let (host, port) = host_and_port(case, endpoint);
         let planes = ::service_common::dialable_data_planes::DialablePlanes::of(&*emulator.engine)
             .expect("the engine vends the register of served data planes");
@@ -251,7 +257,12 @@ impl Session {
 
     /// Send one command as an `OP_MSG`, the form every command of a driver travels in, and read
     /// the reply document.
-    async fn command(&mut self, case: &str, database: &str, command: Document) -> Document {
+    pub(crate) async fn command(
+        &mut self,
+        case: &str,
+        database: &str,
+        command: Document,
+    ) -> Document {
         let mut command = command;
         command.insert("$db".to_string(), database);
         let mut body: Vec<u8> = Vec::new();
@@ -333,7 +344,7 @@ impl Session {
 
     /// Authenticate as `username` with `password` over `mechanism`, the exchange a driver runs,
     /// and answer the reply of its last step.
-    async fn authenticate(
+    pub(crate) async fn authenticate(
         &mut self,
         case: &str,
         mechanism: &str,
@@ -451,7 +462,7 @@ fn hmac_sha_1(key: &[u8], data: &[u8]) -> Vec<u8> {
 }
 
 /// The `ok` of a reply, which every reply carries.
-fn ok(reply: &Document) -> f64 {
+pub(crate) fn ok(reply: &Document) -> f64 {
     match reply.get("ok") {
         Some(Bson::Double(value)) => *value,
         Some(Bson::Int32(value)) => f64::from(*value),
@@ -461,14 +472,14 @@ fn ok(reply: &Document) -> f64 {
 }
 
 /// The `code` of a refusal.
-fn code(reply: &Document) -> i32 {
+pub(crate) fn code(reply: &Document) -> i32 {
     reply
         .get_i32("code")
         .unwrap_or_else(|_| panic!("expected a refusal carrying a code, got {reply:?}"))
 }
 
 /// The `errmsg` of a refusal.
-fn errmsg(reply: &Document) -> String {
+pub(crate) fn errmsg(reply: &Document) -> String {
     reply
         .get_str("errmsg")
         .unwrap_or_else(|_| panic!("expected a refusal carrying an errmsg, got {reply:?}"))
@@ -476,7 +487,7 @@ fn errmsg(reply: &Document) -> String {
 }
 
 /// The documents the first batch of a cursor reply carries.
-fn first_batch(case: &str, reply: &Document) -> Vec<Document> {
+pub(crate) fn first_batch(case: &str, reply: &Document) -> Vec<Document> {
     let cursor = reply
         .get_document("cursor")
         .unwrap_or_else(|_| panic!("case {case}: a read answers a cursor, got {reply:?}"));
