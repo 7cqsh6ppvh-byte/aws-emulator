@@ -31,7 +31,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
-use crate::wire::{at, call_in_region, emulator, ok_in_region, REGISTRY_ID};
+use crate::wire::{
+    at, call_in_region, dialled_repository_uri, emulator, ok_in_region, REGISTRY_ID,
+};
 
 /// The Regions this grid spans: five, of four partitions, and in no sorted order — the
 /// registry a repository belongs to is the one its call was signed for, and its Region is
@@ -75,19 +77,6 @@ struct Reported {
     repository: String,
 }
 
-/// Read `uri` as a container client does: split it at the first `/` — the authority it dials
-/// ahead of that `/`, the repository it asks for after it.
-fn published_address(case: &str, uri: &str) -> (String, String) {
-    let (authority, repository) = uri.split_once('/').unwrap_or_else(|| {
-        panic!("case {case:?}: expected <authority>/<repository>, got {uri:?}")
-    });
-    assert!(
-        !authority.is_empty(),
-        "case {case:?}: expected an address ahead of the path, got {uri:?}"
-    );
-    (authority.to_string(), repository.to_string())
-}
-
 /// The Region a repository ARN names: its fourth field, as the member documents the layout
 /// ("the `arn:aws:ecr` namespace, followed by the region of the repository, Amazon Web
 /// Services account ID of the repository owner, repository namespace, and repository name").
@@ -107,7 +96,7 @@ fn reported_address(case: &str, body: &Value, pointer: &str) -> Reported {
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: expected a repositoryUri, got {body}"))
         .to_string();
-    let (authority, repository) = published_address(case, &uri);
+    let (authority, repository) = dialled_repository_uri(case, &uri);
 
     let registry_id = at(body, &format!("{pointer}/registryId"));
     let registry_id = registry_id

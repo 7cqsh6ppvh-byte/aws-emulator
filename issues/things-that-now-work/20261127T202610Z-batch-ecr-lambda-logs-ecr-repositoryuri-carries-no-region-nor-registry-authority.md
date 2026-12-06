@@ -50,3 +50,22 @@ No status, error code or error message divergence is involved: the earlier refus
    -> AWS: 200; the new repository's repositoryUri is `<registryId>.dkr.ecr.<regionB>.<dns-suffix>/N`, which differs from the region-A value, and its ARN names region B.
    -> Emulator: 200, but repositoryUri is byte-identical to the region-A value (`<host>:<port>/N`), so the two region-scoped repositories share the one addressable identity.
 5. Re-replay check batch__ecr__lambda__logs.refarch-batch-repository-name-collision-rejected to confirm the fix.
+
+## Resolution
+The collapse this check tripped on is gone: each Region's registry is served at a socket of its
+own (`services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/src/state/registry_socket.rs`),
+and `repositoryUri` is that registry's own authority with the repository's name as the path
+(`src/state/registry_address.rs`), so one name held in two Regions is published at two different
+addresses, each resolving back to exactly one Region (`state::registry_region_served_at`), beside
+two different ARNs. The check replays clean, and the rule is pinned over estates of two, three and
+five Regions by
+`tests/all/repository_identity_in_every_region.rs`.
+
+One half of this report's expected value is DECLINED by design: the authority is not spelled
+`<registryId>.dkr.ecr.<region>.<dns-suffix>` and does carry a port. A name in a zone AWS serves
+resolves at genuine Amazon ECR, so announcing one would send the next `docker push` out of the
+emulated environment carrying the credential its `docker login` was issued with, and a composed
+name under the loopback zone resolves nowhere for a stock resolver. What is published is therefore
+the address this emulator really answers that registry at, and the registry identity the labels
+would carry is reported beside it on the same response — `registryId` for the owning account and
+the Region of `repositoryArn` — which is what a consumer reads back.

@@ -149,6 +149,23 @@ pub fn assert_published_registry_authority(case: &str, authority: &str) {
     );
 }
 
+/// Read a reported `repositoryUri` the way a container client does: split it at the FIRST `/`
+/// into the authority it DIALS and the repository it then asks for, or panic naming the case and
+/// a value carrying no path at all.
+///
+/// One reading for every suite that follows the value, so two suites cannot disagree on how a
+/// client splits it.
+pub fn dialled_repository_uri(case: &str, uri: &str) -> (String, String) {
+    let (authority, repository) = uri
+        .split_once('/')
+        .unwrap_or_else(|| panic!("case {case:?}: expected <authority>/<repository>, got {uri:?}"));
+    assert!(
+        !authority.is_empty(),
+        "case {case:?}: expected an address ahead of the path, got {uri:?}"
+    );
+    (authority.to_string(), repository.to_string())
+}
+
 /// The URI Amazon ECR reports for the repository `name` held by the registry this account owns
 /// in `region` (`Repository$repositoryUri`: "The URI for the repository. You can use this URI
 /// for container image `push` and `pull` operations"): the authority that registry is published
