@@ -148,17 +148,26 @@ pub(crate) fn reported_options(answer: &Answer) -> Vec<(String, String, String, 
 /// an option is identified by — the order [`overridden_options`] answers in,
 /// because a resolved configuration set lists the platform catalogue's options
 /// in the catalogue's own order rather than in the order a request wrote them.
+///
+/// A row that names no `ResourceName` of its own is expected back on the
+/// resource of the environment stack its option is set on ([`bound_resource`]),
+/// which is what a read of a configuration set reports for it.
 pub(crate) fn expected_options(
     settings: &[(&str, &str, &str, &str)],
 ) -> Vec<(String, String, String, String)> {
     let mut expected: Vec<(String, String, String, String)> = settings
         .iter()
         .map(|(namespace, option_name, value, resource_name)| {
+            let on = if resource_name.is_empty() {
+                bound_resource(namespace, option_name)
+            } else {
+                (*resource_name).to_string()
+            };
             (
                 (*namespace).to_string(),
                 (*option_name).to_string(),
                 (*value).to_string(),
-                (*resource_name).to_string(),
+                on,
             )
         })
         .collect();
@@ -179,7 +188,9 @@ pub(crate) fn expected_options(
 /// options in every row. An option the catalogue does not define (an application
 /// environment variable the caller names) is never a default, so it always
 /// counts as an override, and neither is a setting that names a `ResourceName`
-/// of its own.
+/// of its OWN — one that is not the resource of the environment stack the option
+/// is set on anyway (`eb::state::bound_stack_resource`), which every reported
+/// setting for such an option carries whether a caller wrote it or not.
 ///
 /// WHICH catalogue is read is taken from the description itself: every
 /// configuration set reports the platform version it is for, so a row that moves
@@ -208,8 +219,11 @@ pub(crate) fn overridden_options(answer: &Answer) -> Vec<(String, String, String
                     *supplied_namespace == namespace.as_str()
                         && *supplied_name == option_name.as_str()
                 });
+            let on_a_resource_of_its_own = !resource_name.is_empty()
+                && eb::state::bound_stack_resource(namespace, option_name)
+                    != Some(resource_name.as_str());
             !supplied_by_the_platform
-                && (!resource_name.is_empty()
+                && (on_a_resource_of_its_own
                     || !catalog.iter().any(|option| {
                         option.namespace == namespace.as_str()
                             && option.name == option_name.as_str()
@@ -219,6 +233,21 @@ pub(crate) fn overridden_options(answer: &Answer) -> Vec<(String, String, String
         .collect();
     overrides.sort();
     overrides
+}
+
+/// The resource of the environment stack the option `namespace`/`option_name` is
+/// set on, as every reported setting for that option carries it when the
+/// configuration names none of its own — the empty string for an option set on
+/// no single resource of that stack.
+///
+/// Read from the service (`eb::state::bound_stack_resource`), the way the
+/// defaults a suite asserts against are read from the catalogue operation:
+/// `all/option_setting_resource_binding.rs` is the suite that states WHICH
+/// resource each option is bound to, so no other suite restates the table.
+pub(crate) fn bound_resource(namespace: &str, option_name: &str) -> String {
+    eb::state::bound_stack_resource(namespace, option_name)
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// The service's own published solution stack at `index` — the catalogue

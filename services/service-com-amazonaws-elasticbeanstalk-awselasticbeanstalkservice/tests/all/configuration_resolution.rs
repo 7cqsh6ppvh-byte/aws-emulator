@@ -36,7 +36,7 @@ use std::collections::BTreeMap;
 
 use crate::configuration_options::{reported_options as option_descriptions, ReportedOption};
 use crate::configuration_templates::{
-    as_params, created, option_params, published_stack_of_category, remove_params,
+    as_params, bound_resource, created, option_params, published_stack_of_category, remove_params,
     reported_options as reported_settings,
 };
 use crate::lifecycle::{wait_for_status, Answer, Emulator};
@@ -175,26 +175,32 @@ fn expected_resolved(
                     _ => String::new(),
                 };
                 (
-                    (namespace.to_string(), option_name.to_string(), String::new()),
+                    (
+                        namespace.to_string(),
+                        option_name.to_string(),
+                        bound_resource(namespace, option_name),
+                    ),
                     value,
                 )
             })
             .collect();
     resolved.extend(defaults.iter().map(|((namespace, option_name), value)| {
         (
-            (namespace.clone(), option_name.clone(), String::new()),
+            (
+                namespace.clone(),
+                option_name.clone(),
+                bound_resource(namespace, option_name),
+            ),
             value.clone(),
         )
     }));
     for (namespace, option_name, value, resource_name) in written {
-        resolved.insert(
-            (
-                namespace.clone(),
-                option_name.clone(),
-                resource_name.clone(),
-            ),
-            value.clone(),
-        );
+        let on = if resource_name.is_empty() {
+            bound_resource(namespace, option_name)
+        } else {
+            resource_name.clone()
+        };
+        resolved.insert((namespace.clone(), option_name.clone(), on), value.clone());
     }
     let mut rows: Vec<Setting> = resolved
         .into_iter()
@@ -427,7 +433,12 @@ async fn a_configuration_set_reports_the_published_defaults_with_its_own_setting
             .find(|(namespace, option_name, _, _)| namespace == ASG && option_name == "MaxSize")
             .map_or(published_max_size, |(_, _, value, _)| value);
         assert!(
-            reported.contains(&setting(ASG, "MaxSize", expected_max_size, "")),
+            reported.contains(&setting(
+                ASG,
+                "MaxSize",
+                expected_max_size,
+                &bound_resource(ASG, "MaxSize")
+            )),
             "case {case:?}: expected aws:autoscaling:asg/MaxSize at {expected_max_size:?}, \
              got {reported:?}"
         );
@@ -593,7 +604,12 @@ async fn removing_an_override_resolves_the_option_back_to_its_published_default(
                 continue;
             }
             assert!(
-                reported.contains(&setting(namespace, option_name, default_value, "")),
+                reported.contains(&setting(
+                    namespace,
+                    option_name,
+                    default_value,
+                    &bound_resource(namespace, option_name)
+                )),
                 "case {case:?}: {namespace}/{option_name} must resolve to its published \
                  default {default_value:?}, got {reported:?}"
             );
@@ -718,7 +734,12 @@ async fn an_option_with_no_published_default_is_reported_at_no_value_until_the_s
             described.body
         );
         assert!(
-            reported.contains(&setting(&namespace, &option_name, expected_value, "")),
+            reported.contains(&setting(
+                &namespace,
+                &option_name,
+                expected_value,
+                &bound_resource(&namespace, &option_name)
+            )),
             "case \"{case}, {name}\": expected {namespace}/{option_name} at \
              {expected_value:?}, got {reported:?}"
         );

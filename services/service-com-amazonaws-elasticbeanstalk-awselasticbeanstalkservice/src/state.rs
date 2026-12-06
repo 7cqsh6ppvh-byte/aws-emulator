@@ -1403,11 +1403,34 @@ impl ConfigurationTemplate {
 /// Two settings sharing it are the SAME option, so the later value replaces the
 /// earlier one rather than being appended beside it.
 pub fn option_setting_key(setting: &ConfigurationOptionSetting) -> (String, String, String) {
-    (
-        setting.namespace.clone().unwrap_or_default(),
-        setting.option_name.clone().unwrap_or_default(),
-        setting.resource_name.clone().unwrap_or_default(),
-    )
+    let namespace = setting.namespace.clone().unwrap_or_default();
+    let option_name = setting.option_name.clone().unwrap_or_default();
+    let resource_name =
+        option_identity_resource(&namespace, &option_name, setting.resource_name.as_deref());
+    (namespace, option_name, resource_name)
+}
+
+/// The RESOURCE part of that key for the option `namespace`/`option_name` named
+/// on the resource `resource_name`.
+///
+/// A setting that names the resource the option is bound to ANYWAY — the one a
+/// read of a configuration set reports for it
+/// ([`bound_stack_resource`]) — names the option itself rather than a second
+/// setting of it: that is what lets a client write back the settings a read
+/// reported, `ResourceName` and all, without doubling them. A resource name
+/// that is not that one identifies a setting of its own, which is what
+/// "a unique resource name for a time-based scaling configuration option" is
+/// for.
+fn option_identity_resource(
+    namespace: &str,
+    option_name: &str,
+    resource_name: Option<&str>,
+) -> String {
+    let named = resource_name.unwrap_or_default();
+    if named.is_empty() || bound_stack_resource(namespace, option_name) == Some(named) {
+        return String::new();
+    }
+    named.to_string()
 }
 
 /// The key an option SPECIFICATION identifies an option by — the same
@@ -1420,11 +1443,14 @@ pub fn option_setting_key(setting: &ConfigurationOptionSetting) -> (String, Stri
 /// `DescribeConfigurationOptions$Options`), which is why it needs a key of its
 /// own rather than being compared member by member at each call site.
 pub fn option_specification_key(specification: &OptionSpecification) -> (String, String, String) {
-    (
-        specification.namespace.clone().unwrap_or_default(),
-        specification.option_name.clone().unwrap_or_default(),
-        specification.resource_name.clone().unwrap_or_default(),
-    )
+    let namespace = specification.namespace.clone().unwrap_or_default();
+    let option_name = specification.option_name.clone().unwrap_or_default();
+    let resource_name = option_identity_resource(
+        &namespace,
+        &option_name,
+        specification.resource_name.as_deref(),
+    );
+    (namespace, option_name, resource_name)
 }
 
 /// `settings` without the options `removed` names: "a list of custom
@@ -2041,11 +2067,17 @@ pub const STACK_RESOURCE_AUTO_SCALING_GROUP: &str = "AWSEBAutoScalingGroup";
 /// The logical id of the environment's load balancer in that stack. Present
 /// only for a load-balanced web-server environment.
 pub const STACK_RESOURCE_LOAD_BALANCER: &str = "AWSEBLoadBalancer";
+/// The logical id of the alarm in that stack that watches the Auto Scaling
+/// trigger's UPPER threshold — the one whose breach scales the group out.
+pub const STACK_RESOURCE_TRIGGER_HIGH: &str = "AWSEBCloudwatchAlarmHigh";
+/// The logical id of the alarm watching the trigger's LOWER threshold, whose
+/// breach scales the group in. See [`STACK_RESOURCE_TRIGGER_HIGH`].
+pub const STACK_RESOURCE_TRIGGER_LOW: &str = "AWSEBCloudwatchAlarmLow";
 /// The logical ids of the Auto Scaling triggers in that stack — the
 /// scale-up/scale-down alarms a group that can scale is driven by, which is why
 /// a `SingleInstance` environment has none.
 pub const STACK_RESOURCE_TRIGGERS: &[&str] =
-    &["AWSEBCloudwatchAlarmHigh", "AWSEBCloudwatchAlarmLow"];
+    &[STACK_RESOURCE_TRIGGER_HIGH, STACK_RESOURCE_TRIGGER_LOW];
 /// The logical id of the worker environment's Amazon SQS queue in that stack —
 /// the queue the `Worker` tier's daemon reads, which a `WebServer` environment
 /// does not have.
@@ -3849,18 +3881,24 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
     /// order, resolved against the catalog of the platform version the set is
     /// for, so the reported detail cannot be about a different option set than
     /// the reported settings.
+    ///
+    /// `held_by` is the LAYER the settings the set itself holds were contributed
+    /// by — the saved configuration where the set being read is one, the API
+    /// where a request wrote them onto a running environment.
     pub fn resolved_configuration_setting_details(
         &self,
         region: &str,
         solution_stack_name: Option<&str>,
         platform_arn: Option<&str>,
         written: &[ConfigurationOptionSetting],
+        held_by: &ConfigurationSettingSource,
     ) -> Vec<OptionSettingDetail> {
         let stack = configuration_platform(region, solution_stack_name, platform_arn);
         resolved_option_setting_details(
             &self.published_option_catalog(stack),
             &platform_supplied_options(stack),
             written,
+            held_by,
         )
     }
 

@@ -247,6 +247,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     template.solution_stack_name.as_deref(),
                     template.platform_arn.as_deref(),
                     &template.option_settings,
+                    // The configuration set being read IS a saved
+                    // configuration, so the layer the settings it holds come
+                    // from is that saved configuration, identified by its own
+                    // name: that is what tells a client which settings the
+                    // template PINS from the platform defaults around them.
+                    &crate::state::ConfigurationSettingSource::saved_configuration(
+                        &template.template_name,
+                    ),
                 );
                 // "Templates aren't associated with any environment", so a
                 // template's configuration set is for the tier every
@@ -309,6 +317,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     environment.solution_stack_name.as_deref(),
                     environment.platform_arn.as_deref(),
                     &in_force,
+                    // The settings this configuration set holds are the ones a
+                    // request DEPLOYED onto the environment, so the API is the
+                    // layer they come from.
+                    &crate::state::ConfigurationSettingSource::api(),
                 );
                 // The tier this configuration set is for is the environment's
                 // own, which an update cannot change.
@@ -397,6 +409,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         draft.solution_stack_name.as_deref(),
                         draft.platform_arn.as_deref(),
                         &draft.option_settings,
+                        // The draft holds the settings the update that created
+                        // it asked for, so they come from the API too.
+                        &crate::state::ConfigurationSettingSource::api(),
                     );
                     read_of_a_configuration_set(described, details, tier.clone())
                 });

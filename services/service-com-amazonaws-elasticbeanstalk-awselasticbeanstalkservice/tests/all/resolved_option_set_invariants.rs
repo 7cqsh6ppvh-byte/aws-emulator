@@ -51,8 +51,12 @@ fn every_published_platform_version_resolves_a_set_that_carries_its_whole_catalo
             for settings in [Vec::new(), written()] {
                 let resolved =
                     eb::state::resolved_option_settings(&catalogue, &supplied, &settings);
-                let details =
-                    eb::state::resolved_option_setting_details(&catalogue, &supplied, &settings);
+                let details = eb::state::resolved_option_setting_details(
+                    &catalogue,
+                    &supplied,
+                    &settings,
+                    &eb::state::ConfigurationSettingSource::api(),
+                );
 
                 let keys: Vec<(String, String)> = resolved
                     .iter()

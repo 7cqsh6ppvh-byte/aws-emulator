@@ -72,3 +72,53 @@ Smithy consulted (services/service-com-amazonaws-elasticbeanstalk-awselasticbean
 Cause 1: replay fixture elasticbeanstalk-configuration-template-lifecycle-and-validation against the emulator and stop at step task#6 (task#9 repeats it). The fixture creates an application, creates a configuration template that pins option settings (e.g. aws:autoscaling:asg MinSize), then calls DescribeConfigurationSettings with ApplicationName + TemplateName. Compare the returned ConfigurationSettings.member.OptionSettings / OptionSettingDetails list element-by-element against the recording: the emulator's list has different membership and order, omits ResourceName on resource-bound options (AWSEBSecurityGroup, AWSEBAutoScalingScaleDownPolicy, AWSEBAutoScalingGroup), and reports template-pinned values with OptionSource {Origin: Service} or '' instead of {Origin: SavedConfig, Identifier: <template name>}.
 
 Cause 2: replay fixture elasticbeanstalk-environment-create-option-setting-reflected and stop at step task#5. The fixture calls CreateEnvironment with explicit OptionSettings (an aws:elasticbeanstalk:application:environment environment variable and an aws:elasticbeanstalk:container:python option), then calls DescribeConfigurationSettings with ApplicationName + EnvironmentName. The request-supplied options do not appear with OptionSource {Origin: API, Identifier: API}; aws:cloudformation:template:parameter entries occupy those positions instead.
+
+## Resolution
+
+Both causes are the one projection, so both are fixed as one rule, in two halves:
+
+* an option that configures ONE named resource of the Amazon CloudFormation stack
+  Elastic Beanstalk builds for an environment is now reported bound to that
+  resource — `ResourceName` carries the resource's logical id in the settings
+  list and in the per-option detail alike — and an option that configures no
+  single one of them carries none, because `ResourceName` names one resource. The
+  binding is the OPTION's, not something a caller has to send, so a client can now
+  address a resource-scoped option; and a setting written BACK on the resource a
+  read reported is the same setting rather than a second one, which is what makes
+  a template round trip (describe, edit, `UpdateConfigurationTemplate`) keep the
+  resource binding instead of doubling the option.
+* `OptionSource` now names the LAYER of the configuration chain the value came
+  from, identified by that layer's own name: the saved configuration itself
+  (`Origin SavedConfig`, `Identifier` the template's name, taken from the stored
+  template) where the set being read is a template that holds the setting, the API
+  where a request wrote it onto a running environment or its draft, the service for
+  a value the platform version put there, and no layer at all where nothing has
+  filled the option. Before this, a value a saved configuration pinned was
+  reported as the API's, so a client could not tell a template's own settings from
+  the platform defaults around them.
+
+The report's Cause 2 claim that an option supplied at `CreateEnvironment` does not
+come back is the positional reading of a list diff rather than emulator behaviour,
+and is left standing here so it is not re-filed: such an option IS in the set at
+the value the request set, attributed `{API, API}`, asserted over the wire by
+`tests/all/option_setting_resource_binding.rs` and
+`tests/all/effective_configuration_option_set.rs`. The report's "build the full
+namespace-ordered option set" is contradicted by the recording it cites: the
+recorded sequence interleaves namespaces (a template parameter at index 0 and 2, a
+platform property at 5, more parameters at 7, 9, 11, 13, then `aws:ec2:vpc`,
+`aws:autoscaling:trigger` and `aws:autoscaling:asg` at 14-17), so it is neither
+namespace-ordered nor alphabetical.
+
+What the replay still reports, left here so the gap is not lost: the element-wise
+comparison of the two lists still diverges, and what remains of it is NOT a rule of
+the composition, the binding or the attribution. It is (a) AWS's own ORDER for the
+list, which is internal to the service — the model declares
+`ConfigurationOptionSettingsList` as a plain list with no ordering, AWS documents
+none, and the recorded sequence above follows no rule this emulator can state; and
+(b) the CONTENT of the per-platform-version option catalog AWS publishes, a handful
+of options the recorded version defines which this catalog does not, which is the
+subject of the open issue
+`20261124T160907Z-cloudformation-elasticbeanstalk-elastic-beanstalk-option-catalog-omits-aws-autoscaling-launchconfiguration.md`.
+Since the comparison is positional, every entry after the first difference in order
+is reported as diverging, including the `OptionSettings.member[*].Value` paths at
+those positions.

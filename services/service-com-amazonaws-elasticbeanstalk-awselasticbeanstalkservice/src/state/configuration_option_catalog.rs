@@ -248,6 +248,34 @@ pub(super) const DEFAULT_ROLLING_UPDATE_TIMEOUT: &str = "PT30M";
 /// ("General options for all environments").
 pub(super) const NAMESPACE_AUTOSCALING_TRIGGER: &str = "aws:autoscaling:trigger";
 
+/// The two thresholds that trigger watches, and the two scale increments the
+/// group is adjusted by when one of them is breached: "the amount by which to
+/// scale" out, and in. Named here because each of the four is set on a stack
+/// resource of its OWN (see [`RESOURCE_BOUND_OPTIONS`]), so the catalog and the
+/// binding cannot spell one of them a second way.
+pub(super) const OPTION_UPPER_THRESHOLD: &str = "UpperThreshold";
+/// See [`OPTION_UPPER_THRESHOLD`].
+pub(super) const OPTION_LOWER_THRESHOLD: &str = "LowerThreshold";
+/// See [`OPTION_UPPER_THRESHOLD`].
+pub(super) const OPTION_UPPER_BREACH_SCALE_INCREMENT: &str = "UpperBreachScaleIncrement";
+/// See [`OPTION_UPPER_THRESHOLD`].
+pub(super) const OPTION_LOWER_BREACH_SCALE_INCREMENT: &str = "LowerBreachScaleIncrement";
+
+/// The namespace of the VPC an environment runs in, and the option naming that
+/// VPC — the one option of the namespace that is set on the security group the
+/// service creates inside it (see [`RESOURCE_BOUND_OPTIONS`]).
+pub(super) const NAMESPACE_EC2_VPC: &str = "aws:ec2:vpc";
+/// See [`NAMESPACE_EC2_VPC`].
+pub(super) const OPTION_VPC_ID: &str = "VPCId";
+
+/// The two namespaces of the classic load balancer an environment sits behind:
+/// the check it makes on an instance, and the balancer itself. Both configure
+/// the one load-balancer resource of the environment stack (see
+/// [`RESOURCE_BOUND_OPTION_NAMESPACES`]).
+pub(super) const NAMESPACE_ELB_HEALTH_CHECK: &str = "aws:elb:healthcheck";
+/// See [`NAMESPACE_ELB_HEALTH_CHECK`].
+pub(super) const NAMESPACE_ELB_LOAD_BALANCER: &str = "aws:elb:loadbalancer";
+
 /// The upper bound the reference states for each of the trigger's three timing
 /// options ("1 to 600"): the period a metric is measured over and how long a
 /// threshold must be breached before the group scales, both in minutes, and how
@@ -434,13 +462,13 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     .with_range(1, MAX_PUBLISHED_TRIGGER_BOUND),
     ConfigurationOption::new(
         NAMESPACE_AUTOSCALING_TRIGGER,
-        "LowerBreachScaleIncrement",
+        OPTION_LOWER_BREACH_SCALE_INCREMENT,
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "-1",
     ),
     ConfigurationOption::new(
         NAMESPACE_AUTOSCALING_TRIGGER,
-        "LowerThreshold",
+        OPTION_LOWER_THRESHOLD,
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "2000000",
     ),
@@ -474,13 +502,13 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     .with_values(TRIGGER_UNITS),
     ConfigurationOption::new(
         NAMESPACE_AUTOSCALING_TRIGGER,
-        "UpperBreachScaleIncrement",
+        OPTION_UPPER_BREACH_SCALE_INCREMENT,
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "1",
     ),
     ConfigurationOption::new(
         NAMESPACE_AUTOSCALING_TRIGGER,
-        "UpperThreshold",
+        OPTION_UPPER_THRESHOLD,
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "6000000",
     ),
@@ -588,32 +616,32 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     .with_values(&["arm64", "x86_64"]),
     // aws:ec2:vpc — where the environment runs.
     ConfigurationOption::new(
-        "aws:ec2:vpc",
+        NAMESPACE_EC2_VPC,
         "AssociatePublicIpAddress",
         CHANGE_SEVERITY_RESTART_ENVIRONMENT,
         "",
     )
     .boolean(),
     ConfigurationOption::new(
-        "aws:ec2:vpc",
+        NAMESPACE_EC2_VPC,
         "ELBScheme",
         CHANGE_SEVERITY_RESTART_ENVIRONMENT,
         "public",
     )
     .with_values(&["internal", "public"]),
     ConfigurationOption::new(
-        "aws:ec2:vpc",
+        NAMESPACE_EC2_VPC,
         "ELBSubnets",
         CHANGE_SEVERITY_RESTART_ENVIRONMENT,
         "",
     ),
     ConfigurationOption::new(
-        "aws:ec2:vpc",
+        NAMESPACE_EC2_VPC,
         "Subnets",
         CHANGE_SEVERITY_RESTART_ENVIRONMENT,
         "",
     ),
-    ConfigurationOption::new("aws:ec2:vpc", "VPCId", CHANGE_SEVERITY_RESTART_ENVIRONMENT, "")
+    ConfigurationOption::new(NAMESPACE_EC2_VPC, OPTION_VPC_ID, CHANGE_SEVERITY_RESTART_ENVIRONMENT, "")
         .with_max_length(255),
     // aws:elasticbeanstalk:application — the application's health check path.
     ConfigurationOption::new(
@@ -843,42 +871,42 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     // aws:elb:healthcheck / aws:elb:loadbalancer — the classic load balancer,
     // which is what `LoadBalancerType`'s default above provisions.
     ConfigurationOption::new(
-        "aws:elb:healthcheck",
+        NAMESPACE_ELB_HEALTH_CHECK,
         "HealthyThreshold",
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "3",
     )
     .with_range(2, 10),
     ConfigurationOption::new(
-        "aws:elb:healthcheck",
+        NAMESPACE_ELB_HEALTH_CHECK,
         "Interval",
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "10",
     )
     .with_range(5, 300),
     ConfigurationOption::new(
-        "aws:elb:healthcheck",
+        NAMESPACE_ELB_HEALTH_CHECK,
         "Timeout",
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "5",
     )
     .with_range(2, 60),
     ConfigurationOption::new(
-        "aws:elb:healthcheck",
+        NAMESPACE_ELB_HEALTH_CHECK,
         "UnhealthyThreshold",
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "5",
     )
     .with_range(2, 10),
     ConfigurationOption::new(
-        "aws:elb:loadbalancer",
+        NAMESPACE_ELB_LOAD_BALANCER,
         "CrossZone",
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "true",
     )
     .boolean(),
     ConfigurationOption::new(
-        "aws:elb:loadbalancer",
+        NAMESPACE_ELB_LOAD_BALANCER,
         "SecurityGroups",
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "",
@@ -983,7 +1011,7 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
         "",
     ),
     ConfigurationOption::new(
-        "aws:ec2:vpc",
+        NAMESPACE_EC2_VPC,
         "DBSubnets",
         CHANGE_SEVERITY_RESTART_ENVIRONMENT,
         "",
@@ -1016,37 +1044,37 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     // defaults the option reference states: the check the balancer makes on an
     // instance, and the two ports it listens on with the protocol each speaks.
     ConfigurationOption::new(
-        "aws:elb:healthcheck",
+        NAMESPACE_ELB_HEALTH_CHECK,
         "Target",
         CHANGE_SEVERITY_NO_INTERRUPTION,
         DEFAULT_HEALTH_CHECK_TARGET,
     ),
     ConfigurationOption::new(
-        "aws:elb:loadbalancer",
+        NAMESPACE_ELB_LOAD_BALANCER,
         "LoadBalancerHTTPPort",
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "80",
     ),
     ConfigurationOption::new(
-        "aws:elb:loadbalancer",
+        NAMESPACE_ELB_LOAD_BALANCER,
         "LoadBalancerHTTPSPort",
         CHANGE_SEVERITY_NO_INTERRUPTION,
         LISTENER_PORT_OFF,
     ),
     ConfigurationOption::new(
-        "aws:elb:loadbalancer",
+        NAMESPACE_ELB_LOAD_BALANCER,
         "LoadBalancerPortProtocol",
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "HTTP",
     ),
     ConfigurationOption::new(
-        "aws:elb:loadbalancer",
+        NAMESPACE_ELB_LOAD_BALANCER,
         "LoadBalancerSSLPortProtocol",
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "HTTPS",
     ),
     ConfigurationOption::new(
-        "aws:elb:loadbalancer",
+        NAMESPACE_ELB_LOAD_BALANCER,
         "ManagedSecurityGroup",
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "",
@@ -1623,6 +1651,28 @@ pub fn resolved_option_settings(
     supplied: &[(&'static str, &'static str)],
     written: &[ConfigurationOptionSetting],
 ) -> Vec<ConfigurationOptionSetting> {
+    let mut resolved = in_force_option_settings(catalog, supplied, written);
+    // An option that configures one named resource of the environment stack is
+    // reported bound to it, which is what makes a resource-scoped option
+    // addressable — see [`bound_stack_resource`].
+    for setting in resolved.iter_mut() {
+        if setting.resource_name.is_none() {
+            setting.resource_name = setting_stack_resource(setting).map(str::to_string);
+        }
+    }
+    resolved
+}
+
+/// The same set before the resource binding is stamped on it: the values in
+/// force, keyed by what the CONFIGURATION wrote, so the attribution
+/// [`resolved_option_setting_details`] reports can still tell a setting the
+/// configuration holds from a default — a stamped `ResourceName` would no longer
+/// compare equal to the written setting's key.
+fn in_force_option_settings(
+    catalog: &[&'static ConfigurationOption],
+    supplied: &[(&'static str, &'static str)],
+    written: &[ConfigurationOptionSetting],
+) -> Vec<ConfigurationOptionSetting> {
     // The options the platform SUPPLIES come first, which is where the recorded
     // resolved sets carry them: they are the parameters of the environment the
     // service provisions, not values a caller chose.
@@ -1641,8 +1691,9 @@ pub fn resolved_option_settings(
         .iter()
         .map(|option| ConfigurationOptionSetting {
             // "A unique resource name for the configuration option setting" —
-            // only a time-based scaling option is set on a resource of its own,
-            // and a catalog default is set on none.
+            // the resource of the environment stack the option configures is
+            // stamped on the resolved set by [`resolved_option_settings`], so a
+            // catalog default names none of its own here.
             resource_name: None,
             namespace: Some(option.namespace.to_string()),
             option_name: Some(option.name.to_string()),
@@ -1756,18 +1807,173 @@ pub const OPTION_SOURCE_SERVICE: &str = "Service";
 /// itself holds — one a request wrote through the API. See
 /// [`OPTION_SOURCE_SERVICE`].
 pub const OPTION_SOURCE_API: &str = "API";
+/// `OptionSource$Origin` for a value the SAVED CONFIGURATION being read holds
+/// itself — the layer a configuration template is, whose `$Identifier` is that
+/// template's own name rather than the origin repeated. See
+/// [`OPTION_SOURCE_SERVICE`]; same source.
+pub const OPTION_SOURCE_SAVED_CONFIG: &str = "SavedConfig";
+
+/// Which LAYER of Elastic Beanstalk's configuration precedence chain the
+/// settings a configuration set HOLDS were contributed by, as the `OptionSource`
+/// of each reports it: the `Origin` and the `Identifier` that says WHICH layer of
+/// that kind.
+///
+/// A saved configuration is identified by its own name, so a client reading a
+/// template back can tell which settings that template pins from the platform
+/// defaults around them; the other two layers have one instance each, so they
+/// identify themselves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigurationSettingSource {
+    pub origin: String,
+    pub identifier: String,
+}
+
+impl ConfigurationSettingSource {
+    /// The layer a request writing settings onto a RUNNING environment is —
+    /// `CreateEnvironment`'s and `UpdateEnvironment`'s `OptionSettings`, which
+    /// the environment then holds.
+    pub fn api() -> Self {
+        Self {
+            origin: OPTION_SOURCE_API.to_string(),
+            identifier: OPTION_SOURCE_API.to_string(),
+        }
+    }
+
+    /// The layer the SAVED CONFIGURATION `template_name` is: a value the saved
+    /// configuration itself supplies came from that template, which its name
+    /// identifies.
+    pub fn saved_configuration(template_name: &str) -> Self {
+        Self {
+            origin: OPTION_SOURCE_SAVED_CONFIG.to_string(),
+            identifier: template_name.to_string(),
+        }
+    }
+
+    /// The layer the PLATFORM VERSION is: a default its catalog defines, or a
+    /// parameter the service fills for the stack it builds.
+    pub fn service() -> Self {
+        Self {
+            origin: OPTION_SOURCE_SERVICE.to_string(),
+            identifier: OPTION_SOURCE_SERVICE.to_string(),
+        }
+    }
+
+    /// This layer as the wire `OptionSource` names it.
+    fn to_option_source(&self) -> OptionSource {
+        OptionSource {
+            identifier: Some(self.identifier.clone()),
+            origin: Some(self.origin.clone()),
+        }
+    }
+}
+
+/// The logical id the security group Elastic Beanstalk creates for an
+/// environment's instances carries in the Amazon CloudFormation stack it builds
+/// for that environment — the resource created in the VPC the configuration
+/// names.
+pub const STACK_RESOURCE_SECURITY_GROUP: &str = "AWSEBSecurityGroup";
+/// The logical ids of the two Auto Scaling policies that stack drives the group
+/// with: the one that adds instances when the metric breaches the upper
+/// threshold, and the one that takes them away below the lower one.
+pub const STACK_RESOURCE_SCALE_UP_POLICY: &str = "AWSEBAutoScalingScaleUpPolicy";
+/// See [`STACK_RESOURCE_SCALE_UP_POLICY`].
+pub const STACK_RESOURCE_SCALE_DOWN_POLICY: &str = "AWSEBAutoScalingScaleDownPolicy";
+
+/// The resource a whole NAMESPACE of options configures: "a unique namespace
+/// identifying the option's associated Amazon Web Services resource" is the
+/// model's own account of `Namespace`, so where every option of a namespace
+/// configures the same named resource of the environment stack, the namespace
+/// decides the binding.
+///
+/// RECORDED BEHAVIOUR for the fact that a read reports the binding at all
+/// (`ConfigurationOptionSetting$ResourceName` is "a unique resource name for the
+/// configuration option setting", and the recorded sets bind the Auto Scaling
+/// group's options to it): the logical ids are the ones this service's own stack
+/// provisions ([`STACK_RESOURCE_AUTO_SCALING_GROUP`],
+/// [`STACK_RESOURCE_LOAD_BALANCER`], [`STACK_RESOURCE_TRIGGERS`]) plus the two
+/// the recorded sets name.
+///
+/// A namespace absent here configures no single resource of that stack — it
+/// configures the environment as a whole, the deployment, the platform's own
+/// software, or more than one resource at once — and `ResourceName` names ONE
+/// resource, so those options carry none.
+const RESOURCE_BOUND_OPTION_NAMESPACES: &[(&str, &str)] = &[
+    (NAMESPACE_AUTOSCALING_ASG, STACK_RESOURCE_AUTO_SCALING_GROUP),
+    (NAMESPACE_ELB_HEALTH_CHECK, STACK_RESOURCE_LOAD_BALANCER),
+    (NAMESPACE_ELB_LOAD_BALANCER, STACK_RESOURCE_LOAD_BALANCER),
+];
+
+/// The resource ONE option configures, where its namespace's options are spread
+/// across several of the stack's resources: the Auto Scaling trigger's two scale
+/// increments are the two scaling policies' own adjustments and its two
+/// thresholds the two alarms' own, and the VPC the environment runs in is named
+/// on the security group that stack creates in it. Takes precedence over
+/// [`RESOURCE_BOUND_OPTION_NAMESPACES`].
+const RESOURCE_BOUND_OPTIONS: &[(&str, &str, &str)] = &[
+    (
+        NAMESPACE_AUTOSCALING_TRIGGER,
+        OPTION_UPPER_BREACH_SCALE_INCREMENT,
+        STACK_RESOURCE_SCALE_UP_POLICY,
+    ),
+    (
+        NAMESPACE_AUTOSCALING_TRIGGER,
+        OPTION_LOWER_BREACH_SCALE_INCREMENT,
+        STACK_RESOURCE_SCALE_DOWN_POLICY,
+    ),
+    (
+        NAMESPACE_AUTOSCALING_TRIGGER,
+        OPTION_UPPER_THRESHOLD,
+        STACK_RESOURCE_TRIGGER_HIGH,
+    ),
+    (
+        NAMESPACE_AUTOSCALING_TRIGGER,
+        OPTION_LOWER_THRESHOLD,
+        STACK_RESOURCE_TRIGGER_LOW,
+    ),
+    (NAMESPACE_EC2_VPC, OPTION_VPC_ID, STACK_RESOURCE_SECURITY_GROUP),
+];
+
+/// The resource of the environment stack the option `(namespace, option_name)`
+/// configures, or `None` where it configures no single one of them. The ONE place
+/// that question is answered, so the settings list and the per-option detail
+/// cannot bind one option to two resources.
+pub fn bound_stack_resource(namespace: &str, option_name: &str) -> Option<&'static str> {
+    RESOURCE_BOUND_OPTIONS
+        .iter()
+        .find(|(bound_namespace, bound_name, _)| {
+            (*bound_namespace, *bound_name) == (namespace, option_name)
+        })
+        .map(|(_, _, resource)| *resource)
+        .or_else(|| {
+            RESOURCE_BOUND_OPTION_NAMESPACES
+                .iter()
+                .find(|(bound_namespace, _)| *bound_namespace == namespace)
+                .map(|(_, resource)| *resource)
+        })
+}
+
+/// [`bound_stack_resource`] for the option one SETTING names.
+fn setting_stack_resource(setting: &ConfigurationOptionSetting) -> Option<&'static str> {
+    bound_stack_resource(
+        setting.namespace.as_deref().unwrap_or_default(),
+        setting.option_name.as_deref().unwrap_or_default(),
+    )
+}
 
 /// Where each option of a resolved configuration set got its effective value:
 /// one entry per setting [`resolved_option_settings`] reports, in the same
 /// order, so the two lists line up position for position.
 ///
 /// The source is the layer the option is OWED to: one the configuration set
-/// itself WROTE is there because a request set it ([`OPTION_SOURCE_API`]), and
-/// one the platform version put there — a parameter it supplies and fills
-/// ([`service_filled_option`]) or an option its catalog defines a default for —
-/// is the SERVICE's ([`OPTION_SOURCE_SERVICE`]). This is the only thing that
-/// tells a value a caller set apart from an inherited default, which is what a
-/// client reads to confirm a setting it applied took effect.
+/// itself WROTE is there because that layer supplies it, which is `held_by` —
+/// the saved configuration where the set being read IS one
+/// ([`ConfigurationSettingSource::saved_configuration`]), the API where a request
+/// wrote the setting onto a running environment — and one the platform version
+/// put there — a parameter it supplies and fills ([`service_filled_option`]) or
+/// an option its catalog defines a default for — is the SERVICE's
+/// ([`ConfigurationSettingSource::service`]). This is the only thing that tells a
+/// value a caller set apart from an inherited default, which is what a client
+/// reads to confirm a setting it applied took effect.
 ///
 /// An option owed to NO layer names none: its `OptionSource` is still there, as
 /// the empty structure, because every entry of the recorded
@@ -1782,10 +1988,14 @@ pub fn resolved_option_setting_details(
     catalog: &[&'static ConfigurationOption],
     supplied: &[(&'static str, &'static str)],
     written: &[ConfigurationOptionSetting],
+    held_by: &ConfigurationSettingSource,
 ) -> Vec<OptionSettingDetail> {
-    let set_through_the_api: BTreeSet<(String, String, String)> =
+    let held_by_the_set: BTreeSet<(String, String, String)> =
         written.iter().map(option_setting_key).collect();
-    resolved_option_settings(catalog, supplied, written)
+    // The set BEFORE the resource binding is stamped on it, so a setting the
+    // configuration wrote without naming a resource still compares equal to its
+    // own key here.
+    in_force_option_settings(catalog, supplied, written)
         .iter()
         .map(|setting| {
             let service_filled = service_filled_option(
@@ -1793,10 +2003,10 @@ pub fn resolved_option_setting_details(
                 setting.namespace.as_deref().unwrap_or_default(),
                 setting.option_name.as_deref().unwrap_or_default(),
             );
-            let source = if set_through_the_api.contains(&option_setting_key(setting)) {
-                Some(OPTION_SOURCE_API.to_string())
+            let source = if held_by_the_set.contains(&option_setting_key(setting)) {
+                Some(held_by.clone())
             } else if setting.value.is_some() || service_filled {
-                Some(OPTION_SOURCE_SERVICE.to_string())
+                Some(ConfigurationSettingSource::service())
             } else {
                 // Owed to no layer: both members are left unstated, which is
                 // what serializes as the empty element.
@@ -1805,14 +2015,21 @@ pub fn resolved_option_setting_details(
             OptionSettingDetail {
                 // The three members that NAME the option, the triple an
                 // `OptionSpecification` names one by, so a detail about an
-                // option set on a resource of its own says which resource.
-                resource_name: setting.resource_name.clone(),
+                // option set on a resource of its own says which resource —
+                // the one the configuration named, else the stack resource the
+                // option configures.
+                resource_name: setting
+                    .resource_name
+                    .clone()
+                    .or_else(|| setting_stack_resource(setting).map(str::to_string)),
                 namespace: setting.namespace.clone(),
                 option_name: setting.option_name.clone(),
-                option_source: Some(OptionSource {
-                    identifier: source.clone(),
-                    origin: source,
-                }),
+                option_source: Some(
+                    source
+                        .as_ref()
+                        .map(ConfigurationSettingSource::to_option_source)
+                        .unwrap_or_default(),
+                ),
             }
         })
         .collect()

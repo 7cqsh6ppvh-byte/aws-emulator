@@ -9,10 +9,14 @@
 //! published catalogue DEFINES, whoever wrote it — each at the value in force:
 //! the setting the configuration itself holds, else the `DefaultValue` the
 //! catalogue publishes for it, else no value at all. Beside that list, the
-//! answer attributes every one of those options: `OptionSource` names the API
-//! where the configuration holds the setting, the service where the platform
-//! version put the value there or FILLS the parameter it supplies, and NAMES
-//! NOTHING — the empty element — where the option is owed to no layer at all.
+//! answer attributes every one of those options: `OptionSource` names the LAYER
+//! the value came from — the saved configuration itself (identified by its own
+//! name) where the set being read is a template that holds the setting, the API
+//! where a request wrote it onto a running environment, the service where the
+//! platform version put the value there or FILLS the parameter it supplies, and
+//! NAMES NOTHING — the empty element — where the option is owed to no layer at
+//! all. An option set on one named resource of the environment stack reports
+//! that resource in `ResourceName`.
 //!
 //! So the membership of the list is decided by what the platform version
 //! defines, not by which of its options happen to carry a default, and a client
@@ -39,7 +43,7 @@ use std::collections::BTreeMap;
 
 use crate::configuration_options::reported_options as option_descriptions;
 use crate::configuration_templates::{
-    as_params, created, option_params, published_stack_of_category,
+    as_params, bound_resource, created, option_params, published_stack_of_category,
 };
 use crate::lifecycle::{Answer, Emulator};
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
@@ -242,7 +246,11 @@ async fn a_read_reports_every_option_the_platform_version_defines_with_its_sourc
             .into_iter()
             .map(|option| {
                 (
-                    (option.namespace, option.name, String::new()),
+                    (
+                        option.namespace.clone(),
+                        option.name.clone(),
+                        bound_resource(&option.namespace, &option.name),
+                    ),
                     option.default_value,
                 )
             })
@@ -304,7 +312,7 @@ async fn a_read_reports_every_option_the_platform_version_defines_with_its_sourc
             let key = (
                 namespace.to_string(),
                 option_name.to_string(),
-                String::new(),
+                bound_resource(namespace, option_name),
             );
             assert!(
                 reported.contains_key(&key),
@@ -319,7 +327,7 @@ async fn a_read_reports_every_option_the_platform_version_defines_with_its_sourc
             let key = (
                 (*namespace).to_string(),
                 (*option_name).to_string(),
-                String::new(),
+                bound_resource(namespace, option_name),
             );
             assert_eq!(
                 reported.get(&key),
@@ -354,7 +362,16 @@ async fn a_read_reports_every_option_the_platform_version_defines_with_its_sourc
             };
             let in_force = matches!(reported.get(key), Some(Some(_)));
             let expected = if written_here {
-                named(eb::state::OPTION_SOURCE_API)
+                // The layer that HOLDS the setting: the saved configuration
+                // itself where the set being read is one, identified by its own
+                // name; the API where a request wrote it onto the environment.
+                match kind {
+                    SetKind::Template => ReportedSource::Named(
+                        (*name).to_string(),
+                        eb::state::OPTION_SOURCE_SAVED_CONFIG.to_string(),
+                    ),
+                    SetKind::Environment => named(eb::state::OPTION_SOURCE_API),
+                }
             } else if in_force
                 || eb::state::service_filled_option(&supplied, &key.0, &key.1)
             {

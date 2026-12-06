@@ -38,7 +38,7 @@
 //! define, an option it does, and one of the stack parameters itself.
 
 use crate::configuration_templates::{
-    as_params, created, option_params, published_stack_of_category,
+    as_params, bound_resource, created, option_params, published_stack_of_category,
 };
 use crate::effective_configuration_option_set::{
     only_set, reported_details, reported_settings, ReportedSource,
@@ -224,7 +224,16 @@ async fn a_read_carries_every_stack_parameter_attributed_to_the_layer_that_fills
             });
             let named = |layer: &str| ReportedSource::Named(layer.to_string(), layer.to_string());
             let expected = if written_here {
-                named(eb::state::OPTION_SOURCE_API)
+                // The layer that HOLDS the parameter: the saved configuration
+                // itself where the set being read is one, the API where a
+                // request wrote it onto the environment.
+                match kind {
+                    SetKind::Template => ReportedSource::Named(
+                        (*name).to_string(),
+                        eb::state::OPTION_SOURCE_SAVED_CONFIG.to_string(),
+                    ),
+                    SetKind::Environment => named(eb::state::OPTION_SOURCE_API),
+                }
             } else if *filled_by_the_service {
                 named(eb::state::OPTION_SOURCE_SERVICE)
             } else {
@@ -286,7 +295,7 @@ async fn a_read_carries_every_stack_parameter_attributed_to_the_layer_that_fills
                     .get(&(
                         (*namespace).to_string(),
                         (*option_name).to_string(),
-                        String::new()
+                        bound_resource(namespace, option_name)
                     ))
                     .cloned()
                     .flatten()

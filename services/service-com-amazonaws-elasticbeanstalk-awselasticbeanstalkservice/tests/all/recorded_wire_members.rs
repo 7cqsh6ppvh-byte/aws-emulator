@@ -528,18 +528,30 @@ async fn a_read_of_a_configuration_set_attributes_every_option_and_names_its_tie
         for ((_, namespace, option_name, identifier, origin), (_, _, _, carries_a_value)) in
             details.iter().zip(reported_settings(&read))
         {
-            let expected = if written.contains(&(namespace.clone(), option_name.clone())) {
-                eb::state::OPTION_SOURCE_API
-            } else if carries_a_value
-                || eb::state::service_filled_option(&supplied, namespace, option_name)
-            {
-                eb::state::OPTION_SOURCE_SERVICE
-            } else {
-                ""
-            };
+            // The layer that HOLDS a setting the configuration set carries is
+            // the saved configuration itself where the set is a template —
+            // identified by that template's own name — and the API where a
+            // request wrote the setting onto a running environment.
+            let (expected_origin, expected_identifier) =
+                if written.contains(&(namespace.clone(), option_name.clone())) {
+                    if case.template {
+                        (eb::state::OPTION_SOURCE_SAVED_CONFIG, name)
+                    } else {
+                        (eb::state::OPTION_SOURCE_API, eb::state::OPTION_SOURCE_API)
+                    }
+                } else if carries_a_value
+                    || eb::state::service_filled_option(&supplied, namespace, option_name)
+                {
+                    (
+                        eb::state::OPTION_SOURCE_SERVICE,
+                        eb::state::OPTION_SOURCE_SERVICE,
+                    )
+                } else {
+                    ("", "")
+                };
             assert_eq!(
                 (identifier.as_str(), origin.as_str()),
-                (expected, expected),
+                (expected_identifier, expected_origin),
                 "case {:?}: unexpected source for {namespace}/{option_name}, got {}",
                 case.case,
                 read.body
