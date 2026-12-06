@@ -32,7 +32,8 @@
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. EDITED HERE: a value outside a declared constraint is
 //!   `ValidationException`, worded from the violations the framework collected, and a
-//!   value that is not an ARN at all is reported as a malformed ARN.
+//!   value that is not an ARN at all is reported as a malformed ARN — on its own, ahead
+//!   of every other constraint the same request broke ([`refusal_message`]).
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -215,12 +216,24 @@ fn nameable_malformed_arn(violation: &Violation) -> Option<&str> {
         .flatten()
 }
 
+/// The value of the first violation of the ONE class this service answers ahead of every
+/// other — an ARN-valued member holding something that is not an ARN
+/// ([`nameable_malformed_arn`]) — and `None` when `violations` holds none.
+///
+/// The whole collected set is searched rather than a single violation examined: the walk
+/// collects every broken constraint of a request in one pass and in member order, so the
+/// fact that the ARN cannot be parsed is in that set wherever the request's other values
+/// put it, and it is the one the request is answered on ([`refusal_message`]).
+fn first_malformed_arn(violations: &[Violation]) -> Option<&str> {
+    violations.iter().find_map(nameable_malformed_arn)
+}
+
 /// The sentence this service refuses `violations` with, or `None` when there is nothing
 /// to refuse.
 ///
 /// Every clause comes from the framework's own constraint renderer
 /// (`constraints::envelope`), so a constraint class this service has never seen cannot
-/// arrive with a sentence of its own. ONE class is worded differently: a value that is
+/// arrive with a sentence of its own. ONE class is answered differently: a value that is
 /// not an ARN at all. Every member of this service whose value is an ARN (`JobArn`, on
 /// all four operations) carries the `@pattern`
 /// `^arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:job/…$`, and the service reports a
@@ -228,12 +241,15 @@ fn nameable_malformed_arn(violation: &Violation) -> Option<&str> {
 /// a regular-expression clause: a caller cannot act on the pattern source, and the ARN
 /// is the thing it got wrong.
 ///
-/// The substitution is CLAUSE-level: a request that broke other modelled constraints too is
-/// told about every one of them, in the one sentence that counts them ([`worded`]) — only
-/// the ARN clause's own wording is this service's, and what a caller is told about its other
-/// members cannot depend on whether the ARN clause carried a value. The whole sentence is
-/// this service's wording only when the malformed ARN is the ONLY thing refused, where there
-/// is no other clause to count.
+/// That class takes PRECEDENCE over every other: the input ARN is read before the request's
+/// remaining values are, so a value that is not an ARN at all is refused on that fact alone
+/// — the bare sentence, with no clause count in front of it and no clause about any other
+/// member or about the body the operation requires, whatever else the same request got wrong
+/// ([`first_malformed_arn`]). An ARN that cannot be parsed says nothing about what the rest
+/// of the request would have been checked against, so reporting those checks beside it would
+/// describe validation that was never performed. The framework's counted clauses
+/// ([`worded`]) are therefore reached only once nothing says the ARN is unparseable, which is
+/// where every other member's requirement is the caller's next thing to fix.
 ///
 /// It is also where the MEMBER that has to hold this sentence bounds it
 /// ([`LARGEST_MESSAGE_BYTES`]): the ONE renderer both refusal paths of this service reach,
@@ -248,17 +264,15 @@ pub(crate) fn refusal_message(violations: &[Violation]) -> Option<String> {
     // the caller MORE than it does, which is the value it names: a violation carrying no
     // value a sentence can show ([`nameable_value`]) would be reported as
     // "Input arn  is malformed", which states neither the value nor the requirement, so the
-    // framework's own clause is kept for it instead.
-    if let [only] = violations {
-        if let Some(value) = nameable_malformed_arn(only) {
-            // One clause, one value, held the one way this service holds a caller-sized
-            // value ([`each_held_within_the_message_maximum`]): with a single value there is
-            // no share to divide, so what this wording's prose leaves is its room whole.
-            let held = each_held_within_the_message_maximum(malformed_arn_prose_bytes(), &[value]);
-            return Some(malformed_arn_message(
-                held.first().map_or(value, String::as_str),
-            ));
-        }
+    // framework's own clauses are kept for it instead.
+    if let Some(value) = first_malformed_arn(violations) {
+        // One sentence, one value, held the one way this service holds a caller-sized
+        // value ([`each_held_within_the_message_maximum`]): with a single value there is
+        // no share to divide, so what this wording's prose leaves is its room whole.
+        let held = each_held_within_the_message_maximum(malformed_arn_prose_bytes(), &[value]);
+        return Some(malformed_arn_message(
+            held.first().map_or(value, String::as_str),
+        ));
     }
     let sentence = worded(violations)?;
     if sentence.len() <= LARGEST_MESSAGE_BYTES {
@@ -267,21 +281,17 @@ pub(crate) fn refusal_message(violations: &[Violation]) -> Option<String> {
     held_within_the_message_maximum(violations, &sentence).or(Some(sentence))
 }
 
-/// `violations` as ONE sentence: the clauses this service words itself, the framework's
-/// clause for every other violation, and the shared renderer's own envelope around them —
-/// which counts the clauses and joins them, so this service cannot re-spell `1 validation
-/// error detected: ` or the separator between two clauses
-/// ([`service_common::validation_message::envelope_over`]).
+/// `violations` as ONE sentence: the framework's clause for each of them and the shared
+/// renderer's own envelope around those clauses — which counts them and joins them, so this
+/// service cannot re-spell `1 validation error detected: ` or the separator between two
+/// clauses ([`service_common::validation_message::envelope_over`]).
+///
+/// Reached once nothing in `violations` says the input ARN is not an ARN at all: that one
+/// class is answered ahead of this, on its own ([`refusal_message`]). A refused ARN with no
+/// text a sentence can NAME is not of that class and reaches these clauses like any other
+/// violation ([`nameable_value`]).
 fn worded(violations: &[Violation]) -> Option<String> {
-    let clauses: Vec<String> = violations
-        .iter()
-        .map(|violation| match nameable_malformed_arn(violation) {
-            // This service's own wording stands in for the framework's clause, and for
-            // nothing else in the sentence: every other clause reaches it as worded.
-            Some(value) => malformed_arn_message(value),
-            None => violation.message(),
-        })
-        .collect();
+    let clauses: Vec<String> = violations.iter().map(Violation::message).collect();
     service_common::validation_message::envelope_over(&clauses)
 }
 
@@ -299,7 +309,7 @@ fn worded(violations: &[Violation]) -> Option<String> {
 /// hold, and the unheld sentence stands rather than one with clauses missing from it.
 ///
 /// The held clauses are worded through the same renderer as the unheld ones ([`worded`]), so
-/// a clause this service words itself is not lost by holding the value it quotes.
+/// holding the values a sentence quotes cannot change which clauses it states.
 fn held_within_the_message_maximum(
     violations: &[Violation],
     rendered: &str,
@@ -501,7 +511,10 @@ where
             // operation whose whole request body IS one member's value is handed an empty
             // blob for a request that carries no body, where the member is in fact absent
             // (`required_payload`). It joins the violations above, so a request breaking
-            // this and another constraint is told about both in the one sentence.
+            // this and another constraint is told about both in the one sentence — except
+            // where the input ARN is not an ARN at all, which is answered on its own ahead
+            // of every other clause the request owes (`refusal_message`), the ARN being read
+            // before the request's remaining values are.
             violations.extend(required_payload::absent_payload(O::NAME, req));
             if let Some(refusal) = validation_exception(protocol, &violations) {
                 return refusal;
@@ -967,16 +980,18 @@ mod tests {
         clause[at..].to_string()
     }
 
-    /// RULE: a refusal states a clause for EVERY violation it was given — counted and
-    /// joined into the one sentence the carrying member holds — so the wording this service
-    /// states for one class stands in for that CLAUSE and leaves the others as they were.
+    /// RULE: a value that is not an ARN at all is refused on that fact ALONE — the bare
+    /// malformed-ARN sentence, with no clause count in front of it and no clause for any
+    /// other violation the same request collected — because the input ARN is read before
+    /// the request's remaining values are.
     ///
-    /// Rows differ along what the rule generalises over: how many clauses the sentence
-    /// states (two, three, and the four this model's members can break at once), and how
-    /// much they quote — values the member can hold whole, and values it cannot, which the
-    /// sentence holds to their share.
+    /// Rows differ along what the rule generalises over: how many other violations the
+    /// request collected beside the ARN one (one, two, and the three this model's other
+    /// constrained members can break at once, including a second clause on the ARN member
+    /// itself), and how much each quotes — values the member can hold whole, and values it
+    /// cannot, which the sentence holds to their share.
     #[test]
-    fn every_clause_survives_the_malformed_arn_wording() {
+    fn an_unparseable_arn_is_refused_ahead_of_every_other_clause() {
         for clauses in [2_usize, 3, 4] {
             for (sized, value) in [
                 ("a value the member holds whole", "v".repeat(24)),
@@ -990,32 +1005,27 @@ mod tests {
                     .into_owned(),
                 ),
             ] {
-                let case = &format!("{clauses} clauses, each quoting {sized}");
+                let case = &format!("{clauses} violations, each quoting {sized}");
                 let violations = &every_member_broken(&value)[..clauses];
                 let message = refusal_message(violations)
                     .unwrap_or_else(|| panic!("case {case:?}: expected a refusal sentence"));
-                assert!(
-                    message.starts_with(&format!("{clauses} validation errors detected: ")),
-                    "case {case:?}: expected all {clauses} clauses in one envelope, got {:?}",
-                    message.chars().take(120).collect::<String>()
+                let expected = format!("Input arn {value} is malformed");
+                assert_eq!(
+                    message, expected,
+                    "case {case:?}: expected the malformed-ARN sentence alone, got {message:?}"
                 );
+                // Neither the count the shared renderer puts in front of joined clauses nor
+                // any requirement collected for another member reaches the sentence.
                 assert!(
-                    message.contains("Input arn "),
-                    "case {case:?}: expected the ARN clause in this service's own wording, got \
+                    !message.contains("validation error"),
+                    "case {case:?}: expected no clause count in front of the sentence, got \
                      {message:?}"
                 );
-                assert!(
-                    !message.contains("regular expression pattern"),
-                    "case {case:?}: expected the ARN clause NOT to state the pattern it stands \
-                     in for, got {message:?}"
-                );
-                // Every OTHER clause keeps the requirement the framework worded for it,
-                // whether or not the value it quotes had to be held.
                 for violation in &violations[1..] {
                     let requirement = requirement_of(violation);
                     assert!(
-                        message.contains(&requirement),
-                        "case {case:?}: expected the refusal to state {requirement:?}, got \
+                        !message.contains(&requirement),
+                        "case {case:?}: expected the refusal NOT to state {requirement:?}, got \
                          {message:?}"
                     );
                 }

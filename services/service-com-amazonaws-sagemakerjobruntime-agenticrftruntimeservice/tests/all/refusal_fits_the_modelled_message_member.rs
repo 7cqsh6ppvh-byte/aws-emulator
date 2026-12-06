@@ -386,13 +386,14 @@ async fn a_refused_trajectory_id_fits_the_carrying_member() {
 
 /// `JobArn`'s own modelled `@length` maximum
 /// (`smithy_query(query="shape",shape="JobArn")`): a value past it breaks that constraint as
-/// well as the job-ARN `@pattern`, so the refusal states a clause for each.
+/// well as the job-ARN `@pattern` — and is still answered the malformed-ARN sentence alone,
+/// the ARN being read before the request's remaining values are.
 const JOB_ARN_MAX: usize = 256;
 
 /// RULE: this service's own wording of a value that is not an ARN at all is held to the same
 /// ceiling, because the value reaches it off the same violation — so the malformed-ARN
-/// sentence fits the carrying member for a header value of any size, beside whatever other
-/// clause the same value broke.
+/// sentence fits the carrying member for a header value of any size, and it is the WHOLE
+/// sentence whatever else that value broke.
 #[tokio::test]
 async fn a_malformed_job_arn_fits_the_carrying_member() {
     // Rows differ along the value's size relative to the ceiling and along its shape: a
@@ -405,12 +406,13 @@ async fn a_malformed_job_arn_fits_the_carrying_member() {
             Echo::Whole,
         ),
         (
-            // Past `JobArn`'s own 256 maximum as well, so the sentence states two clauses
-            // quoting the same value and what each may quote is their SHARE of the member
-            // rather than the per-value ceiling.
+            // Past `JobArn`'s own 256 maximum as well, so the walk collects a length
+            // violation beside the pattern one — and the sentence still states the ARN
+            // fact alone, which leaves the one value it names the whole room its prose
+            // leaves rather than a share of it.
             "a value at the stated ceiling",
             format!("not-an-arn-{}", "z".repeat(LARGEST_QUOTED_VALUE_BYTES - 11)),
-            Echo::Marked,
+            Echo::Whole,
         ),
         (
             "one byte past the ceiling",
@@ -441,29 +443,18 @@ async fn a_malformed_job_arn_fits_the_carrying_member() {
             let reply = call(&router, path, &bad_arn, Some("traj-1"), "ready").await;
             let message = refusal_within_the_member(case, &reply);
             assert!(
-                message.contains("Input arn ") && message.ends_with(" is malformed"),
-                "case {case:?}: expected the malformed-ARN wording, got {:?}",
+                message.starts_with("Input arn ") && message.ends_with(" is malformed"),
+                "case {case:?}: expected the malformed-ARN wording as the whole sentence, got {:?}",
                 message.chars().take(160).collect::<String>()
             );
-            // A value past `JobArn`'s own maximum breaks that constraint too, and one
-            // refusal states every constraint the request broke: the length clause is
-            // counted beside the malformed-ARN one. A shorter value breaks the pattern
-            // alone, and the wording is the whole sentence.
-            if bad_arn.len() > JOB_ARN_MAX {
-                assert!(
-                    message.starts_with("2 validation errors detected: ")
-                        && message
-                            .contains(&format!("at 'jobArn' failed to satisfy constraint: Member must have length less than or equal to {JOB_ARN_MAX}")),
-                    "case {case:?}: expected the length clause counted beside it, got {:?}",
-                    message.chars().take(200).collect::<String>()
-                );
-            } else {
-                assert!(
-                    message.starts_with("Input arn "),
-                    "case {case:?}: expected the wording to be the whole sentence, got {:?}",
-                    message.chars().take(160).collect::<String>()
-                );
-            }
+            // A value past `JobArn`'s own maximum breaks that constraint too, and the walk
+            // collects that clause — but the ARN is read first, so neither the clause nor
+            // the count that would join it reaches the sentence.
+            assert!(
+                !message.contains("validation error") && !message.contains("at 'jobArn'"),
+                "case {case:?}: expected no other clause beside the wording, got {:?}",
+                message.chars().take(200).collect::<String>()
+            );
             assert_echo(case, &message, &bad_arn, echo);
         }
     }
@@ -635,23 +626,51 @@ async fn one_holding_bounds_every_wording_of_a_refusal() {
         }
     }
 
+    // The same wording with the one value it names PAST the room its prose leaves: the
+    // sentence is still the wording alone, and the value it names keeps the marker naming
+    // the submitted byte count rather than the bytes themselves.
+    let past_the_room = not_an_arn(8 * 1024);
+    for path in [
+        SAMPLE_PATH,
+        SAMPLE_STREAM_PATH,
+        COMPLETE_ROLLOUT_PATH,
+        UPDATE_REWARD_PATH,
+    ] {
+        let case = &format!("past the room the wording's prose leaves, on {path}");
+        let router = mounted_service_with_job();
+        let reply = call(&router, path, &past_the_room, Some("traj-1"), "ready").await;
+        let message = refusal_within_the_member(case, &reply);
+        assert!(
+            message.starts_with("Input arn ") && message.ends_with(" is malformed"),
+            "case {case:?}: expected the wording alone, got {:?}",
+            message.chars().take(200).collect::<String>()
+        );
+        assert_echo(case, &message, &past_the_room, Echo::Marked);
+    }
+
     // The framework's clauses, reaching the same holding: two and three values of ONE
     // sentence, each past the share that sentence's prose leaves it, so every clause states
     // its submitted byte count and the sentence still fits the member.
     for (case, three) in [
         ("two clauses of the framework's own", false),
-        (
-            "the malformed-ARN wording held beside two framework clauses",
-            true,
-        ),
+        ("three clauses of the framework's own", true),
     ] {
         let trajectory_id = "t".repeat(1024 * 1024);
         let status = "s".repeat(1024 * 1024);
-        // At `JobArn`'s own maximum the value breaks the pattern alone, so the third clause
-        // is this service's own wording rather than a length clause — and it is held to its
-        // share like any other.
-        let bad_arn = not_an_arn(JOB_ARN_MAX);
-        let job_arn = if three { bad_arn.clone() } else { well_formed_job() };
+        // An ARN the `@pattern` ACCEPTS whose length still breaks `JobArn`'s own `@length`
+        // max — the category segment is `[a-zA-Z0-9_\-]+`, which the model leaves unbounded
+        // — so the third clause is a length clause of the framework's. A value the pattern
+        // REFUSES could not be one of several clauses at all: the ARN is read first and
+        // answered alone (the rows above).
+        let over_long_arn = format!(
+            "arn:aws:sagemaker:us-east-1:123456789012:job/{}/{JOB_NAME}",
+            "c".repeat(JOB_ARN_MAX)
+        );
+        let job_arn = if three {
+            over_long_arn.clone()
+        } else {
+            well_formed_job()
+        };
         let clauses = if three { 3 } else { 2 };
 
         let router = mounted_service_with_job();
@@ -679,19 +698,19 @@ async fn one_holding_bounds_every_wording_of_a_refusal() {
             );
         }
         if three {
-            // The wording survives the holding, and the value it names is held to its share
-            // of the sentence rather than to the whole room one clause would have left.
+            // The ARN's own length clause is held to its share of the sentence like any
+            // other, and names the member it is about.
             assert!(
-                message.contains("Input arn "),
-                "case {case:?}: expected this service's own wording among the clauses, got \
-                 {:?}",
+                message.contains("at 'jobArn'"),
+                "case {case:?}: expected the ARN's length clause among them, got {:?}",
                 message.chars().take(200).collect::<String>()
             );
             assert!(
-                message.contains(&format!("... [{} bytes]", bad_arn.len())),
-                "case {case:?}: expected the {} byte ARN held to its share of the sentence, \
+                message.contains(&over_long_arn)
+                    || message.contains(&format!("... [{} bytes]", over_long_arn.len())),
+                "case {case:?}: expected the {} byte ARN quoted whole or named by its count, \
                  got {:?}",
-                bad_arn.len(),
+                over_long_arn.len(),
                 message.chars().take(200).collect::<String>()
             );
         }
