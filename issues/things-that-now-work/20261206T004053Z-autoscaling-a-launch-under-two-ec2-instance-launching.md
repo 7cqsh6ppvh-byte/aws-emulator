@@ -45,3 +45,39 @@ Setup: ssm.GetParameter(Name=/aws/service/ami-amazon-linux-latest/al2023-ami-ker
 4. autoscaling.CompleteLifecycleAction(LifecycleHookName=<hook A>, AutoScalingGroupName=<group>, LifecycleActionResult="CONTINUE", InstanceId=<that id>) -> expect HTTP 200 with an empty body; re-read the group: the instance must still be "Pending:Wait".
 5. Repeat the identical call from step 4 -> expect HTTP 400, Code "ValidationError", Message "No active Lifecycle Action found with instance ID <id> and HookName <hook A>"; re-read the group repeatedly for the absence window: the instance must STAY "Pending:Wait".
 6. autoscaling.CompleteLifecycleAction(LifecycleHookName=<hook B>, LifecycleActionResult="CONTINUE", InstanceId=<same id>) -> poll until that SAME id reports "InService" (not a replacement id) and ec2.DescribeInstances reports it "running".
+
+## Resolution
+
+The report's hypothesis — that the launch path does not park the instance at `Pending:Wait`, or
+does not keep it parked for a second outstanding action — does not hold. Driven by hand over one
+emulator, every step of the scenario above is served and observable on the first read that
+follows the call that decided it: the capacity change parks exactly one instance at
+`Pending:Wait` under one lifecycle action per hook, hook A's `CompleteLifecycleAction(CONTINUE)`
+answers HTTP 200 with no error and consumes only that hook's action (the group still reports the
+instance `Pending:Wait`), the IDENTICAL call repeated is refused HTTP 400 `ValidationError`
+`No active Lifecycle Action found with instance ID <InstanceId> and HookName <LifecycleHookName>`
+and releases nothing, the instance goes on reading `Pending:Wait` across every later read, and
+hook B's callback admits THAT SAME instance id to `InService` with Amazon EC2 reporting it
+`running` and no replacement launched. Driven over a continuous 70 s window of reads the hold
+does not lapse, and nothing of this service's clock moves a held instance.
+
+What the check runs out of is BUDGET, not progress. Its own absent-effect window — the
+`_holds_for` that proves the refused callback did NOT release the instance — is about 120 s of
+harness polling on its own (recorded in `20261120T045442Z-autoscaling-lifecycle-hook-scenarios-never-converge-inside-a.md`,
+which names that window, and in step 7 of `20261204T215718Z-autoscaling-the-two-launching-hook-completelifecycleaction-reuse-round.md`),
+against this replay's 60 s per-check ceiling, so the check cannot reach a verdict however
+faithful the emulator is. That is also why its recorded replay key wanders between the frames of
+that one window loop (`val = fn()`, `time.sleep(interval_s)`, the window's own
+`raise AssertionError` line) from run to run without the replay ever reporting an assertion
+verdict: the harness is killed inside the window, not by it. The same arithmetic closed
+`20261126T220251Z-emr-the-termination-protection-differential-reaches-no-verdict.md`.
+
+So this report is closed on EVIDENCE rather than on a behaviour change:
+`services/service-com-amazonaws-autoscaling-autoscaling-2011-01-01/tests/all/launching_hooks_hold_until_the_last_callback.rs`
+drives the whole sequence over one emulator with Amazon EC2 beside it, as a table spanning one,
+two and three launching hooks holding one launch and both halves of the address a callback may
+name (the instance and the action's own token), and asserts each step — the per-hook hold and its
+token width, the accepted callback, the refusal's status, code and exact sentence, the holds it
+leaves untouched, a window of reads over which the instance stays `Pending:Wait`, and the
+admission of that same instance with Amazon EC2 running it. The replay verdict for this check
+stays `Check timed out after 60.0s`, for the budget reason above.
