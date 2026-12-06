@@ -176,7 +176,7 @@
 //! disagree about what the account runs.
 
 use std::collections::btree_map::Entry;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -209,6 +209,8 @@ pub mod kms_key;
 pub mod log_delivery;
 pub mod s3_export;
 mod announced_addresses;
+pub mod vpc_cache_node_names;
+mod zone_placement;
 mod store;
 mod parameters;
 mod reserved_nodes;
@@ -225,6 +227,7 @@ mod settle_wait;
 mod snapshots;
 mod service_updates;
 pub use announced_addresses::*;
+pub use zone_placement::*;
 pub use service_updates::*;
 pub use network_types::*;
 pub use snapshots::*;
@@ -1324,21 +1327,6 @@ impl CacheParameterGroupRecord {
             arn: Some(parameter_group_arn(region, &self.name)),
         }
     }
-}
-
-/// The Availability Zone the emulator places the `index`-th subnet of a subnet
-/// group, or a cluster that named no `PreferredAvailabilityZone`, in
-/// ("Default: System chosen Availability Zone").
-///
-/// The emulator models no EC2 Availability Zones, so it names them the way AWS
-/// does — the region followed by a letter — and spreads a subnet group's subnets
-/// over the first few. The chosen zone is STORED on the record, so every later
-/// read reports the same one.
-pub fn availability_zone(region: &str, index: usize) -> String {
-    // Six letters is more zones than any emulated workflow needs and keeps the
-    // name inside the `<region><letter>` form AWS uses.
-    let letter = char::from(b'a' + u8::try_from(index % 6).unwrap_or(0));
-    format!("{region}{letter}")
 }
 
 /// True when `value` has the form of an EC2 subnet identifier: `subnet-` and at
@@ -4093,6 +4081,15 @@ pub struct ComAmazonawsElasticacheAmazonelasticachev9State {
     pub serverless_cache_snapshots: BTreeMap<String, ServerlessCacheSnapshotRecord>,
     /// The counter a serverless cache's endpoint DNS labels are minted from.
     pub dns_token_seq: u64,
+    /// The DNS zones this service has published a cache's names under, one per base URL this
+    /// emulator was reached at when a cache was created
+    /// ([`vpc_cache_node_names::cache_zone_of_base`]).
+    ///
+    /// A ZONE is not a resource: it exists for as long as the service publishes names in it,
+    /// whatever the caches under it, which is what lets a name under it that names no cache be
+    /// answered as a name that does NOT exist rather than as one nobody could answer for — the
+    /// answer a client reads after the resource it named was deleted.
+    pub announced_cache_zones: BTreeSet<String>,
     /// The reserved-cache-node offerings this service publishes, keyed for the
     /// same stable total order. Stocked from [`offering_catalog`] when the store
     /// is created, because the catalog is the service's own and no operation
@@ -4170,6 +4167,7 @@ impl Default for ComAmazonawsElasticacheAmazonelasticachev9State {
             users: built_in_users(),
             cache_engine_versions: published_cache_engine_versions(),
             dns_token_seq: 0,
+            announced_cache_zones: BTreeSet::new(),
             reserved_cache_nodes_offerings: offering_catalog(),
             engine_default_parameters: published_engine_default_parameters(),
             reserved_cache_nodes: BTreeMap::new(),

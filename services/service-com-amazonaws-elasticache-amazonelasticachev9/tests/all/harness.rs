@@ -309,13 +309,21 @@ pub type RefusalCase = (
 /// A client dials exactly the address it was handed, and nothing on the machine
 /// this emulator runs on resolves a name under ElastiCache's own DNS zone; the
 /// core binds its resource listeners on the operator-chosen interface (loopback
-/// by default), so an address a cache publishes is an IP literal or a loopback
-/// name. The suites that read an endpoint assert this rather than a hostname
-/// shape, because the port is assigned by the core and the host is wherever the
-/// operator bound it.
+/// by default), so an address a cache publishes is an IP literal — or a name of
+/// the interface the core bound, which RFC 6761 reserves `localhost` AND every
+/// name under `.localhost.` for, so a resolver answers such a name with that
+/// interface's address (the tree's one reading of that question,
+/// `service_common::data_plane_addressing::names_the_loopback_interface`). That
+/// is the form a node of a cache placed in the account's VPC is published under:
+/// the DNS hostname of its own that the VPC's resolver answers with the private
+/// address its interface holds there, and that a client of this machine resolves
+/// to the interface the core is accepting on. The suites that read an endpoint
+/// assert this rather than a hostname shape, because the port is assigned by the
+/// core and the host is wherever the operator bound it.
 pub fn is_own_host(address: &str) -> bool {
     let unbracketed = address.trim_start_matches('[').trim_end_matches(']');
-    unbracketed.parse::<::std::net::IpAddr>().is_ok() || address == "localhost"
+    unbracketed.parse::<::std::net::IpAddr>().is_ok()
+        || ::service_common::data_plane_addressing::names_the_loopback_interface(address)
 }
 
 /// Assert that `address` and `port` are an endpoint of this emulator's own: a

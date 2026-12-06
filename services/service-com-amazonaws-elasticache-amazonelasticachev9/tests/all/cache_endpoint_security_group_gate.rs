@@ -7,15 +7,16 @@
 //! security groups it carries govern, and a security group is a stateful filter on that
 //! interface whose inbound rules are the only grants there are — a rule names a protocol, a
 //! port range and a source, "all rules are permissive" so there is no deny rule, and traffic no
-//! rule of any of those groups names is DROPPED rather than refused. So a connection to a cache
-//! node's endpoint is served only where one inbound rule of one group guarding the cache names
-//! TCP, the port the cache's engine accepts connections on, and the source the connection comes
-//! from; one no rule names is answered with nothing at all, which also means the command it
-//! carried never reaches the engine and leaves no key behind. The rules are read at the instant
-//! a connection is established, so revoking the only admitting rule stops the NEXT connection
-//! while the sessions already open carry on, and authorizing the identical rule again readmits
-//! the same client to the keyspace it wrote. A cache in no VPC of the account is behind no such
-//! interface and is guarded by no VPC security group.
+//! rule of any of those groups names is DROPPED at the network layer rather than refused by the
+//! cache. So a connection to a cache node's endpoint is ESTABLISHED only where one inbound rule
+//! of one group guarding the cache names TCP, the port the cache's engine accepts connections
+//! on, and the source the connection comes from; a client no rule names has its connection
+//! ATTEMPT fail with nothing exchanged, which also means the command it carried never reaches
+//! the engine and leaves no key behind. The rules are read at the instant a connection is
+//! established, so revoking the only admitting rule stops the NEXT connection while the sessions
+//! already open carry on, and authorizing the identical rule again readmits the same client to
+//! the keyspace it wrote. A cache in no VPC of the account is behind no such interface and is
+//! guarded by no VPC security group.
 //!
 //! The rows differ along what the rule generalises over: the PROTOCOL a rule names (the one a
 //! client's connection is carried over, another one, every protocol), the PORT RANGE it names
@@ -46,7 +47,7 @@ use ::aws_sdk_ec2::types::IpPermission;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::cache_cluster_lifecycle::{account_subnet_ids, subnet_group_params};
-use crate::cache_data_plane::{node_endpoint, open, open_in_vpc_from, Session};
+use crate::cache_data_plane::{dialed_in_vpc_from, node_endpoint, open, Session};
 use crate::harness::{params, poll_until, Emulator, REGION};
 use service_com_amazonaws_elasticache_amazonelasticachev9::state::ec2_cache_node_interfaces::{
     interface_description, CACHE_INTERFACE_REQUESTER,
@@ -194,7 +195,7 @@ struct Row {
     /// The address the client states its traffic reaches the cache from, and `None` for a
     /// client that states none.
     from: Option<SocketAddr>,
-    /// Whether the connection must be served.
+    /// Whether the connection must be established and served.
     served: bool,
 }
 
@@ -349,21 +350,35 @@ async fn a_cache_serves_only_the_connections_its_security_groups_admit() {
         for rule in &row.rules {
             emulator.authorize_ingress(&group, rule.clone()).await;
         }
-        let mut session = open_in_vpc_from(&emulator, row.case, &address, &port, row.from).await;
-        let answer = answered(&mut session, &["PING"]).await;
+        let dialed = dialed_in_vpc_from(&emulator, row.case, &address, &port, row.from).await;
         match row.served {
-            true => assert_eq!(
-                answer.as_deref(),
-                Some(PONG),
-                "case {:?}: a connection the cache's groups admit must be served, got {answer:?}",
-                row.case
-            ),
-            false => assert_eq!(
-                answer, None,
-                "case {:?}: a connection no rule of the cache's groups admits must be dropped \
-                 with nothing served, got {answer:?}",
-                row.case
-            ),
+            true => {
+                let mut session = dialed.unwrap_or_else(|error| {
+                    panic!(
+                        "case {:?}: a connection the cache's groups admit must be established, \
+                         got {error}",
+                        row.case
+                    )
+                });
+                let answer = answered(&mut session, &["PING"]).await;
+                assert_eq!(
+                    answer.as_deref(),
+                    Some(PONG),
+                    "case {:?}: a connection the cache's groups admit must be served, got \
+                     {answer:?}",
+                    row.case
+                );
+            }
+            false => {
+                let refused = dialed.err().map(|error| error.kind());
+                assert_eq!(
+                    refused,
+                    Some(::std::io::ErrorKind::ConnectionRefused),
+                    "case {:?}: a connection no rule of the cache's groups admits must never be \
+                     established, got {refused:?}",
+                    row.case
+                );
+            }
         }
         // The rules go back off the group, so the next row is judged by its own alone — and
         // the revoke is the owner's own call, which is what changes reachability.
@@ -410,7 +425,9 @@ async fn revoking_the_only_admitting_rule_closes_the_endpoint_to_new_connections
     // 1. Through the admitting rule the cache is usable: it answers, and it keeps what it is
     //    given.
     emulator.authorize_ingress(&group, admitting.clone()).await;
-    let mut admitted = open_in_vpc_from(&emulator, "admitted", &address, &port, None).await;
+    let mut admitted = dialed_in_vpc_from(&emulator, "admitted", &address, &port, None)
+        .await
+        .expect("case \"admitted\": the admitting rule must let the connection be established");
     assert_eq!(
         answered(&mut admitted, &["SET", "gate:kept", "stored through the rule"])
             .await
@@ -433,21 +450,24 @@ async fn revoking_the_only_admitting_rule_closes_the_endpoint_to_new_connections
         "case \"revoked\": the session opened through the rule must carry on"
     );
 
-    // 4. A NEW connection is dropped, and the command it carried never reaches the engine — so
-    //    it leaves no key behind.
-    let mut withdrawn = open_in_vpc_from(&emulator, "withdrawn", &address, &port, None).await;
-    let refused = answered(&mut withdrawn, &["SET", "gate:withdrawn", "written with no rule"]).await;
+    // 4. A NEW connection is never established, and the command it carried never reaches the
+    //    engine — so it leaves no key behind.
+    let withdrawn = dialed_in_vpc_from(&emulator, "withdrawn", &address, &port, None).await;
+    let refused = withdrawn.err().map(|error| error.kind());
     assert_eq!(
-        refused, None,
-        "case \"withdrawn\": a connection opened once the only admitting rule is gone must be \
-         dropped with nothing served, got {refused:?}"
+        refused,
+        Some(::std::io::ErrorKind::ConnectionRefused),
+        "case \"withdrawn\": a connection opened once the only admitting rule is gone must never \
+         be established, got {refused:?}"
     );
 
     // 5. The identical rule readmits the same client, which finds the keyspace exactly as it
     //    left it: what it wrote through the rule is there, and what it attempted while the rule
     //    was withdrawn never landed.
     emulator.authorize_ingress(&group, admitting).await;
-    let mut readmitted = open_in_vpc_from(&emulator, "readmitted", &address, &port, None).await;
+    let mut readmitted = dialed_in_vpc_from(&emulator, "readmitted", &address, &port, None)
+        .await
+        .expect("case \"readmitted\": the restored rule must readmit the client");
     assert_eq!(
         answered(&mut readmitted, &["GET", "gate:kept"]).await.as_deref(),
         Some("$23\r\nstored through the rule\r\n"),

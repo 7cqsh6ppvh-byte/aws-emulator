@@ -24,6 +24,7 @@
 //!   the CORE's, which owns the socket.
 
 use std::future::Future;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -92,6 +93,17 @@ impl CacheSocket {
     /// A cache in no VPC of the account, and one whose guarding groups cannot be read at all,
     /// are behind no such filter and keep answering every client.
     fn admits_this_connection(&self) -> bool {
+        self.admits(::service_common::dialable_data_planes::connected_from())
+    }
+
+    /// Whether the cache's own VPC security groups admit a connection arriving from `from` —
+    /// the question [`Self::admits_this_connection`] asks of the connection being served, and
+    /// the one the register of the planes this emulator serves asks BEFORE a connection it
+    /// opens is established ([`super::admitted_plane`]).
+    ///
+    /// A cache in no VPC of the account, and one whose guarding groups cannot be read at all,
+    /// are behind no such filter and keep answering every client.
+    pub(super) fn admits(&self, from: Option<SocketAddr>) -> bool {
         let Some(network) = self.network.as_ref() else {
             return true;
         };
@@ -101,10 +113,7 @@ impl CacheSocket {
         let Some(placement) = placement else {
             return true;
         };
-        network.admits(
-            &placement,
-            ::service_common::dialable_data_planes::connected_from(),
-        )
+        network.admits(&placement, from)
     }
 
     /// The cache as it is now: what the session's next command is judged against.

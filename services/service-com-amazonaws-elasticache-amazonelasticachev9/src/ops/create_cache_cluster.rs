@@ -949,7 +949,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // Where the cluster's nodes go: the explicit per-node list, the one
         // zone the request named, a spread over zones for `cross-az`, or the
-        // single "system chosen Availability Zone".
+        // single "system chosen Availability Zone" — which, for a cluster placed in a cache
+        // subnet group, is a zone that group has a subnet in, because that is where the node
+        // is located ([`crate::state::system_chosen_zone`]).
+        let placement_zones =
+            crate::state::placement_zones(&store, input.cache_subnet_group_name.as_deref());
         let availability_zones = match (
             input.preferred_availability_zones,
             input.preferred_availability_zone,
@@ -958,9 +962,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (None, Some(zone)) => vec![zone],
             (None, None) if input.az_mode.as_deref() == Some(crate::state::AZ_MODE_CROSS) => (0
                 ..usize::try_from(num_cache_nodes).unwrap_or(1).max(1))
-                .map(|index| crate::state::availability_zone(&region, index))
+                .map(|index| crate::state::system_chosen_zone(&region, &placement_zones, index))
                 .collect(),
-            (None, None) => vec![crate::state::availability_zone(&region, 0)],
+            (None, None) => vec![crate::state::system_chosen_zone(
+                &region,
+                &placement_zones,
+                0,
+            )],
         };
         // The DATA SET the new cluster starts with: the keyspace the snapshot
         // `SnapshotName` names captured, so a client's first read on the restored

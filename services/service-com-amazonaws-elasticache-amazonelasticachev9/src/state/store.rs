@@ -180,6 +180,13 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
     /// Takes the already-validated values so the one place a cluster is created
     /// is also the one place its endpoints, ARN and nodes are derived from them.
     pub fn insert_cluster(&mut self, new: NewCluster) -> &CacheClusterRecord {
+        // The zone this service publishes this cache's names in stands from here on, whatever
+        // becomes of the cache itself: a name under it that names no cache is a name that does
+        // not exist ([`vpc_cache_node_names`]).
+        self.announced_cache_zones
+            .insert(vpc_cache_node_names::cache_zone_of_base(
+                &new.announced_base,
+            ));
         let endpoint_address = CacheClusterRecord::configuration_endpoint_address(
             &new.cache_cluster_id,
             &new.region,
@@ -1148,6 +1155,10 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
         // The values a new member cluster takes: the group's own, so a replica
         // runs what the group runs.
         let template = group.clone();
+        // A member added to a group placed in a cache subnet group sits in a SUBNET of that
+        // group, exactly as the members created with it do
+        // ([`crate::state::system_chosen_zone`]).
+        let placement = placement_zones(self, template.cache_subnet_group_name.as_deref());
         let mut add: Vec<(String, Option<String>)> = Vec::new();
         let mut next = template
             .node_groups
@@ -1164,7 +1175,11 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
             .unwrap_or(0);
         while keep.len() + add.len() < target {
             next = next.saturating_add(1);
-            let zone = availability_zone(&template.region, (keep.len() + add.len()) % 3);
+            let zone = system_chosen_zone(
+                &template.region,
+                &placement,
+                keep.len() + add.len(),
+            );
             add.push((
                 format!("{}-{next:03}", template.replication_group_id),
                 Some(zone),

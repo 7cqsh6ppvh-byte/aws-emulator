@@ -384,16 +384,17 @@ impl NodeGroupMemberRecord {
     /// per node rather than through a configuration endpoint.
     pub fn to_modeled(
         &self,
-        cluster_enabled: bool,
+        group: &ReplicationGroupRecord,
         clusters: &BTreeMap<String, CacheClusterRecord>,
     ) -> NodeGroupMember {
+        let cluster_enabled = group.cluster_enabled;
         NodeGroupMember {
             cache_cluster_id: Some(self.cache_cluster_id.clone()),
             cache_node_id: Some(self.cache_node_id.clone()),
             read_endpoint: if cluster_enabled {
                 None
             } else {
-                self.read_endpoint(clusters)
+                self.read_endpoint(group, clusters)
             },
             preferred_availability_zone: self.availability_zone.clone(),
             // Outposts are not modelled by this service; see
@@ -407,15 +408,75 @@ impl NodeGroupMemberRecord {
     /// cache node of its member cluster, read out of that cluster's record so
     /// there is a single copy of it. It appears once the node is provisioned,
     /// exactly as `DescribeCacheClusters` reports the node itself.
-    pub(super) fn read_endpoint(&self, clusters: &BTreeMap<String, CacheClusterRecord>) -> Option<Endpoint> {
-        clusters
+    ///
+    /// A node of a group placed in a VPC of the account is reached THERE, by the DNS
+    /// hostname of its own that the VPC's resolver answers with the private address its
+    /// interface holds ([`in_vpc_node_endpoint`]); a group in no VPC of the account has no
+    /// such resolver, so its member keeps the address its own socket answers on.
+    pub(super) fn read_endpoint(
+        &self,
+        group: &ReplicationGroupRecord,
+        clusters: &BTreeMap<String, CacheClusterRecord>,
+    ) -> Option<Endpoint> {
+        let served = clusters
             .get(&self.cache_cluster_id)?
             .nodes
             .iter()
             .find(|node| node.cache_node_id == self.cache_node_id)?
             .to_modeled()
-            .endpoint
+            .endpoint?;
+        Some(
+            in_vpc_node_endpoint(group, self, clusters)
+                .unwrap_or(served),
+        )
     }
+}
+
+/// The endpoint ONE node of a group placed in a VPC of the account is published at: the DNS
+/// hostname of that node's own ([`vpc_cache_node_names::node_host`]), at the port the client
+/// of this node reaches it on.
+///
+/// `Endpoint$Address` is "the DNS hostname of the cache node", and a node of a cache placed in
+/// the account's VPC is reached inside that VPC by that name: the VPC's own resolver answers it
+/// with the private address the node's interface holds there
+/// ([`vpc_cache_node_names`]), one record per node, so the members of a group resolve to as many
+/// addresses as it has nodes. The name is composed in a zone this emulator ANSWERS in, so a
+/// client that resolves it reaches the socket this emulator serves that node on.
+///
+/// `None` for a group in no VPC of the account — no resolver of this emulator answers a name
+/// for it, so what it publishes stays the address its socket answers on — and for a member
+/// whose node this emulator serves no data plane for.
+fn in_vpc_node_endpoint(
+    group: &ReplicationGroupRecord,
+    member: &NodeGroupMemberRecord,
+    clusters: &BTreeMap<String, CacheClusterRecord>,
+) -> Option<Endpoint> {
+    let served = in_vpc_served_member(group, member, clusters)?;
+    Some(Endpoint {
+        address: Some(vpc_cache_node_names::node_host(
+            group,
+            &member.cache_cluster_id,
+            &member.cache_node_id,
+        )),
+        port: Some(served.port),
+    })
+}
+
+/// The socket this emulator serves `member` on, for a group placed in a VPC of the account —
+/// and `None` for a group in no VPC of it, or a member this emulator serves no socket for.
+///
+/// The PORT a published name carries comes from here: the port the client of that node reaches
+/// it on, which is the one the member's own endpoint already carries.
+fn in_vpc_served_member<'store>(
+    group: &ReplicationGroupRecord,
+    member: &NodeGroupMemberRecord,
+    clusters: &'store BTreeMap<String, CacheClusterRecord>,
+) -> Option<&'store ServedEndpoint> {
+    group.cache_subnet_group_name.as_deref()?;
+    clusters
+        .get(&member.cache_cluster_id)?
+        .served_endpoint
+        .as_ref()
 }
 
 /// One node group (shard) of a replication group, as this emulator persists it.
@@ -538,7 +599,7 @@ impl NodeGroupRecord {
             node_group_members: Some(
                 self.members
                     .iter()
-                    .map(|member| member.to_modeled(group.cluster_enabled, clusters))
+                    .map(|member| member.to_modeled(group, clusters))
                     .collect(),
             ),
         }
@@ -593,10 +654,18 @@ impl NodeGroupRecord {
         group: &ReplicationGroupRecord,
         clusters: &BTreeMap<String, CacheClusterRecord>,
     ) -> Endpoint {
-        self.members
+        let primary = self
+            .members
             .iter()
-            .find(|member| member.current_role == ROLE_PRIMARY)
-            .and_then(|member| served_member_endpoint(member, clusters))
+            .find(|member| member.current_role == ROLE_PRIMARY);
+        // A group placed in a VPC of the account publishes the role's own DNS hostname, which
+        // the VPC's resolver answers with the address of the member holding that role NOW — so
+        // a failover moves what the name resolves to; see [`in_vpc_node_endpoint`].
+        primary
+            .and_then(|member| {
+                in_vpc_role_endpoint(group, member, clusters, vpc_cache_node_names::WRITER_LABEL)
+            })
+            .or_else(|| primary.and_then(|member| served_member_endpoint(member, clusters)))
             .unwrap_or_else(|| Endpoint {
                 address: Some(group.primary_endpoint_address()),
                 port: Some(group.port),
@@ -623,12 +692,42 @@ impl NodeGroupRecord {
                     .find(|member| member.current_role == ROLE_PRIMARY)
             });
         reader
-            .and_then(|member| served_member_endpoint(member, clusters))
+            .and_then(|member| {
+                in_vpc_role_endpoint(group, member, clusters, vpc_cache_node_names::READER_LABEL)
+            })
+            .or_else(|| reader.and_then(|member| served_member_endpoint(member, clusters)))
             .unwrap_or_else(|| Endpoint {
                 address: Some(group.reader_endpoint_address()),
                 port: Some(group.port),
             })
     }
+}
+
+/// The endpoint ONE ROLE of a group placed in a VPC of the account is published at: the role's
+/// own DNS hostname ([`vpc_cache_node_names::role_host`]), at the port the member currently
+/// holding that role is reached on.
+///
+/// The role endpoints of such a group are names for the same reason its nodes' are
+/// ([`in_vpc_node_endpoint`]): a client inside the VPC resolves the name, and what the VPC's
+/// resolver answers is the address of whichever member holds the role at the instant the query
+/// is asked — which is what makes the writer endpoint follow a promoted replica without the
+/// published value changing.
+fn in_vpc_role_endpoint(
+    group: &ReplicationGroupRecord,
+    member: &NodeGroupMemberRecord,
+    clusters: &BTreeMap<String, CacheClusterRecord>,
+    label: &str,
+) -> Option<Endpoint> {
+    // The role endpoints are the cluster mode DISABLED group's: a sharded group is reached
+    // through its own `ConfigurationEndpoint`, which is published as it was.
+    if group.cluster_enabled {
+        return None;
+    }
+    let served = in_vpc_served_member(group, member, clusters)?;
+    Some(Endpoint {
+        address: Some(vpc_cache_node_names::role_host(group, label)),
+        port: Some(served.port),
+    })
 }
 
 /// The address this emulator's own socket for the member cluster `member` answers on, or

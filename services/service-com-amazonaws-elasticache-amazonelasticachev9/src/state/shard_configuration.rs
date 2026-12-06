@@ -245,6 +245,9 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
             .unwrap_or(REPLICAS_WITHOUT_A_SHARD_TO_COPY + 1)
             .max(1);
         let template = group.clone();
+        // A member of a shard the reshard adds sits in a SUBNET of the group's placement, the
+        // way every other member of it does ([`crate::state::system_chosen_zone`]).
+        let placement = placement_zones(self, template.cache_subnet_group_name.as_deref());
 
         for cluster_id in &drop_clusters {
             self.cache_clusters.remove(cluster_id);
@@ -269,7 +272,9 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
                     .preferred_availability_zones
                     .get(ordinal - 1)
                     .cloned()
-                    .unwrap_or_else(|| availability_zone(&template.region, ordinal - 1));
+                    .unwrap_or_else(|| {
+                        system_chosen_zone(&template.region, &placement, ordinal - 1)
+                    });
                 let _ = self.insert_cluster(NewCluster {
                     cache_cluster_id: cache_cluster_id.clone(),
                     region: template.region.clone(),

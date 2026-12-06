@@ -74,6 +74,7 @@
 //! changes what the next connection gets while the sessions already open carry on.
 
 pub mod access_control;
+pub mod admitted_plane;
 pub mod commands;
 pub mod iam_authentication;
 pub mod keyspace;
@@ -120,7 +121,7 @@ pub type SharedSlowLog = Arc<Mutex<SlowLog>>;
 /// The SigV4 signing name of this service, which is what the in-process register names as
 /// the service answering at an address this service opened a listener at
 /// (`smithy_query(query="service_info")`: `sigv4Name: elasticache`).
-const SIGNING_NAME: &str = "elasticache";
+pub(super) const SIGNING_NAME: &str = "elasticache";
 
 /// Lock a keyspace, recovering from a poisoned lock the way the engine's own state handle
 /// does: one session that panicked must not wedge the cache for every later client.
@@ -957,9 +958,9 @@ pub async fn open_cache_data_plane<Eng: Send + Sync + 'static>(
     // inside the VPC it was placed in, so the client that reads it out of the control plane
     // and dials it is code this emulator itself runs — a function attached to that VPC —
     // and both ends are the same server over the same keyspace.
-    let served = Arc::new(resp_wire::RespWire::new(resp_wire::CacheSocket {
+    let socket = resp_wire::CacheSocket {
         state: state.clone(),
-        identity,
+        identity: identity.clone(),
         keyspace: Arc::clone(&keyspace),
         next_connection_id: Arc::new(AtomicU64::new(1)),
         // One slow log per SOCKET, which is one per node: it is the log of what this node
@@ -978,7 +979,8 @@ pub async fn open_cache_data_plane<Eng: Send + Sync + 'static>(
         // token names is resolved ([`iam_authentication`]), read the same way: a key created
         // or deactivated later is the record the next `AUTH` is judged against.
         credentials: iam_authentication::account_credentials(engine),
-    }));
+    };
+    let served = Arc::new(resp_wire::RespWire::new(socket.clone()));
     // The handshake an in-process connection meets at byte 0: a cache with in-transit
     // encryption is terminated by the CORE on its socket, so the core's own server runs the
     // handshake on the pipe too; a cache served in the clear negotiates nothing.
@@ -1056,12 +1058,18 @@ pub async fn open_cache_data_plane<Eng: Send + Sync + 'static>(
     let authorities: Vec<String> = [Some(authority), published_authority]
         .into_iter()
         .flatten()
+        .chain(in_vpc_authorities(state, &identity, port))
         .collect();
     let dialable = in_process
         .then(|| ::service_common::dialable_data_planes::DialablePlanes::of(engine))
         .flatten()
         .map(|planes| {
             let plane = ::service_common::dialable_data_planes::served_in_process(served, upgrader);
+            // WHO may open a connection to this cache is its own security groups' to say, and a
+            // connection no inbound rule of them admits is never ESTABLISHED: the gate sits in
+            // front of the plane, so such a client's connection attempt fails with nothing
+            // served ([`admitted_plane`]).
+            let plane = admitted_plane::admitting(plane, socket);
             planes.opening(authorities, SIGNING_NAME, &plane)
         });
     Some(CacheDataPlane {
@@ -1070,6 +1078,35 @@ pub async fn open_cache_data_plane<Eng: Send + Sync + 'static>(
         _listener: listener,
         _dialable: dialable,
     })
+}
+
+/// The addresses ONE node of a cache placed in a VPC of the account answers at BESIDE the pair
+/// its own socket does: the DNS names the control plane publishes for it there, each at this
+/// node's own port ([`super::vpc_cache_node_names::member_authorities`]).
+///
+/// A name the control plane publishes has to be an address a connection to that node is accepted
+/// at, and the client of an endpoint reachable only from inside the cache's VPC is code this
+/// emulator runs there, which opens its connections through the register those addresses are
+/// recorded in. Empty for every other cache, which publishes the pair its socket answers on.
+fn in_vpc_authorities(
+    state: &::engine::ServiceState<super::ComAmazonawsElasticacheAmazonelasticachev9State>,
+    identity: &CacheIdentity,
+    port: i32,
+) -> Vec<String> {
+    let CacheIdentity::ReplicationGroupMember {
+        replication_group_id,
+        cache_cluster_id,
+    } = identity
+    else {
+        return Vec::new();
+    };
+    let store = state.lock();
+    super::vpc_cache_node_names::member_authorities(
+        &store,
+        replication_group_id,
+        cache_cluster_id,
+        port,
+    )
 }
 
 /// The address ONE endpoint of a cache is published at where the pair it carries is not the one

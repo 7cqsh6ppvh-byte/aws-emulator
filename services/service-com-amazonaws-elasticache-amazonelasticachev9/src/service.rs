@@ -141,6 +141,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        // What this service answers for its replication groups' node names inside the account's
+        // VPCs, recorded where the components that carry an in-VPC DNS query read it (see
+        // [`crate::state::vpc_cache_node_names`]).
+        crate::state::vpc_cache_node_names::register_as_the_vpc_cache_node_names(&*engine);
         Self {
             entry: ElastiCacheDefinition::new(Arc::clone(&engine)),
             envelope: RequestIdEnvelopeOperation::new(engine),

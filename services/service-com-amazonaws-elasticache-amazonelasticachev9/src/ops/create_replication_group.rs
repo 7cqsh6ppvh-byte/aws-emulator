@@ -1204,6 +1204,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The shards and their members as they will be stored: the cluster ids
         // ElastiCache derives from the group id, and the zone each member sits
         // in.
+        //
+        // A member of a group placed in a cache subnet group sits in a SUBNET of that group, so
+        // the zone it is located in is one of that group's zones
+        // ([`crate::state::placement_zones`]).
+        let placement_zones =
+            crate::state::placement_zones(&store, cache_subnet_group_name.as_deref());
         let mut shards = Vec::with_capacity(shard_replicas.len());
         for (index, replicas) in shard_replicas.iter().enumerate() {
             let config = shard_configs.get(index);
@@ -1249,6 +1255,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             for member_index in 0..=*replicas as usize {
                 let availability_zone = member_zone(
                     &region,
+                    &placement_zones,
                     input.preferred_cache_cluster_a_zs.as_deref(),
                     config,
                     member_index,
@@ -1584,14 +1591,16 @@ fn invalid_combination(message: String) -> CreateReplicationGroupError {
 
 /// Where the `member_index`-th cluster (the primary first) of a node group
 /// (shard) is placed: the zone the request named for it, else a system chosen
-/// one, spread over the Region's zones so a shard's primary and its replicas do
-/// not all sit in the same zone.
+/// one, spread over the zones the group's PLACEMENT offers so a shard's primary
+/// and its replicas do not all sit in the same zone
+/// ([`crate::state::system_chosen_zone`]).
 ///
 /// `PreferredCacheClusterAZs` is the cluster mode disabled group's list, in
 /// allocation order; `NodeGroupConfiguration` names a shard's
 /// `PrimaryAvailabilityZone` and its `ReplicaAvailabilityZones`.
 fn member_zone(
     region: &str,
+    placement_zones: &[String],
     preferred: Option<&[String]>,
     config: Option<&NodeGroupConfiguration>,
     member_index: usize,
@@ -1612,5 +1621,9 @@ fn member_zone(
             return Some(zone.clone());
         }
     }
-    Some(crate::state::availability_zone(region, member_index))
+    Some(crate::state::system_chosen_zone(
+        region,
+        placement_zones,
+        member_index,
+    ))
 }

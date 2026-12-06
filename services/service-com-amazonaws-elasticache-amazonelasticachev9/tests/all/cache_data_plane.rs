@@ -65,16 +65,20 @@ impl Resp {
 ///
 /// The assertion is what pins the endpoint to this machine: the core binds its listeners
 /// on the operator-chosen interface, loopback by default, so a cache published at the address
-/// its own socket answers on is published at this machine's own loopback address, and that is
-/// the address dialled. Every cache this emulator serves is published there under that bind,
-/// wherever it was placed ([`crate::published_cache_endpoint_answers_a_host_socket`] dials each
-/// of them over this very client); a cache of the account's VPC whose node was given an address
-/// of its OWN, which happens where the bind takes every local address of the interface, is
-/// reached through [`open_in_vpc`] instead.
+/// its own socket answers on is published at this machine's own loopback address — and a cache
+/// whose node is published by NAME is published under the zone RFC 6761 reserves for that same
+/// interface (`service_common::data_plane_addressing::names_the_loopback_interface`, the tree's
+/// one reading of that question), which a client RESOLVES to it. Either way what is dialled is
+/// the interface the published address names, at the published port. Every cache this emulator
+/// serves is published there under that bind, wherever it was placed
+/// ([`crate::published_cache_endpoint_answers_a_host_socket`] dials each of them over this very
+/// client); a cache of the account's VPC whose node was given an address of its OWN, which
+/// happens where the bind takes every local address of the interface, is reached through
+/// [`open_in_vpc`] instead.
 pub(crate) async fn open(case: &str, address: &str, port: &str) -> Session {
-    assert_eq!(
-        address, "127.0.0.1",
-        "case {case}: the published endpoint must be this machine's loopback address, got \
+    assert!(
+        ::service_common::data_plane_addressing::names_the_loopback_interface(address),
+        "case {case}: the published endpoint must name this machine's own interface, got \
          {address:?}"
     );
     let port: u16 = port
@@ -130,6 +134,25 @@ pub(crate) async fn open_in_vpc_from(
     port: &str,
     from: Option<::std::net::SocketAddr>,
 ) -> Session {
+    dialed_in_vpc_from(emulator, case, address, port, from)
+        .await
+        .unwrap_or_else(|error| {
+            panic!("case {case}: {address}:{port} must answer, got {error}")
+        })
+}
+
+/// [`open_in_vpc_from`] for a client that may NOT be admitted: the error a connection no
+/// inbound rule of the cache's security groups admits is refused with, instead of a session.
+///
+/// A connection to a cache's endpoint is judged as it is ESTABLISHED, so a client no rule
+/// admits never gets a stream at all — which is what this answers with `Err`.
+pub(crate) async fn dialed_in_vpc_from(
+    emulator: &Emulator,
+    case: &str,
+    address: &str,
+    port: &str,
+    from: Option<::std::net::SocketAddr>,
+) -> Result<Session, ::std::io::Error> {
     let port: u16 = port
         .parse()
         .unwrap_or_else(|_| panic!("case {case}: the published port must be a port, got {port:?}"));
@@ -149,12 +172,8 @@ pub(crate) async fn open_in_vpc_from(
              emulator serves a cache at"
         )
     });
-    let conn = dialed
-        .plane
-        .dial(from)
-        .await
-        .unwrap_or_else(|error| panic!("case {case}: {address}:{port} must answer, got {error}"));
-    Box::new(conn)
+    let conn = dialed.plane.dial(from).await?;
+    Ok(Box::new(conn))
 }
 
 /// [`open_in_vpc`] over TLS, for a cache with in-transit encryption: the core runs the
