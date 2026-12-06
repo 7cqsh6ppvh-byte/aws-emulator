@@ -8,8 +8,12 @@
 //! `maxResults`/`nextToken`. Each investment is reported as the modeled
 //! `Investment` union member its recorded terms are, with its amounts rendered
 //! from the minor units this service holds money in, so what this reports
-//! changes only when a recorded investment term does. This is a pure read: it
-//! writes nothing, so a later caller sees exactly what it saw.
+//! changes only when a recorded investment term does. The one thing it writes
+//! is what the clock already owed: an attestation whose review has concluded has
+//! grown the `disbursedValue` of the investment it was awarded against
+//! ([`crate::state::ComAmazonawsBillingAwsbillingState::settle_due_attestations`]),
+//! which happened whether or not this read took place, so a later caller sees
+//! exactly what it saw.
 //!
 //! A contract and its investment terms are negotiated with Amazon Web Services
 //! outside this API, so the store holds none on a fresh emulator and a
@@ -435,9 +439,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
-        // A reporting operation (`@readonly`): the guard is only read through, so
+        // A reporting operation (`@readonly`): what the clock ALREADY made due
+        // is materialised before the records are read — an attestation whose
+        // review has concluded with a disbursement has grown the recorded
+        // disbursed value this reports, whether or not anybody asked about it
+        // (the `attestation_lifecycle` module) — and nothing else is written, so
         // two callers reading the same investments see the same answer.
-        let state = state.lock();
+        let mut state = state.lock();
+        state.settle_due_attestations(std::time::SystemTime::now());
 
         // The contract is resolved before the summary inside it, so a
         // `contractArn` that names no contract of this account is reported as

@@ -276,6 +276,10 @@ fn recorded_attestation(attestation_id: &str, status: &str) -> ContractualInvest
         client_token: None,
         cancellation_reason: None,
         cancellation_completes_at: None,
+        // A record put in the store directly, not by a submission, so the clock
+        // owes it no lifecycle step: it carries the status its row states for
+        // as long as the case runs.
+        lifecycle_due_at: None,
     }
 }
 

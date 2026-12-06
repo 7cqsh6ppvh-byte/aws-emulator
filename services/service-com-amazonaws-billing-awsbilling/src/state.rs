@@ -199,6 +199,13 @@ mod contractual_investments;
 
 pub use contractual_investments::*;
 
+/// The lifecycle a submitted attestation runs through on the clock — the
+/// executive's approval, the review it starts, and the disbursement or the
+/// rejection that review concludes with.
+mod attestation_lifecycle;
+
+pub use attestation_lifecycle::*;
+
 /// The page size every paginated read of this service holds its answer to.
 mod page_size;
 

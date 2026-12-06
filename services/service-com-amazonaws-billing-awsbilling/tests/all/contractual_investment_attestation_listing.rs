@@ -279,9 +279,12 @@ fn recorded_attestation(
         additional_recipients: Vec::new(),
         client_token: None,
         // Nothing has asked for these records to be cancelled, so none carries
-        // a reason or a cancellation on its way.
+        // a reason or a cancellation on its way, and none was put there by a
+        // submission, so the clock owes none of them a lifecycle step: each
+        // carries the status its row states for as long as the case runs.
         cancellation_reason: None,
         cancellation_completes_at: None,
+        lifecycle_due_at: None,
     }
 }
 

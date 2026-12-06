@@ -33,8 +33,11 @@
 //! [`crate::state::CANCELLATION_SETTLEMENT`] later — at which point the value
 //! it claimed against its investment's cap is released. That is a change the
 //! CLOCK owes, so the due instant is stored and every reader materialises what
-//! has fallen due ([`crate::state::ComAmazonawsBillingAwsbillingState::settle_due_cancellations`])
-//! rather than anything waiting for it.
+//! has fallen due ([`crate::state::ComAmazonawsBillingAwsbillingState::settle_due_attestations`])
+//! rather than anything waiting for it — the same settler that takes an
+//! attestation nobody cancels through the rest of its lifecycle, so an
+//! attestation whose review concluded before this call is refused rather than
+//! cancelled.
 //!
 //! The operation reports nothing: its modeled response carries no member, so
 //! what a caller learns from it is the status the attestation now reports
@@ -275,10 +278,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| unavailable_store("the private pricing contract store is unavailable"))?;
         let mut state = state.lock();
         // What the clock already owed the store, materialised before it is
-        // read: a cancellation asked for earlier has taken effect by now, so
-        // this call decides against the status the attestation carries at this
-        // instant rather than the one it carried when it was last written.
-        state.settle_due_cancellations(now);
+        // read: a cancellation asked for earlier has taken effect by now, and
+        // an attestation's approval or review may have fallen due, so this call
+        // decides against the status the attestation carries at this instant
+        // rather than the one it carried when it was last written.
+        state.settle_due_attestations(now);
 
         // The contract is resolved before the attestation it holds, so a
         // `contractArn` that names no contract of this account is reported as

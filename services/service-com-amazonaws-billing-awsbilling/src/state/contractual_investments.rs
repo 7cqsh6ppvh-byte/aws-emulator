@@ -105,6 +105,58 @@ pub fn not_found_message(kind: &str) -> String {
     format!("The specified {kind} in the request doesn't exist.")
 }
 
+/// The sentence stating that a value does not fit under a ceiling the contract
+/// records, or `None` when it fits.
+///
+/// Every ceiling an attested value is weighed against — the attested
+/// investment's own restriction cap and the one its investment summary records —
+/// is measured the same way: what `claimed_minor` already takes of `cap_minor`
+/// leaves the room an attested value has to fit in, and `capped` names the
+/// resource the cap belongs to as the message states it
+/// ([`investment_cap_subject`], [`summary_cap_subject`]).
+///
+/// Stated once, for the same reason [`not_found_message`] is: the submission
+/// that is refused for exceeding a cap and the review that rejects an
+/// attestation for the same reason cannot word it two ways.
+pub fn cap_exceeded_message(
+    currency_code: &str,
+    attested_value_minor: i64,
+    cap_minor: i64,
+    claimed_minor: i64,
+    capped: &str,
+) -> Option<String> {
+    let available_minor = cap_minor.saturating_sub(claimed_minor).max(0);
+    if attested_value_minor <= available_minor {
+        return None;
+    }
+    Some(format!(
+        "The attested value of {} exceeds the {} still available under the {} cap on {capped}.",
+        money_text(currency_code, attested_value_minor),
+        money_text(currency_code, available_minor),
+        money_text(currency_code, cap_minor)
+    ))
+}
+
+/// How a message names the investment whose restriction cap a value is weighed
+/// against: "The cap applies for each attestation window", so the window is
+/// named with the investment.
+pub fn investment_cap_subject(investment_id: &str) -> String {
+    format!("investment {investment_id} for this attestation window")
+}
+
+/// How a message names the investment summary whose recorded ceiling a value is
+/// weighed against.
+pub fn summary_cap_subject(investment_summary_id: &str) -> String {
+    format!("investment summary {investment_summary_id}")
+}
+
+/// An amount in minor units as this service's messages state it: the currency
+/// code followed by the decimal string the modeled money members carry, so a
+/// refusal and a recorded reason state one amount the one way.
+pub fn money_text(currency_code: &str, minor: i64) -> String {
+    format!("{currency_code} {}", super::amount(minor))
+}
+
 /// What a recorded multiplier does to the attested quantity it applies to — the
 /// modeled `MultiplierType`, whose two values the
 /// `InvestmentMultiplier$multiplierType` doc defines: "A value of `PERCENTAGE`
@@ -517,6 +569,17 @@ pub struct ContractualInvestmentAttestation {
     /// [`CANCELLATION_SETTLEMENT`] after the call that asked. `None` for an
     /// attestation with no cancellation on its way, settled ones included.
     pub cancellation_completes_at: Option<SystemTime>,
+    /// The instant the status this record carries is owed its next move, while
+    /// one is owed: the approval the submission waits for falls due one
+    /// [`EXECUTIVE_APPROVAL`] after it was submitted, and the review that
+    /// approval starts one [`ATTESTATION_REVIEW`] after it began — see the
+    /// `attestation_lifecycle` module, which materialises each of them
+    /// ([`ComAmazonawsBillingAwsbillingState::settle_due_attestations`]).
+    ///
+    /// `None` for a record the clock owes nothing: one that has reached a
+    /// terminal status, one whose cancellation is what it now waits for, and a
+    /// record put in the store directly rather than by a submission.
+    pub lifecycle_due_at: Option<SystemTime>,
 }
 
 impl std::fmt::Debug for ContractualInvestmentAttestation {
@@ -546,6 +609,7 @@ impl std::fmt::Debug for ContractualInvestmentAttestation {
             .field("client_token", &self.client_token)
             .field("cancellation_reason", &self.cancellation_reason)
             .field("cancellation_completes_at", &self.cancellation_completes_at)
+            .field("lifecycle_due_at", &self.lifecycle_due_at)
             .finish()
     }
 }
@@ -631,11 +695,16 @@ impl ContractualInvestmentAttestation {
     /// falls due one [`CANCELLATION_SETTLEMENT`] later, which is when it
     /// reaches the terminal `CANCELLED` — so the value it claims against its
     /// investment is released then, not at the instant it was asked for.
+    ///
+    /// What the attestation waits for from here is the cancellation: the
+    /// approval or the review it was waiting for is not owed it any more, so
+    /// the instant that step was due is dropped.
     pub fn request_cancellation(&mut self, reason: &str, now: SystemTime) {
         self.status = ATTESTATION_STATUS_PENDING_CANCELLATION.to_string();
         self.updated_at = now;
         self.cancellation_reason = Some(reason.to_string());
         self.cancellation_completes_at = Some(now + CANCELLATION_SETTLEMENT);
+        self.lifecycle_due_at = None;
     }
 }
 

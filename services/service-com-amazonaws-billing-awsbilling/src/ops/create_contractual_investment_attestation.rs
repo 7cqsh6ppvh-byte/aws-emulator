@@ -48,10 +48,15 @@
 //!
 //! The attestation is stored `PENDING_C_LEVEL_APPROVAL`: "the executive
 //! receives a click-to-accept email to confirm the attestation", so what the
-//! record waits for is that approval, not the passing of time — no span of the
-//! clock is owed it, and nothing here moves it on. `isCancellable` is true
-//! while it waits, which is what makes `CancelContractualInvestmentAttestation`
-//! the only thing that can end it from this API.
+//! record waits for first is that approval. Nothing of its lifecycle is driven
+//! by a later call of this API, so each step of it is owed by the CLOCK and
+//! materialised by the settler every handler runs before it reads the store
+//! ([`crate::state::ComAmazonawsBillingAwsbillingState::settle_due_attestations`],
+//! and the `attestation_lifecycle` module for what each step is): the approval,
+//! then the review it starts, then the disbursement or the rejection that review
+//! concludes with. `isCancellable` is true while the attestation is still
+//! waiting, which is what makes `CancelContractualInvestmentAttestation` the one
+//! thing a caller can do to it.
 //!
 //! An investment is a term of a contract negotiated with Amazon Web Services
 //! outside this API, so a fresh emulator records none and every submission is
@@ -302,9 +307,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         // What the clock already owed the store, materialised before anything
         // is read off it: an attestation whose cancellation has taken effect
-        // claims none of its investment's capped value any more, so the room
-        // this submission is weighed against is the room there is now.
-        state.settle_due_cancellations(now);
+        // claims none of its investment's capped value any more, and one whose
+        // review has concluded has either been disbursed into its investment's
+        // recorded disbursed value or rejected and released, so the room this
+        // submission is weighed against is the room there is now.
+        state.settle_due_attestations(now);
 
         // The contract the attested investment belongs to. Taken by value: the
         // record is read for its investment accounts, and the store is written
@@ -453,10 +460,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 attested_value_minor,
                 cap_minor,
                 claimed_minor,
-                &format!(
-                    "investment {} for this attestation window",
-                    investment.investment_id
-                ),
+                &crate::state::investment_cap_subject(&investment.investment_id),
                 &investment.investment_id,
                 crate::state::INVESTMENT_RESOURCE_TYPE,
             ) {
@@ -492,7 +496,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 attested_value_minor,
                 ceiling.value_minor,
                 claimed_minor,
-                &format!("investment summary {}", summary.investment_summary_id),
+                &crate::state::summary_cap_subject(&summary.investment_summary_id),
                 &summary.investment_summary_id,
                 crate::state::INVESTMENT_SUMMARY_RESOURCE_TYPE,
             ) {
@@ -525,8 +529,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "This operation starts an asynchronous review and returns an
             // attestationId while the attestation is pending": what the
             // attestation waits for first is the executive's click-to-accept.
-            status: crate::state::ATTESTATION_STATUS_PENDING_C_LEVEL_APPROVAL.to_string(),
-            investment_disbursed_at: input.investment_disbursed_at.as_ref().map(disbursement_date),
+            status: crate::state::ATTESTATION_STATUS_PENDING_C_LEVEL_APPROVAL.to_string(),            investment_disbursed_at: input.investment_disbursed_at.as_ref().map(disbursement_date),
             currency_code: investment.currency_code.clone(),
             attested_value_minor,
             distributions,
@@ -540,6 +543,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // is no reason to record and no cancellation on its way.
             cancellation_reason: None,
             cancellation_completes_at: None,
+            // What the attestation waits for, and when it is owed: the
+            // executive's click-to-accept, one `EXECUTIVE_APPROVAL` from this
+            // submission — the first step of the lifecycle the submission
+            // starts (the `attestation_lifecycle` module).
+            lifecycle_due_at: Some(now + crate::state::EXECUTIVE_APPROVAL),
         };
         let stored = state.record_investment_attestation(attestation);
         // The insert cannot report `false` here: it decides the same predicate
@@ -720,8 +728,8 @@ fn attested_distributions(
             &format!(
                 "The sum of investmentDistributions is {}, which must equal the attested \
                  investment value of {}.",
-                money_text(currency_code, total),
-                money_text(currency_code, value_minor)
+                crate::state::money_text(currency_code, total),
+                crate::state::money_text(currency_code, value_minor)
             ),
         ));
     }
@@ -755,9 +763,12 @@ fn readable_amount(
 /// measured the same way: the value already disbursed and the value the
 /// attestations still on their way to a disbursement claim
 /// (`claimed_minor` together) leave what is left of `cap_minor`, and a claim
-/// past that room is refused naming the resource it is capped by. `capped`
-/// states that resource in the message as the cap itself is stated, and
-/// `resource_id`/`resource_type` name it in the error's own members.
+/// past that room is refused naming the resource it is capped by. The sentence
+/// is the crate's one wording for a value past a cap
+/// ([`crate::state::cap_exceeded_message`], which the review that rejects an
+/// attestation for the same reason gives as its reason), and
+/// `resource_id`/`resource_type` name the capped resource in the error's own
+/// members.
 fn cap_refusal(
     currency_code: &str,
     attested_value_minor: i64,
@@ -767,30 +778,21 @@ fn cap_refusal(
     resource_id: &str,
     resource_type: &str,
 ) -> Option<CreateContractualInvestmentAttestationError> {
-    let available_minor = cap_minor.saturating_sub(claimed_minor).max(0);
-    if attested_value_minor <= available_minor {
-        return None;
-    }
+    let message = crate::state::cap_exceeded_message(
+        currency_code,
+        attested_value_minor,
+        cap_minor,
+        claimed_minor,
+        capped,
+    )?;
     Some(
         CreateContractualInvestmentAttestationErrorModeled::ConflictException(ConflictException {
-            message: format!(
-                "The attested value of {} exceeds the {} still available under the {} cap on \
-                 {capped}.",
-                money_text(currency_code, attested_value_minor),
-                money_text(currency_code, available_minor),
-                money_text(currency_code, cap_minor)
-            ),
+            message,
             resource_id: resource_id.to_string(),
             resource_type: resource_type.to_string(),
         })
         .into(),
     )
-}
-
-/// An amount in minor units as the refusal messages state it: the currency code
-/// followed by the decimal string the modeled money members carry.
-fn money_text(currency_code: &str, minor: i64) -> String {
-    format!("{currency_code} {}", crate::state::amount(minor))
 }
 
 /// The requested disbursement date as the store holds instants.

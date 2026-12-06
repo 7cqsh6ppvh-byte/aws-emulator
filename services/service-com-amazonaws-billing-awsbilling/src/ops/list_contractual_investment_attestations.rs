@@ -432,12 +432,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         // A reporting operation (`@readonly`): what the clock ALREADY made due
         // is materialised before the records are read — an attestation whose
-        // requested cancellation has taken effect is `CANCELLED` whether or not
-        // anybody asked about it — and nothing else is written, so two callers
-        // reading the same attestations see the same answer and an attestation
-        // waiting for its executive approval is not moved on by being read.
+        // requested cancellation has taken effect is `CANCELLED`, and one whose
+        // executive approval or review has fallen due carries what that step
+        // left it, whether or not anybody asked about it — and nothing else is
+        // written, so two callers reading the same attestations see the same
+        // answer and no attestation is moved on by being read.
         let mut state = state.lock();
-        state.settle_due_cancellations(std::time::SystemTime::now());
+        state.settle_due_attestations(std::time::SystemTime::now());
 
         // The contract is resolved before the summary the request narrows to, so
         // a `contractArn` that names no contract of this account is reported as
