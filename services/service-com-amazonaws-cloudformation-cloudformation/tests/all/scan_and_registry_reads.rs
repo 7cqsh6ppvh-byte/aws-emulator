@@ -481,12 +481,14 @@ async fn an_enum_value_set_is_stated_in_the_order_the_service_lists_it() {
             value_set: "[FULL, PARTIAL]",
         },
         EnumCase {
-            case: "a visibility, which the service lists as the model declares it",
+            case: "a visibility",
             action: "ListTypes",
             request_member: "Visibility",
             path: "visibility",
-            // Source: `smithy_query(query="shape", shape="Visibility")` — `PUBLIC | PRIVATE`.
-            value_set: "[PUBLIC, PRIVATE]",
+            // Source: CloudFormation's own refusal lists `Visibility` with the extensions an
+            // account registered itself first, which is not the order the model declares it
+            // in (`smithy_query(query="shape", shape="Visibility")` gives `PUBLIC | PRIVATE`).
+            value_set: "[PRIVATE, PUBLIC]",
         },
     ] {
         // Several values outside the set, so the sentence is not fitted to one of them.

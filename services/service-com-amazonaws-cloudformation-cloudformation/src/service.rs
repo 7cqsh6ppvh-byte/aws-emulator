@@ -52,12 +52,14 @@
 //! `override_refusal` is taken for three classes as well: a refusal of the member that names a
 //! PUBLIC EXTENSION BY ARN, which CloudFormation's registry parses itself, is stated as the
 //! registry states it rather than as a generic request-validation failure — see
-//! [`registry_refusal_of_a_public_extension_arn`] — a value outside an enum whose value
-//! set this service STATES differently from the model's declaration of it (in another order,
-//! or over more values) is stated as the service states it, see
-//! [`enum_value_set_as_the_service_states_it`], and every other refusal the framework
-//! describes carries the one CODE this service publishes for a refused request, see
-//! [`the_services_own_refusal_code`].
+//! [`registry_refusal_of_a_public_extension_arn`] — and every other refusal the framework
+//! describes carries the one CODE this service publishes for a refused request
+//! ([`the_services_own_refusal_code`]) over the requirements as this service STATES them
+//! ([`as_the_service_states_them`]): the expression a `@pattern` clause quotes, without the
+//! anchor pair the model wraps a whole-value expression in
+//! ([`pattern_as_the_service_quotes_it`]), and the value set of an enum this service lists
+//! differently from the model's declaration of it — in another order, or over more values
+//! ([`value_set_as_the_service_states_it`]).
 //!
 //! `override_protocol` is taken for one rendering: a floating-point member is written as a
 //! double, with its fractional part, which is how CloudFormation's envelope writes one —
@@ -172,6 +174,18 @@ const STACK_STATUS_VALUE_SET: &[&str] = &[
     "UPDATE_ROLLBACK_COMPLETE",
 ];
 
+/// `Visibility`, in the order CloudFormation's OWN input validation lists its value set: the
+/// extensions an account registered itself first, then the ones the registry publishes to
+/// everybody.
+///
+/// That is not the order the model declares the enum in
+/// (`smithy_query(query="shape", shape="Visibility")` gives `[PUBLIC, PRIVATE]`) — so a value
+/// outside the set is refused from this order rather than from the declaration.
+const VISIBILITY_VALUE_SET: &[&str] = &[
+    registry::visibility::PRIVATE,
+    registry::visibility::PUBLIC,
+];
+
 /// `OperationStatus`, as the value set CloudFormation's OWN input validation STATES for it —
 /// which is not the set the model declares.
 ///
@@ -227,6 +241,10 @@ const STATED_ENUM_VALUE_SETS: &[StatedEnumValueSet] = &[
         stated: STACK_STATUS_VALUE_SET,
     },
     StatedEnumValueSet {
+        modelled: crate::ops::types::VISIBILITY_VALUES,
+        stated: VISIBILITY_VALUE_SET,
+    },
+    StatedEnumValueSet {
         modelled: crate::ops::types::OPERATION_STATUS_VALUES,
         stated: OPERATION_STATUS_VALUE_SET,
     },
@@ -247,40 +265,60 @@ fn stated_value_set(allowed: &[String]) -> Option<&'static [&'static str]> {
         .map(|entry| entry.stated)
 }
 
-/// This service's wording for a value outside an enum's declared set: the same refusal the
-/// framework states, with the value set as the SERVICE states it
-/// ([`STATED_ENUM_VALUE_SETS`]).
+/// Every violation of one request, with the two REQUIREMENTS this service states in its own
+/// words restated: the expression a `@pattern` requirement quotes
+/// ([`pattern_as_the_service_quotes_it`]) and the value set an enum requirement lists
+/// ([`value_set_as_the_service_states_it`]).
 ///
-/// The message is a requirement of this error class — a client matching the service's
-/// refusal text matches the set and its order too — and only that list changes: the status,
-/// the code and every other word stay the framework's, which is why the sentence is rebuilt
-/// through the framework's own envelope rather than spelled again here. `None` when no
-/// violation of this request names an enum this service states differently, which keeps
-/// every other refusal exactly as the framework worded it.
-fn enum_value_set_as_the_service_states_it(violations: &[Violation]) -> Option<Refused> {
+/// One pass over the violations rather than one per requirement, so a request breaking both at
+/// once is stated with both restated — the clause order, the member paths, the echoed values
+/// and every other requirement stay exactly as the framework's walk reported them, and the
+/// sentence is rebuilt through the framework's own envelope rather than spelled again here.
+fn as_the_service_states_them(violations: &[Violation]) -> Vec<Violation> {
     let mut restated = violations.to_vec();
-    let mut reworded = false;
     for violation in &mut restated {
-        let ViolationKind::EnumValue(allowed) = &mut violation.kind else {
-            continue;
-        };
-        let Some(stated) = stated_value_set(allowed) else {
-            continue;
-        };
-        let as_the_service_states_it: Vec<String> =
-            stated.iter().map(|value| (*value).to_string()).collect();
-        if *allowed != as_the_service_states_it {
-            *allowed = as_the_service_states_it;
-            reworded = true;
+        match &mut violation.kind {
+            ViolationKind::Pattern(pattern) => {
+                *pattern = pattern_as_the_service_quotes_it(pattern);
+            }
+            ViolationKind::EnumValue(allowed) => {
+                if let Some(stated) = value_set_as_the_service_states_it(allowed) {
+                    *allowed = stated;
+                }
+            }
+            _ => {}
         }
     }
-    if !reworded {
-        return None;
-    }
-    Some(Refused {
-        code: VALIDATION_REFUSAL_CODE.to_string(),
-        message: aws_smithy_schema_server::envelope(&restated)?,
-    })
+    restated
+}
+
+/// The expression a `@pattern` requirement of this service QUOTES: the model's own, less the
+/// anchor pair the model wraps a whole-value expression in
+/// ([`service_common::validation::unanchored`]).
+///
+/// CloudFormation publishes the expression a value is held to without those anchors — its own
+/// handler-worded pattern clauses are stated that way too
+/// ([`crate::state::stack_identifier::STACK_IDENTIFIER_PATTERN`],
+/// [`crate::state::resource_scans::RESOURCE_SCAN_ID_PATTERN`]) — so the clause quotes the
+/// expression and not the model's wrapping of it. Only the RENDERING drops them: the check
+/// that admitted or refused the value is the model's pattern as written, run by the
+/// framework's walk.
+fn pattern_as_the_service_quotes_it(pattern: &str) -> String {
+    ::service_common::validation::unanchored(pattern)
+}
+
+/// The value set an enum requirement of this service LISTS, when the enum is one
+/// [`STATED_ENUM_VALUE_SETS`] names — `None` for every other enum, whose set stays the
+/// model's declaration exactly as the framework reported it.
+///
+/// The list is a requirement of this error class: a client matching the service's refusal text
+/// matches the set and its order too.
+fn value_set_as_the_service_states_it(allowed: &[String]) -> Option<Vec<String>> {
+    let stated: Vec<String> = stated_value_set(allowed)?
+        .iter()
+        .map(|value| (*value).to_string())
+        .collect();
+    (stated != allowed).then_some(stated)
 }
 
 /// The registry's own refusal for a public-extension ARN this service's registry parses and
@@ -499,7 +537,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // published: the path namespace a plane served at the emulator's own endpoint is
         // addressed under, carrying the STACK by its own ARN, so a provider following the URL
         // it was handed addresses this service's own target whatever endpoint name it reached
-        // this emulator by. See [`custom_resource_plane`].
+        // this emulator by. Claiming the path is not serving the write: the plane that serves
+        // it verifies the pre-signed signature this service published for that target first.
+        // See [`custom_resource_plane`].
         if custom_resource::parse_response_path(parts.uri.path())
             .is_some_and(|target| custom_resource::target_region(&target).is_some())
         {
@@ -507,8 +547,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         }
         // ...and one whose PATH is one of the WAIT CONDITION HANDLE URLs this service
         // published, which is the other plane it serves at its own endpoint: the OBJECT KEY
-        // of that handle's write target, carrying the stack by its own ARN. See
-        // [`wait_condition_plane`].
+        // of that handle's write target, carrying the stack by its own ARN. That plane holds
+        // the write to the pre-signed signature this service published for the handle too, so
+        // claiming the path is not serving it either. See [`wait_condition_plane`].
         wait_condition_handle::parse_signal_path(parts.uri.path()).is_some()
     }
 
@@ -528,18 +569,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. Three classes are reworded here: a refusal of the member that
+        // service reword it. Two classes are reworded here: a refusal of the member that
         // names a PUBLIC EXTENSION BY ARN, which the registry parses itself (see
-        // [`registry_refusal_of_a_public_extension_arn`]), a value outside an enum whose
-        // value set this service states differently from the model's declaration (see
-        // [`enum_value_set_as_the_service_states_it`]), and — for every refusal neither of
-        // those restates — the CODE this service publishes for a refused request, with the
-        // framework's own sentence (see [`the_services_own_refusal_code`]).
+        // [`registry_refusal_of_a_public_extension_arn`]), and — for every refusal that one
+        // does not restate — the CODE this service publishes for a refused request, with the
+        // framework's own sentence over the requirements as this service states them (see
+        // [`as_the_service_states_them`] and [`the_services_own_refusal_code`]).
         match refusal {
             Refusal::Invalid(violations) => {
-                registry_refusal_of_a_public_extension_arn(violations)
-                    .or_else(|| enum_value_set_as_the_service_states_it(violations))
-                    .or_else(|| the_services_own_refusal_code(violations))
+                registry_refusal_of_a_public_extension_arn(violations).or_else(|| {
+                    the_services_own_refusal_code(&as_the_service_states_them(violations))
+                })
             }
             _ => None,
         }
@@ -557,9 +597,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // A write to the `ResponseURL` of a custom resource provider request is exactly that
         // case by construction — the path is not in the model — so this is where the
-        // provider's documented answer is received. The PATH decides: a request to this
-        // service's own endpoint that named no operation is a routing failure, whatever its
-        // host looks like, and keeps the framework's default.
+        // provider's documented answer is received. The PATH decides WHICH plane serves it: a
+        // request to this service's own endpoint that named no operation is a routing failure,
+        // whatever its host looks like, and keeps the framework's default. The path does NOT
+        // decide whether the write is served: each plane holds the request to the SIGNATURE
+        // this service published for the target the path names — the pre-signed URL it minted
+        // and stored for it — and refuses 403 `SignatureDoesNotMatch` otherwise, which is the
+        // credential check on these two surfaces, made inside the plane because this seam is
+        // reached before the request is authenticated (see [`custom_resource_plane`] and
+        // [`wait_condition_plane`]).
         let path = ::service_common::request_path(req.uri());
         // A write to the URL an `AWS::CloudFormation::WaitConditionHandle` publishes is the
         // same case, served by the plane that owns those URLs: the signal releases the wait
@@ -579,8 +625,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             return Some(answered);
         }
         let target = custom_resource::parse_response_path(path)?;
-        // The Region the answer is about: the one the stack's own ARN names, which is the
-        // only thing the URL says about it — the write carries no credential of its own.
+        // The Region the answer is about: the one the stack's own ARN names, which is the only
+        // thing the URL says about it — the write presents no credential of its own beyond the
+        // pre-signing query the plane verifies against the URL this service published for this
+        // target ([`custom_resource_plane::serve`]).
         let region = custom_resource::target_region(&target)?.to_string();
         let (answered, concluded) =
             custom_resource_plane::serve(&*self.engine, req, &region, &target);

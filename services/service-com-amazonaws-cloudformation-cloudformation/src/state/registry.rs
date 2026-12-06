@@ -1709,6 +1709,16 @@ pub fn is_first_party_publisher_id(publisher_id: &str) -> bool {
 /// (`smithy_query(query="shape", shape="PublisherId")`), which is also the form
 /// [`crate::state::new_publisher_id`] mints one in.
 pub const PUBLISHER_ID_PATTERN: &str = "^[0-9a-zA-Z]{12,40}$";
+
+/// That same form as a pattern CLAUSE quotes it: the expression, without the anchor pair the
+/// model wraps it in, exactly as the request boundary's own clauses of this service quote one
+/// (`crate::service`'s refusal seam). The CHECK is
+/// [`is_modelled_publisher_id`] over the whole value either way; only the rendering drops the
+/// pair.
+pub fn stated_publisher_id_pattern() -> String {
+    ::service_common::validation::unanchored(PUBLISHER_ID_PATTERN)
+}
+
 /// `PublisherId`'s modelled `@length` minimum.
 pub const PUBLISHER_ID_MIN_LEN: usize = 1;
 /// `PublisherId`'s modelled `@length` maximum.
@@ -1766,7 +1776,7 @@ pub fn publisher_id_refusal(member_path: &str, publisher_id: &str) -> Option<Str
     }
     if !is_modelled_publisher_id(publisher_id) {
         violations.push(clause(ViolationKind::Pattern(
-            PUBLISHER_ID_PATTERN.to_string(),
+            stated_publisher_id_pattern(),
         )));
     }
     ::aws_smithy_schema_server::constraints::envelope(&violations)

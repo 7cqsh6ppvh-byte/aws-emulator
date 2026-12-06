@@ -640,7 +640,7 @@ fn pattern_clause(path: &str, value: &str) -> String {
     format!(
         "Value '{value}' at '{path}' failed to satisfy constraint: Member must satisfy regular \
          expression pattern: {}",
-        registry::PUBLISHER_ID_PATTERN
+        registry::stated_publisher_id_pattern()
     )
 }
 
