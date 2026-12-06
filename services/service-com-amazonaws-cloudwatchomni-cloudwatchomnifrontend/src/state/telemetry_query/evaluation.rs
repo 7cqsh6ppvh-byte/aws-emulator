@@ -34,12 +34,18 @@
 //! engine's own bounds on a value, a statement and the database installed, with a deadline on
 //! the run, and behind a default-deny authorizer that admits a READ and the functions
 //! `services/common` names as the ones caller SQL may call. The statement reaches the engine
-//! as the parse tree it was admitted as, rendered back out, so what runs is what was read.
+//! as the parse tree it was admitted as, rendered back out, so what runs is what was read —
+//! with every form of the query language the engine has no production of its own for named
+//! where it does have one ([`omni_syntax`]), so a projection the language writes is RUN rather
+//! than reported as a failure, and the one arithmetic fault the engine absorbs into NULL fails
+//! the run it faulted in.
 //!
 //! A run that the engine cannot complete — a reference the reading cannot bind, an engine
 //! fault, a bound this module holds one run to — answers the failure rather than an empty
 //! success: `QueryStatus` declares `Failed` for a run that did not produce a result, and the
 //! caller is told that rather than being handed rows the run never computed.
+
+mod omni_syntax;
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::ControlFlow;
@@ -206,7 +212,9 @@ const TO_TIMESTAMP_MILLIS: &str = "to_timestamp_millis";
 const NOW: &str = "now";
 
 /// The functions this module defines on the engine, which the authorizer admits beside the
-/// ones `services/common` names.
+/// ones `services/common` names and the ones the query language's own forms are named in
+/// ([`omni_syntax::ENGINE_FUNCTIONS`]).
+///
 const DIALECT_FUNCTIONS: &[&str] = &[TO_TIMESTAMP, TO_TIMESTAMP_SECONDS, TO_TIMESTAMP_MILLIS, NOW];
 
 /// How many nanoseconds one second is, which is the unit an instant is carried in below: the
@@ -263,6 +271,7 @@ pub fn evaluate(
             .map_err(message_of)?;
     }
     register_dialect_functions(&engine).map_err(message_of)?;
+    omni_syntax::register_omni_syntax(&engine).map_err(message_of)?;
     // Default-deny from here on, so the statement itself can only READ what was just built.
     engine.authorizer(Some(authorize)).map_err(message_of)?;
 
@@ -351,6 +360,7 @@ fn permitted_function(function_name: &str) -> bool {
     ::service_common::sqlite_confinement::sql_function_is_permitted(function_name)
         || DIALECT_FUNCTIONS
             .iter()
+            .chain(omni_syntax::ENGINE_FUNCTIONS)
             .any(|defined| function_name.eq_ignore_ascii_case(defined))
 }
 
@@ -461,11 +471,14 @@ fn quoted(named: &str) -> String {
 }
 
 /// `statement` as the text the engine is handed: the parse tree it was admitted as, with
-/// every name the store resolved rendered as the ONE identifier it names.
+/// every name the store resolved rendered as the ONE identifier it names, and every form of
+/// the query language the engine has no production for named where it has one
+/// ([`omni_syntax`]).
 fn rendered_for_engine(statement: &Statement, relations: &[String]) -> String {
     let mut rewritten = statement.clone();
     let mut naming = NameWalk { relations };
     let _ = VisitMut::visit(&mut rewritten, &mut naming);
+    omni_syntax::as_engine_productions(&mut rewritten);
     rewritten.to_string()
 }
 
