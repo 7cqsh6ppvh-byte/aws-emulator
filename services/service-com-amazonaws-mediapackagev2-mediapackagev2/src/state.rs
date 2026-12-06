@@ -51,7 +51,7 @@ use crate::ops::types::{
     GetLowLatencyHlsManifestConfiguration, GetMssManifestConfiguration, HarvestedManifests,
     HarvesterScheduleConfiguration, IngestEndpoint, InputSwitchConfiguration,
     MultiviewConfiguration, OutputHeaderConfiguration, ResourceNotFoundException, Scte, ScteDash,
-    ScteHls, Segment, ServiceQuotaExceededException, ValidationException,
+    ScteHls, Segment, ServiceQuotaExceededException, StartTag, ValidationException,
 };
 
 /// The CDN-authorization, segment-encryption and key-provider-URL rules of an origin
@@ -2085,11 +2085,7 @@ pub fn materialized_segment(submitted: Option<Segment>, at: SegmentContext<'_>) 
         submitted_output_timestamp_mode
             .unwrap_or_else(|| DEFAULT_OUTPUT_TIMESTAMP_MODE.to_string())
     });
-    segment.segment_duration_seconds = Some(
-        segment
-            .segment_duration_seconds
-            .unwrap_or(DEFAULT_SEGMENT_DURATION_SECONDS),
-    );
+    segment.segment_duration_seconds = Some(materialized_segment_duration_seconds(Some(&segment)));
     segment.segment_name = Some(
         segment
             .segment_name
@@ -2157,6 +2153,32 @@ pub fn materialized_scte_dash(submitted: Option<ScteDash>) -> Option<ScteDash> {
             .unwrap_or_else(|| DEFAULT_SCTE_IN_MANIFESTS.to_string()),
     );
     Some(scte)
+}
+
+/// The segment target duration an origin endpoint is stored with: the one the request's
+/// segment configuration named, or the service's own
+/// ([`DEFAULT_SEGMENT_DURATION_SECONDS`]) — for a request that named no duration or no
+/// segment configuration at all.
+///
+/// The ONE reading of that duration: [`materialized_segment`] stores it, and the rules
+/// that judge a submitted member against the duration the SAME write materialises
+/// ([`start_tag_time_offset_violation`]) read it from here, so a refused value and a
+/// stored one can never disagree about what the endpoint's segment duration is.
+pub fn materialized_segment_duration_seconds(submitted: Option<&Segment>) -> i32 {
+    submitted
+        .and_then(|segment| segment.segment_duration_seconds)
+        .unwrap_or(DEFAULT_SEGMENT_DURATION_SECONDS)
+}
+
+/// The manifest duration one manifest configuration is stored with: the window the
+/// configuration named, or the service's own ([`DEFAULT_MANIFEST_WINDOW_SECONDS`]).
+///
+/// Read by every family's `Create*` -> `Get*` conversion below and by the rule that judges
+/// a submitted member against the window the SAME write materialises
+/// ([`start_tag_time_offset_violation`]), so one manifest cannot be refused against one
+/// window and stored with another.
+pub fn materialized_manifest_window_seconds(submitted: Option<i32>) -> i32 {
+    submitted.unwrap_or(DEFAULT_MANIFEST_WINDOW_SECONDS)
 }
 
 /// The startover window an origin endpoint is stored with: the one the request named, or
@@ -3026,11 +3048,9 @@ pub fn stored_hls_manifest(
                 .child_manifest_name
                 .unwrap_or_else(|| DEFAULT_CHILD_MANIFEST_NAME.to_string()),
         ),
-        manifest_window_seconds: Some(
-            submitted
-                .manifest_window_seconds
-                .unwrap_or(DEFAULT_MANIFEST_WINDOW_SECONDS),
-        ),
+        manifest_window_seconds: Some(materialized_manifest_window_seconds(
+            submitted.manifest_window_seconds,
+        )),
         program_date_time_interval_seconds: submitted.program_date_time_interval_seconds,
         scte_hls: materialized_scte_hls(submitted.scte_hls),
         filter_configuration: submitted.filter_configuration,
@@ -3063,11 +3083,9 @@ pub fn stored_low_latency_hls_manifest(
                 .child_manifest_name
                 .unwrap_or_else(|| DEFAULT_CHILD_MANIFEST_NAME.to_string()),
         ),
-        manifest_window_seconds: Some(
-            submitted
-                .manifest_window_seconds
-                .unwrap_or(DEFAULT_MANIFEST_WINDOW_SECONDS),
-        ),
+        manifest_window_seconds: Some(materialized_manifest_window_seconds(
+            submitted.manifest_window_seconds,
+        )),
         program_date_time_interval_seconds: submitted.program_date_time_interval_seconds,
         scte_hls: materialized_scte_hls(submitted.scte_hls),
         filter_configuration: submitted.filter_configuration,
@@ -3096,11 +3114,9 @@ pub fn stored_dash_manifest(
     GetDashManifestConfiguration {
         url: at.url(&submitted.manifest_name, ManifestKind::Dash),
         manifest_name: submitted.manifest_name,
-        manifest_window_seconds: Some(
-            submitted
-                .manifest_window_seconds
-                .unwrap_or(DEFAULT_MANIFEST_WINDOW_SECONDS),
-        ),
+        manifest_window_seconds: Some(materialized_manifest_window_seconds(
+            submitted.manifest_window_seconds,
+        )),
         filter_configuration: submitted.filter_configuration,
         min_update_period_seconds: submitted.min_update_period_seconds,
         min_buffer_time_seconds: submitted.min_buffer_time_seconds,
@@ -3141,11 +3157,9 @@ pub fn stored_mss_manifest(
         url: at.url(&submitted.manifest_name, ManifestKind::Mss),
         manifest_name: submitted.manifest_name,
         filter_configuration: submitted.filter_configuration,
-        manifest_window_seconds: Some(
-            submitted
-                .manifest_window_seconds
-                .unwrap_or(DEFAULT_MANIFEST_WINDOW_SECONDS),
-        ),
+        manifest_window_seconds: Some(materialized_manifest_window_seconds(
+            submitted.manifest_window_seconds,
+        )),
         manifest_layout: submitted.manifest_layout,
     }
 }
@@ -4605,3 +4619,8 @@ pub use refusals::*;
 /// every caller keeps reaching these rules at `crate::state::…`.
 mod manifest_filters;
 pub use manifest_filters::*;
+/// How a manifest's `StartTag` is judged against the durations the same write materialises
+/// for the endpoint. Re-exported here so every caller keeps reaching these rules at
+/// `crate::state::…`.
+mod manifest_start_tag;
+pub use manifest_start_tag::*;

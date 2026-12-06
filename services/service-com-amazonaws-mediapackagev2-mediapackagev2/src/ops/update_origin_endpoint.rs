@@ -58,6 +58,10 @@
 //!   (`INVALID_TIME_DELAY_SECONDS`) — off the rules the create reads
 //!   ([`crate::state::multiview_filter_violation`],
 //!   [`crate::state::filter_time_delay_violation`]);
+//! * a manifest's `StartTag` whose EXT-X-START time offset is outside the bound the
+//!   manifest duration and the segment target duration this update materialises state
+//!   (`START_TAG_TIME_OFFSET_INVALID`) — off the rule the create reads
+//!   ([`crate::state::start_tag_time_offset_violation`]);
 //! * a manifest set that would stop publishing a manifest one of the endpoint's own
 //!   harvest jobs is still harvesting — a 409 `ConflictException` / `RESOURCE_IN_USE`
 //!   ([`crate::state::harvested_manifest_in_use`]), because the stored job's
@@ -595,6 +599,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(rejection) = crate::state::filter_time_delay_violation(
             startover_window_seconds,
             &submitted_filters,
+        ) {
+            return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+        // And a manifest's EXT-X-START time offset, against the manifest duration and the
+        // segment target duration THIS update materialises — off the rule the create
+        // reads, so one write cannot store an offset the other would refuse.
+        if let Some(rejection) = crate::state::start_tag_time_offset_violation(
+            crate::state::materialized_segment_duration_seconds(input.segment.as_ref()),
+            &crate::state::submitted_start_tags(
+                input.hls_manifests.as_deref(),
+                input.low_latency_hls_manifests.as_deref(),
+            ),
         ) {
             return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());
         }

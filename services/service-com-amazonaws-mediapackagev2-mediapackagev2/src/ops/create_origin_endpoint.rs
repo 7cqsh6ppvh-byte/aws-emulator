@@ -44,7 +44,11 @@
 //! (its available layouts and sources, and the tile count of the layout) through
 //! [`crate::state::multiview_filter_violation`], and the same block's egress time delay
 //! against the startover window this create materialises
-//! ([`crate::state::filter_time_delay_violation`]). The operation is also `@idempotent` and
+//! ([`crate::state::filter_time_delay_violation`]). A manifest's EXT-X-START time offset
+//! is judged the same way, against the manifest duration and the segment target duration
+//! this create materialises ([`crate::state::start_tag_time_offset_violation`], a 400
+//! `ValidationException` / `START_TAG_TIME_OFFSET_INVALID`). The operation is also
+//! `@idempotent` and
 //! binds `ClientToken` with `@idempotencyToken`: an unchanged repeat under the same token
 //! replays the endpoint it created, and a changed one is a `ConflictException` /
 //! `IDEMPOTENT_PARAMETER_MISMATCH`.
@@ -493,6 +497,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(rejection) = crate::state::filter_time_delay_violation(
             startover_window_seconds,
             &submitted_filters,
+        ) {
+            return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+        // And a manifest's EXT-X-START time offset, against the two durations THIS create
+        // materialises: the manifest's own window and the endpoint's segment target
+        // duration. An offset outside the bound the member's doc states would start a
+        // player where the manifest has no playable content left, so it is refused rather
+        // than stored and reported back. Server-applied like the window above: a manifest
+        // created without a window still has one, and an endpoint created without a segment
+        // configuration still has a segment duration, so those are the values the offset is
+        // judged against and the ones stored below.
+        if let Some(rejection) = crate::state::start_tag_time_offset_violation(
+            crate::state::materialized_segment_duration_seconds(input.segment.as_ref()),
+            &crate::state::submitted_start_tags(
+                input.hls_manifests.as_deref(),
+                input.low_latency_hls_manifests.as_deref(),
+            ),
         ) {
             return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
         }

@@ -33,6 +33,11 @@
 //! tiles (`MULTIVIEW_FILTER_SOURCE_COUNT_MISMATCH`), and a `TimeDelaySeconds` smaller than
 //! the endpoint's startover window (`INVALID_TIME_DELAY_SECONDS`).
 //!
+//! The last section is the other cross-member rule a submitted manifest carries: where
+//! inside the manifest a player may START (`StartTag.TimeOffset`), against the manifest
+//! duration and the segment target duration the same write materialises for the endpoint
+//! (`START_TAG_TIME_OFFSET_INVALID`).
+//!
 //! The rows span the model's whole `InputType` enum (HLS | CMAF | MULTIVIEW) plus the
 //! absent case its doc defaults to HLS, and vary the endpoint's container type, the
 //! manifest families it publishes and the value of the restricted setting.
@@ -1345,3 +1350,522 @@ async fn an_update_reads_the_same_output_locking_mode_restriction() {
         }
     }
 }
+
+// =============================================================================
+// Where inside the manifest a player may START: `StartTag.TimeOffset` against the two
+// durations the same write materialises
+// =============================================================================
+
+/// The manifest duration the service applies to a manifest configuration that names no
+/// `ManifestWindowSeconds` (`state::DEFAULT_MANIFEST_WINDOW_SECONDS`), and the segment
+/// target duration it applies to an endpoint whose write carries no
+/// `SegmentDurationSeconds` (`state::DEFAULT_SEGMENT_DURATION_SECONDS`) — the two durations
+/// an EXT-X-START offset is judged against when the request names neither.
+const APPLIED_MANIFEST_WINDOW: f64 = 60.0;
+const APPLIED_SEGMENT_DURATION: f64 = 6.0;
+
+/// The headroom `StartTag$TimeOffset`'s own doc keeps between the offset and the edge of
+/// the manifest: a positive offset stays below "the configured manifest duration minus
+/// three times the configured segment target duration", and the absolute value of a
+/// negative one above "three times the configured segment target duration"
+/// (`smithy_query(query="doc", shape="StartTag", member="TimeOffset")`).
+const SEGMENT_MULTIPLE: f64 = 3.0;
+
+/// The ceiling a positive offset stays under, and the floor a negative offset's absolute
+/// value stays over, for the service's own durations: 60 - 3*6 and 3*6.
+const APPLIED_CEILING: f64 = APPLIED_MANIFEST_WINDOW - SEGMENT_MULTIPLE * APPLIED_SEGMENT_DURATION;
+const APPLIED_FLOOR: f64 = SEGMENT_MULTIPLE * APPLIED_SEGMENT_DURATION;
+
+/// The published bounds of the two durations the rule reads: `ManifestWindowSeconds` is
+/// `@range` min 30 with no maximum, and `Segment$SegmentDurationSeconds` is `@range(1, 30)`
+/// (`smithy_query(query="shape", shape="CreateHlsManifestConfiguration,Segment")`).
+const MIN_MANIFEST_WINDOW: i64 = 30;
+const MIN_SEGMENT_DURATION: i64 = 1;
+const MAX_SEGMENT_DURATION: i64 = 30;
+
+/// The `ValidationExceptionType` the model declares for an EXT-X-START offset the
+/// endpoint's durations cannot carry.
+const START_TAG_OFFSET_INVALID: &str = "START_TAG_TIME_OFFSET_INVALID";
+
+/// The two request members whose manifest shapes declare a `StartTag` at all — EXT-X-START
+/// is an HLS playlist tag, and neither `CreateDashManifestConfiguration` nor
+/// `CreateMssManifestConfiguration` carries the member.
+const START_TAG_FAMILIES: [&str; 2] = ["HlsManifests", "LowLatencyHlsManifests"];
+
+/// One manifest configuration carrying an EXT-X-START tag: the offset, and the manifest
+/// window the row names for it (`None` leaves the service to apply its own).
+fn manifest_with_offset(name: &str, time_offset: f64, window: Option<i64>) -> Value {
+    let mut manifest = json!({
+        "ManifestName": name,
+        "StartTag": {"TimeOffset": time_offset, "Precise": true},
+    });
+    if let Some(window) = window {
+        manifest["ManifestWindowSeconds"] = json!(window);
+    }
+    manifest
+}
+
+/// A `CreateOriginEndpoint` / `UpdateOriginEndpoint` body publishing `manifests` in one of
+/// the two families that carry a start tag, with the endpoint's segment duration when the
+/// row names one.
+fn endpoint_with_start_tags(family: &str, manifests: Vec<Value>, duration: Option<i64>) -> Value {
+    let mut body = json!({"ContainerType": "CMAF"});
+    body[family] = Value::Array(manifests);
+    if let Some(duration) = duration {
+        body["Segment"] = json!({"SegmentDurationSeconds": duration});
+    }
+    body
+}
+
+/// One offset row: the body a write submits, and the member path the refusal has to name
+/// (`None` for an offset the durations admit).
+struct OffsetCase {
+    label: &'static str,
+    body: Value,
+    refused_at: Option<&'static str>,
+}
+
+/// The rows span what the rule generalises over: the SIGN of the offset (positive, zero,
+/// negative), each published bound of the relation and one step past it, whether the
+/// manifest window and the segment duration are submitted or service-applied, both
+/// published ends of the segment duration's range and the published minimum of the window,
+/// which manifest family carries the tag, how many manifests the family lists, and which
+/// position in that list carries the offending tag.
+fn offset_cases() -> Vec<OffsetCase> {
+    vec![
+        OffsetCase {
+            label: "a positive offset just under the ceiling the applied durations leave",
+            body: endpoint_with_start_tags(
+                "HlsManifests",
+                vec![manifest_with_offset("index", APPLIED_CEILING - 0.5, None)],
+                None,
+            ),
+            refused_at: None,
+        },
+        OffsetCase {
+            label: "a positive offset exactly at that ceiling",
+            body: endpoint_with_start_tags(
+                "HlsManifests",
+                vec![manifest_with_offset("index", APPLIED_CEILING, None)],
+                None,
+            ),
+            refused_at: Some("hlsManifests.1.member.startTag.timeOffset"),
+        },
+        OffsetCase {
+            label: "a positive offset far past that ceiling",
+            body: endpoint_with_start_tags(
+                "HlsManifests",
+                vec![manifest_with_offset("index", 1000.0, None)],
+                None,
+            ),
+            refused_at: Some("hlsManifests.1.member.startTag.timeOffset"),
+        },
+        OffsetCase {
+            // Neither half of the doc's rule constrains it: the playlist simply starts at
+            // its first segment, which every manifest can do.
+            label: "an offset of zero",
+            body: endpoint_with_start_tags(
+                "HlsManifests",
+                vec![manifest_with_offset("index", 0.0, None)],
+                None,
+            ),
+            refused_at: None,
+        },
+        OffsetCase {
+            label: "a negative offset just past three applied segment durations",
+            body: endpoint_with_start_tags(
+                "HlsManifests",
+                vec![manifest_with_offset("index", -(APPLIED_FLOOR + 0.5), None)],
+                None,
+            ),
+            refused_at: None,
+        },
+        OffsetCase {
+            label: "a negative offset of exactly three applied segment durations",
+            body: endpoint_with_start_tags(
+                "HlsManifests",
+                vec![manifest_with_offset("index", -APPLIED_FLOOR, None)],
+                None,
+            ),
+            refused_at: Some("hlsManifests.1.member.startTag.timeOffset"),
+        },
+        OffsetCase {
+            label: "a negative offset inside three applied segment durations",
+            body: endpoint_with_start_tags(
+                "HlsManifests",
+                vec![manifest_with_offset("index", -1.0, None)],
+                None,
+            ),
+            refused_at: Some("hlsManifests.1.member.startTag.timeOffset"),
+        },
+        OffsetCase {
+            label: "a negative offset just inside the applied manifest duration",
+            body: endpoint_with_start_tags(
+                "HlsManifests",
+                vec![manifest_with_offset("index", -(APPLIED_MANIFEST_WINDOW - 0.5), None)],
+                None,
+            ),
+            refused_at: None,
+        },
+        OffsetCase {
+            label: "a negative offset of exactly the applied manifest duration",
+            body: endpoint_with_start_tags(
+                "HlsManifests",
+                vec![manifest_with_offset("index", -APPLIED_MANIFEST_WINDOW, None)],
+                None,
+            ),
+            refused_at: Some("hlsManifests.1.member.startTag.timeOffset"),
+        },
+        OffsetCase {
+            label: "a negative offset past the applied manifest duration",
+            body: endpoint_with_start_tags(
+                "HlsManifests",
+                vec![manifest_with_offset("index", -1000.0, None)],
+                None,
+            ),
+            refused_at: Some("hlsManifests.1.member.startTag.timeOffset"),
+        },
+        OffsetCase {
+            // A window the manifest names moves the ceiling with it: 300 - 3*6 = 282.
+            label: "a positive offset just under the ceiling a named window leaves",
+            body: endpoint_with_start_tags(
+                "HlsManifests",
+                vec![manifest_with_offset(
+                    "index",
+                    300.0 - SEGMENT_MULTIPLE * APPLIED_SEGMENT_DURATION - 0.5,
+                    Some(300),
+                )],
+                None,
+            ),
+            refused_at: None,
+        },
+        OffsetCase {
+            label: "a positive offset exactly at the ceiling a named window leaves",
+            body: endpoint_with_start_tags(
+                "HlsManifests",
+                vec![manifest_with_offset(
+                    "index",
+                    300.0 - SEGMENT_MULTIPLE * APPLIED_SEGMENT_DURATION,
+                    Some(300),
+                )],
+                None,
+            ),
+            refused_at: Some("hlsManifests.1.member.startTag.timeOffset"),
+        },
+        OffsetCase {
+            // And a segment duration the endpoint names moves it the other way:
+            // 120 - 3*30 = 30.
+            label: "a positive offset just under the ceiling the largest segment duration \
+                    leaves",
+            body: endpoint_with_start_tags(
+                "HlsManifests",
+                vec![manifest_with_offset(
+                    "index",
+                    120.0 - SEGMENT_MULTIPLE * MAX_SEGMENT_DURATION as f64 - 0.5,
+                    Some(120),
+                )],
+                Some(MAX_SEGMENT_DURATION),
+            ),
+            refused_at: None,
+        },
+        OffsetCase {
+            label: "a positive offset exactly at the ceiling the largest segment duration \
+                    leaves",
+            body: endpoint_with_start_tags(
+                "HlsManifests",
+                vec![manifest_with_offset(
+                    "index",
+                    120.0 - SEGMENT_MULTIPLE * MAX_SEGMENT_DURATION as f64,
+                    Some(120),
+                )],
+                Some(MAX_SEGMENT_DURATION),
+            ),
+            refused_at: Some("hlsManifests.1.member.startTag.timeOffset"),
+        },
+        OffsetCase {
+            // The smallest segment duration the member admits leaves the most room:
+            // 60 - 3*1 = 57.
+            label: "a positive offset just under the ceiling the smallest segment duration \
+                    leaves",
+            body: endpoint_with_start_tags(
+                "HlsManifests",
+                vec![manifest_with_offset(
+                    "index",
+                    APPLIED_MANIFEST_WINDOW - SEGMENT_MULTIPLE * MIN_SEGMENT_DURATION as f64 - 0.5,
+                    None,
+                )],
+                Some(MIN_SEGMENT_DURATION),
+            ),
+            refused_at: None,
+        },
+        OffsetCase {
+            // The smallest window the member admits with the largest segment duration
+            // leaves room for no offset at all: the ceiling is 30 - 90 and the floor, 90,
+            // is already past the window.
+            label: "a positive offset where the published bounds leave no room at all",
+            body: endpoint_with_start_tags(
+                "HlsManifests",
+                vec![manifest_with_offset("index", 0.5, Some(MIN_MANIFEST_WINDOW))],
+                Some(MAX_SEGMENT_DURATION),
+            ),
+            refused_at: Some("hlsManifests.1.member.startTag.timeOffset"),
+        },
+        OffsetCase {
+            label: "a negative offset where the published bounds leave no room at all",
+            body: endpoint_with_start_tags(
+                "HlsManifests",
+                vec![manifest_with_offset(
+                    "index",
+                    -(SEGMENT_MULTIPLE * MAX_SEGMENT_DURATION as f64 + 0.5),
+                    Some(MIN_MANIFEST_WINDOW),
+                )],
+                Some(MAX_SEGMENT_DURATION),
+            ),
+            refused_at: Some("hlsManifests.1.member.startTag.timeOffset"),
+        },
+        OffsetCase {
+            label: "a low-latency HLS manifest's offset under the applied ceiling",
+            body: endpoint_with_start_tags(
+                "LowLatencyHlsManifests",
+                vec![manifest_with_offset("ll", APPLIED_CEILING - 0.5, None)],
+                None,
+            ),
+            refused_at: None,
+        },
+        OffsetCase {
+            label: "a low-latency HLS manifest's offset past the applied ceiling",
+            body: endpoint_with_start_tags(
+                "LowLatencyHlsManifests",
+                vec![manifest_with_offset("ll", 1000.0, None)],
+                None,
+            ),
+            refused_at: Some("lowLatencyHlsManifests.1.member.startTag.timeOffset"),
+        },
+        OffsetCase {
+            label: "the third manifest of a list carrying the offending offset",
+            body: endpoint_with_start_tags(
+                "HlsManifests",
+                vec![
+                    manifest_with_offset("first", 1.0, None),
+                    manifest_with_offset("second", -APPLIED_MANIFEST_WINDOW + 0.5, None),
+                    manifest_with_offset("third", 1000.0, None),
+                ],
+                None,
+            ),
+            refused_at: Some("hlsManifests.3.member.startTag.timeOffset"),
+        },
+        OffsetCase {
+            // Each manifest is judged against its OWN window: 200 is inside the ceiling of
+            // a 300-second manifest and past the ceiling of a 60-second one.
+            label: "two manifests judged against their own windows",
+            body: endpoint_with_start_tags(
+                "HlsManifests",
+                vec![
+                    manifest_with_offset("wide", 200.0, Some(300)),
+                    manifest_with_offset("narrow", 200.0, None),
+                ],
+                None,
+            ),
+            refused_at: Some("hlsManifests.2.member.startTag.timeOffset"),
+        },
+        OffsetCase {
+            label: "both start-tag families carrying an offset the durations admit",
+            body: {
+                let mut body = endpoint_with_start_tags(
+                    "HlsManifests",
+                    vec![manifest_with_offset("hls", 1.0, None)],
+                    None,
+                );
+                body["LowLatencyHlsManifests"] =
+                    json!([manifest_with_offset("ll", -(APPLIED_FLOOR + 1.0), None)]);
+                body
+            },
+            refused_at: None,
+        },
+        OffsetCase {
+            label: "a manifest that carries no start tag at all",
+            body: endpoint_with_start_tags(
+                "HlsManifests",
+                vec![json!({"ManifestName": "index"})],
+                None,
+            ),
+            refused_at: None,
+        },
+    ]
+}
+
+/// Every start tag the request submitted, as the body reports it back: one entry per
+/// manifest of either start-tag family that carried a tag.
+fn submitted_start_tags(body: &Value) -> Vec<(String, Value)> {
+    let mut tags = Vec::new();
+    for family in START_TAG_FAMILIES {
+        let Some(manifests) = body.get(family).and_then(Value::as_array) else {
+            continue;
+        };
+        for (index, manifest) in manifests.iter().enumerate() {
+            if let Some(tag) = manifest.get("StartTag") {
+                tags.push((format!("/{family}/{index}/StartTag"), tag.clone()));
+            }
+        }
+    }
+    tags
+}
+
+/// Assert that `reported` carries exactly the start tags `submitted` asked for.
+fn assert_start_tags_reported(label: &str, projection: &str, submitted: &Value, reported: &Value) {
+    for (pointer, expected) in submitted_start_tags(submitted) {
+        let actual = at(reported, &pointer);
+        assert_eq!(
+            actual, expected,
+            "case {label:?}: {projection} {pointer} expected {expected}, got {actual}"
+        );
+    }
+}
+
+/// RULE, on the create — a manifest's EXT-X-START time offset is judged against the
+/// manifest duration and the segment target duration the SAME write materialises for the
+/// endpoint, whether the request named them or the service applied its own: a positive
+/// offset has to be smaller than the manifest duration less three segment durations, and
+/// the absolute value of a negative one has to be larger than three segment durations and
+/// smaller than the manifest duration. An offset outside that is refused with the model's
+/// own discriminator, at the member path the tag sits at, and nothing is minted; one inside
+/// it is stored and read back unchanged.
+#[tokio::test]
+async fn a_manifests_start_tag_offset_stays_inside_the_endpoints_durations() {
+    let emulator = Emulator::new();
+
+    for (index, case) in offset_cases().into_iter().enumerate() {
+        let label = case.label;
+        let group = format!("start-tag-group-{index}");
+        let channel = format!("start-tag-channel-{index}");
+        let endpoint = format!("start-tag-endpoint-{index}");
+        parent_chain(
+            &emulator,
+            label,
+            &group,
+            &channel,
+            channel_body(Some("CMAF")),
+        )
+        .await;
+
+        let (status, created) = emulator
+            .create_endpoint(&group, &channel, &endpoint, case.body.clone())
+            .await;
+
+        if let Some(member) = case.refused_at {
+            assert_refused(label, status, &created, START_TAG_OFFSET_INVALID, member);
+            let (status, read) = emulator.get_endpoint(&group, &channel, &endpoint).await;
+            assert_eq!(
+                status, 404,
+                "case {label:?}: a refused create must mint nothing, got {status} {read}"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 200,
+            "case {label:?}: CreateOriginEndpoint expected 200, got {status} {created}"
+        );
+        let (status, read) = emulator.get_endpoint(&group, &channel, &endpoint).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: GetOriginEndpoint expected 200, got {status} {read}"
+        );
+        for (projection, body) in [("the create", &created), ("the read", &read)] {
+            assert_start_tags_reported(label, projection, &case.body, body);
+        }
+    }
+}
+
+/// RULE, through the update — `UpdateOriginEndpoint` writes the whole manifest set and the
+/// segment configuration, so it reads the same bound off the durations IT materialises: an
+/// offset outside them is refused with the endpoint (and its entity tag) left exactly as it
+/// was, while the same offset becomes acceptable once the update names durations that admit
+/// it.
+#[tokio::test]
+async fn an_update_reads_the_same_start_tag_offset_bound() {
+    let emulator = Emulator::new();
+    let group = "start-tag-update-group";
+    let channel = "start-tag-update-channel";
+    let endpoint = "start-tag-update-endpoint";
+    parent_chain(
+        &emulator,
+        "the update's parents",
+        group,
+        channel,
+        channel_body(Some("CMAF")),
+    )
+    .await;
+
+    let created_body = endpoint_with_start_tags(
+        "HlsManifests",
+        vec![manifest_with_offset("index", 1.0, None)],
+        None,
+    );
+    let (status, created) = emulator
+        .create_endpoint(group, channel, endpoint, created_body.clone())
+        .await;
+    assert_eq!(
+        status, 200,
+        "CreateOriginEndpoint expected 200, got {status} {created}"
+    );
+
+    // The offset the applied durations cannot carry: 200 is past 60 - 3*6.
+    let refused_body = endpoint_with_start_tags(
+        "HlsManifests",
+        vec![manifest_with_offset("index", 200.0, None)],
+        None,
+    );
+    let (status, answer) = emulator
+        .update_endpoint(group, channel, endpoint, refused_body.clone(), &[])
+        .await;
+    assert_refused(
+        "an update whose offset the applied durations cannot carry",
+        status,
+        &answer,
+        START_TAG_OFFSET_INVALID,
+        "hlsManifests.1.member.startTag.timeOffset",
+    );
+    let (status, read) = emulator.get_endpoint(group, channel, endpoint).await;
+    assert_eq!(
+        status, 200,
+        "the endpoint must still be readable, got {status} {read}"
+    );
+    assert_eq!(
+        read["ETag"], created["ETag"],
+        "a refused update must not rotate the entity tag, got {read}"
+    );
+    assert_start_tags_reported(
+        "a refused update",
+        "the read",
+        &created_body,
+        &read,
+    );
+
+    // The SAME offset under a window this update names: 300 - 3*6 leaves room for it.
+    let accepted_body = endpoint_with_start_tags(
+        "HlsManifests",
+        vec![manifest_with_offset("index", 200.0, Some(300))],
+        None,
+    );
+    let (status, updated) = emulator
+        .update_endpoint(group, channel, endpoint, accepted_body.clone(), &[])
+        .await;
+    assert_eq!(
+        status, 200,
+        "UpdateOriginEndpoint expected 200, got {status} {updated}"
+    );
+    let (status, read) = emulator.get_endpoint(group, channel, endpoint).await;
+    assert_eq!(
+        status, 200,
+        "GetOriginEndpoint expected 200, got {status} {read}"
+    );
+    for (projection, body) in [("the update", &updated), ("the read", &read)] {
+        assert_start_tags_reported(
+            "an update whose window admits the offset",
+            projection,
+            &accepted_body,
+            body,
+        );
+    }
+}
+
