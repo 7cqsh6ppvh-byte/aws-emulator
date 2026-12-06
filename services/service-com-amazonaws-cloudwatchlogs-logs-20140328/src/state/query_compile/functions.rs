@@ -168,13 +168,20 @@ pub(super) fn function_call_failure(
         // the last character of what it acts on — which is the clause this service points such
         // a failure at ([`super::already_defined_failure`] states one the same way).
         if let Some(expected) = expected_argument_count(&call.name) {
-            if argument_count(&characters, &call) != expected {
+            let given = argument_count(&characters, &call);
+            if given != expected {
                 let (start_char_offset, end_char_offset) = clause;
+                // WHICH WAY the call is wrong is what the refusal states: too few arguments
+                // for the function, or too many of them.
+                let label = if given < expected {
+                    TOO_FEW_ARGUMENTS_LABEL
+                } else {
+                    TOO_MANY_ARGUMENTS_LABEL
+                };
                 return Some(QueryCompileFailure {
                     message: format!("The function {} takes {expected} argument(s).", call.name),
                     refusal: Some(format!(
-                        "{ARGUMENT_COUNT_PREFIX}{} ([{start_char_offset},{}])",
-                        call.name,
+                        "{label} ([{start_char_offset},{}])",
                         end_char_offset.saturating_sub(1)
                     )),
                     start_char_offset,
@@ -191,10 +198,12 @@ pub(super) fn function_call_failure(
 /// That command compares a field with a value or with a list of values, and the comparison is
 /// answered from the index the log group keeps over that field; a call computes a value per
 /// record, which no index holds, so a call is no operand of this command. Such a query PARSES
-/// — the text is the call it is written as — so the diagnostic is the COMPILE FAILURE of that
-/// command ([`super::COMPILE_ERROR_PREFIX`]): what failed to compile, then the rule it broke,
-/// in the form this service states a compile failure in. The location is the clause at fault,
-/// the whole call.
+/// — the text is the call it is written as — and the rule it broke is one CloudWatch Logs
+/// states no sentence of its own for: the refusal is the fixed text a compile failure the
+/// service does not diagnose carries ([`super::QUERY_NOT_COMPILED_MESSAGE`]), so the message
+/// explains no rule this emulator would be alone in wording. The location is the clause at
+/// fault, the whole call, and the modelled detail beside it carries the compiler's own account
+/// of what it is.
 ///
 /// Whether the field the command names is one the group INDEXES is a question about the
 /// account's index policies rather than about the query string, so it is not asked here.
@@ -210,20 +219,15 @@ pub(super) fn index_filter_call(
     };
     Err(QueryCompileFailure {
         message: INDEX_FILTER_FIELD_MESSAGE.to_string(),
-        refusal: Some(format!(
-            "{}{INDEX_FILTER_FIELD_MESSAGE}",
-            super::COMPILE_ERROR_PREFIX
-        )),
+        refusal: Some(super::QUERY_NOT_COMPILED_MESSAGE.to_string()),
         start_char_offset: arguments_offset + call.at,
         end_char_offset: arguments_offset + call.end,
     })
 }
 
-/// The text a `filterIndex` command whose operand is a CALL is refused with, after the prefix
-/// every compile failure of this service opens with: WHAT failed to compile, then the rule it
-/// broke — worded as the sibling failure of the `anomaly` command is
-/// ([`super::ANOMALY_AFTER_PATTERN_MESSAGE`]). It states the fault it is raised for, which is
-/// the operand: fixed text, naming nothing of the query.
+/// The compiler's own account of a `filterIndex` command whose operand is a CALL, which the
+/// modelled `QueryCompileError` detail carries: the rule the command broke, which is about its
+/// operand. Fixed text, naming nothing of the query.
 const INDEX_FILTER_FIELD_MESSAGE: &str =
     "FilterIndex compilation Failed : FilterIndex operation does not support a function \
      expression as an operand";
@@ -342,9 +346,13 @@ fn call_end(characters: &[char], open: usize) -> usize {
 /// The fixed text such a refusal opens with, the name the call used following it.
 const UNKNOWN_FUNCTION_PREFIX: &str = "Unrecognized function name: ";
 
-/// The fixed text a call given a number of arguments its function does not take is refused
-/// with, the name the call used following it.
-const ARGUMENT_COUNT_PREFIX: &str = "Invalid number of arguments for function ";
+/// The fixed text a call given FEWER arguments than its function takes is refused with, the
+/// span of the offending command following it. It states which way the call is wrong and
+/// nothing else: neither the name the call used nor how many arguments either side counted.
+const TOO_FEW_ARGUMENTS_LABEL: &str = "Too Few Arguments";
+
+/// The same for a call given MORE of them than its function takes.
+const TOO_MANY_ARGUMENTS_LABEL: &str = "Too Many Arguments";
 
 /// `arguments` with every LITERAL in it blanked out, so a scan over the result reads only
 /// text the query means as an expression.

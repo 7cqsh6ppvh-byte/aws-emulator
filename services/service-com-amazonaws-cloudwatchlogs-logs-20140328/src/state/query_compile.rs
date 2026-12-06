@@ -36,6 +36,10 @@
 //!   requires (`unnest <listField> into <target>`);
 //! * the operand of a `filterIndex` command, which compares a field a log group indexes with a
 //!   value and so is no place for a function call;
+//! * the commands the language writes with no operand at all
+//!   ([`COMMANDS_TAKING_NO_OPERAND`]), which act on the records the stage before them produced:
+//!   a stage that writes anything after such a command word is a stage the parser cannot read,
+//!   so it stops at the first symbol of that text;
 //! * where an `anomaly` command stands, which is after the `pattern` command whose clusters it
 //!   reports the anomalous ones among;
 //! * the lookup table each `lookup` command reads, which that command's first argument names
@@ -139,7 +143,7 @@ impl CompiledQuery {
 /// `unmask` and `unnest`.
 pub const COMMANDS: [&str; 16] = [
     SOURCE, "display", "fields", "filter", FILTER_INDEX, "stats", "sort", "limit", "parse",
-    PATTERN, ANOMALY, "diff", "dedup", "unmask", LOOKUP, UNNEST,
+    PATTERN, ANOMALY, DIFF, "dedup", "unmask", LOOKUP, UNNEST,
 ];
 
 /// The command that selects the log groups a query reads, as `StartQuery` spells it.
@@ -173,6 +177,21 @@ const ANOMALY: &str = "anomaly";
 /// names neither the stage's place in the pipeline nor anything else of the query.
 const ANOMALY_AFTER_PATTERN_MESSAGE: &str =
     "Anomaly compilation Failed : Anomaly operation has to be used after Pattern";
+
+/// The command that compares the stage's records with the records of the previous period,
+/// which the query syntax writes on its own.
+const DIFF: &str = "diff";
+
+/// The commands the language writes with NO operand at all, each spelled as [`COMMANDS`]
+/// spells it.
+///
+/// Source: the CloudWatch Logs Insights query syntax `StartQuery` refers to, the same document
+/// [`COMMANDS`] is read off, which writes each of these as the command word ALONE — `anomaly`
+/// reports the anomalous ones among the clusters the stage before it produced, and `diff`
+/// compares the stage's records with the previous period's. Each acts on the records it is
+/// handed, so there is nothing for a caller to write after the word and the grammar admits
+/// nothing there ([`extra_operand_failure`]).
+const COMMANDS_TAKING_NO_OPERAND: [&str; 2] = [ANOMALY, DIFF];
 
 /// The command that emits one record per element of a list field, under the name its `into`
 /// clause gives that element (`unnest <listField> into <target>`).
@@ -309,6 +328,16 @@ fn compile_stage(
             // The command is named as the QUERY spells it, the way the unknown-command
             // failure above names the word it stopped on.
             return Err(missing_operand_failure(query, &command, arguments_offset));
+        }
+        // A command the language writes on its own takes nothing after the word, so a stage
+        // that wrote something there is a stage the parser cannot read: it stops at the first
+        // symbol of that text ([`extra_operand_failure`]). This is a SYNTAX fault and is
+        // judged before any rule about where the command may stand, which is a question about
+        // a stage the parser did read.
+        if COMMANDS_TAKING_NO_OPERAND.contains(&lowercased.as_str()) {
+            if let Some(failure) = extra_operand_failure(&command, arguments, arguments_offset) {
+                return Err(failure);
+            }
         }
         if lowercased == PARSE || lowercased == FILTER {
             check_regex_pattern(&lowercased, arguments, arguments_offset)?;
@@ -483,6 +512,51 @@ fn missing_operand_failure(query: &str, command: &str, at: usize) -> QueryCompil
         start_char_offset: index,
         end_char_offset: index + symbol.chars().count(),
     }
+}
+
+/// The failure a command the language writes with NO operand is refused with when a stage
+/// wrote one all the same — `None` for a stage that wrote nothing after the command word,
+/// which is every stage of such a command that compiles.
+///
+/// The command word itself is a legal command word where it stands, so the compiler reads it
+/// and stops at the first SYMBOL after it: the grammar admits only the end of the query or the
+/// separator opening the next stage there, and a separator is never left inside a stage
+/// ([`split_pipeline`]). A symbol is one token — a run of the characters a NAME is written from
+/// ([`is_name_character`], which is what a command word is read by too, [`command_follows`]) or
+/// any other character on its own, so the sigil opening a field reference is named as the one
+/// character it is. The span is that symbol, which is what the refusal names and places.
+fn extra_operand_failure(
+    command: &str,
+    arguments: &str,
+    arguments_offset: usize,
+) -> Option<QueryCompileFailure> {
+    let characters: Vec<char> = arguments.chars().collect();
+    let at = characters
+        .iter()
+        .position(|character| !character.is_whitespace())?;
+    let symbol: usize = if is_name_character(characters[at]) {
+        characters[at..]
+            .iter()
+            .take_while(|character| is_name_character(**character))
+            .count()
+    } else {
+        1
+    };
+    Some(QueryCompileFailure {
+        // The command is named as the QUERY spells it, the way every other failure about a
+        // command of this module names the word it stopped on.
+        message: format!("The {command} command takes no argument."),
+        refusal: None,
+        start_char_offset: arguments_offset + at,
+        end_char_offset: arguments_offset + at + symbol,
+    })
+}
+
+/// Whether `character` is part of a NAME of the query language — a command word, a bare field
+/// name — rather than a token of its own. The sigil a system field's name opens with is not one
+/// of them, which is how a command word is read ([`command_follows`], [`split_stages`]).
+fn is_name_character(character: char) -> bool {
+    character.is_alphanumeric() || character == '_'
 }
 
 /// Whether `character` is part of a WORD of the query language — a command, a field name, a
@@ -850,6 +924,16 @@ fn check_one_regex_literal(literal: &RegexLiteral) -> Result<(), QueryCompileFai
 
 /// The fixed text a refusal for a query the compiler could not build opens with.
 pub const COMPILE_ERROR_PREFIX: &str = "Compile Error - ";
+
+/// The WHOLE sentence a compile failure CloudWatch Logs states no diagnosis of its own for is
+/// refused with: the query did not compile, and the refusal explains nothing further.
+///
+/// A fault the service DOES diagnose states its own sentence, which opens with
+/// [`COMPILE_ERROR_PREFIX`] and then names what failed to compile and the rule it broke. Where
+/// the service states no such sentence, the message is this fixed text alone: it names nothing
+/// of the query, so a client reads the same text for every fault of that kind rather than an
+/// explanation this emulator would be alone in wording.
+pub const QUERY_NOT_COMPILED_MESSAGE: &str = "Query cannot be compiled";
 
 /// A regular-expression literal a command carries.
 struct RegexLiteral {

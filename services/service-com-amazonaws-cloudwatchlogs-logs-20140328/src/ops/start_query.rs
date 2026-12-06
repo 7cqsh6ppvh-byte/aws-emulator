@@ -477,14 +477,19 @@ fn range_outside_group_data() -> StartQueryError {
     .into()
 }
 
-/// The same refusal for the OTHER end of the range: a range that OPENS outside the log data a
-/// group it reads holds, which a query comparing its window with the window's own history is
-/// judged on. The sentence is the one this class is worded with, naming the end of the range
-/// at fault ([`crate::state::query_admission`]).
-fn range_start_outside_group_data() -> StartQueryError {
+/// Refuse a query of the ANOMALOUS patterns of its window whose baseline reaches back past the
+/// log data a group it reads holds: the baseline ends where the window opens, so a window
+/// opening before a group it reads was created leaves the comparison nothing to stand against.
+///
+/// The command that asks for those patterns cannot be compiled over such a baseline, so the
+/// refusal is the compile failure of that command, in the words this class is worded with
+/// ([`crate::state::query_admission`]). It carries no `QueryCompileError`: the baseline is
+/// decided by the request's range and the groups' own log data, so there is no position in the
+/// submitted text to point at.
+fn anomaly_baseline_outside_group_data() -> StartQueryError {
     StartQueryErrorModeled::MalformedQueryException(MalformedQueryException {
         message: Some(
-            crate::state::query_admission::range_start_outside_group_data_refusal(),
+            crate::state::query_admission::anomaly_baseline_outside_group_data_refusal(),
         ),
         query_compile_error: None,
     })
@@ -858,10 +863,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A query that reports the ANOMALOUS patterns of its window judges the window against
-        // the log data the groups hold for it, so the whole of the window has to be data those
-        // groups could have held: one that OPENS before a log group it reads was created
-        // reaches back past that group's log data, and the query is refused in the same terms a
-        // range that does not reach a group's log data is refused in.
+        // the log data the groups hold for it: the baseline that comparison stands against ends
+        // where the window opens, so a window that OPENS before a log group it reads was
+        // created has no baseline for part of itself and the command cannot be compiled over
+        // it.
         if compiled
             .as_ref()
             .is_some_and(crate::state::query_compile::CompiledQuery::detects_anomalies)
@@ -871,7 +876,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.start_time,
             )
         {
-            return Err(range_start_outside_group_data());
+            return Err(anomaly_baseline_outside_group_data());
         }
 
         // A `lookup` command in the query reads a lookup table of this account, which the

@@ -135,26 +135,35 @@ pub fn range_outside_group_data_refusal() -> String {
     )
 }
 
-/// The same class of refusal for the OTHER end of the range: a query whose range OPENS outside
-/// the log data a group it reads holds.
+/// The sentence a query that COMPARES its window with the window's own history is refused with
+/// when the history it would compare against is not there: the baseline a query of the
+/// anomalous patterns of a window is judged against ends where that window opens, so a window
+/// opening before a log group it reads was created \u2014 or outside what that group retains \u2014 has
+/// no baseline to stand against.
 ///
-/// Which end of the range is at fault is the one variable part of this class's sentence — the
-/// member of the request the fault is in — so the two ends are worded alike and neither names
-/// the group or the instant.
-pub const RANGE_START_OUTSIDE_GROUP_DATA_MESSAGE: &str =
-    "Query's start date and time is either before the log groups creation time or exceeds the \
-     log groups log retention settings";
+/// Such a query does not COMPILE: the command that asks for the anomalous patterns cannot be
+/// built over a baseline the groups hold no log data for, so the refusal is the compile failure
+/// of that command, in the form every compile failure of this service takes
+/// ([`super::query_compile::COMPILE_ERROR_PREFIX`]) \u2014 what failed to compile, then the rule it
+/// broke. Fixed text for the class: it names neither the group, nor either end of the range,
+/// nor any part of the query string, so there is no span of anything to state beside it.
+pub const ANOMALY_BASELINE_OUTSIDE_GROUP_DATA_MESSAGE: &str =
+    "Anomaly compilation Failed : Query's baseline end time is either before the log groups \
+     creation time or exceeds the log groups log retention settings";
 
-/// The whole body of such a refusal, with the marker that stands for the span of a fault in
-/// the query string ([`NO_SPAN_MARKER`]).
-pub fn range_start_outside_group_data_message() -> String {
-    format!("{RANGE_START_OUTSIDE_GROUP_DATA_MESSAGE} {NO_SPAN_MARKER}")
+/// The whole body of such a refusal: the prefix every compile failure of this service opens
+/// with, then that sentence.
+pub fn anomaly_baseline_outside_group_data_message() -> String {
+    format!(
+        "{}{ANOMALY_BASELINE_OUTSIDE_GROUP_DATA_MESSAGE}",
+        super::query_compile::COMPILE_ERROR_PREFIX
+    )
 }
 
 /// That body inside the envelope of the `MalformedQueryException` it is refused under.
-pub fn range_start_outside_group_data_refusal() -> String {
+pub fn anomaly_baseline_outside_group_data_refusal() -> String {
     super::with_sdk_error_envelope(
-        &range_start_outside_group_data_message(),
+        &anomaly_baseline_outside_group_data_message(),
         super::ENVELOPE_MALFORMED_QUERY,
     )
 }
