@@ -1021,6 +1021,16 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // properties' "Update requires: Replacement" says
         // (`crate::state::provisioner::update_apigatewayv2_vpc_link` applies the name).
         APIGATEWAYV2_VPC_LINK => &["SecurityGroupIds", "SubnetIds"],
+        // The MANAGED OVERRIDES are written onto the resources API Gateway v2 manages for the
+        // api their `ApiId` names, and those are a different stage, route and integration for
+        // every api — so a declaration naming another api asks for overrides on other
+        // resources, which is what that property's "Update requires: Replacement" says. The
+        // three override sets are each a member of the managed resource's own patch, so
+        // stating one differently is a change applied in place
+        // (`crate::state::provisioner::update_apigatewayv2_managed_overrides`).
+        crate::state::provisioner::apigatewayv2_managed_overrides::APIGATEWAYV2_MANAGED_OVERRIDES => {
+            &[crate::state::provisioner::MANAGED_OVERRIDES_API_ID]
+        }
         // An AppSync custom domain is served with the certificate it was created with:
         // `certificateArn` is a member of `CreateDomainName`, `UpdateDomainName` takes the
         // description alone, and no other call of that service re-certifies a domain — so a

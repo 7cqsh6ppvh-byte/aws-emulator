@@ -980,6 +980,22 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
             crate::state::provisioner::ROUTING_RULE_ARN_ATTRIBUTE,
             crate::state::provisioner::ROUTING_RULE_ID_ATTRIBUTE,
         ],
+        // A portal product of the account publishes the id API Gateway v2 minted for it, the
+        // ARN it built around that id and the instant it records the product was last changed
+        // at, each of which these naming rules compute a stand-in for before the product
+        // exists.
+        crate::state::provisioner::apigatewayv2_portal_products::APIGATEWAYV2_PORTAL_PRODUCT => &[
+            crate::state::provisioner::PORTAL_PRODUCT_LAST_MODIFIED_ATTRIBUTE,
+            crate::state::provisioner::PORTAL_PRODUCT_ARN_ATTRIBUTE,
+            crate::state::provisioner::PORTAL_PRODUCT_ID_ATTRIBUTE,
+        ],
+        // The managed overrides of an api publish the resource's own id, which no service
+        // assigns: they are values written onto resources API Gateway v2 owns, so the
+        // identifier is the one these naming rules compute — the position the singleton
+        // settings of the REST control plane are in.
+        crate::state::provisioner::apigatewayv2_managed_overrides::APIGATEWAYV2_MANAGED_OVERRIDES => {
+            &[crate::state::provisioner::MANAGED_OVERRIDES_ID_ATTRIBUTE]
+        }
         GUARDDUTY_DETECTOR | GUARDDUTY_IP_SET => &["Id"],
         ROUTE53_HEALTH_CHECK => &["HealthCheckId"],
         ROUTE53_HOSTED_ZONE => &["Id"],
@@ -1292,6 +1308,14 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // `DeleteVpcLink` address one by, and the value a private integration's
         // `ConnectionId` names it with.
         || resource_type == APIGATEWAYV2_VPC_LINK
+        // A PORTAL PRODUCT is one more: `CreatePortalProduct` takes the product's display
+        // name, its description and its tags and no identifier at all, and answers the
+        // `portalProductId` API Gateway v2 minted together with the ARN it built around that
+        // id — the type's primary identifier, which is what its `Ref` returns, and the handle
+        // the tagging calls take, while the id inside it is what `GetPortalProduct`,
+        // `UpdatePortalProduct` and `DeletePortalProduct` address one by.
+        || resource_type
+            == crate::state::provisioner::apigatewayv2_portal_products::APIGATEWAYV2_PORTAL_PRODUCT
         // An Amazon SNS subscription's identity is the ARN `Subscribe` answers with: it
         // carries an id SNS mints per subscription, which no naming rule could compute.
         || resource_type == SNS_SUBSCRIPTION

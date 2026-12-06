@@ -818,6 +818,15 @@ impl Provisioner {
             Self::ApiGatewayV2VpcLink => {
                 describe_apigatewayv2_vpc_link(ctx, region, physical_resource_id).await
             }
+            // Read back by the same id the delete addresses the portal product by.
+            Self::ApiGatewayV2PortalProduct => {
+                describe_apigatewayv2_portal_product(ctx, region, resource).await
+            }
+            // The overrides are no resource of that service, so what is read back is the api
+            // whose managed resources carry them.
+            Self::ApiGatewayV2ManagedOverrides => {
+                describe_apigatewayv2_managed_overrides(ctx, region, resource).await
+            }
             Self::CodeCommitRepository => {
                 describe_codecommit_repository(ctx, region, physical_resource_id).await
             }

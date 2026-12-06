@@ -3215,6 +3215,13 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     APIGATEWAYV2_API,
     APIGATEWAYV2_API_MAPPING,
     APIGATEWAYV2_DOMAIN_NAME,
+    // The PORTAL PRODUCT of the account, publishing the two values API Gateway v2 mints for
+    // one: the id every call on a product takes and the ARN built around it.
+    crate::state::provisioner::apigatewayv2_portal_products::APIGATEWAYV2_PORTAL_PRODUCT,
+    // The MANAGED OVERRIDES of an api, publishing the one value the type declares read-only:
+    // the resource's own `Id`, which no service assigns — the overrides are no resource of
+    // API Gateway v2 — so it is the identifier these naming rules compute.
+    crate::state::provisioner::apigatewayv2_managed_overrides::APIGATEWAYV2_MANAGED_OVERRIDES,
     // The ROUTING RULE of such a domain name, publishing the two values API Gateway v2 mints
     // for one: the ARN that identifies the rule and the id inside it.
     APIGATEWAYV2_ROUTING_RULE,

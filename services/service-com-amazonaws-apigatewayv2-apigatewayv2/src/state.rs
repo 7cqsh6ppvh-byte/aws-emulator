@@ -2614,68 +2614,6 @@ pub fn model_name_is_alphanumeric(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|character| character.is_ascii_alphanumeric())
 }
 
-/// Does `content_type` name a media type whose schema language is JSON Schema?
-///
-/// A JSON media type is one whose subtype is `json` or ends in `+json`
-/// (RFC 6839's `+json` structured syntax suffix), with any parameters
-/// (`; charset=utf-8`) ignored. A model that names NO content type is a JSON model
-/// too: `application/json` is the content type the service's own documentation gives
-/// for a model (`Model$ContentType`: "for example, \"application/json\"").
-pub fn is_json_media_type(content_type: Option<&str>) -> bool {
-    let Some(content_type) = content_type else {
-        return true;
-    };
-    let media_type = content_type
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    let subtype = media_type.split('/').nth(1).unwrap_or_default();
-    subtype == "json" || subtype.ends_with("+json")
-}
-
-/// Refuse a `Schema` that is not a schema document of the model's content type.
-///
-/// For a JSON model (see [`is_json_media_type`]) the schema is a JSON Schema document:
-/// "For application/json models, this should be JSON schema draft 4 model"
-/// (`CreateModel$Schema`), and "A JSON Schema is a JSON document, and that document
-/// MUST be an object" (JSON Schema draft-04, section 3.2). A schema that does not
-/// parse as JSON, or parses as a value that is not an object, is therefore no JSON
-/// Schema at all and nothing reading the model could treat it as one.
-///
-/// A model of any OTHER content type carries a schema in that content type's own
-/// language, which this service has no reader for, so its schema is stored verbatim
-/// rather than refused for not being JSON.
-///
-/// What this does NOT do is check a document against the whole of draft-04 — that
-/// every keyword is one draft-04 defines and carries a value of the type draft-04
-/// gives it. A partial schema is legitimate input (`{}` matches everything), and the
-/// document is handed back verbatim by every reader of the model.
-///
-/// `Ok(())` or the message for the operation's `BadRequestException`, which is the one
-/// sentence the whole class is refused with (see [`INVALID_MODEL_SCHEMA_MESSAGE`]).
-pub fn validate_model_schema(content_type: Option<&str>, schema: &str) -> Result<(), String> {
-    if !is_json_media_type(content_type) {
-        return Ok(());
-    }
-    let document = ::serde_json::from_str::<::serde_json::Value>(schema).ok();
-    if document.is_some_and(|document| document.is_object()) {
-        return Ok(());
-    }
-    Err(INVALID_MODEL_SCHEMA_MESSAGE.to_string())
-}
-
-/// The sentence API Gateway refuses a `Schema` that is no schema document with.
-///
-/// The service answers the RESULT of validating the model, and a document it could not
-/// read as a schema yields that result's one error and no warnings. It is one sentence
-/// for the whole class: it names nothing from the request, so neither the schema nor any
-/// reader's diagnostic (a parser's position, the JSON type the document turned out to
-/// be) is echoed back, and the refusal a caller sees does not vary with either.
-pub const INVALID_MODEL_SCHEMA_MESSAGE: &str = "Invalid model specified: Validation \
-    Result: warnings : [], errors : [Invalid model schema specified]";
-
 /// A persisted `Stage` resource, owned by its parent [`Api`].
 ///
 /// The record keeps what the create resolved — the name it is keyed by, the instants
@@ -3286,6 +3224,11 @@ pub mod access_log_format;
 /// Every rule an integration's stored configuration has to satisfy — see
 /// [`integration_validation`], re-exported in full like every other part of this module.
 mod integration_validation;
+/// What a model's SCHEMA has to be for a write of one to store it — the content type it is
+/// read as, the document shape that schema language requires and the data types it defines;
+/// see [`model_schema`], re-exported in full like every other part of this module.
+mod model_schema;
+pub use model_schema::*;
 pub use integration_validation::*;
 pub use access_log_format::*;
 pub use hosted_zone::*;

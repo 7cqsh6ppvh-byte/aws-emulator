@@ -160,6 +160,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Unreachable in the assembled emulator — see the note in `create_api`.
             return Err(crate::scaffolded::Scaffolded::not_implemented("UpdateModel"));
         };
+        // The PAIR the patch would leave behind — the content type the model would carry its
+        // schema in, and that schema — read under a SHORT hold of the store, so the reading of
+        // that document runs off this worker and with no lock held
+        // (`crate::state::validated_model_schema`). The verdict is CONSUMED where the pair is
+        // weighed below, so what a refused request is told, and in which order, is exactly
+        // what it was before the reading moved; a request naming no model the api holds has no
+        // pair to read, and the refusal for that is the one below.
+        let patched = {
+            let store = state.lock();
+            store
+                .apis
+                .get(&input.api_id)
+                .and_then(|api| api.models.get(&input.model_id))
+                .map(|model| {
+                    (
+                        match input.content_type.clone() {
+                            Some(stated) => crate::state::cleared_by_empty(stated),
+                            None => model.content_type.clone(),
+                        },
+                        input.schema.clone().unwrap_or_else(|| model.schema.clone()),
+                    )
+                })
+        };
+        let schema_read = match patched {
+            Some((content_type, schema)) => {
+                crate::state::validated_model_schema(content_type, schema).await
+            }
+            None => Ok(()),
+        };
         let mut store = state.lock();
 
         let Some(api) = store.apis.get_mut(&input.api_id) else {
@@ -221,10 +250,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // And the schema the model would carry has to be a document in the content type it
         // would carry it in, so a patch that moves either member is weighed as the PAIR it
-        // would leave behind rather than as the member it happened to send.
-        if let Err(message) =
-            crate::state::validate_model_schema(updated.content_type.as_deref(), &updated.schema)
-        {
+        // would leave behind rather than as the member it happened to send. The reading of
+        // that pair was made above, before this hold of the store.
+        if let Err(message) = schema_read {
             return Err(bad_request(&message));
         }
 

@@ -79,6 +79,8 @@
 //! template is admitted, and its resources are recorded as declared.
 
 use super::provisioner::appflow_connector_profiles::APPFLOW_CONNECTOR_PROFILE;
+use super::provisioner::apigatewayv2_managed_overrides::APIGATEWAYV2_MANAGED_OVERRIDES;
+use super::provisioner::apigatewayv2_portal_products::APIGATEWAYV2_PORTAL_PRODUCT;
 use super::provisioner::appflow_flows::APPFLOW_FLOW;
 use super::provisioner::appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION;
 use super::provisioner::arc_zonal_shift::{
@@ -308,6 +310,10 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::ApiGateway::VpcLink",
     // Amazon API Gateway V2
     "AWS::ApiGatewayV2::Api",
+    // The overrides a template states for the stage, route and integration API Gateway
+    // MANAGES for such an api, applied to each of them in the owning service
+    // (`super::provisioner`) through that resource's own patch.
+    APIGATEWAYV2_MANAGED_OVERRIDES,
     "AWS::ApiGatewayV2::ApiMapping",
     "AWS::ApiGatewayV2::Authorizer",
     "AWS::ApiGatewayV2::Deployment",
@@ -315,6 +321,9 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::ApiGatewayV2::Integration",
     "AWS::ApiGatewayV2::IntegrationResponse",
     "AWS::ApiGatewayV2::Model",
+    // The PRODUCT a published developer portal of that control plane presents, created in the
+    // owning service (`super::provisioner`) like every other resource of it.
+    APIGATEWAYV2_PORTAL_PRODUCT,
     "AWS::ApiGatewayV2::Route",
     "AWS::ApiGatewayV2::RouteResponse",
     // The routing rule of a custom domain name of that control plane, created in the owning

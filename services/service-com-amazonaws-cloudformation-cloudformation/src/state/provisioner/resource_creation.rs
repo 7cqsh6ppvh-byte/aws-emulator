@@ -1065,6 +1065,19 @@ impl Provisioner {
             Self::ApiGatewayV2VpcLink => {
                 create_apigatewayv2_vpc_link(ctx, region, resource, propagated).await
             }
+            // `AWS::ApiGatewayV2::PortalProduct` publishes `DisplayName`, `Description`,
+            // `DisplayOrder` and `Tags`, and `CreatePortalProduct` takes a tag map of its
+            // own, so a product a stack creates carries the tags CloudFormation gives it
+            // beside the declared ones.
+            Self::ApiGatewayV2PortalProduct => {
+                create_apigatewayv2_portal_product(ctx, region, resource, propagated).await
+            }
+            // `AWS::ApiGatewayV2::ApiGatewayManagedOverrides` publishes the api it configures
+            // and the three override sets, and no `Tags`: the overrides are values on
+            // resources API Gateway v2 owns, so no tags are propagated to them.
+            Self::ApiGatewayV2ManagedOverrides => {
+                create_apigatewayv2_managed_overrides(ctx, region, resource).await
+            }
             Self::CodeCommitRepository => {
                 create_codecommit_repository(ctx, region, resource, propagated).await
             }

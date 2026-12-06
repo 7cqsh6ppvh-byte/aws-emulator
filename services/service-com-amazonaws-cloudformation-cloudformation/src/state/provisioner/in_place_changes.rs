@@ -976,6 +976,29 @@ impl Provisioner {
                     .await
                     .map(Some)
             }
+            // `UpdatePortalProduct` is the one call that changes a portal product that
+            // exists, and it takes every property of the type but its tags — so a changed
+            // name, description or display order is applied to the product the stack created,
+            // which keeps the id API Gateway v2 minted. Boxed for the reason the arms above
+            // are.
+            Self::ApiGatewayV2PortalProduct => {
+                Box::pin(update_apigatewayv2_portal_product(
+                    ctx, region, resource, declared,
+                ))
+                .await
+                .map(Some)
+            }
+            // The overrides are applied by the same patches the create makes, onto the
+            // resources API Gateway v2 manages for the api — so an edited override reaches
+            // the managed stage, route or integration rather than being dropped. Boxed for
+            // the reason the arms above are.
+            Self::ApiGatewayV2ManagedOverrides => {
+                Box::pin(update_apigatewayv2_managed_overrides(
+                    ctx, region, resource, declared,
+                ))
+                .await
+                .map(Some)
+            }
             // Each `Update…` takes the entity's whole declared configuration by the id Amplify
             // UI Builder minted for it, in the app environment that is fixed when the entity
             // is made — a declaration restating either replaces the resource instead — so a
@@ -1438,6 +1461,16 @@ impl Provisioner {
             Self::CodeArtifactPackageGroup => {
                 retag_codeartifact_package_group(ctx, region, resource, declared, propagated)
                     .await
+            }
+            // A portal product's tags are API Gateway v2's own `TagResource`/`UntagResource`:
+            // `CreatePortalProduct`'s `tags` map applies to the product that call creates, and
+            // `UpdatePortalProduct` carries no tag member at all, so this is where the set a
+            // product is to end up carrying is reconciled.
+            Self::ApiGatewayV2PortalProduct => {
+                Box::pin(retag_apigatewayv2_portal_product(
+                    ctx, region, resource, declared, propagated,
+                ))
+                .await
             }
             // A topic's tags are SNS's own `TagResource`/`UntagResource` — `Tags` is a
             // member of `CreateTopic` and no attribute of a topic — which is why

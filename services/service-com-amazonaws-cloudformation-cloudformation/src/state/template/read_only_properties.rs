@@ -72,6 +72,27 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
             crate::state::provisioner::ROUTING_RULE_ID_ATTRIBUTE,
         ],
     },
+    // `AWS::ApiGatewayV2::PortalProduct`: the id API Gateway v2 minted for the product, the
+    // ARN it built around it and the instant it records the product was last changed at. That
+    // service assigns the id when it makes the product, the ARN carries it, the instant is its
+    // own clock's, and none of the three is a member of `CreatePortalProduct` or
+    // `UpdatePortalProduct`.
+    ReadOnlyProperties {
+        resource_type: crate::state::provisioner::apigatewayv2_portal_products::APIGATEWAYV2_PORTAL_PRODUCT,
+        read_only: &[
+            crate::state::provisioner::PORTAL_PRODUCT_LAST_MODIFIED_ATTRIBUTE,
+            crate::state::provisioner::PORTAL_PRODUCT_ARN_ATTRIBUTE,
+            crate::state::provisioner::PORTAL_PRODUCT_ID_ATTRIBUTE,
+        ],
+    },
+    // `AWS::ApiGatewayV2::ApiGatewayManagedOverrides`: the resource's own `Id`, which no call
+    // of API Gateway v2 takes at all — the overrides are written onto resources that service
+    // manages for the api, and each patch is addressed by the api and that resource's own
+    // identifier.
+    ReadOnlyProperties {
+        resource_type: crate::state::provisioner::apigatewayv2_managed_overrides::APIGATEWAYV2_MANAGED_OVERRIDES,
+        read_only: &[crate::state::provisioner::MANAGED_OVERRIDES_ID_ATTRIBUTE],
+    },
     // The `AWS::AppSync::*` types, whose read-only properties are the identifiers, ARNs and
     // endpoints AWS AppSync ASSIGNS a resource as it makes it: that service takes no identifier
     // on any of these creates — it answers the one it minted — and builds every ARN and every

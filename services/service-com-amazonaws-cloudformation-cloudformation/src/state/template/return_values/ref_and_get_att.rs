@@ -901,6 +901,57 @@ pub(crate) fn return_values(
             );
             (id, attributes)
         }
+        // "Ref returns the portal product ARN" (the type's primary identifier); Fn::GetAtt:
+        // PortalProductId, PortalProductArn, LastModified. API Gateway v2 MINTS the id — a
+        // declaration states the product's display name, its description and its tags, never
+        // its identifier — and builds the ARN around that id under this control plane's own
+        // resource path (`/portalproducts/{id}`). So both are STAND-INS of those forms,
+        // REPLACED by what `CreatePortalProduct` really answered, which is what
+        // [`identity_is_service_assigned`] names this type for.
+        crate::state::provisioner::apigatewayv2_portal_products::APIGATEWAYV2_PORTAL_PRODUCT => {
+            let id = api_gateway_assigned_id(APIGATEWAYV2_PORTAL_PRODUCT_ID_SALT, name);
+            let arn = ::emulator_server::emulator_arn(
+                APIGATEWAYV2_ARN_NAMESPACE,
+                region,
+                &format!("/portalproducts/{id}"),
+            );
+            attributes.insert(
+                crate::state::provisioner::PORTAL_PRODUCT_ARN_ATTRIBUTE.to_string(),
+                arn.clone(),
+            );
+            attributes.insert(
+                crate::state::provisioner::PORTAL_PRODUCT_ID_ATTRIBUTE.to_string(),
+                id,
+            );
+            // The instant that service records for the product is its own clock's and no
+            // naming rule's, so it stands in until the create answers it — the position every
+            // attribute only the owning service can state is in.
+            attributes.insert(
+                crate::state::provisioner::PORTAL_PRODUCT_LAST_MODIFIED_ATTRIBUTE.to_string(),
+                service_assigned_document(
+                    name,
+                    crate::state::provisioner::PORTAL_PRODUCT_LAST_MODIFIED_ATTRIBUTE,
+                ),
+            );
+            (arn, attributes)
+        }
+        // "Ref returns the resource ID"; Fn::GetAtt: Id. The overrides are no resource of API
+        // Gateway v2 — they are values written onto the stage, route and integration that
+        // service manages for the api — so the resource is identified by the API it
+        // configures: the `ApiId` its own declaration states, which is also the only
+        // identifier its patches take. Recorded behaviour: a stack's `Ref` to such a resource
+        // resolves to that api's id.
+        crate::state::provisioner::apigatewayv2_managed_overrides::APIGATEWAYV2_MANAGED_OVERRIDES => {
+            let api_id = properties
+                .get(crate::state::provisioner::MANAGED_OVERRIDES_API_ID)
+                .and_then(|value| text(value, scope, 0, budget))
+                .unwrap_or_default();
+            attributes.insert(
+                crate::state::provisioner::MANAGED_OVERRIDES_ID_ATTRIBUTE.to_string(),
+                api_id.clone(),
+            );
+            (api_id, attributes)
+        }
         // "Ref returns the API mapping ID"; Fn::GetAtt: ApiMappingId. The same
         // service-assigned shape, replaced by the id `CreateApiMapping` mints.
         APIGATEWAYV2_API_MAPPING => {

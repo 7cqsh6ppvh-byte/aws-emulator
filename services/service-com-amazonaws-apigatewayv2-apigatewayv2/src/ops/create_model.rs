@@ -158,6 +158,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Unreachable in the assembled emulator — see the note in `create_api`.
             return Err(crate::scaffolded::Scaffolded::not_implemented("CreateModel"));
         };
+        // What the schema the request carries IS, decided before the store is reached: reading
+        // a document as a schema is synchronous work with no yield point, so it runs off this
+        // worker and inside a budget rather than under the store's lock
+        // (`crate::state::validated_model_schema`). The verdict is CONSUMED where the schema
+        // is weighed below, so what a refused request is told, and in which order, is exactly
+        // what it was before the reading moved.
+        let schema_read = crate::state::validated_model_schema(
+            input.content_type.clone(),
+            input.schema.clone(),
+        )
+        .await;
         let mut store = state.lock();
 
         let Some(api) = store.apis.get_mut(&input.api_id) else {
@@ -192,10 +203,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A model's schema is a document in the model's content type, and this service
-        // reads the one content type whose schema language it knows: JSON Schema.
-        if let Err(message) =
-            crate::state::validate_model_schema(input.content_type.as_deref(), &input.schema)
-        {
+        // reads the one content type whose schema language it knows: JSON Schema. The
+        // reading itself was made above, before the store was reached.
+        if let Err(message) = schema_read {
             return Err(bad_request(&message));
         }
 

@@ -429,6 +429,19 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // for it — "Ref returns the routing rule ARN", the value that carries both halves
         // every call on a rule takes (the domain name and the rule's own id).
         APIGATEWAYV2_ROUTING_RULE => crate::state::provisioner::ROUTING_RULE_ARN_ATTRIBUTE,
+        // A PORTAL PRODUCT of the account, identified by the ARN API Gateway v2 built for it
+        // — "Ref returns the portal product ARN", the type's primary identifier, which
+        // carries the id every call on a product takes. The `DisplayName` a declaration
+        // states is only what the product is called.
+        crate::state::provisioner::apigatewayv2_portal_products::APIGATEWAYV2_PORTAL_PRODUCT => {
+            crate::state::provisioner::PORTAL_PRODUCT_ARN_ATTRIBUTE
+        }
+        // The MANAGED OVERRIDES of an api, identified by the id the resource publishes as
+        // `Id`: they are values on resources API Gateway v2 owns, so the type declares no
+        // name a client could name them by.
+        crate::state::provisioner::apigatewayv2_managed_overrides::APIGATEWAYV2_MANAGED_OVERRIDES => {
+            crate::state::provisioner::MANAGED_OVERRIDES_ID_ATTRIBUTE
+        }
         // The AWS Transfer Family types, each identified by the ARN its create answers.
         TRANSFER_SERVER => "Arn",
         // The Amazon EKS association, the Batch environments, queues and job definitions, and

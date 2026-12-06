@@ -440,6 +440,7 @@ pub(crate) const APIGATEWAY_ACCOUNT_ID_SALT: &str = "apigateway/account-id";
 pub(crate) const APIGATEWAYV2_API_ID_SALT: &str = "apigatewayv2/api-id";
 pub(crate) const APIGATEWAYV2_API_MAPPING_ID_SALT: &str = "apigatewayv2/api-mapping-id";
 pub(crate) const APIGATEWAYV2_ROUTING_RULE_ID_SALT: &str = "apigatewayv2/routing-rule-id";
+pub(crate) const APIGATEWAYV2_PORTAL_PRODUCT_ID_SALT: &str = "apigatewayv2/portal-product-id";
 pub(crate) const APIGATEWAYV2_DOMAIN_LABEL_SALT: &str = "apigatewayv2/regional-domain-label";
 
 /// An identifier of the shape CloudFront ASSIGNS one in: `E` followed by

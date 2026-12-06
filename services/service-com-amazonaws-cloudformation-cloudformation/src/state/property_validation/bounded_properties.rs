@@ -162,6 +162,27 @@ pub const BOUNDED_PROPERTIES: &[BoundedProperty] = &[
         min_length: Some(1),
         max_length: Some(256),
     },
+    // API Gateway v2 publishes the length bounds of an `AWS::ApiGatewayV2::PortalProduct`'s
+    // text properties on the members they are passed to — `CreatePortalProduct$DisplayName`
+    // ("the name of the portal product as it appears in a published portal", `@length
+    // 1..255`) and that call's `description` (`@length 0..1024`)
+    // (`smithy_query(query="operation", operation="CreatePortalProduct")` of the
+    // `com-amazonaws-apigatewayv2-apigatewayv2` model) — which this type's schema states as
+    // those properties' `minLength`/`maxLength`, and a recorded refusal confirms: a
+    // declaration whose `DisplayName` is one character over the bound is refused by this
+    // stage with that bound as its one error, so nothing is deployed at all.
+    BoundedProperty {
+        resource_type: crate::state::provisioner::apigatewayv2_portal_products::APIGATEWAYV2_PORTAL_PRODUCT,
+        property: &["DisplayName"],
+        min_length: Some(1),
+        max_length: Some(255),
+    },
+    BoundedProperty {
+        resource_type: crate::state::provisioner::apigatewayv2_portal_products::APIGATEWAYV2_PORTAL_PRODUCT,
+        property: &["Description"],
+        min_length: Some(0),
+        max_length: Some(1024),
+    },
 ];
 
 /// `Some(failure)` for a resource carrying a property value outside the length bounds its type's
