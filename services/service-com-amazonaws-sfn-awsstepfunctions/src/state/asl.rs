@@ -2605,7 +2605,9 @@ pub fn validate_single_state_with(
     diagnose_machine(
         &machine,
         "",
-        JSONPATH,
+        // The machine above IS the request's state: nothing encloses it, so the state's
+        // own `QueryLanguage` decides, falling back to the one the language defaults to.
+        None,
         1,
         false,
         Outer::Nothing,

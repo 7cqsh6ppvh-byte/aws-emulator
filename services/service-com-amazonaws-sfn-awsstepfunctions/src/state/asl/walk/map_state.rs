@@ -380,7 +380,7 @@ impl Interpreter<'_> {
                     // machine: it travels with the run so the reply to a worker's token
                     // can be interpreted from the state it answers.
                     processor_definition: Some(
-                        child_definition(processor, language).to_string(),
+                        child_definition(processor, self.language).to_string(),
                     ),
                 },
             ));
@@ -487,8 +487,9 @@ impl Interpreter<'_> {
 /// machine definition is made of, so the processor IS the child's definition — with its
 /// `ProcessorConfig` left out, because that member says how the children RUN (their mode
 /// and their workflow type) rather than anything a walk of one reads, and with the query
-/// language the `Map` state itself is written in stated on it, because a state of the
-/// processor that declares none inherits the one in force where it was written.
+/// language the state machine THIS state belongs to is written in stated on it, because a
+/// state of the processor that declares none takes the state machine's language — never
+/// the one the enclosing `Map` state declares for itself.
 ///
 /// It is what the walk continuing a suspended child is run against
 /// ([`StartedMapRun::processor_definition`]): a worker's reply is the result of one state

@@ -9,7 +9,6 @@ use super::*;
 /// language's data-flow members, and each reserved term of its own outcome is read
 /// only where the language binds it ([`out_of_scope_terms`]).
 pub(super) fn diagnose_jsonata_state(
-    name: &str,
     state: &Map<String, Value>,
     state_type: &str,
     here: &str,
@@ -17,16 +16,23 @@ pub(super) fn diagnose_jsonata_state(
 ) {
     for member in into.order().names(here, state) {
         // A `"<name>.$"` member is a JSONPath reference field, which is how that
-        // language — and only that one — spells a member read from the state's data.
+        // language — and only that one — spells a member read from the state's data. A
+        // member outside the state type's own set is already reported as the field the
+        // language does not declare there ([`super::diagnose_state`]), in these very
+        // words, so it is not reported twice: what is left here is a member the TYPE
+        // declares and this query language does not.
+        if !state_fields(state_type).contains(&member.as_str()) {
+            continue;
+        }
         if JSONPATH_ONLY_MEMBERS.contains(&member.as_str()) || member.ends_with(".$") {
-            let member = echoed(member);
+            // A field the language does not declare at the position it was written at is
+            // stated and located as every other such field is: the sentence names the
+            // field, and the object that carries it is what the location says. WHICH
+            // query language leaves it undeclared there is not part of that sentence.
             into.push(error(
                 SCHEMA_VALIDATION_FAILED,
-                at(here, &format!("/{member}")),
-                format!(
-                    "state '{name}' is written in '{JSONATA}', so it must not carry the \
-                     '{JSONPATH}' member '{member}'"
-                ),
+                at(here, ""),
+                field_not_supported_message(member),
             ));
         }
     }
@@ -34,7 +40,6 @@ pub(super) fn diagnose_jsonata_state(
         if let Some(rules) = state.get("Choices").and_then(Value::as_array) {
             for (index, rule) in rules.iter().enumerate() {
                 diagnose_jsonata_rule(
-                    name,
                     rule,
                     &element_at(here, "Choices", index),
                     MAX_EXPRESSION_DEPTH,
@@ -121,7 +126,6 @@ pub(super) fn diagnose_jsonata_state(
 /// `depth` bounds the nesting this follows, as every other expression tree here is
 /// bounded: the rule tree is caller-shaped.
 pub(super) fn diagnose_jsonata_rule(
-    name: &str,
     rule: &Value,
     here: &str,
     depth: usize,
@@ -134,15 +138,15 @@ pub(super) fn diagnose_jsonata_rule(
         return;
     };
     for (member, value) in into.order().members(here, rule) {
-        if member == "Variable" || member.ends_with(".$") {
-            let shown = echoed(member);
+        // A member outside the rule's own closed set is already reported as the field
+        // the language does not declare there ([`super::diagnose_choice_rules`]), in
+        // these very words, so it is not reported twice: what is left here is a member
+        // a rule declares and this query language does not.
+        if member == CHOICE_VARIABLE_MEMBER {
             into.push(error(
                 SCHEMA_VALIDATION_FAILED,
-                at(here, &format!("/{shown}")),
-                format!(
-                    "a 'Choice' rule of state '{name}' is written in '{JSONATA}', so it must not \
-                     carry the '{JSONPATH}' member '{shown}'"
-                ),
+                at(here, ""),
+                field_not_supported_message(member),
             ));
         }
         match member.as_str() {
@@ -163,7 +167,6 @@ pub(super) fn diagnose_jsonata_rule(
                 if let Some(nested) = value.as_array() {
                     for (index, rule) in nested.iter().enumerate() {
                         diagnose_jsonata_rule(
-                            name,
                             rule,
                             &element_at(here, echoed(member), index),
                             depth,
@@ -172,7 +175,7 @@ pub(super) fn diagnose_jsonata_rule(
                     }
                 }
             }
-            "Not" => diagnose_jsonata_rule(name, value, &nested_at(here, "/Not"), depth, into),
+            "Not" => diagnose_jsonata_rule(value, &nested_at(here, "/Not"), depth, into),
             _ => {}
         }
     }

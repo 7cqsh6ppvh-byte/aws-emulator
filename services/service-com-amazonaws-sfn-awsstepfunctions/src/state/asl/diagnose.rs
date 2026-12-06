@@ -2154,7 +2154,8 @@ pub fn validate_with(
 /// The rules are applied to EVERY state list the definition declares, not only the
 /// top-level one: a `Map` state's `ItemProcessor`/`Iterator` and a `Parallel` state's
 /// `Branches` each declare their own state machine, whose state names reach the same
-/// execution history and whose states inherit the enclosing query language.
+/// execution history and whose states take the query language that state machine
+/// declares, else the one the DEFINITION does.
 ///
 /// The list is bounded by [`MAX_DIAGNOSTICS`] per severity; a definition carrying
 /// more problems than that is reported as truncated rather than reported in full.
@@ -2197,7 +2198,10 @@ pub(super) fn collect(definition: &str, mut found: Diagnosis) -> Diagnosis {
         Ok(document) => diagnose_machine(
             &document,
             "",
-            JSONPATH,
+            // The definition itself: there is no enclosing definition for it to take a
+            // query language from, so its own `QueryLanguage` — or the one the language
+            // defaults to — is what every state below it falls back to.
+            None,
             1,
             false,
             Outer::Nothing,
@@ -2218,15 +2222,16 @@ pub(super) fn collect(definition: &str, mut found: Diagnosis) -> Diagnosis {
 }
 
 /// [`diagnose`] for one state machine — the definition itself, or one nested inside
-/// it — carrying where it was found (`prefix`), the query language it inherits from
-/// the state that declares it, how deeply it is nested, and whether it is a `Map`
+/// it — carrying where it was found (`prefix`), the query language its states fall
+/// back to (`inherited`: the TOP-LEVEL definition's, and `None` for the definition
+/// itself, which has none to take), how deeply it is nested, and whether it is a `Map`
 /// state's PROCESSOR, which admits one field more than a definition or a `Parallel`
 /// branch does ([`machine_fields`]), and what was already in scope where it is
 /// declared ([`Outer`]).
 pub(super) fn diagnose_machine(
     document: &Value,
     prefix: &str,
-    inherited: &str,
+    inherited: Option<&str>,
     depth: usize,
     processor: bool,
     outer: Outer<'_>,
@@ -2257,17 +2262,25 @@ pub(super) fn diagnose_machine(
     // `QueryLanguage` selects which members the states below are written with, so
     // it is read before them; a definition that names neither language is written
     // in the one `QueryLanguage` defaults to.
+    let fallback = inherited.unwrap_or(JSONPATH);
     let language = match declared_language(document.get("QueryLanguage")) {
-        Ok(declared) => declared.unwrap_or(inherited),
+        Ok(declared) => declared.unwrap_or(fallback),
         Err(why) => {
             into.push(error(
                 SCHEMA_VALIDATION_FAILED,
                 at(prefix, "/QueryLanguage"),
                 why,
             ));
-            inherited
+            fallback
         }
     };
+    // What the state machines nested in THIS one's states fall back to: the TOP-LEVEL
+    // definition's query language, which is this object's own only where this object IS
+    // the definition. `QueryLanguage` is "the state machine's query language" at the top
+    // level and overrides it "for an individual state" where a state declares it, so a
+    // sub-workflow's states take the state machine's language and never the language of
+    // the state that declares the sub-workflow.
+    let definition_language = inherited.unwrap_or(language);
     // The language's schema for a state machine object is CLOSED: it declares the
     // fields a definition may carry ([`MACHINE_FIELDS`]) and the two it must
     // ([`MACHINE_REQUIRED_FIELDS`]). Fields the object does not carry are reported
@@ -2392,6 +2405,7 @@ pub(super) fn diagnose_machine(
             &Machine {
                 states,
                 language,
+                definition_language,
                 prefix,
                 depth,
             },
@@ -2440,11 +2454,13 @@ pub(super) fn diagnose_machine(
 }
 
 /// What every state of ONE state machine is judged in: the state list its transition
-/// targets resolve against, the query language it inherits from the machine, where
-/// that machine was found and how deeply it is nested.
+/// targets resolve against, the query language it takes from the machine, the one the
+/// TOP-LEVEL definition is written in (which is what the state machines nested in its
+/// states take), where that machine was found and how deeply it is nested.
 struct Machine<'a> {
     states: &'a Map<String, Value>,
     language: &'a str,
+    definition_language: &'a str,
     prefix: &'a str,
     depth: usize,
 }
@@ -2528,6 +2544,7 @@ fn diagnose_state<'a>(
     let Machine {
         states,
         language: inherited,
+        definition_language,
         prefix,
         depth,
     } = *machine;
@@ -2742,7 +2759,7 @@ fn diagnose_state<'a>(
         }
     };
     if language == JSONATA {
-        diagnose_jsonata_state(name, state, state_type, &here, into);
+        diagnose_jsonata_state(state, state_type, &here, into);
     } else {
         diagnose_jsonpath_state(name, state, state_type, &here, into);
     }
@@ -2812,14 +2829,17 @@ fn diagnose_state<'a>(
         state: declared,
     };
     // A nested state machine's names reach the same history as this one's, so every
-    // rule above holds for it too, and its states inherit this state's language — and
-    // the variables this state has in scope, which the states it declares read.
+    // rule above holds for it too, and its states read the variables this state has in
+    // scope. Its states fall back to the query language the DEFINITION declares, never
+    // to the one this state declares: `QueryLanguage` set on a state overrides the
+    // state machine's language for that state alone, and a sub-workflow is a state list
+    // of its own rather than part of the state that declares it.
     for member in ["ItemProcessor", "Iterator"] {
         if let Some(processor) = state.get(member) {
             diagnose_machine(
                 processor,
                 &nested_at(&here, format_args!("/{member}")),
-                language,
+                Some(definition_language),
                 depth + 1,
                 // A processor is the one position the language declares
                 // `ProcessorConfig` at.
@@ -2851,7 +2871,7 @@ fn diagnose_state<'a>(
             diagnose_machine(
                 branch,
                 &element_at(&here, "Branches", index),
-                language,
+                Some(definition_language),
                 depth + 1,
                 false,
                 outer,

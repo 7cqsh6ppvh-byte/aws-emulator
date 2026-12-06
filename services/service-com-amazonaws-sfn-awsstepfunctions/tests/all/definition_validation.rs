@@ -416,9 +416,20 @@ async fn a_diagnostic_reports_where_the_problem_is() {
             "/States/A/Next",
         ),
         (
+            // A field written where the language does not declare it belongs to the
+            // OBJECT that carries it, exactly as a field the object is MISSING does: a
+            // state written in JSONata declares none of the other language's data-flow
+            // members, so the diagnostic is located at the state.
             "a JSONPath member on a JSONata state",
             r#"{"QueryLanguage":"JSONata","StartAt":"A","States":{"A":{"Type":"Pass","Result":{"m":1},"End":true}}}"#,
-            "/States/A/Result",
+            "/States/A",
+        ),
+        (
+            // A field the language DOES declare there, holding a value it cannot read,
+            // is the field's own problem and is located at the field.
+            "a malformed JSONata expression on a JSONata state",
+            r#"{"QueryLanguage":"JSONata","StartAt":"A","States":{"A":{"Type":"Pass","Output":"{% $states.input","End":true}}}"#,
+            "/States/A/Output",
         ),
         (
             "a transition target inside an ItemProcessor",
@@ -922,8 +933,9 @@ async fn a_location_is_bounded_however_deeply_the_definition_nests() {
 /// A state written in JSONata must carry none of the data-flow members the other
 /// query language reads its data through: that language has members of its own
 /// (`Arguments`, `Output`, `Assign`), so each JSONPath member is a field of a
-/// language the state is not written in, reported as a schema error against the
-/// member itself.
+/// language the state is not written in — refused as the field the language does not
+/// declare there, in the one sentence this service states such a field by, located at
+/// the state that carries it.
 #[tokio::test]
 async fn a_jsonata_state_carrying_a_jsonpath_member_is_a_schema_error() {
     let emulator = Emulator::new();
@@ -959,11 +971,18 @@ async fn a_jsonata_state_carrying_a_jsonpath_member_is_a_schema_error() {
             codes.iter().any(|code| code == SCHEMA_VALIDATION_FAILED),
             "case {case:?}: expected a {SCHEMA_VALIDATION_FAILED} diagnostic, got {codes:?}"
         );
-        let locations = members(&body, "location");
-        let expected = format!("/States/A/{member}");
+        // RECORDED text: the one sentence this service states a field the language does
+        // not declare at the position it was written at by.
+        let stated = format!("Field '{member}' is not supported");
+        let subjects: Vec<(String, String)> = members(&body, "message")
+            .into_iter()
+            .zip(members(&body, "location"))
+            .collect();
         assert!(
-            locations.contains(&expected),
-            "case {case:?}: expected a diagnostic located at {expected:?}, got {locations:?}"
+            subjects
+                .iter()
+                .any(|(message, location)| *message == stated && location == "/States/A"),
+            "case {case:?}: expected {stated:?} at \"/States/A\", got {subjects:?}"
         );
     }
 }
