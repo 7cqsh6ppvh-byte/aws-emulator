@@ -18,14 +18,15 @@
 //! actually built.
 //!
 //! Resolving the ADDRESS — the bot/alias pair and the locale behind it — is the
-//! other half of the same reading, and EVERY operation addressed by the four
-//! session labels resolves it here before it touches the session store: the ones
-//! that interpret an utterance or seed a dialog state need the model that comes
-//! with it ([`built_locale`]), while the ones that only report or remove the
-//! session held under those labels need the address alone
-//! ([`servable_address`]). An address naming no alias of that bot, or a locale
-//! the alias disables or that version cannot serve, is refused AS the address by
-//! all of them.
+//! other half of the same reading, and it belongs to the operations that need
+//! the MODEL behind the address: the ones that interpret an utterance or seed a
+//! dialog state read it here ([`built_locale`]), so an address naming no alias
+//! of that bot, or a locale the alias disables or that version holds unbuilt, is
+//! refused AS the address by those. An operation that only REPORTS or REMOVES
+//! the session held under the four labels reads nothing here: it resolves the
+//! session those labels key and nothing else, and states an absent one in the
+//! sentence Amazon Lex V2 words it with
+//! ([`crate::state::session_not_found_message`]).
 
 use crate::ops::types::{
     ActiveContext, ActiveContextTimeToLive, Button, ImageResponseCard, Message, Value,
@@ -796,7 +797,7 @@ impl LocaleUnavailable {
 }
 
 /// The built locale the four labels of a runtime request address, read off the
-/// control plane's store: the address resolved by [`servable_version`], plus
+/// control plane's store: the address resolved by `servable_version`, plus
 /// everything a turn interprets an utterance against.
 pub fn built_locale<Eng: Send + Sync + 'static>(
     engine: &Eng,
@@ -973,27 +974,6 @@ pub fn built_locale<Eng: Send + Sync + 'static>(
         voice,
         intents,
     })
-}
-
-/// The ADDRESS the four session labels name, resolved against the control
-/// plane's store and nothing more: the bot/alias pair, then that version's
-/// locale, exactly as [`built_locale`] resolves them before it reads the model a
-/// turn is interpreted against.
-///
-/// This is what an operation that needs no model behind the address calls — one
-/// that reports or removes the session held under those labels — so that the
-/// same four labels resolve to the same answer whichever operation carries them.
-pub fn servable_address<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    bot_id: &str,
-    bot_alias_id: &str,
-    locale_id: &str,
-) -> Result<(), LocaleUnavailable> {
-    let control_plane =
-        lexmodels::state::service_state(engine).ok_or(LocaleUnavailable::StoreUnavailable)?;
-    let mut control_plane = control_plane.lock();
-    servable_version(&mut control_plane, bot_id, bot_alias_id, locale_id)?;
-    Ok(())
 }
 
 /// Does the alias a request is addressed through make `locale_id` available?
