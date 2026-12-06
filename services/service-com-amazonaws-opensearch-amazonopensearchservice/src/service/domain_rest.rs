@@ -2763,7 +2763,11 @@ fn engine_distribution(engine_version: &str) -> (String, String) {
 
 /// A UUID that is a function of what it names, so the same resource reports the same id on
 /// every read and across restarts without anything having to be remembered.
-fn stable_uuid(seed: &str) -> String {
+///
+/// `pub(crate)` for the ONE reading of a cluster's own uuid: the banner a `GET /` carries
+/// states it, and so does every log record the domain publishes
+/// ([`crate::state::log_publishing`]), so the two cannot name one cluster differently.
+pub(crate) fn stable_uuid(seed: &str) -> String {
     ::uuid::Uuid::new_v5(&::uuid::Uuid::NAMESPACE_OID, seed.as_bytes()).to_string()
 }
 

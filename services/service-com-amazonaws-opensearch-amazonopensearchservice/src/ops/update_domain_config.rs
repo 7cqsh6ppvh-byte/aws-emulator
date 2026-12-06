@@ -575,6 +575,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &*self.engine,
                 input.log_publishing_options.iter().flatten(),
             );
+        // Resolving those destinations is also what PROBES them, by the rule the create path
+        // applies: configuring a log type's publishing is a configuration of a group the
+        // ACCOUNT owns, so the service proves the wiring as it resolves it — it opens a test
+        // stream in each group it can and writes one test event there, whichever of the two
+        // calls that take `LogPublishingOptions` configured the destination
+        // ([`crate::state::log_probes`]). Built here, beside the refusal they are the other
+        // half of and before this store is locked, and delivered below once it is released —
+        // by the one lock order this handler keeps.
+        let log_probes = crate::state::log_probes::destination_probes(
+            &*self.engine,
+            &crate::state::request_region(ctx.parts()),
+            input.log_publishing_options.iter().flatten(),
+            now,
+        );
+        // Whether those destinations were RESOLVED at all, read here for the same reason: a
+        // group CloudWatch Logs does not hold is a destination nothing resolved, so a change
+        // refused for one is refused BEFORE the step that probes them, while a refusal with
+        // every group in place is about the GRANT — the one that leaves the caller's probe
+        // behind ([`crate::state::log_destinations::destinations_exist`]).
+        let log_destinations_resolved = crate::state::log_destinations::destinations_exist(
+            &*self.engine,
+            input.log_publishing_options.iter().flatten(),
+        );
         let cognito_refused = crate::state::cognito_authentication::cognito_options_refusal(
             &*self.engine,
             input.cognito_options.as_ref(),
@@ -731,6 +754,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // changes nothing about where its logs go. A dry run is refused too — it reports
         // what applying the change would do, and this change cannot be applied.
         if let Some(refusal) = log_destination_refused {
+            if log_destinations_resolved && !dry_run {
+                // The destinations WERE resolved, and resolving one probes it: the probe
+                // written under this service's own principal lands only where the group
+                // admits that principal, which is exactly what this refusal is about, so an
+                // ungranted destination is left holding the caller's test stream alone — as
+                // it is when a CREATE is refused for the same reason. A DRY RUN configures
+                // no destination at all ("without actually applying the change"), so it
+                // probes none and leaves every group untouched. Delivered with this store
+                // released, by the one lock order this handler keeps.
+                drop(store);
+                crate::state::log_publishing::deliver(&*self.engine, &log_probes);
+            }
             return Err(UpdateDomainConfigErrorModeled::ValidationException(refusal).into());
         }
 
@@ -1037,6 +1072,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         store.domains.insert(name.clone(), merged);
         drop(store);
+        // The destinations this change configured have been probed, and the probes are
+        // delivered here, with this store released: the test event is the service's own proof
+        // that the group it was pointed at receives what the domain will publish, so a client
+        // that turned a log type on by this call sees it exactly as one that named it on the
+        // create does ([`crate::state::log_probes`]). A dry run never reaches this: it
+        // configures no destination.
+        crate::state::log_publishing::deliver(&*self.engine, &log_probes);
         crate::state::encryption_grant::settle_domain_grant(
             &*self.engine,
             &region,

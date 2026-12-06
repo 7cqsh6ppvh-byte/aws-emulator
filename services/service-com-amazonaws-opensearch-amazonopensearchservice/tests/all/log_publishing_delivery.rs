@@ -26,7 +26,7 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::log_probes:
 };
 
 use super::domain_lifecycle::{
-    baseline_create, log_group_arn, Emulator, DEFAULT_ACCESS_KEY_ID, PREFIX, SETTLE_WAIT,
+    baseline_create, log_group_arn, poll_until, Emulator, DEFAULT_ACCESS_KEY_ID, PREFIX,
 };
 use super::domain_rest_bulk_and_index_apis::bulk;
 use super::domain_rest_data_plane::{endpoint_of, rest};
@@ -100,6 +100,26 @@ pub(crate) async fn events(emulator: &Emulator, group: &str) -> Vec<String> {
 /// to ([`crate::log_destination_grants`]).
 pub(crate) fn is_probe_stream(stream: &str) -> bool {
     stream == CALLER_PROBE_STREAM || stream == SERVICE_PROBE_STREAM
+}
+
+/// The `NodeId`s `DescribeDomainNodes` reports for `domain` — the nodes of its cluster, which
+/// are the streams its published records are written to.
+async fn reported_nodes(emulator: &Emulator, domain: &str) -> Vec<String> {
+    let answer = emulator
+        .call(
+            "GET",
+            &format!("{PREFIX}/opensearch/domain/{domain}/nodes"),
+            None,
+        )
+        .await;
+    answer.body["DomainNodesStatusList"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .map(|node| node["NodeId"].as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The stream names `DescribeLogStreams` reports for `group`.
@@ -274,10 +294,10 @@ async fn each_log_type_delivers_its_own_records_to_the_group_its_option_names() 
     let indexing = events(&emulator, INDEX_SLOW_GROUP).await;
     assert!(
         indexing.iter().any(|message| {
-            message.contains("index.indexing.slowlog.index")
+            message.contains("i.i.s.index")
                 && message.contains(INDEX)
-                && message.contains("id[first]")
-                && message.contains("took_millis[")
+                && message.contains("\"id\":\"first\"")
+                && message.contains("\"took_millis\":")
         }),
         "case \"a document written\": expected the indexing slow log to state the write, got \
          {indexing:?}"
@@ -304,9 +324,9 @@ async fn each_log_type_delivers_its_own_records_to_the_group_its_option_names() 
     let search = events(&emulator, SEARCH_SLOW_GROUP).await;
     assert!(
         search.iter().any(|message| {
-            message.contains("index.search.slowlog.query")
+            message.contains("i.s.s.query")
                 && message.contains(INDEX)
-                && message.contains("took_millis[")
+                && message.contains("\"took_millis\":")
         }),
         "case \"a search\": expected the search slow log to state the read, got {search:?}"
     );
@@ -323,23 +343,15 @@ async fn each_log_type_delivers_its_own_records_to_the_group_its_option_names() 
     );
 
     // A record comes from a NODE of the domain's cluster, so the stream it is written to
-    // is one the control plane reports as a node of that domain.
-    tokio::time::sleep(SETTLE_WAIT).await;
-    let nodes = emulator
-        .call(
-            "GET",
-            &format!("{PREFIX}/opensearch/domain/{domain}/nodes"),
-            None,
-        )
-        .await;
-    let reported: Vec<String> = nodes.body["DomainNodesStatusList"]
-        .as_array()
-        .map(|list| {
-            list.iter()
-                .map(|node| node["NodeId"].as_str().unwrap_or_default().to_string())
-                .collect()
-        })
-        .unwrap_or_default();
+    // is one the control plane reports as a node of that domain. The census reports the nodes
+    // of a cluster that is UP, so the case waits for that CONDITION — a node listed — rather
+    // than for the span the clock owes the provisioning, and its outcome cannot depend on how
+    // fast the host runs.
+    poll_until("DescribeDomainNodes(the nodes a record comes from)", || async {
+        !reported_nodes(&emulator, domain).await.is_empty()
+    })
+    .await;
+    let reported = reported_nodes(&emulator, domain).await;
     for group in [INDEX_SLOW_GROUP, SEARCH_SLOW_GROUP, APPLICATION_GROUP] {
         for stream in streams(&emulator, group).await {
             assert!(
@@ -509,7 +521,7 @@ struct WriteRoute {
     status: u16,
     /// How many indexing slow-log records the request produces.
     records: usize,
-    /// The `id[…]` of each record the request's own ids name — empty where the cluster
+    /// The `id` of each record the request's own ids name — empty where the cluster
     /// minted the id.
     ids: Vec<&'static str>,
 }
@@ -676,9 +688,9 @@ async fn every_route_that_writes_a_document_publishes_the_indexing_slow_log_reco
         );
         for message in produced {
             assert!(
-                message.contains("index.indexing.slowlog.index")
+                message.contains("i.i.s.index")
                     && message.contains(INDEX)
-                    && message.contains("took_millis["),
+                    && message.contains("\"took_millis\":"),
                 "case {}: expected an indexing slow-log record of {INDEX}, got {message:?}",
                 row.case
             );
@@ -687,8 +699,8 @@ async fn every_route_that_writes_a_document_publishes_the_indexing_slow_log_reco
             assert!(
                 produced
                     .iter()
-                    .any(|message| message.contains(&format!("id[{id}]"))),
-                "case {}: expected a record naming id[{id}], got {produced:?}",
+                    .any(|message| message.contains(&format!("\"id\":\"{id}\""))),
+                "case {}: expected a record naming the id {id:?}, got {produced:?}",
                 row.case
             );
         }
@@ -791,7 +803,7 @@ async fn an_index_a_write_creates_is_stated_in_the_application_log_with_the_writ
     let indexing = events(&emulator, INDEX_SLOW_GROUP).await;
     assert!(
         indexing.iter().any(|message| {
-            message.contains(AUTO_CREATED) && message.contains("id[second]")
+            message.contains(AUTO_CREATED) && message.contains("\"id\":\"second\"")
         }),
         "case \"a second write into the created index\": expected the indexing slow log to state \
          it, got {indexing:?}"
@@ -865,8 +877,8 @@ async fn a_published_record_is_read_back_through_get_log_events_on_the_stream_it
     // holds, then the events of each — and each event carries the instant the work happened
     // as the epoch milliseconds a log event is timestamped with.
     for (group, logger) in [
-        (INDEX_SLOW_GROUP, "index.indexing.slowlog.index"),
-        (SEARCH_SLOW_GROUP, "index.search.slowlog.query"),
+        (INDEX_SLOW_GROUP, "i.i.s.index"),
+        (SEARCH_SLOW_GROUP, "i.s.s.query"),
         (APPLICATION_GROUP, "MetadataCreateIndexService"),
     ] {
         let held = streams(&emulator, group).await;
@@ -1013,8 +1025,8 @@ async fn only_the_twin_whose_own_threshold_the_work_reaches_delivers_a_record() 
         // Each log type's group carries the twin OVER its threshold and nothing of the twin
         // under it — the one difference between them being that threshold.
         for (group, logger) in [
-            (INDEX_SLOW_GROUP, "index.indexing.slowlog.index"),
-            (SEARCH_SLOW_GROUP, "index.search.slowlog.query"),
+            (INDEX_SLOW_GROUP, "i.i.s.index"),
+            (SEARCH_SLOW_GROUP, "i.s.s.query"),
         ] {
             let delivered = events(&emulator, group).await;
             assert!(

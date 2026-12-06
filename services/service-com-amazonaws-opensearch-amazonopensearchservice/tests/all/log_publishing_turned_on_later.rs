@@ -82,12 +82,12 @@ const REACHED_THRESHOLD: &str = "0ms";
 /// The level both twins set, of the engine's four.
 const LEVEL: &str = "warn";
 
-/// The logger the engine states a slow WRITE under, which is what a record of one names
+/// The component the engine states a slow WRITE under, which is what a record of one names
 /// itself by — so a record found in a group can be told apart from the other log type's.
-const INDEXING_LOGGER: &str = "index.indexing.slowlog.index";
+const INDEXING_LOGGER: &str = "i.i.s.index";
 
-/// The logger it states a slow READ under, whichever phase of the search it was.
-const SEARCH_LOGGER: &str = "index.search.slowlog";
+/// The component it states a slow READ under, whichever phase of the search it was.
+const SEARCH_LOGGER: &str = "i.s.s.";
 
 /// What the cluster's application log states of an index it did not hold before.
 const CREATING_INDEX: &str = "creating index";

@@ -530,7 +530,7 @@ async fn a_cluster_that_states_no_instance_count_still_publishes_its_slow_logs()
     assert!(
         delivered
             .iter()
-            .any(|message| message.contains("index.search.slowlog.query")
+            .any(|message| message.contains("i.s.s.query")
                 && message.contains(index)),
         "case {case}: expected the search slow log to state the read, got {delivered:?}"
     );
@@ -746,7 +746,7 @@ async fn a_threshold_is_read_whichever_form_and_call_wrote_it() {
         assert!(
             after[before.len()..]
                 .iter()
-                .any(|message| message.contains("index.search.slowlog.query")
+                .any(|message| message.contains("i.s.s.query")
                     && message.contains(&index)),
             "case {case}: expected the search of {index} to be recorded, got {:?}",
             &after[before.len()..]

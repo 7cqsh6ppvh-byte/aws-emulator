@@ -41,6 +41,21 @@
 //! stated at the HIGHEST level whose threshold the operation reached, exactly as the engine
 //! states it.
 //!
+//! # What one record LOOKS like
+//!
+//! One JSON document per record, which is the layout the engine writes every log it publishes
+//! in (`OpenSearchJsonLayout`, the layout its own `log4j2.properties` gives the server log and
+//! each slow log) and so the form a reader of the destination log group finds: the record's
+//! `type` — the layout's own type name, which says WHICH log it is ([`RECORD_TYPE_INDEX_SLOW`],
+//! [`RECORD_TYPE_SEARCH_SLOW`], [`RECORD_TYPE_APPLICATION`]) — the instant, the level, the
+//! `component` that stated it (the logger, abbreviated as the layout abbreviates one), the
+//! cluster and the node it came from, the `message` the logger stated, and then the fields that
+//! log's own records carry (`took`, `took_millis`, `source`, …). A reader therefore picks a
+//! record's fields out by name instead of parsing a sentence, which is what every consumer of
+//! these groups does — a metric filter counting slow queries, a dashboard over `took_millis`.
+//! The SECURITY plugin's audit records are documents of the same kind, with that plugin's own
+//! field names ([`super::audit`]).
+//!
 //! # Where it goes
 //!
 //! Into the CloudWatch Logs service's OWN store in the SAME shared engine, through that
@@ -99,23 +114,54 @@ pub const INDEX_THRESHOLD_SETTING: &str = "indexing.slowlog.threshold.index";
 /// a record is stated at. A record is stated at the first of them the operation reached.
 const LEVELS: [&str; 4] = ["warn", "info", "debug", "trace"];
 
-/// The logger the engine states a slow search under, per phase.
+/// The `component` of a record of a slow SEARCH, per phase: the logger that stated it
+/// (`index.search.slowlog.query`) abbreviated as the engine's own layout abbreviates a
+/// logger's name — every element but the last cut to its first letter.
 ///
 /// The value an engine time-value setting carries when the level it belongs to is OFF is the
 /// state layer's own ([`super::DISABLED_TIME_VALUE`]), since the same value turns off every
 /// setting the engine reads as a time value, and the reader of such a value
 /// ([`engine_duration`]) is what states no duration for it: no operation is slow enough for
 /// a negative threshold, so a level set to it logs nothing.
-const SEARCH_SLOWLOG_LOGGER: &str = "index.search.slowlog.query";
+const SEARCH_SLOWLOG_COMPONENT: &str = "i.s.s.query";
 
-/// The logger it states a slow fetch phase under ([`SEARCH_SLOWLOG_LOGGER`]).
-const FETCH_SLOWLOG_LOGGER: &str = "index.search.slowlog.fetch";
+/// The same for the FETCH phase of a search, from `index.search.slowlog.fetch`
+/// ([`SEARCH_SLOWLOG_COMPONENT`]).
+const FETCH_SLOWLOG_COMPONENT: &str = "i.s.s.fetch";
 
-/// The logger it states a slow indexing operation under.
-const INDEX_SLOWLOG_LOGGER: &str = "index.indexing.slowlog.index";
+/// The same for a slow indexing operation, from `index.indexing.slowlog.index`.
+const INDEX_SLOWLOG_COMPONENT: &str = "i.i.s.index";
+
+/// The `type` a record of the INDEXING slow log carries — the type name the engine's own
+/// layout gives that log's appender, which is how a reader of a group tells which log a
+/// record belongs to.
+pub const RECORD_TYPE_INDEX_SLOW: &str = "index_indexing_slowlog";
+
+/// The same for the SEARCH slow log, whichever phase of the search the record is of: the
+/// engine states both phases through one appender, and the `component` is what tells them
+/// apart.
+pub const RECORD_TYPE_SEARCH_SLOW: &str = "index_search_slowlog";
+
+/// The same for the cluster's own application log — the server log the engine's `server`
+/// appender writes, which is what `ES_APPLICATION_LOGS` publishes.
+pub const RECORD_TYPE_APPLICATION: &str = "server";
 
 /// The level an application-log line for a change the cluster applied is stated at.
 const APPLICATION_LEVEL: &str = "INFO";
+
+/// The document TYPE a write of this plane addresses: the engine's single type, which every
+/// `_doc` write names and a record of such a write states.
+const DOCUMENT_TYPE: &str = "_doc";
+
+/// The SEARCH TYPE the cluster served a read with, which a record of a slow read states: the
+/// engine's default, and what this cluster does — it matches the query over the index and
+/// then fetches the sources of the hits it kept.
+const SEARCH_TYPE: &str = "QUERY_THEN_FETCH";
+
+/// The value a slow-read record states for a field whose own value is an EMPTY LIST, as the
+/// engine renders one: the document types a read named (the engine has one type, so a read
+/// names none) and the stats groups it was counted into (this cluster configures none).
+const EMPTY_LIST: &str = "[]";
 
 /// The CAUSE the cluster's own line states for an index created by a call that ASKED for
 /// one: the create came from the cluster's index API.
@@ -304,9 +350,9 @@ pub fn records(domain: &Domain, served: &[Served<'_>], at: SystemTime) -> Vec<Pu
                 // A search is its query phase and its fetch phase, each with a threshold
                 // and a logger of its own, so a read is recorded by every phase whose
                 // threshold it reached.
-                for (setting, logger) in [
-                    (SEARCH_THRESHOLD_SETTING, SEARCH_SLOWLOG_LOGGER),
-                    (FETCH_THRESHOLD_SETTING, FETCH_SLOWLOG_LOGGER),
+                for (setting, component) in [
+                    (SEARCH_THRESHOLD_SETTING, SEARCH_SLOWLOG_COMPONENT),
+                    (FETCH_THRESHOLD_SETTING, FETCH_SLOWLOG_COMPONENT),
                 ] {
                     published.extend(slow_record(
                         domain,
@@ -314,13 +360,9 @@ pub fn records(domain: &Domain, served: &[Served<'_>], at: SystemTime) -> Vec<Pu
                         setting,
                         *took,
                         LOG_TYPE_SEARCH_SLOW,
-                        logger,
-                        &format!(
-                            "[{index}] {}, total_shards[{}], source[{}]",
-                            took_clause(*took),
-                            shard_count(domain, index),
-                            stated_source(source)
-                        ),
+                        RECORD_TYPE_SEARCH_SLOW,
+                        component,
+                        &read_fields(domain, index, *took, source),
                         &node,
                         at,
                     ));
@@ -337,12 +379,9 @@ pub fn records(domain: &Domain, served: &[Served<'_>], at: SystemTime) -> Vec<Pu
                 INDEX_THRESHOLD_SETTING,
                 *took,
                 LOG_TYPE_INDEX_SLOW,
-                INDEX_SLOWLOG_LOGGER,
-                &format!(
-                    "[{index}] {}, id[{id}], source[{}]",
-                    took_clause(*took),
-                    stated_source(source)
-                ),
+                RECORD_TYPE_INDEX_SLOW,
+                INDEX_SLOWLOG_COMPONENT,
+                &write_fields(*took, id, source),
                 &node,
                 at,
             )),
@@ -353,11 +392,14 @@ pub fn records(domain: &Domain, served: &[Served<'_>], at: SystemTime) -> Vec<Pu
                         log_group_arn,
                         log_stream_name: node.clone(),
                         region: domain.region.clone(),
-                        message: line(
+                        message: record(
+                            domain,
+                            RECORD_TYPE_APPLICATION,
                             APPLICATION_LEVEL,
                             change.logger(),
                             &node,
                             &change.stated(index),
+                            &[],
                             at,
                         ),
                         at,
@@ -397,8 +439,9 @@ fn slow_record(
     threshold_setting: &str,
     took: Duration,
     log_type: &str,
-    logger: &str,
-    body: &str,
+    record_type: &str,
+    component: &str,
+    fields: &[(&str, String)],
     node: &str,
     at: SystemTime,
 ) -> Option<PublishedRecord> {
@@ -409,9 +452,53 @@ fn slow_record(
         log_group_arn,
         log_stream_name: node.to_string(),
         region: domain.region.clone(),
-        message: line(&level.to_uppercase(), logger, node, body, at),
+        message: record(
+            domain,
+            record_type,
+            &level.to_uppercase(),
+            component,
+            node,
+            &format!("[{index}]"),
+            fields,
+            at,
+        ),
         at,
     })
+}
+
+/// The fields a record of one slow READ of `index` carries beside the common ones: how long
+/// the read took, over how many shards of that index, with what it asked for — and the two
+/// fields the engine states as empty lists for a cluster with one document type and no stats
+/// groups ([`EMPTY_LIST`]).
+fn read_fields(
+    domain: &Domain,
+    index: &str,
+    took: Duration,
+    source: &str,
+) -> Vec<(&'static str, String)> {
+    vec![
+        ("took", time_value(took)),
+        ("took_millis", took.as_millis().to_string()),
+        ("types", EMPTY_LIST.to_string()),
+        ("stats", EMPTY_LIST.to_string()),
+        ("search_type", SEARCH_TYPE.to_string()),
+        ("total_shards", shard_count(domain, index).to_string()),
+        ("source", stated_source(source)),
+    ]
+}
+
+/// The fields a record of one slow WRITE carries beside the common ones: how long the write
+/// took, the type and id it was written under, the routing it asked for — none, so the
+/// document is routed by its own id — and the document itself.
+fn write_fields(took: Duration, id: &str, source: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("took", time_value(took)),
+        ("took_millis", took.as_millis().to_string()),
+        ("doc_type", DOCUMENT_TYPE.to_string()),
+        ("id", id.to_string()),
+        ("routing", String::new()),
+        ("source", stated_source(source)),
+    ]
 }
 
 /// The log group `domain` publishes `log_type` to — its ARN and its name — or `None` when
@@ -449,14 +536,46 @@ fn slow_level(
     })
 }
 
-/// How long an operation took, as the engine's slow log states it: the duration itself and
-/// the whole milliseconds of it, which is the figure a reader filters on.
-fn took_clause(took: Duration) -> String {
-    format!(
-        "took[{:.1}ms], took_millis[{}]",
-        took.as_secs_f64() * 1_000.0,
-        took.as_millis()
-    )
+/// How long an operation took, as the engine spells a DURATION: the largest of its units the
+/// duration reaches at least one of, with at most one decimal place and no trailing zero —
+/// `"1.3s"`, `"10.2ms"`, `"415micros"`.
+///
+/// Zero is stated in seconds, as the engine states it, and a duration shorter than one
+/// microsecond in whole nanoseconds, which is the unit it has left. The whole milliseconds of
+/// the same duration are stated beside this figure in every record that carries it, which is
+/// what a reader filters on; this is the figure it reads.
+///
+/// `pub` because it is a reading of a value rather than a record: the suite that pins the
+/// spelling drives it over the units a duration can reach, which no operation of this
+/// emulator takes long enough to produce.
+#[must_use]
+pub fn time_value(took: Duration) -> String {
+    /// The units the engine states a duration in, largest first, each with the number of
+    /// NANOSECONDS one of it is — the unit a duration is stated in is the largest it reaches
+    /// at least one of.
+    const UNITS: [(u128, &str); 6] = [
+        (86_400_000_000_000, "d"),
+        (3_600_000_000_000, "h"),
+        (60_000_000_000, "m"),
+        (1_000_000_000, "s"),
+        (1_000_000, "ms"),
+        (1_000, "micros"),
+    ];
+    let nanos = took.as_nanos();
+    // The engine states a duration of no length in seconds.
+    if nanos == 0 {
+        return "0s".to_string();
+    }
+    for (unit, suffix) in UNITS {
+        if nanos >= unit {
+            #[allow(clippy::cast_precision_loss)]
+            let value = nanos as f64 / unit as f64;
+            let rendered = format!("{value:.1}");
+            return format!("{}{suffix}", rendered.trim_end_matches(".0"));
+        }
+    }
+    // Shorter than a microsecond: the engine states such a duration in nanoseconds, whole.
+    format!("{nanos}nanos")
 }
 
 /// How many shards the index `index` of `domain` has, as the settings it carries state —
@@ -474,11 +593,43 @@ fn shard_count(domain: &Domain, index: &str) -> i64 {
         .unwrap_or(1)
 }
 
-/// One record's message: the instant, the level, the logger that stated it, the node it came
-/// from and what it says — the fields the engine's own log lines carry, and nothing this
-/// emulator holds no value behind.
-fn line(level: &str, logger: &str, node: &str, body: &str, at: SystemTime) -> String {
-    format!("[{}][{level}][{logger}] [{node}] {body}", stated_time(at))
+/// One record, as the engine's own layout writes it: a JSON document naming which log it is,
+/// the instant, the level, the component that stated it, the cluster and node it came from,
+/// the message that component stated and the fields that log's records carry (see this
+/// module's docs).
+///
+/// Every value comes from the domain the work was served by, from the work itself, or from the
+/// log the record belongs to — nothing this emulator holds no value behind. The fields are
+/// rendered as the layout renders them, each as text, so a reader reads one record's fields
+/// the way it reads another's.
+#[allow(clippy::too_many_arguments)]
+fn record(
+    domain: &Domain,
+    record_type: &str,
+    level: &str,
+    component: &str,
+    node: &str,
+    message: &str,
+    fields: &[(&str, String)],
+    at: SystemTime,
+) -> String {
+    let mut document = ::serde_json::Map::new();
+    let mut state = |name: &str, value: &str| {
+        document.insert(name.to_string(), ::serde_json::Value::String(value.to_string()));
+    };
+    state("type", record_type);
+    state("timestamp", &stated_time(at));
+    state("level", level);
+    state("component", component);
+    state("cluster.name", &super::cluster_name(domain));
+    state("cluster.uuid", &crate::service::domain_rest::stable_uuid(&domain.arn));
+    state("node.name", node);
+    state("node.id", node);
+    state("message", message);
+    for (name, value) in fields {
+        state(name, value);
+    }
+    ::serde_json::Value::Object(document).to_string()
 }
 
 /// The instant a record states, in the ISO-8601 form every timestamp this emulator writes
