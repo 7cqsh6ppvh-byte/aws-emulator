@@ -2749,6 +2749,17 @@ pub fn approval_portal_url(instance_arn: &str, instance_region: &str) -> String 
 /// `[a-zA-Z0-9_\.-]{1,1023}` segments `UnqualifiedPolicyArn`'s modelled pattern declares.
 const MAX_POLICY_ARN_SEGMENT: usize = 1023;
 
+/// Longest partition a policy ARN may carry, from the `.{1,63}` both policy patterns place
+/// in the partition position.
+const MAX_POLICY_ARN_PARTITION: usize = 63;
+
+/// The literal text a policy ARN carries between its partition and its category segment,
+/// exactly as `UnqualifiedPolicyArn`'s pattern spells it
+/// (`^arn:.{1,63}:mpa:::aws:policy/…`): this service's namespace
+/// ([`SERVICE_ACTION_PREFIX`]), the empty region and account fields of an AWS-owned global
+/// resource, and the `aws:policy/` resource prefix.
+const POLICY_ARN_INFIX: &str = ":mpa:::aws:policy/";
+
 /// The version segment that stands for "whichever version is this policy's default" —
 /// the alternative `QualifiedPolicyArn`'s pattern allows beside a decimal version id
 /// (`^arn:.{1,63}:mpa:::aws:policy/[a-zA-Z0-9_\.-]{1,1023}/[a-zA-Z0-9_\.-]{1,1023}/(?:[\d]+|\$DEFAULT)$`).
@@ -2844,31 +2855,22 @@ fn is_policy_arn_segment(segment: &str) -> bool {
 /// `arn:<partition>:mpa:::aws:policy/<Category>/<Name>`.
 #[must_use]
 pub fn is_policy_arn(arn: &str) -> bool {
-    // `arn:<partition>:<service>:<region>:<account>:<resource>`, the resource being
-    // `aws:policy/<Category>/<Name>` — which carries a colon of its own, so the ARN
-    // splits into SIX fields and no more.
-    let mut fields = arn.splitn(6, ':');
-    if fields.next() != Some("arn") {
-        return false;
-    }
-    // `.{1,63}` in the pattern's partition position.
-    if !fields
-        .next()
-        .is_some_and(|partition| !partition.is_empty() && partition.len() <= 63)
-    {
-        return false;
-    }
-    if fields.next() != Some(SERVICE_ACTION_PREFIX) {
-        return false;
-    }
-    // A policy is an AWS-owned, global resource: `:::` in the pattern, so its region
-    // and account fields are both empty.
-    if fields.next() != Some("") || fields.next() != Some("") {
-        return false;
-    }
-    let Some(path) = fields.next().and_then(|r| r.strip_prefix("aws:policy/")) else {
+    let Some(rest) = arn.strip_prefix("arn:") else {
         return false;
     };
+    // The `.{1,63}` the pattern puts in the partition position matches ANY character,
+    // colons included, so the partition is not a colon-delimited field and this ARN cannot
+    // be read by splitting on colons: the resource is located from the LAST occurrence of
+    // the literal that follows the partition ([`POLICY_ARN_INFIX`]), which is what that
+    // greedy expression matches — and the only occurrence a match can use, since neither
+    // the category nor the name class admits a colon. The same reading
+    // [`addressed_arn::is_idc_instance_arn`] gives its own `.+` partition.
+    let Some((partition, path)) = rest.rsplit_once(POLICY_ARN_INFIX) else {
+        return false;
+    };
+    if !is_any_character_partition(partition, MAX_POLICY_ARN_PARTITION) {
+        return false;
+    }
     let mut segments = path.split('/');
     let (Some(category), Some(name), None) = (segments.next(), segments.next(), segments.next())
     else {
@@ -4362,6 +4364,22 @@ fn is_arn_partition(partition: &str) -> bool {
         || partition
             .strip_prefix("aws-")
             .is_some_and(|suffix| !suffix.is_empty())
+}
+
+/// Whether `partition` fits an ANY-CHARACTER partition field of at most `max` characters —
+/// the `.{1,63}` both policy ARN patterns declare and the `.+` `IdcInstanceArn`'s declares —
+/// read as that expression is written: `.` matches any character but a line terminator,
+/// colons included, and a repetition bound counts CHARACTERS, not bytes.
+///
+/// A member whose partition field is this class therefore admits values no colon-delimited
+/// reading of an ARN would ([`is_policy_arn`], [`addressed_arn::is_idc_instance_arn`]),
+/// which is what keeps those grammars from being stricter than the patterns they
+/// reproduce.
+pub(crate) fn is_any_character_partition(partition: &str, max: usize) -> bool {
+    let characters = partition.chars().count();
+    // The line terminators `.` does not match.
+    (1..=max).contains(&characters)
+        && !partition.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
 }
 
 /// Whether `account` fits the `[0-9]{12}` account segment this service's ARN patterns

@@ -44,12 +44,15 @@ const MAX_ADDRESSED_ARN: usize = 2048;
 
 /// Longest ARN a policy-valued member may carry: `UnqualifiedPolicyArn` and
 /// `QualifiedPolicyArn` are both `@length(max: 1224)`
-/// (`smithy_query(query="shape",shape="UnqualifiedPolicyArn,QualifiedPolicyArn")`).
+/// (`smithy_query(query="shape",shape="UnqualifiedPolicyArn,QualifiedPolicyArn")`), counted
+/// in CHARACTERS, the unit a modelled `@length` measures a string in — these are the policy
+/// members whose pattern admits a character outside ASCII at all (in the partition), so
+/// they are where the unit is observable.
 const MAX_POLICY_REFERENCE: usize = 1224;
 
 /// Longest ARN an `IdcInstanceArn` may carry, from its `@length(min: 20, max: 2048)`
-/// (`smithy_query(query="shape",shape="IdcInstanceArn")`). The lower bound is implied by
-/// the pattern, whose literal text alone runs past 20 characters.
+/// (`smithy_query(query="shape",shape="IdcInstanceArn")`), in characters. The lower bound
+/// is implied by the pattern, whose literal text alone runs past 20 characters.
 const MAX_IDC_INSTANCE_ARN: usize = 2048;
 
 /// The literal the resource field of an IAM Identity Center instance's ARN starts with,
@@ -164,7 +167,7 @@ fn is_session_id(segment: &str) -> bool {
 /// ([`parse_policy_version_arn`] is where a version is resolved), not a malformed ARN.
 #[must_use]
 pub fn is_qualified_policy_arn(arn: &str) -> bool {
-    if arn.len() > MAX_POLICY_REFERENCE {
+    if arn.chars().count() > MAX_POLICY_REFERENCE {
         return false;
     }
     let Some((policy_arn, version)) = arn.rsplit_once('/') else {
@@ -181,27 +184,29 @@ fn is_policy_version_segment(segment: &str) -> bool {
 }
 
 /// Whether `arn` is an UNQUALIFIED policy ARN in the whole grammar
-/// `UnqualifiedPolicyArn` declares — `arn:<partition>:mpa:::aws:policy/<Category>/<Name>`
-/// and no version segment ([`is_policy_arn`]) — within `@length(max: 1224)`.
+/// `UnqualifiedPolicyArn` declares — `arn:<partition>:mpa:::aws:policy/<Category>/<Name>`,
+/// whose partition field is the any-character class `.{1,63}`, and no version segment
+/// ([`is_policy_arn`]) — within `@length(max: 1224)`.
 ///
 /// The grammar `ListPolicyVersions$PolicyArn` takes: it names the policy whose versions
 /// are listed, so a reference that already names one version is outside it.
 #[must_use]
 pub fn is_unqualified_policy_arn(arn: &str) -> bool {
-    arn.len() <= MAX_POLICY_REFERENCE && is_policy_arn(arn)
+    arn.chars().count() <= MAX_POLICY_REFERENCE && is_policy_arn(arn)
 }
 
 /// Whether `arn` is an IAM Identity Center instance's ARN in the whole grammar
 /// `IdcInstanceArn` declares: `^arn:.+:sso:::instance/(?:sso)?ins-[a-zA-Z0-9-.]{16}$`
 /// within `@length(max: 2048)`.
 ///
-/// The partition field is `.+` — any non-empty text, colons included — so the resource is
-/// located from the LAST occurrence of the `sso` instance infix, which is what that greedy
-/// expression matches. The instance is AWS-owned and global, so its region and account
-/// fields are empty and there is no account boundary to read off it.
+/// The partition field is `.+` — any non-empty text a line terminator aside, colons
+/// included ([`is_any_character_partition`]) — so the resource is located from the LAST
+/// occurrence of the `sso` instance infix, which is what that greedy expression matches.
+/// The instance is AWS-owned and global, so its region and account fields are empty and
+/// there is no account boundary to read off it.
 #[must_use]
 pub fn is_idc_instance_arn(arn: &str) -> bool {
-    if arn.len() > MAX_IDC_INSTANCE_ARN {
+    if arn.chars().count() > MAX_IDC_INSTANCE_ARN {
         return false;
     }
     let Some(rest) = arn.strip_prefix("arn:") else {
@@ -210,7 +215,8 @@ pub fn is_idc_instance_arn(arn: &str) -> bool {
     let Some((partition, id)) = rest.rsplit_once(IDC_INSTANCE_INFIX) else {
         return false;
     };
-    if partition.is_empty() {
+    // `.+` bounds the partition only by the member's own `@length`, read above.
+    if !is_any_character_partition(partition, MAX_IDC_INSTANCE_ARN) {
         return false;
     }
     let id = id.strip_prefix(IDC_INSTANCE_ID_ALIAS).unwrap_or(id);

@@ -27,6 +27,19 @@
 //! `QualifiedPolicyArn`'s pattern, `PolicyDocument`'s `length(max: 400000)`), and the
 //! document is checked to be the one the resource-policy reads report for the very same
 //! version, so the two readers cannot drift apart.
+//!
+//! The last tables below are about the PARTITION field of that grammar. Both policy
+//! patterns put an any-character class there (`.{1,63}`), so what a policy-valued member
+//! admits in that position is any run of characters that are not line terminators — colons
+//! included — counted in characters; a value inside the pattern is a LOOKUP (404 for a
+//! policy the catalog does not hold, the attach gate's own refusal for a reference a create
+//! cannot resolve) and only a value outside it is the malformed-ARN class (400). So the
+//! partition table spans the class the pattern declares — the `aws` partition and a
+//! suffixed one, a partition carrying colons, one carrying the ARN infix itself, each
+//! published bound of `{1,63}` and one past it, characters outside ASCII, and the line
+//! terminators the class excludes — crossed with `GetPolicyVersion$PolicyVersionArn`,
+//! `ListPolicyVersions$PolicyArn`, `CreateApprovalTeam$Policies` and the sibling grammar
+//! `IamIdentityCenter$InstanceArn` whose pattern declares the same class.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -700,4 +713,405 @@ async fn the_seeded_catalog_is_reported_and_agrees_with_the_listing() {
             }
         }
     }
+}
+
+/// Longest partition either policy pattern admits, from the `.{1,63}` both of them put in
+/// the partition position
+/// (`smithy_query(query="shape",shape="QualifiedPolicyArn,UnqualifiedPolicyArn")`).
+const MAX_POLICY_ARN_PARTITION: usize = 63;
+
+/// `QualifiedPolicyArn` and `UnqualifiedPolicyArn` are both `@length(max: 1224)`.
+const MAX_POLICY_REFERENCE: usize = 1224;
+
+/// `(category, name)` of a policy the catalog holds nothing under, so a reference carrying
+/// it RESOLVES to nothing whatever its partition — which is what separates a lookup that
+/// finds no version from a reference that is not a policy ARN at all.
+const UNHELD_POLICY: (&str, &str) = ("IdentityCenter", "NoPolicyOfThisNameIsSeeded");
+
+/// `(category, name)` of the catalog entry the harness records, under the `aws` partition
+/// this service mints: the control the partition rows are read against.
+const HELD_POLICY: (&str, &str) = ("IdentityCenter", "MPAApprovalTeamPolicy1");
+
+/// `POST /policies/{PolicyArn}/?List` — `ListPolicyVersions`, whose `PolicyArn` carries the
+/// unqualified half of the same grammar.
+async fn list_policy_versions(harness: &Harness, policy_arn: &str) -> (u16, Value) {
+    harness
+        .call(
+            "POST",
+            &format!("/policies/{}/?List", encode_label(policy_arn)),
+            None,
+        )
+        .await
+}
+
+/// One row of the PARTITION table: the text an ARN carries in its partition position, and
+/// whether each any-character class that appears in that position admits it.
+struct PartitionCase {
+    case: &'static str,
+    partition: String,
+    /// Whether `.{1,63}`, the class both policy patterns declare, admits it.
+    policy: bool,
+    /// Whether `.+`, the class `IdcInstanceArn`'s pattern declares, admits it. The two
+    /// classes differ only in their repetition bound, so the columns part company exactly
+    /// where a row runs past 63 characters.
+    idc: bool,
+    /// Whether the row can travel in a URI path segment as this suite encodes one
+    /// (`encode_label` escapes `:`, `/` and `$` and nothing else); a row that cannot is
+    /// asserted against the grammar alone.
+    over_the_wire: bool,
+}
+
+/// The partition table: rows differ along what the any-character class generalises over —
+/// which characters the partition carries (colons, the ARN infix itself, characters outside
+/// ASCII, a line terminator the class excludes) and how many of them (one, 63 and 64, the
+/// published bound of `{1,63}` and one past it, and none at all).
+fn partition_cases() -> Vec<PartitionCase> {
+    vec![
+        PartitionCase {
+            case: "the aws partition",
+            partition: "aws".to_string(),
+            policy: true,
+            idc: true,
+            over_the_wire: true,
+        },
+        PartitionCase {
+            case: "a suffixed partition",
+            partition: "aws-us-gov".to_string(),
+            policy: true,
+            idc: true,
+            over_the_wire: true,
+        },
+        PartitionCase {
+            case: "a colon-bearing partition",
+            partition: "a:b".to_string(),
+            policy: true,
+            idc: true,
+            over_the_wire: true,
+        },
+        PartitionCase {
+            case: "three colon-separated words",
+            partition: "x:y:z".to_string(),
+            policy: true,
+            idc: true,
+            over_the_wire: true,
+        },
+        PartitionCase {
+            case: "a partition carrying the ARN infix that follows it",
+            partition: "p:mpa:::aws:policy/Category/Name".to_string(),
+            policy: true,
+            idc: true,
+            over_the_wire: true,
+        },
+        PartitionCase {
+            case: "one character, the pattern's minimum",
+            partition: "a".to_string(),
+            policy: true,
+            idc: true,
+            over_the_wire: true,
+        },
+        PartitionCase {
+            case: "63 characters, the pattern's maximum",
+            partition: "c".repeat(MAX_POLICY_ARN_PARTITION),
+            policy: true,
+            idc: true,
+            over_the_wire: true,
+        },
+        PartitionCase {
+            case: "63 characters, half of them colons",
+            partition: format!("{}b", "a:".repeat(MAX_POLICY_ARN_PARTITION / 2)),
+            policy: true,
+            idc: true,
+            over_the_wire: true,
+        },
+        PartitionCase {
+            case: "64 characters, one past the policy patterns' bound",
+            partition: "c".repeat(MAX_POLICY_ARN_PARTITION + 1),
+            policy: false,
+            // `.+` bounds its partition only by `IdcInstanceArn`'s own `@length(max: 2048)`.
+            idc: true,
+            over_the_wire: true,
+        },
+        PartitionCase {
+            case: "no partition at all, below the class's `{1,...}`",
+            partition: String::new(),
+            policy: false,
+            idc: false,
+            over_the_wire: true,
+        },
+        PartitionCase {
+            case: "63 characters outside ASCII, counted as the model counts them",
+            partition: "é".repeat(MAX_POLICY_ARN_PARTITION),
+            policy: true,
+            idc: true,
+            over_the_wire: false,
+        },
+        PartitionCase {
+            case: "64 characters outside ASCII",
+            partition: "é".repeat(MAX_POLICY_ARN_PARTITION + 1),
+            policy: false,
+            idc: true,
+            over_the_wire: false,
+        },
+        PartitionCase {
+            case: "a line feed, which an any-character class does not match",
+            partition: "a\nb".to_string(),
+            policy: false,
+            idc: false,
+            over_the_wire: false,
+        },
+        PartitionCase {
+            case: "a paragraph separator, a line terminator too",
+            partition: "a\u{2029}b".to_string(),
+            policy: false,
+            idc: false,
+            over_the_wire: false,
+        },
+        PartitionCase {
+            case: "characters no AWS partition carries",
+            partition: "A Partition*1".to_string(),
+            policy: true,
+            idc: true,
+            over_the_wire: false,
+        },
+    ]
+}
+
+/// A qualified policy reference, an unqualified one and an `$DEFAULT`-qualified one for
+/// `partition` naming the policy `(category, name)`.
+fn references(partition: &str, policy: (&str, &str)) -> (String, String, String) {
+    let unqualified = format!("arn:{partition}:mpa:::aws:policy/{}/{}", policy.0, policy.1);
+    (
+        format!("{unqualified}/1"),
+        format!("{unqualified}/{DEFAULT_QUALIFIER}"),
+        unqualified,
+    )
+}
+
+/// The grammar every member that carries a policy reference is judged by admits exactly the
+/// partitions the member's own pattern does — colon-bearing ones included — and the sibling
+/// grammar for the pattern that declares the same class in the same position reads it the
+/// same way, bounded only by what its own pattern states.
+#[test]
+fn the_partition_class_the_patterns_declare_is_what_the_grammars_admit() {
+    for row in partition_cases() {
+        let (qualified, defaulted, unqualified) = references(&row.partition, UNHELD_POLICY);
+        let case = row.case;
+
+        for (member, arn, admitted) in [
+            (
+                "GetPolicyVersion$PolicyVersionArn",
+                &qualified,
+                state::addressed_arn::is_qualified_policy_arn(&qualified),
+            ),
+            (
+                "GetPolicyVersion$PolicyVersionArn with $DEFAULT",
+                &defaulted,
+                state::addressed_arn::is_qualified_policy_arn(&defaulted),
+            ),
+            (
+                "ListPolicyVersions$PolicyArn",
+                &unqualified,
+                state::addressed_arn::is_unqualified_policy_arn(&unqualified),
+            ),
+            (
+                "the catalog's own key form",
+                &unqualified,
+                state::is_policy_arn(&unqualified),
+            ),
+        ] {
+            assert_eq!(
+                admitted, row.policy,
+                "case {case:?}: {member} on {arn:?} was {}, expected {}",
+                admitted, row.policy
+            );
+        }
+
+        // `IamIdentityCenter$InstanceArn`'s pattern puts `.+` in the same position, so the
+        // same reading applies there, with that pattern's own (absent) bound.
+        let instance = format!(
+            "arn:{}:sso:::instance/ssoins-{}",
+            row.partition,
+            "a".repeat(16)
+        );
+        let admitted = state::addressed_arn::is_idc_instance_arn(&instance);
+        assert_eq!(
+            admitted, row.idc,
+            "case {case:?}: IamIdentityCenter$InstanceArn on {instance:?} was {admitted}, \
+             expected {}",
+            row.idc
+        );
+    }
+}
+
+/// A partition the member's own pattern admits reaches the CATALOG: the answer is the
+/// not-found one every policy reference the catalog holds no version for earns, and only a
+/// partition outside the pattern is the malformed-ARN class.
+#[tokio::test]
+async fn a_partition_the_pattern_admits_reaches_the_catalog() {
+    let harness = Harness::without_organization();
+
+    for row in partition_cases().into_iter().filter(|row| row.over_the_wire) {
+        let (qualified, defaulted, unqualified) = references(&row.partition, UNHELD_POLICY);
+        let case = row.case;
+        let (expected_status, expected_code, expected_message) = if row.policy {
+            (
+                404,
+                "ResourceNotFoundException",
+                state::RESOURCE_NOT_FOUND_MESSAGE,
+            )
+        } else {
+            (400, "ValidationException", state::INVALID_ARN_MESSAGE)
+        };
+
+        for (call, arn, (status, body)) in [
+            (
+                "GetPolicyVersion",
+                &qualified,
+                get_policy_version(&harness, &qualified).await,
+            ),
+            (
+                "GetPolicyVersion with $DEFAULT",
+                &defaulted,
+                get_policy_version(&harness, &defaulted).await,
+            ),
+            (
+                "ListPolicyVersions",
+                &unqualified,
+                list_policy_versions(&harness, &unqualified).await,
+            ),
+        ] {
+            assert_eq!(
+                status, expected_status,
+                "case {case:?}: {call} on {arn:?} answered {status}, expected \
+                 {expected_status}: {body:?}"
+            );
+            assert_eq!(
+                error_code(&body),
+                expected_code,
+                "case {case:?}: {call} on {arn:?} answered the wrong error shape: {body:?}"
+            );
+            assert_eq!(
+                text(&body, "Message"),
+                expected_message,
+                "case {case:?}: {call} on {arn:?} answered the wrong message: {body:?}"
+            );
+        }
+    }
+
+    // The 404 above is the LOOKUP's answer and nothing else: the policy the harness records
+    // reads back under the partition this service mints, and the very same reference under
+    // a colon-bearing partition is a reference the catalog does not hold.
+    let (held, _, held_unqualified) = references("aws", HELD_POLICY);
+    let (status, body) = get_policy_version(&harness, &held).await;
+    assert_eq!(
+        status, 200,
+        "a recorded version must be reported: {status} with {body:?}"
+    );
+    let (status, body) = list_policy_versions(&harness, &held_unqualified).await;
+    assert_eq!(
+        status, 200,
+        "a recorded policy's versions must be listed: {status} with {body:?}"
+    );
+    let (elsewhere, _, _) = references("a:b", HELD_POLICY);
+    let (status, body) = get_policy_version(&harness, &elsewhere).await;
+    assert_eq!(
+        status, 404,
+        "a policy the catalog holds under no such partition must be not found: {status} with \
+         {body:?}"
+    );
+}
+
+/// `CreateApprovalTeam$Policies` carries the qualified grammar too, so a reference whose
+/// partition the pattern admits reaches the ATTACH GATE: the refusal is the one a reference
+/// that resolves to no version earns, which names that reference, and only a partition
+/// outside the pattern earns the malformed-ARN sentence.
+#[tokio::test]
+async fn a_policy_reference_with_such_a_partition_reaches_the_attach_gate() {
+    for (index, row) in partition_cases()
+        .into_iter()
+        .filter(|row| row.over_the_wire)
+        .enumerate()
+    {
+        let harness = Harness::new();
+        let (reference, _, _) = references(&row.partition, UNHELD_POLICY);
+        let case = row.case;
+        let expected = if row.policy {
+            state::unattachable_policy(&reference).message
+        } else {
+            state::INVALID_ARN_MESSAGE.to_string()
+        };
+
+        let (status, body) = harness
+            .create(&create_body(
+                &format!("partition-{index}"),
+                std::slice::from_ref(&reference),
+            ))
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a create attaching {reference:?} answered {status}: {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: wrong error shape for {reference:?}: {body:?}"
+        );
+        assert_eq!(
+            text(&body, "Message"),
+            expected,
+            "case {case:?}: wrong refusal for {reference:?}: {body:?}"
+        );
+    }
+}
+
+/// A qualified policy reference of exactly `characters` characters whose partition is
+/// `MAX_POLICY_ARN_PARTITION` copies of `filler` — the only position either policy pattern
+/// admits a character outside ASCII in, both segment classes being `[a-zA-Z0-9_\.-]`.
+fn reference_of(characters: usize, filler: char) -> String {
+    let fixed = format!(
+        "arn:{}:mpa:::aws:policy/",
+        filler.to_string().repeat(MAX_POLICY_ARN_PARTITION)
+    );
+    // What is left for `<Category>/<Name>/1`, each segment inside its own `{1,1023}`.
+    let segments = characters - fixed.chars().count() - "/1".len() - 1;
+    format!(
+        "{fixed}{}/{}/1",
+        "C".repeat(segments / 2),
+        "N".repeat(segments - segments / 2)
+    )
+}
+
+/// The `@length` bound a policy-valued member declares counts CHARACTERS, the unit the
+/// model measures a string in, so a reference is judged by how many characters it carries
+/// and not by how many bytes they take.
+#[test]
+fn the_policy_reference_length_bound_counts_characters() {
+    for (case, filler) in [("inside ASCII", 'a'), ("outside ASCII", 'é')] {
+        for (bound, admitted) in [
+            (MAX_POLICY_REFERENCE, true),
+            (MAX_POLICY_REFERENCE + 1, false),
+        ] {
+            let arn = reference_of(bound, filler);
+            assert_eq!(
+                arn.chars().count(),
+                bound,
+                "case {case:?}: the row must carry {bound} characters"
+            );
+            let accepted = state::addressed_arn::is_qualified_policy_arn(&arn);
+            assert_eq!(
+                accepted, admitted,
+                "case {case:?}: a {bound}-character reference was {accepted}, expected \
+                 {admitted}"
+            );
+        }
+    }
+
+    // The non-ASCII row at the bound takes MORE bytes than the bound allows characters, so
+    // it is the row a byte-counted bound would refuse.
+    let arn = reference_of(MAX_POLICY_REFERENCE, 'é');
+    assert!(
+        arn.len() > MAX_POLICY_REFERENCE,
+        "the row must be longer in bytes ({}) than the character bound",
+        arn.len()
+    );
 }
