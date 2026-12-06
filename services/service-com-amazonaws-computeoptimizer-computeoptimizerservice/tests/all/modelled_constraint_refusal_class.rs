@@ -42,6 +42,16 @@
 //! anything is parsed, resolved or selected per identifier and before the enrollment gate.
 //! Within the ceiling the entries are what answer, so the bound preempts that work without
 //! replacing it.
+//!
+//! WHICH violation a request breaking more than one constraint is told about is a property of
+//! the service too, so two further suites pin the ORDER: the resources a request names are
+//! resolved before the filters that narrow them, in every reader that takes both, so one
+//! malformed request is answered with the same reason whichever reader it reaches. The rows
+//! there cross every such reader with the ways its identifier list can be wrong — too many
+//! entries, an entry of no identifier's form, an entry of another account — each sent together
+//! with a filter value outside that reader's own vocabulary; the companion suite sends the same
+//! filter with an accepted list, so what is pinned is an order rather than a filter check that
+//! never runs.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::ops::types::CPU_VENDOR_ARCHITECTURE_VALUES;
@@ -249,6 +259,16 @@ struct IdentifierList {
     /// The `index`th identifier of this member's form owned by ANOTHER account, or `None`
     /// where the identifiers this member takes carry no account (`jobIds`).
     other_account: Option<fn(usize) -> String>,
+    /// A filter whose NAME this reader's own filter enum declares and whose VALUE is outside
+    /// the value set that name selects on — so the request boundary admits the filter and the
+    /// reader's own vocabulary check is what refuses it. Every reader of this list also takes
+    /// a filter list, whose names come from that operation's filter enum in this service's
+    /// Smithy model (`FilterName`, `EBSFilterName`, `LambdaFunctionRecommendationFilterName`,
+    /// `ECSServiceRecommendationFilterName`, `LicenseRecommendationFilterName`,
+    /// `IdleRecommendationFilterName`, `RDSDBRecommendationFilterName`, `JobFilterName`).
+    filter_name: &'static str,
+    /// The value outside that name's vocabulary.
+    filter_value: &'static str,
 }
 
 /// Every reader of this service that takes a caller-supplied identifier list, from each
@@ -263,6 +283,8 @@ const IDENTIFIER_LISTS: &[IdentifierList] = &[
         within_bound: 200,
         malformed: Some(nth_not_an_identifier),
         other_account: Some(nth_other_account_instance_arn),
+        filter_name: "Finding",
+        filter_value: "NotAFinding",
     },
     IdentifierList {
         operation: "GetAutoScalingGroupRecommendations",
@@ -271,6 +293,8 @@ const IDENTIFIER_LISTS: &[IdentifierList] = &[
         within_bound: 200,
         malformed: Some(nth_not_an_identifier),
         other_account: Some(nth_other_account_group_arn),
+        filter_name: "FindingReasonCodes",
+        filter_value: "NotAReasonCode",
     },
     IdentifierList {
         operation: "GetEBSVolumeRecommendations",
@@ -279,6 +303,8 @@ const IDENTIFIER_LISTS: &[IdentifierList] = &[
         within_bound: 200,
         malformed: Some(nth_not_an_identifier),
         other_account: Some(nth_other_account_volume_arn),
+        filter_name: "Finding",
+        filter_value: "NotAFinding",
     },
     IdentifierList {
         operation: "GetLambdaFunctionRecommendations",
@@ -287,6 +313,8 @@ const IDENTIFIER_LISTS: &[IdentifierList] = &[
         within_bound: 200,
         malformed: Some(nth_not_an_identifier),
         other_account: Some(nth_other_account_function_arn),
+        filter_name: "FindingReasonCode",
+        filter_value: "NotAReasonCode",
     },
     IdentifierList {
         operation: "GetECSServiceRecommendations",
@@ -295,6 +323,8 @@ const IDENTIFIER_LISTS: &[IdentifierList] = &[
         within_bound: 200,
         malformed: Some(nth_not_an_identifier),
         other_account: Some(nth_other_account_ecs_service_arn),
+        filter_name: "Finding",
+        filter_value: "NotAFinding",
     },
     IdentifierList {
         operation: "GetLicenseRecommendations",
@@ -303,6 +333,8 @@ const IDENTIFIER_LISTS: &[IdentifierList] = &[
         within_bound: 200,
         malformed: Some(nth_not_an_identifier),
         other_account: Some(nth_other_account_instance_arn),
+        filter_name: "LicenseName",
+        filter_value: "NotALicenseName",
     },
     IdentifierList {
         operation: "GetIdleRecommendations",
@@ -311,6 +343,8 @@ const IDENTIFIER_LISTS: &[IdentifierList] = &[
         within_bound: 200,
         malformed: Some(nth_not_an_identifier),
         other_account: Some(nth_other_account_instance_arn),
+        filter_name: "ResourceType",
+        filter_value: "NotAResourceType",
     },
     IdentifierList {
         operation: "GetRDSDatabaseRecommendations",
@@ -319,6 +353,8 @@ const IDENTIFIER_LISTS: &[IdentifierList] = &[
         within_bound: 200,
         malformed: Some(nth_not_an_identifier),
         other_account: Some(nth_other_account_database_arn),
+        filter_name: "InstanceFinding",
+        filter_value: "NotAFinding",
     },
     IdentifierList {
         operation: "DescribeRecommendationExportJobs",
@@ -327,6 +363,8 @@ const IDENTIFIER_LISTS: &[IdentifierList] = &[
         within_bound: 404,
         malformed: None,
         other_account: None,
+        filter_name: "JobStatus",
+        filter_value: "NotAJobStatus",
     },
 ];
 
@@ -589,6 +627,139 @@ async fn a_within_bound_list_is_still_judged_on_its_entries() {
             too_many_identifiers_message(row.member, count),
             "case {case:?}: a list within the bound must not be refused for its length, got \
              {body}"
+        );
+    }
+}
+
+/// What every refusal of a filter vocabulary states, and what no refusal of an identifier
+/// list states: the filter rejections of this service all name the `filters` parameter.
+const FILTERS_PARAMETER: &str = "parameter filters is not valid";
+
+/// The identifier-list violations one reader's list can carry: the case name and the list.
+/// The class generalises over WHAT is wrong with the list — too many entries, an entry of no
+/// identifier's form, an entry of another account — so the rows span all three.
+fn list_violations(row: &IdentifierList) -> Vec<(&'static str, Vec<String>)> {
+    let mut violations: Vec<(&'static str, Vec<String>)> = vec![(
+        "more entries than the service answers for",
+        (0..MAX_REQUESTED_IDENTIFIERS + 1)
+            .map(row.identifier)
+            .collect(),
+    )];
+    if let Some(malformed) = row.malformed {
+        violations.push(("an entry of no identifier's form", vec![malformed(0)]));
+    }
+    if let Some(other_account) = row.other_account {
+        violations.push(("an entry of another account", vec![other_account(0)]));
+    }
+    violations
+}
+
+/// A request that breaks BOTH its identifier list and its filter vocabulary is refused for the
+/// identifier list, by every reader that takes both — which is every reader of
+/// [`IDENTIFIER_LISTS`], each of which also takes a filter list.
+///
+/// The order a reader judges a request in is a property of the service, not of the operation:
+/// the resources a request names are resolved first and the filters that narrow them second,
+/// so one malformed request is answered with the SAME reason whichever reader it is sent to.
+/// Each row asserts the two-violation request answers exactly what the identifier violation
+/// alone answers — same status, same error code, same sentence — and names the `filters`
+/// parameter nowhere.
+#[tokio::test]
+async fn a_request_breaking_its_identifier_list_and_its_filters_is_refused_for_the_list() {
+    let router = emulator();
+    opt_in(&router).await;
+
+    for row in IDENTIFIER_LISTS {
+        let filters = json!([{"name": row.filter_name, "values": [row.filter_value]}]);
+        for (violation, entries) in list_violations(row) {
+            let case = format!("{}${} with {violation}", row.operation, row.member);
+
+            // The identifier violation on its own: the reason this reader states for it.
+            let (status, body) = call(
+                &router,
+                row.operation,
+                json!({row.member: entries.clone()}),
+            )
+            .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected the list alone to be refused with 400, got {status}: \
+                 {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                MODELLED_BAD_INPUT,
+                "case {case:?}: expected {MODELLED_BAD_INPUT}, got {body}"
+            );
+            let expected = body["message"].as_str().unwrap_or_default().to_string();
+            assert!(
+                !expected.contains(FILTERS_PARAMETER),
+                "case {case:?}: a refusal of the identifier list states nothing about the \
+                 filters, got {expected:?}"
+            );
+
+            // The same list, now sent together with a filter value outside this reader's
+            // vocabulary: the answer is unchanged.
+            let (both_status, both_body) = call(
+                &router,
+                row.operation,
+                json!({row.member: entries, "filters": filters.clone()}),
+            )
+            .await;
+            assert_eq!(
+                both_status, status,
+                "case {case:?}: adding a bad filter must not change the status, got \
+                 {both_status}: {both_body}"
+            );
+            assert_eq!(
+                error_code(&both_body),
+                MODELLED_BAD_INPUT,
+                "case {case:?}: expected {MODELLED_BAD_INPUT}, got {both_body}"
+            );
+            let message = both_body["message"].as_str().unwrap_or_default();
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected the identifier reason {expected:?}, got {message:?}"
+            );
+        }
+    }
+}
+
+/// The filter vocabulary is still judged: with an identifier list this reader accepts, the
+/// same bad filter value IS what the request is refused for — so the suite above pins the
+/// ORDER of two refusals rather than a reader that never looks at its filters.
+#[tokio::test]
+async fn a_bad_filter_value_is_refused_once_the_identifier_list_is_accepted() {
+    let router = emulator();
+    opt_in(&router).await;
+
+    for row in IDENTIFIER_LISTS {
+        let case = format!("{} with a bad {} filter value", row.operation, row.filter_name);
+        let (status, body) = call(
+            &router,
+            row.operation,
+            json!({
+                row.member: [(row.identifier)(0)],
+                "filters": [{"name": row.filter_name, "values": [row.filter_value]}],
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the filter value to be refused with 400, got {status}: \
+             {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            MODELLED_BAD_INPUT,
+            "case {case:?}: expected {MODELLED_BAD_INPUT}, got {body}"
+        );
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains(FILTERS_PARAMETER) && message.contains(row.filter_value),
+            "case {case:?}: expected the refusal to be about the filter value \
+             {:?}, got {message:?}",
+            row.filter_value
         );
     }
 }

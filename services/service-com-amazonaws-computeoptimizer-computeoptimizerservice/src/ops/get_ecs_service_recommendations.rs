@@ -263,10 +263,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Ok(account_id) => account_id,
             Err(reason) => return Err(invalid(reason)),
         };
-        // The filters select "a more specific list of Amazon ECS service recommendations":
-        // a name or a value outside the vocabulary the model declares is refused up front
-        // ([`ecs_filters`]), and the admitted list is applied entry by entry below.
-        let filters = ecs_filters(input.filters.as_deref())?;
         // Every `serviceArns` entry must be in the documented form,
         // `arn:aws:ecs:region:aws_account_id:service/cluster-name/service-name`. An ARN
         // whose ACCOUNT field names an account other than the one this request is about
@@ -304,6 +300,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             requested.push(reference);
         }
+        // The filters select "a more specific list of Amazon ECS service recommendations":
+        // a name or a value outside the vocabulary the model declares is refused up front
+        // ([`ecs_filters`]), and the admitted list is applied entry by entry below.
+        //
+        // The filter vocabulary is judged AFTER the resources the request names, the one
+        // order every reader of this service refuses a request by: the account it asks about
+        // first, then the identifier list that names the resources in scope, then the filters
+        // that narrow them. A request breaking more than one of them is told about the
+        // earliest, so two readers given the same malformed request name the same parameter.
+        let filters = ecs_filters(input.filters.as_deref())?;
         // A page token names a boundary of the walk that minted it and of no other: it
         // carries the fingerprint of THIS operation and of the members that select this
         // result set, so a token another reader issued — every one of them hands out a
