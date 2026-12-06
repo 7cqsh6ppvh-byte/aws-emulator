@@ -15,9 +15,13 @@
 //! An S3 target that names an `EventQueueArn` (or the `DlqEventQueueArn` beside it) is
 //! crawled FROM that queue, and a `DynamoDBTarget` names a table the crawl reads through
 //! Amazon DynamoDB; the crawl runs as a session of the crawler's `Role`, so the create is
-//! refused with `InvalidInputException` when the policies in force on that role do not admit
-//! the calls the crawl makes on either store — the account's own IAM records are the
-//! authority, and a role nothing can be shown about is not refused (see
+//! refused with `InvalidInputException` when the permissions in force on that session do not
+//! admit the calls the crawl makes on either store. Those permissions are read AT CALL TIME,
+//! so an identical request repeated once a grant has landed is admitted: the account's own IAM
+//! records for the role's half — its inline policies and the documents of the managed policies
+//! attached to it — and, for a table, the table's OWN resource policy read from the store that
+//! owns it, where an explicit `Deny` in either refuses and an `Allow` from either is enough; a
+//! role nothing can be shown about is not refused (see
 //! [`crate::state::crawl_target_grant_refusal`]). WHAT that refusal says is each store's own:
 //! Glue states its own sentence about a queue it could not read, while the table read is MADE
 //! as that session, so its refusal carries the table service's own authorization answer —
@@ -331,23 +335,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let records = iam.lock();
                 crate::state::role_policy_documents(&input.role, &records)
             });
-            if let Some(documents) = documents {
-                let prepared = ::service_common::iam_authorization::prepare_documents(&documents);
-                let refusal = crate::state::crawl_target_grant_refusal(
-                    &prepared,
-                    &region,
-                    &input.role,
-                    &input.targets,
-                );
-                if let Some(message) = refusal {
-                    return Err(CreateCrawlerErrorModeled::InvalidInputException(
-                        InvalidInputException {
-                            message: Some(message),
-                            from_federation_source: None,
-                        },
-                    )
-                    .into());
-                }
+            // The other half of the decision about a table read: the policy each target table
+            // carries, read from the store that OWNS the table. Within one account a call is
+            // allowed as soon as either half allows it and refused by an explicit deny in
+            // either, so both halves are read for every create that names such a target —
+            // whatever the role's own documents say — and the lookups are bounded by the
+            // number of DISTINCT tables the request named. Awaited before the store is locked.
+            let table_policies =
+                crate::state::dynamodb_table_policies(ctx, &region, &dynamodb_tables).await;
+            let prepared = documents
+                .map(|documents| ::service_common::iam_authorization::prepare_documents(&documents));
+            let refusal = crate::state::crawl_target_grant_refusal(
+                prepared.as_deref(),
+                &region,
+                &input.role,
+                &input.targets,
+                &table_policies,
+            );
+            if let Some(message) = refusal {
+                return Err(CreateCrawlerErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
             }
         }
 

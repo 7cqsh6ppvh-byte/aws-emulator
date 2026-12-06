@@ -7,12 +7,13 @@
 //! A crawler does not read its data stores as the caller that started it: the crawl is
 //! performed BY Glue acting as the crawler's `Role` — "the IAM role or Amazon Resource Name
 //! (ARN) of an IAM role used by the new crawler to access customer resources"
-//! (`CreateCrawler$Role`) — so every object-store call the crawl makes is a call by that
+//! (`CreateCrawler$Role`) — so every store call the crawl makes is a call by that
 //! role, and the documents in force decide it. Two of them do, in IAM's own order: the
 //! IDENTITY-based policies on the role (its inline policies and the documents of the managed
-//! policies attached to it, collected by [`super::role_policy_documents`]) and the target
-//! BUCKET's own resource policy, where an explicit `Deny` from either side refuses and, within
-//! one account, an `Allow` from either is enough
+//! policies attached to it, collected by [`super::role_policy_documents`]) and the resource
+//! policy of the store the target sits in — the target BUCKET's own, or the TABLE's own where
+//! the data sits in another store's table — where an explicit `Deny` from either side refuses
+//! and, within one account, an `Allow` from either is enough
 //! ([`::service_common::iam_authorization::is_allowed`]).
 //!
 //! So a crawl asks, for each Amazon S3 target, exactly what it is about to do:
@@ -73,7 +74,7 @@ pub const CRAWL_READ_ACTION: &str = "s3:GetObject";
 /// IAM's global condition key naming the identity whose policies are in force. For a call a
 /// service makes under an assumed role it is that role's ARN, which is what a statement
 /// narrowing a grant to one principal compares against.
-const PRINCIPAL_ARN_KEY: &str = "aws:PrincipalArn";
+pub(super) const PRINCIPAL_ARN_KEY: &str = "aws:PrincipalArn";
 
 /// The condition key a bucket listing carries the prefix it lists under as, so a grant of
 /// [`CRAWL_LIST_ACTION`] written only for one prefix is decided on the prefix the crawl
@@ -116,6 +117,10 @@ pub struct CrawlReadAuthorization {
     /// bucket whose policy the store served, `None` for one it answered holds none and for one
     /// it answered nothing readable about. Bounded by [`MAX_CRAWLED_BUCKET_POLICIES`].
     policies: HashMap<String, Option<String>>,
+    /// The policy each TABLE this crawl has asked about carries, read and bounded the way
+    /// [`Self::policies`] is — keyed by the table's own ARN, which is what addresses it in the
+    /// store that owns it.
+    table_policies: HashMap<String, Option<String>>,
 }
 
 impl CrawlReadAuthorization {
@@ -143,6 +148,7 @@ impl CrawlReadAuthorization {
             principals,
             identity: documents.map(|documents| authorization::prepare_documents(&documents)),
             policies: HashMap::new(),
+            table_policies: HashMap::new(),
         }
     }
 
@@ -177,36 +183,97 @@ impl CrawlReadAuthorization {
             .await
     }
 
-    /// Why the records withhold the read `action` on the TABLE `table_arn` from the crawl
-    /// role, or `None` when the crawl may make it — the decision for a target whose data sits
-    /// in another store's table ([`super::dynamodb_crawl_source`]) rather than in objects.
+    /// Why the documents in force withhold the read `action` on the TABLE `table_arn` from the
+    /// crawl role, or `None` when the crawl may make it — the decision for a target whose data
+    /// sits in another store's table ([`super::dynamodb_crawl_source`]) rather than in objects.
     ///
-    /// The documents in force here are the ROLE's own, read once with the rest
-    /// ([`Self::of_role`]): a table of another store carries its own resource policy, served by
-    /// that store's own API, and this walk asks only what the account's IAM records show about
-    /// the role — the same half `CreateCrawler` decides a target's grant on
-    /// ([`super::dynamodb_target_refusal`]). A role the account's records SHOW is decided by
-    /// them, down to the implicit deny a role carrying no document at all falls to; a crawler
-    /// naming no role, an emulator with no IAM to ask and a role nothing can be read about each
-    /// leave the read to go ahead, exactly as they do for an object.
+    /// Both halves decide, in IAM's own order, exactly as they do for an object: the ROLE's own
+    /// documents, read once with the rest ([`Self::of_role`]), and the TABLE's own resource
+    /// policy, served by that store's own API and read once per table
+    /// ([`Self::table_policy`]) — an explicit `Deny` from either withholds the read and, within
+    /// one account, an `Allow` from either is enough. That is the same decision `CreateCrawler`
+    /// makes about a target's grant ([`super::dynamodb_target_refusal`]), so what a create
+    /// admits is what a crawl then reads.
+    ///
+    /// A role the account's records SHOW is decided by them, down to the implicit deny a role
+    /// carrying no document at all falls to; a crawler naming no role, an emulator with no IAM
+    /// to ask and a role nothing can be read about each leave the read to go ahead unless the
+    /// table's own policy explicitly denies it, exactly as they do for an object.
     ///
     /// The answer is the account of the refusal, for the crawl's own LOG, for the reason
     /// [`Self::withholds_listing`] gives.
-    #[must_use]
-    pub fn withholds_table_read(&self, action: &str, table_arn: &str) -> Option<String> {
+    pub async fn withholds_table_read(
+        &mut self,
+        client: &::aws_sdk_dynamodb::Client,
+        action: &str,
+        table_arn: &str,
+    ) -> Option<String> {
         let role_arn = self.role_arn.clone()?;
-        let identity = self.identity.as_deref()?;
+        let policy = self.table_policy(client, table_arn).await;
+        // Read after the policy lookup, which takes the whole record.
+        let identity = self.identity.as_deref();
         let context = [(PRINCIPAL_ARN_KEY.to_string(), role_arn)];
         let request = authorization::Request::new(action, table_arn, &self.principals)
             .with_context(&context);
+        let by_resource = policy.map_or(authorization::Decision::NotStated, |document| {
+            authorization::resource_decision(&document, &request)
+        });
+        let refusal = |by_identity: &str| {
+            format!(
+                "the crawl role is not permitted to perform {action} on {table_arn}: its \
+                 identity-based policies answered {by_identity} and the table's own policy \
+                 answered {by_resource:?}"
+            )
+        };
+        let Some(identity) = identity else {
+            // Nothing can be shown about the role's own documents, so the table's explicit
+            // deny is the only thing left that withholds the read.
+            return (by_resource == authorization::Decision::Denied)
+                .then(|| refusal("nothing this account can read"));
+        };
         let by_identity = authorization::identity_decision_prepared(identity, &request);
-        if by_identity == authorization::Decision::Allowed {
+        if authorization::is_allowed(by_identity, by_resource) {
             return None;
         }
-        Some(format!(
-            "the crawl role is not permitted to perform {action} on {table_arn}: its \
-             identity-based policies answered {by_identity:?}"
-        ))
+        Some(refusal(&format!("{by_identity:?}")))
+    }
+
+    /// The policy the table `table_arn` carries, as the store that owns it answers it — read
+    /// once per table.
+    ///
+    /// That store's own `GetResourcePolicy` is what answers, over the in-process callback this
+    /// crawl already reads its items through, so the policy decided against is the one
+    /// `PutResourcePolicy` wrote. `None` for a table the store answered carries no policy, and
+    /// for one it answered nothing readable about, for the reason [`Self::bucket_policy`] gives.
+    async fn table_policy(
+        &mut self,
+        client: &::aws_sdk_dynamodb::Client,
+        table_arn: &str,
+    ) -> Option<String> {
+        if let Some(held) = self.table_policies.get(table_arn) {
+            return held.clone();
+        }
+        let answered = match client
+            .get_resource_policy()
+            .resource_arn(table_arn)
+            .send()
+            .await
+        {
+            Ok(answered) => answered.policy,
+            Err(error) => {
+                ::tracing::debug!(
+                    table = ?table_arn,
+                    code = ?error.code(),
+                    "the store that owns a crawl target reported no policy for it"
+                );
+                None
+            }
+        };
+        if self.table_policies.len() < MAX_CRAWLED_BUCKET_POLICIES {
+            self.table_policies
+                .insert(table_arn.to_string(), answered.clone());
+        }
+        answered
     }
 
     /// Why the documents in force withhold `action` on `resource` from the crawl role, or

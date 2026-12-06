@@ -117,7 +117,7 @@ pub(super) async fn walk_dynamodb_targets(
     client: &::aws_sdk_dynamodb::Client,
     region: &str,
     plan: &CrawlPlan,
-    authorization: &CrawlReadAuthorization,
+    authorization: &mut CrawlReadAuthorization,
 ) -> Result<Vec<DiscoveredTable>, String> {
     let mut discovered: Vec<DiscoveredTable> = Vec::new();
     let mut named: HashSet<String> = HashSet::new();
@@ -145,9 +145,13 @@ pub(super) async fn walk_dynamodb_targets(
         // decide: a crawl role that may not read the table's definition, or may not scan its
         // items, reads none of it, and the target yields no dataset.
         let table_arn = dynamodb_table_arn(region, table);
-        let withheld = DYNAMODB_TARGET_ACTIONS
-            .iter()
-            .find_map(|action| authorization.withholds_table_read(action, &table_arn));
+        let mut withheld = None;
+        for action in DYNAMODB_TARGET_ACTIONS {
+            withheld = authorization.withholds_table_read(client, action, &table_arn).await;
+            if withheld.is_some() {
+                break;
+            }
+        }
         if let Some(detail) = withheld {
             ::tracing::debug!(
                 target = ?table,
@@ -521,6 +525,54 @@ fn attribute_bytes(value: &AttributeValue, depth: usize) -> u64 {
 /// table by.
 fn crawled_table_name(table: &str) -> Option<String> {
     catalog_name(table)
+}
+
+/// The resource-based policy each of `tables` carries, keyed by the table name the crawler's
+/// target named it by — an entry per table the store that owns it served a policy for.
+///
+/// A table's own policy is the OTHER half of the decision about a call on it: "within the same
+/// account, a request is allowed if either the identity-based policy or the resource-based
+/// policy allows it", so a crawler write that decides whether the crawl may read a target
+/// ([`crawl_target_grant_refusal`]) reads both halves — the role's documents out of the
+/// account's IAM records, and each table's policy out of the store that OWNS the table, through
+/// that store's own `GetResourcePolicy` over the in-process callback ([`dynamodb_client`]).
+///
+/// No entry for a table the store answered carries no policy, and none for a table it answered
+/// nothing readable about: a policy that could not be read states nothing, which leaves the
+/// decision to the role's own documents. The number of lookups is the number of DISTINCT
+/// tables the request named, which [`MAX_CHECKED_DYNAMODB_TARGETS`] bounds.
+pub async fn dynamodb_table_policies(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    tables: &[String],
+) -> TablePolicies {
+    let mut policies = TablePolicies::new();
+    if tables.is_empty() {
+        return policies;
+    }
+    let client = dynamodb_client(ctx, region);
+    for table in tables {
+        let answered = client
+            .get_resource_policy()
+            .resource_arn(dynamodb_table_arn(region, table))
+            .send()
+            .await;
+        match answered {
+            Ok(answer) => {
+                if let Some(document) = answer.policy {
+                    policies.insert(table.clone(), document);
+                }
+            }
+            // A table that carries no policy, one the store does not serve and one it answered
+            // nothing readable about are all tables nothing is in force over from this side.
+            Err(error) => ::tracing::debug!(
+                table = ?table,
+                code = ?error.code(),
+                "the store that owns a Glue crawl target reported no policy for it"
+            ),
+        }
+    }
+    policies
 }
 
 /// An Amazon DynamoDB client over the in-process callback into this same emulator.

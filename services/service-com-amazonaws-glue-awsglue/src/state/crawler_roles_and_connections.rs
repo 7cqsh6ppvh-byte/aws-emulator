@@ -402,24 +402,56 @@ pub fn event_queue_refusal(
 /// ([`glue_role_reference`]): a refusal that relays the answer of the store the crawl reads
 /// through names the session the read was made as, which is a session of that role.
 ///
+/// `table_policies` is what each DynamoDB target's table carries as its OWN policy
+/// ([`TablePolicies`]), which is the other half of the decision about a read of it: a table a
+/// crawl may read because the table's own policy says so is not refused for a grant the role's
+/// identity documents do not carry.
+///
 /// The documents are PREPARED once per request and passed in, so a request naming several
 /// targets parses them once rather than once per target, and the caller holds no IAM guard
 /// while this runs.
+/// `prepared` is the identity-based half: the documents in force on the role, PREPARED once per
+/// request, or `None` when nothing can be SHOWN about them. Where that half cannot be read, no
+/// store's own answer about the role is asked for and the only thing left that refuses is an
+/// explicit `Deny` in a target table's own policy — a document this account holds whatever the
+/// role carries, which is the reading the crawl's own authorization makes of an object store's
+/// policy ([`CrawlReadAuthorization`]).
 pub fn crawl_target_grant_refusal(
-    prepared: &[::service_common::iam_authorization::PreparedDocument],
+    prepared: Option<&[::service_common::iam_authorization::PreparedDocument]>,
     region: &str,
     role: &str,
     targets: &CrawlerTargets,
+    table_policies: &TablePolicies,
 ) -> Option<String> {
-    crawl_event_queues(targets)
+    let identity = prepared.unwrap_or_default();
+    let queues = if prepared.is_some() {
+        crawl_event_queues(targets)
+    } else {
+        Vec::new()
+    };
+    queues
         .iter()
-        .find_map(|queue| event_queue_refusal(prepared, queue))
+        .find_map(|queue| event_queue_refusal(identity, queue))
         .or_else(|| {
-            crawl_dynamodb_tables(targets)
-                .iter()
-                .find_map(|table| dynamodb_target_refusal(prepared, region, role, table))
+            crawl_dynamodb_tables(targets).iter().find_map(|table| {
+                dynamodb_target_refusal(
+                    identity,
+                    region,
+                    role,
+                    table,
+                    table_policies.get(table).map(String::as_str),
+                )
+            })
         })
 }
+
+/// The resource-based policy each DynamoDB target's table carries, keyed by the table name the
+/// target named it by — an entry per table the store that owns it served a policy for.
+///
+/// A table's own policy is the OTHER half of the decision about a call on it, so the half a
+/// crawler write reads is collected by the write ([`crate::state::dynamodb_table_policies`])
+/// and handed to the decision here. A table with no entry carries none, which states nothing.
+pub type TablePolicies = ::std::collections::BTreeMap<String, String>;
 
 /// The ROLE-SESSION NAME Glue reads a crawl's targets under, and performs the crawl as.
 ///
@@ -453,34 +485,49 @@ pub const CRAWL_ROLE_SESSION_NAME: &str = "AWS-Crawler";
 /// A role the account holds NO document for is shown nothing about the table, so it is not
 /// refused: a role is routinely provisioned with its grant out of band, and a call no document
 /// is in force over is decided by nothing — the reading the crawl's own read authorization
-/// makes of the same records ([`CrawlReadAuthorization::withholds_table_read`]).
+/// makes of the same records ([`CrawlReadAuthorization::withholds_table_read`]). Where the
+/// ROLE's half is the one nothing is shown about, the table's own policy is still a document
+/// the account holds, in force whatever the role carries, so an explicit `Deny` in it withholds
+/// the read on its own.
+///
+/// `policy` is the resource-based policy the table carries, as the store that owns it answered
+/// it ([`TablePolicies`]): within one account a call is allowed as soon as EITHER half allows
+/// it, and an explicit `Deny` in either refuses it, so a crawl whose reads the table's own
+/// policy grants is not refused for an identity-based grant the role does not carry.
 pub fn dynamodb_target_refusal(
     prepared: &[::service_common::iam_authorization::PreparedDocument],
     region: &str,
     role: &str,
     table: &str,
+    policy: Option<&str>,
 ) -> Option<String> {
-    if prepared.is_empty() {
+    if prepared.is_empty() && policy.is_none() {
         return None;
     }
     let resource = dynamodb_table_arn(region, table);
-    let (action, reason) = withheld_table_read(prepared, &resource)?;
-    let principal = ::service_common::iam_role::assumed_role_session_arn(
-        &glue_role_reference(role).arn,
-        CRAWL_ROLE_SESSION_NAME,
-    );
+    let role_arn = glue_role_reference(role).arn;
+    let (action, reason) = withheld_table_read(prepared, &resource, policy, &role_arn)?;
+    let principal =
+        ::service_common::iam_role::assumed_role_session_arn(&role_arn, CRAWL_ROLE_SESSION_NAME);
     Some(messages::dynamodb_target_read_denied(
         &principal, action, &resource, &reason,
     ))
 }
 
 /// The first table call a crawl makes ([`DYNAMODB_TARGET_ACTIONS`], in that order) that the
-/// policies `prepared` do not admit on `resource`, and WHICH of IAM's rules withheld it —
+/// documents in force do not admit on `resource`, and WHICH of IAM's rules withheld it —
 /// `None` when they admit the whole crawl of that table.
 ///
-/// The reason clauses are the shared ones every service that decides an identity-based
-/// question words its refusal with
-/// ([`::service_common::iam_authorization::IDENTITY_POLICY_EXPLICIT_DENY`] and
+/// Decided in IAM's own order over BOTH halves: the role's identity-based documents `prepared`
+/// and the table's own resource-based `policy`, where an explicit `Deny` from either refuses
+/// and, within one account, an `Allow` from either is enough
+/// ([`::service_common::iam_authorization::is_allowed`]) — the same reading the crawl's own
+/// authorization makes of an object store's policy ([`CrawlReadAuthorization`]).
+///
+/// The reason clauses are the shared ones every service that decides such a question words its
+/// refusal with
+/// ([`::service_common::iam_authorization::IDENTITY_POLICY_EXPLICIT_DENY`],
+/// [`::service_common::iam_authorization::RESOURCE_POLICY_EXPLICIT_DENY`] and
 /// [`::service_common::iam_authorization::no_identity_policy_allows`]), because the refusal
 /// this feeds is the TABLE service's answer rather than Glue's own: a call an explicit `Deny`
 /// refuses and a call nothing grants need different fixes, and the store that answered says
@@ -488,21 +535,47 @@ pub fn dynamodb_target_refusal(
 fn withheld_table_read(
     prepared: &[::service_common::iam_authorization::PreparedDocument],
     resource: &str,
+    policy: Option<&str>,
+    role_arn: &str,
 ) -> Option<(&'static str, String)> {
     use ::service_common::iam_authorization as authorization;
 
+    // Every spelling of the role a resource-based policy may name it by, beside the key a
+    // statement narrowing a grant to one principal compares against — the same reading the
+    // crawl's own authorization makes of a store's policy
+    // ([`CrawlReadAuthorization::withholds_table_read`]).
+    let mut principals = vec![role_arn.to_string()];
+    principals.extend(authorization::account_principals(role_arn));
+    let context = [(PRINCIPAL_ARN_KEY.to_string(), role_arn.to_string())];
+
     DYNAMODB_TARGET_ACTIONS.iter().find_map(|action| {
-        let request = authorization::Request::new(action, resource, &[]);
-        match authorization::identity_decision_prepared(prepared, &request) {
-            authorization::Decision::Allowed => None,
-            authorization::Decision::Denied => Some((
-                *action,
-                authorization::IDENTITY_POLICY_EXPLICIT_DENY.to_string(),
-            )),
-            authorization::Decision::NotStated => {
-                Some((*action, authorization::no_identity_policy_allows(action)))
-            }
+        let request =
+            authorization::Request::new(action, resource, &principals).with_context(&context);
+        let by_resource = policy.map_or(authorization::Decision::NotStated, |document| {
+            authorization::resource_decision(document, &request)
+        });
+        if prepared.is_empty() {
+            // Nothing is shown about the role's own documents, so the table's own explicit
+            // deny is the only thing left that withholds the read.
+            return (by_resource == authorization::Decision::Denied).then(|| {
+                (
+                    *action,
+                    authorization::RESOURCE_POLICY_EXPLICIT_DENY.to_string(),
+                )
+            });
         }
+        let by_identity = authorization::identity_decision_prepared(prepared, &request);
+        if authorization::is_allowed(by_identity, by_resource) {
+            return None;
+        }
+        let reason = if by_resource == authorization::Decision::Denied {
+            authorization::RESOURCE_POLICY_EXPLICIT_DENY.to_string()
+        } else if by_identity == authorization::Decision::Denied {
+            authorization::IDENTITY_POLICY_EXPLICIT_DENY.to_string()
+        } else {
+            authorization::no_identity_policy_allows(action)
+        };
+        Some((*action, reason))
     })
 }
 

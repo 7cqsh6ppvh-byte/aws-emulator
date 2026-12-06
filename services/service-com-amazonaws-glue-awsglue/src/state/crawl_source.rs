@@ -218,7 +218,7 @@ pub async fn perform_crawl<Eng: ::std::marker::Send + ::std::marker::Sync + 'sta
             &tables,
             region,
             plan,
-            &authorization,
+            &mut authorization,
         )
         .await?
         {
