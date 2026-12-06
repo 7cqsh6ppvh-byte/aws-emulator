@@ -74,7 +74,8 @@
 //! * `InvalidParameterValueException` (HTTP 400) — widened in through `extra_errors` (see
 //!   below): the value for a parameter is invalid.
 //! * `SubnetInUse` (HTTP 400) — The requested subnet is being used by another cache subnet
-//!   group.
+//!   group. Also what ElastiCache answers a `SubnetIds` list that would take out of the group
+//!   a subnet a cache node of this account occupies (`The subnet ID <subnet-id> is in use.`).
 //! * `SubnetNotAllowedFault` (HTTP 400) — At least one subnet ID does not match the other
 //!   subnet IDs. This mismatch typically occurs when a user sets one subnet ID to a regional
 //!   Availability Zone and a different one to an outpost. Or when a user sets the subnet ID
@@ -299,6 +300,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // One lock spans the lookup and the write, so of two concurrent modifies of
         // one group the second reads what the first wrote.
         let mut store = state.lock();
+        // A subnet a cache node of the account SITS IN cannot be taken out of the
+        // group: the node holds a place in it, so the subnets the request names
+        // have to keep every subnet the group's caches occupy
+        // (`crate::state::ec2_cache_node_interfaces::occupied_subnets`), and the
+        // first one they drop is refused as that subnet being in use. Read where the
+        // store is borrowed for READING, before the record is taken for writing, so
+        // the group's membership is left exactly as it was.
+        let dropped_occupied = if replaces_subnets {
+            let requested: ::std::collections::BTreeSet<&str> =
+                requested_subnet_ids.iter().map(String::as_str).collect();
+            crate::state::ec2_cache_node_interfaces::occupied_subnets(&store, &name)
+                .into_iter()
+                .find(|subnet_id| !requested.contains(subnet_id.as_str()))
+        } else {
+            None
+        };
+        if let Some(dropped) = dropped_occupied {
+            return Err(ModifyCacheSubnetGroupErrorModeled::SubnetInUse(SubnetInUse {
+                message: Some(crate::state::ec2_cache_node_interfaces::subnet_in_use_message(
+                    &dropped,
+                )),
+            })
+            .into());
+        }
         let Some(group) = store.cache_subnet_groups.get_mut(&name) else {
             return Err(
                 ModifyCacheSubnetGroupErrorModeled::CacheSubnetGroupNotFoundFault(

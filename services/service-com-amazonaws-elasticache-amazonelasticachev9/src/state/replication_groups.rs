@@ -170,6 +170,28 @@ pub const TRANSIT_ENCRYPTION_PREFERRED: &str = "preferred";
 /// See [`TRANSIT_ENCRYPTION_PREFERRED`].
 pub const TRANSIT_ENCRYPTION_REQUIRED: &str = "required";
 
+/// The in-transit encryption mode a cache resource RESOLVES to, from whether
+/// in-transit encryption is enabled on it at all and the mode the request named
+/// (`None` when it named none).
+///
+/// The mode is part of the resource's state, not a request-only setting: a
+/// resource encrypting in transit always reports which of
+/// [`TRANSIT_ENCRYPTION_PREFERRED`] and [`TRANSIT_ENCRYPTION_REQUIRED`] it runs,
+/// because that is what tells a client whether it may still connect in clear
+/// text. A request that named no mode asked for encrypted connections ONLY,
+/// which is `required`: `preferred` is the step a client migration passes
+/// through, and the model documents it as something a caller sets ("you can set
+/// your TransitEncryptionMode to preferred in the same request, to allow both
+/// encrypted and unencrypted connections at the same time"). A resource that
+/// does not encrypt in transit has no mode at all.
+pub fn resolved_transit_encryption_mode(
+    transit_encryption_enabled: bool,
+    requested_mode: Option<String>,
+) -> Option<String> {
+    transit_encryption_enabled
+        .then(|| requested_mode.unwrap_or_else(|| TRANSIT_ENCRYPTION_REQUIRED.to_string()))
+}
+
 /// `AuthTokenUpdateStrategyType`'s values (`smithy_query(query="shape",
 /// shape="AuthTokenUpdateStrategyType")`: `SET | ROTATE | DELETE`), with the
 /// documented order between them: "ROTATE - default, if no update strategy is

@@ -13,8 +13,9 @@
 //! `CreateReplicationGroup` call is only one row.
 
 use crate::harness::{
-    assert_own_endpoint, hold_pending_changes, is_own_host, params, poll_until,
-    release_pending_changes, Emulator, RefusalCase, Reply, PAST_TRANSITION, REGION,
+    assert_own_endpoint, hold_pending_changes, is_own_host, params,
+    poll_replication_group_available, poll_until, release_pending_changes, Emulator, RefusalCase,
+    Reply, PAST_TRANSITION, REGION,
 };
 
 /// The ADDRESS and PORT one member cluster reports as its own node endpoint —
@@ -1131,10 +1132,18 @@ async fn a_member_cluster_carries_the_groups_encryption_settings() {
     // The axis: which encryption the request asked for. At-rest encryption
     // defaults to the engine's setting ("true when using Valkey, false when
     // using Redis OSS"), in-transit encryption to "false", and the in-transit
-    // encryption MODE is reported only where the request named one.
-    let cases: [EncryptionCase; 4] = [
+    // encryption MODE is reported by every resource that encrypts in transit:
+    // the mode the request named, or the one the service resolves for it.
+    let cases: [EncryptionCase; 5] = [
         ("enc-default-rg", &[], "false", "false", None),
         ("enc-valkey-rg", &[("Engine", "valkey")], "true", "false", None),
+        (
+            "enc-transit-default-rg",
+            &[("TransitEncryptionEnabled", "true")],
+            "false",
+            "true",
+            Some("required"),
+        ),
         (
             "enc-transit-rg",
             &[
@@ -1169,7 +1178,11 @@ async fn a_member_cluster_carries_the_groups_encryption_settings() {
             created.status, created.body
         );
     }
-    std::thread::sleep(PAST_TRANSITION);
+    // Only the clock carries a created group to `available`, so this looks again for that
+    // CONDITION rather than waiting out a span.
+    for (id, _, _, _, _) in cases {
+        poll_replication_group_available(&emulator, id, id).await;
+    }
 
     for (id, extra, at_rest, transit, mode) in cases {
         let group = describe_group(&emulator, id).await;

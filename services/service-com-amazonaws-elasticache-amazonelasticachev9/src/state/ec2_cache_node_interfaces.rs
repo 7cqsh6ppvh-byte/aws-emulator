@@ -73,12 +73,44 @@ pub fn interface_description(cache_cluster_id: &str, cache_node_id: &str) -> Str
 struct WantedInterface {
     /// The interface's identity and description; see [`interface_description`].
     description: String,
+    /// The stored name of the cache subnet group the node's cluster is placed in, which is
+    /// the group whose subnet it sits in; see [`occupied_subnets`].
+    cache_subnet_group_name: String,
     /// The subnet of the cluster's cache subnet group the node sits in.
     subnet_id: String,
     /// The VPC security groups the cluster carries, which govern its interfaces.
     security_groups: Vec<String>,
     /// The Region the cluster is in, which the interface's private DNS name is built for.
     region: String,
+}
+
+/// The subnets of the cache subnet group `cache_subnet_group_name` that a cache node of
+/// this account SITS IN, as the stored name identifies the group
+/// ([`super::stored_subnet_group_name`]).
+///
+/// A subnet a node occupies is one the group cannot be modified off: the node holds a place
+/// in it exactly as its interface does, so the same reading that decides where an interface
+/// goes ([`node_interfaces_wanted`]) decides which subnets are occupied — one derivation,
+/// so the placement a read reports and the placement a modify is refused over cannot
+/// disagree.
+pub fn occupied_subnets(
+    store: &ComAmazonawsElasticacheAmazonelasticachev9State,
+    cache_subnet_group_name: &str,
+) -> BTreeSet<String> {
+    node_interfaces_wanted(store)
+        .into_iter()
+        .filter(|wanted| wanted.cache_subnet_group_name == cache_subnet_group_name)
+        .map(|wanted| wanted.subnet_id)
+        .collect()
+}
+
+/// How ElastiCache words a `SubnetIds` list that drops a subnet a cache node occupies:
+/// `The subnet ID <subnet-id> is in use.`
+///
+/// The fixed text is `The subnet ID ` and ` is in use.`; the one variable part is the
+/// identifier of the occupied subnet, as Amazon EC2 minted it.
+pub fn subnet_in_use_message(subnet_id: &str) -> String {
+    format!("The subnet ID {subnet_id} is in use.")
 }
 
 /// Make the account's EC2 inventory agree with the cache nodes this store holds.
@@ -192,12 +224,14 @@ fn node_interfaces_wanted(
         }
         // No cache subnet group means no VPC placement: such a cluster has no subnet of the
         // account to sit in, so nothing is placed for it.
-        let Some(group) = cluster
+        let Some(group_name) = cluster
             .cache_subnet_group_name
             .as_deref()
             .map(super::stored_subnet_group_name)
-            .and_then(|name| store.cache_subnet_groups.get(&name))
         else {
+            continue;
+        };
+        let Some(group) = store.cache_subnet_groups.get(&group_name) else {
             continue;
         };
         if group.subnets.is_empty() {
@@ -216,6 +250,7 @@ fn node_interfaces_wanted(
                 .unwrap_or_else(|| &group.subnets[index % group.subnets.len()]);
             wanted.push(WantedInterface {
                 description: interface_description(&cluster.cache_cluster_id, &node.cache_node_id),
+                cache_subnet_group_name: group_name.clone(),
                 subnet_id: subnet.subnet_identifier.clone(),
                 security_groups: cluster.security_group_ids.clone(),
                 region: cluster.region.clone(),

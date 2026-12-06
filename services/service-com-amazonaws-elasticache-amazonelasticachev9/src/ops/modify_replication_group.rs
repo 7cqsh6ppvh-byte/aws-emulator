@@ -1108,8 +1108,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(enabled) = input.transit_encryption_enabled {
                 group.transit_encryption_enabled = enabled;
             }
-            if let Some(mode) = input.transit_encryption_mode.clone() {
-                group.transit_encryption_mode = Some(mode);
+            // The mode is resolved against the setting the group ENDS UP with,
+            // by the same reading as a create's
+            // (`crate::state::resolved_transit_encryption_mode`): a group that no
+            // longer encrypts in transit reports no mode, and one that does
+            // reports the mode it runs.
+            if input.transit_encryption_enabled.is_some() || input.transit_encryption_mode.is_some()
+            {
+                group.transit_encryption_mode = crate::state::resolved_transit_encryption_mode(
+                    group.transit_encryption_enabled,
+                    input
+                        .transit_encryption_mode
+                        .clone()
+                        .or_else(|| group.transit_encryption_mode.clone()),
+                );
             }
             // `ClusterEnabled` is "whether its data can be partitioned across
             // multiple shards", which is what the `enabled` cluster mode asks
@@ -1247,8 +1259,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if let Some(enabled) = input.transit_encryption_enabled {
                     cluster.transit_encryption_enabled = Some(enabled);
                 }
-                if let Some(mode) = input.transit_encryption_mode.clone() {
-                    cluster.transit_encryption_mode = Some(mode);
+                if input.transit_encryption_enabled.is_some()
+                    || input.transit_encryption_mode.is_some()
+                {
+                    // A member cluster carries the group's resolved mode; see
+                    // the group's own above.
+                    cluster.transit_encryption_mode =
+                        crate::state::resolved_transit_encryption_mode(
+                            cluster.transit_encryption_enabled.unwrap_or(false),
+                            input
+                                .transit_encryption_mode
+                                .clone()
+                                .or_else(|| cluster.transit_encryption_mode.clone()),
+                        );
                 }
             }
             if let Some(requests) = member_log_delivery.clone() {

@@ -260,7 +260,14 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
             // then (`crate::state::serve_cache_cluster`).
             served_endpoint: None,
             transit_encryption_enabled: Some(new.transit_encryption_enabled.unwrap_or(false)),
-            transit_encryption_mode: new.transit_encryption_mode,
+            // The in-transit encryption MODE is resolved here as well, for the
+            // reason [`resolved_transit_encryption_mode`] gives: a cluster that
+            // encrypts in transit reports which mode it runs even where the
+            // request that created it named none.
+            transit_encryption_mode: resolved_transit_encryption_mode(
+                new.transit_encryption_enabled.unwrap_or(false),
+                new.transit_encryption_mode,
+            ),
             at_rest_encryption_enabled: Some(new.at_rest_encryption_enabled.unwrap_or(false)),
             network_type: Some(
                 new.network_type
@@ -1733,7 +1740,12 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
             auth_token_last_modified: new.auth_token_enabled.then_some(new.now),
             auth_token_digests: new.auth_token_digests,
             transit_encryption_enabled: new.transit_encryption_enabled,
-            transit_encryption_mode: new.transit_encryption_mode,
+            // Resolved when the group is created, by the same reading as the
+            // members below: see [`resolved_transit_encryption_mode`].
+            transit_encryption_mode: resolved_transit_encryption_mode(
+                new.transit_encryption_enabled,
+                new.transit_encryption_mode,
+            ),
             at_rest_encryption_enabled: new.at_rest_encryption_enabled,
             kms_key_id: new.kms_key_id,
             data_tiering: if new.data_tiering {

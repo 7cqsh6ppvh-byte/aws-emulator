@@ -412,7 +412,9 @@ async fn a_change_the_pending_shape_carries_is_deferred_or_applied_by_apply_imme
                 "preferred",
             )],
             applied: &[("ReplicationGroup/TransitEncryptionMode", "preferred")],
-            still: &[("ReplicationGroup/TransitEncryptionMode", None)],
+            // A group created with in-transit encryption on runs the mode the
+            // service resolved for it until the deferred change is applied.
+            still: &[("ReplicationGroup/TransitEncryptionMode", Some("required"))],
             pending_survives_apply: false,
         },
         DeferredCase {

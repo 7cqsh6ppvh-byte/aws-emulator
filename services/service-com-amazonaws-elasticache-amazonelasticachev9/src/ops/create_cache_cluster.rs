@@ -1041,8 +1041,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .collect(),
             transit_encryption_enabled: input.transit_encryption_enabled,
             // `CreateCacheCluster` has no member for the in-transit encryption
-            // mode or for at-rest encryption; a replication group's member
-            // cluster carries the group's settings.
+            // mode or for at-rest encryption; a cluster that encrypts in transit
+            // takes the mode the service resolves for it
+            // (`crate::state::resolved_transit_encryption_mode`), and a
+            // replication group's member cluster carries the group's settings.
             transit_encryption_mode: None,
             at_rest_encryption_enabled: None,
             network_type: input.network_type,
