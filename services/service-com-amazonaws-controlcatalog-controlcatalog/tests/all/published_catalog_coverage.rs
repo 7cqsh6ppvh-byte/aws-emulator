@@ -254,9 +254,11 @@ async fn a_filtered_walk_reaches_every_control_the_filter_selects() {
 /// publishes it.
 ///
 /// Source: the Control Catalog's own published control list — the opaque identifier its
-/// ARN `arn:{PARTITION}:controlcatalog:::control/{identifier}` carries, the `CONFIG.…`
-/// designators it is published under, the resource types it governs and the instant it
-/// records as the control's release time — together with the implementing AWS Config
+/// ARN `arn:{PARTITION}:controlcatalog:::control/{identifier}` carries, the designators it
+/// is published under (a `CONFIG.…` designator of the catalog's own, or the implementing
+/// rule's identifier where the catalog publishes the control under that), the resource
+/// types it governs and the instant it records as the control's release time — together
+/// with the implementing AWS Config
 /// managed rule's own published title and description, which is the text the catalog
 /// publishes for such a control.
 struct PublishedConfigControl {
@@ -275,15 +277,17 @@ struct PublishedConfigControl {
 
 /// Controls the catalog publishes over an AWS Config managed rule, spanning what the rule
 /// below generalises over: the designator family and number (`CONFIG.ACM.…`,
-/// `CONFIG.ACM-PCA.…`, `CONFIG.COGNITO-IDP.…`, `CONFIG.ELASTICLOADBALANCING.…`,
+/// `CONFIG.ACM-PCA.…`, `CONFIG.APIGATEWAY.…`, `CONFIG.CLOUDFRONT.…`,
+/// `CONFIG.COGNITO-IDP.…`, `CONFIG.ELASTICLOADBALANCING.…`, `CONFIG.LOGS.…`,
 /// `CONFIG.REDSHIFT.…`, `CONFIG.S3.…`, `CONFIG.SNS.…`, `CONFIG.EC2.…`,
-/// `CONFIG.CLOUDTRAIL.…`, `CONFIG.RDS.…`), the length of the opaque identifier (24 and 25
-/// characters), release instants from 2016 to 2026 including two controls released
-/// together on one instant, governed-resource lists of none, one and two types, both
-/// parameter summaries a Config-implemented control can carry, and a description that
-/// names optional parameters against one that does not.
+/// `CONFIG.CLOUDTRAIL.…`, `CONFIG.RDS.…`) and the implementing rule's own identifier
+/// where the catalog publishes a control under that instead, the length of the opaque
+/// identifier (24 and 25 characters), release instants from 2016 to 2026 including
+/// controls released together on one instant, governed-resource lists of none, one and two
+/// types, both parameter summaries a Config-implemented control can carry, and a
+/// description that names optional parameters against one that does not.
 ///
-/// The last two rows are controls no page this suite was written for named, so the rule is
+/// Two of the rows are controls no page this suite was written for named, so the rule is
 /// asserted beyond the cited ones.
 const PUBLISHED_CONFIG_CONTROLS: &[PublishedConfigControl] = &[
     PublishedConfigControl {
@@ -438,6 +442,118 @@ const PUBLISHED_CONFIG_CONTROLS: &[PublishedConfigControl] = &[
         // "If GovernedResources cannot be represented by available resource types, it's
         // returned as an empty list."
         governed_resources: &[],
+        parameter_requirement_summary: "NONE",
+        description: None,
+    },
+    // Controls the catalog publishes over the AWS Config managed rules that govern
+    // Application Load Balancers, Amazon API Gateway stages, Amazon CloudFront
+    // distributions, CloudWatch log groups and the Amazon EC2 inventory. They widen the
+    // designator families the table spans (`CONFIG.APIGATEWAY.…`, `CONFIG.CLOUDFRONT.…`,
+    // `CONFIG.LOGS.…`), carry release instants from 2016 to 2020 — three of them one
+    // shared instant, because the catalog released those controls together — and include
+    // the one control here the catalog publishes under the implementing rule's OWN
+    // identifier rather than under a `CONFIG.…` designator of its own.
+    PublishedConfigControl {
+        rule: "ALB_HTTP_TO_HTTPS_REDIRECTION_CHECK",
+        identifier: "al4qqb9eufjozqgn8bbxxwg1p",
+        designators: &["CONFIG.ELASTICLOADBALANCING.DT.8"],
+        release_time: 1_559_520_000,
+        governed_resources: &["AWS::ElasticLoadBalancingV2::LoadBalancer"],
+        parameter_requirement_summary: "NONE",
+        description: Some(
+            "Checks whether HTTP to HTTPS redirection is configured on all HTTP listeners \
+             of Application Load Balancers. The rule is NON_COMPLIANT if one or more HTTP \
+             listeners of Application Load Balancer do not have HTTP to HTTPS redirection \
+             configured.",
+        ),
+    },
+    PublishedConfigControl {
+        rule: "ALB_WAF_ENABLED",
+        identifier: "cbjkljv39xm9pnuitpntsm4xd",
+        designators: &["CONFIG.ELASTICLOADBALANCING.DT.1"],
+        release_time: 1_594_166_400,
+        governed_resources: &["AWS::ElasticLoadBalancingV2::LoadBalancer"],
+        parameter_requirement_summary: "OPTIONAL",
+        description: Some(
+            "Checks if AWS WAF is enabled on Application Load Balancers (ALBs). The rule \
+             is NON_COMPLIANT if key: waf.enabled is set to false.",
+        ),
+    },
+    PublishedConfigControl {
+        // The catalog publishes this control under the implementing rule's own
+        // identifier, not under a designator of its own.
+        rule: "API_GW_CACHE_ENABLED_AND_ENCRYPTED",
+        identifier: "8yfgv1as4flg600mdijhjyq69",
+        designators: &["API_GW_CACHE_ENABLED_AND_ENCRYPTED"],
+        release_time: 1_575_936_000,
+        governed_resources: &["AWS::ApiGateway::Stage"],
+        parameter_requirement_summary: "NONE",
+        description: None,
+    },
+    PublishedConfigControl {
+        rule: "API_GW_SSL_ENABLED",
+        identifier: "elhhqhejew66ubuqpf8ankj1n",
+        designators: &["CONFIG.APIGATEWAY.DT.4"],
+        release_time: 1_594_771_200,
+        governed_resources: &["AWS::ApiGateway::Stage"],
+        parameter_requirement_summary: "OPTIONAL",
+        description: None,
+    },
+    PublishedConfigControl {
+        rule: "CLOUDFRONT_ACCESSLOGS_ENABLED",
+        identifier: "e7iqv7b0qx6hcpw912qqrmadf",
+        designators: &["CONFIG.CLOUDFRONT.DT.13"],
+        release_time: 1_592_179_200,
+        governed_resources: &["AWS::CloudFront::Distribution"],
+        parameter_requirement_summary: "OPTIONAL",
+        description: None,
+    },
+    PublishedConfigControl {
+        rule: "CLOUDFRONT_DEFAULT_ROOT_OBJECT_CONFIGURED",
+        identifier: "jl8cyw64jfpl9cal11yzd2j7",
+        designators: &["CONFIG.CLOUDFRONT.DT.2"],
+        release_time: 1_594_166_400,
+        governed_resources: &["AWS::CloudFront::Distribution"],
+        parameter_requirement_summary: "NONE",
+        description: None,
+    },
+    PublishedConfigControl {
+        rule: "CLOUDFRONT_VIEWER_POLICY_HTTPS",
+        identifier: "9g7y84m2v4q22ws0op5jqspup",
+        designators: &["CONFIG.CLOUDFRONT.DT.10"],
+        release_time: 1_563_408_000,
+        governed_resources: &["AWS::CloudFront::Distribution"],
+        parameter_requirement_summary: "NONE",
+        description: Some(
+            "Checks if your Amazon CloudFront distributions use HTTPS (directly or via a \
+             redirection). The rule is NON_COMPLIANT if the value of ViewerProtocolPolicy \
+             is set to 'allow-all' for the DefaultCacheBehavior or for the CacheBehaviors.",
+        ),
+    },
+    PublishedConfigControl {
+        rule: "CW_LOGGROUP_RETENTION_PERIOD_CHECK",
+        identifier: "br8f3rbgtez3tn85jjem3nom",
+        designators: &["CONFIG.LOGS.DT.2"],
+        release_time: 1_594_166_400,
+        governed_resources: &["AWS::Logs::LogGroup"],
+        parameter_requirement_summary: "OPTIONAL",
+        description: None,
+    },
+    PublishedConfigControl {
+        rule: "EC2_INSTANCE_MANAGED_BY_SSM",
+        identifier: "4umpryrg5l61yhv1ixcdou0ma",
+        designators: &["CONFIG.EC2.DT.25"],
+        release_time: 1_534_809_600,
+        governed_resources: &["AWS::EC2::Instance"],
+        parameter_requirement_summary: "NONE",
+        description: None,
+    },
+    PublishedConfigControl {
+        rule: "EIP_ATTACHED",
+        identifier: "91sn66egshnk7jeyn0k6p5z8q",
+        designators: &["CONFIG.EC2.DT.18"],
+        release_time: 1_451_606_400,
+        governed_resources: &["AWS::EC2::EIP"],
         parameter_requirement_summary: "NONE",
         description: None,
     },

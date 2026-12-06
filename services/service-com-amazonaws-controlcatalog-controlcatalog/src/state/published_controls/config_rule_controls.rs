@@ -22,10 +22,13 @@
 //!   AWS Config managed rule: the first sentence is the control's published name,
 //!   followed by the rule's own compliance criterion. They are reproduced, never
 //!   re-worded or summarised.
-//! * `designators` is empty on a row whose published `CONFIG.…` designator this crate
-//!   does not record: a designator is catalog content and a lookup key a client joins on,
-//!   so one the catalog publishes but this crate does not record is left ABSENT rather
-//!   than invented (the parent module's header states the same rule).
+//! * `designators` is empty on a row whose published designator this crate does not
+//!   record: a designator is catalog content and a lookup key a client joins on, so one
+//!   the catalog publishes but this crate does not record is left ABSENT rather than
+//!   invented (the parent module's header states the same rule). Most are the catalog's own
+//!   `CONFIG.{SERVICE}.DT.{N}` designators; where the catalog publishes a control under
+//!   the implementing managed rule's OWN identifier instead, that identifier is the
+//!   designator and the row records it as one.
 //! * `parameters` is empty on every row here, because the parameters of a control an AWS
 //!   Config managed rule implements are the RULE's input parameters, read through
 //!   [`super::CONFIG_RULE_PARAMETERS`]; that list is also what each control's
@@ -132,7 +135,10 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("API_GW_CACHE_ENABLED_AND_ENCRYPTED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control under the implementing managed rule's own
+        // identifier rather than under a `CONFIG.…` designator of its own: a designator is
+        // published content, so the row records the one the catalog publishes.
+        designators: &["API_GW_CACHE_ENABLED_AND_ENCRYPTED"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -230,18 +236,23 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
     // --- encryption in transit ----------------------------------------------
     ControlSeed {
         slug: "alb-http-to-https-redirection-check",
-        name: "Checks if HTTP to HTTPS redirection is configured on all HTTP listeners of \
-               Application Load Balancers",
-        description: "Checks if HTTP to HTTPS redirection is configured on all HTTP \
+        // The implementing rule's own published text, which opens with the clause the rule
+        // was published with rather than the one the current documentation prose uses, and
+        // names the load balancer without an article in its compliance criterion.
+        name: "Checks whether HTTP to HTTPS redirection is configured on all HTTP \
+               listeners of Application Load Balancers",
+        description: "Checks whether HTTP to HTTPS redirection is configured on all HTTP \
                       listeners of Application Load Balancers. The rule is NON_COMPLIANT \
-                      if one or more HTTP listeners of an Application Load Balancer do \
-                      not have HTTP to HTTPS redirection configured.",
+                      if one or more HTTP listeners of Application Load Balancer do not \
+                      have HTTP to HTTPS redirection configured.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("ALB_HTTP_TO_HTTPS_REDIRECTION_CHECK"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the eighth of its detective controls over
+        // Elastic Load Balancing.
+        designators: &["CONFIG.ELASTICLOADBALANCING.DT.8"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -254,16 +265,20 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
         slug: "cloudfront-viewer-policy-https",
         name: "Checks if your Amazon CloudFront distributions use HTTPS (directly or via a \
                redirection)",
+        // The criterion names the distribution configuration's cache-behaviour fields as
+        // the published text spells them, `DefaultCacheBehavior` and `CacheBehaviors`.
         description: "Checks if your Amazon CloudFront distributions use HTTPS (directly \
                       or via a redirection). The rule is NON_COMPLIANT if the value of \
                       ViewerProtocolPolicy is set to 'allow-all' for the \
-                      defaultCacheBehavior or for the cacheBehaviors.",
+                      DefaultCacheBehavior or for the CacheBehaviors.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("CLOUDFRONT_VIEWER_POLICY_HTTPS"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the tenth of its detective controls over
+        // Amazon CloudFront.
+        designators: &["CONFIG.CLOUDFRONT.DT.10"],
         // A distribution is a global resource, so the control is effective in every
         // Region and reports no deployable Region of its own.
         scope: GLOBAL,
@@ -285,7 +300,9 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("API_GW_SSL_ENABLED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the fourth of its detective controls over
+        // Amazon API Gateway.
+        designators: &["CONFIG.APIGATEWAY.DT.4"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -392,7 +409,9 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("CLOUDFRONT_DEFAULT_ROOT_OBJECT_CONFIGURED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the second of its detective controls over
+        // Amazon CloudFront.
+        designators: &["CONFIG.CLOUDFRONT.DT.2"],
         scope: GLOBAL,
         deployable_regions: NO_REGIONS,
         parameters: NO_PARAMETERS,
@@ -467,19 +486,20 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "cloudfront-accesslogs-enabled",
-        name: "Checks if Amazon CloudFront distributions are configured to capture \
-               information from Amazon Simple Storage Service (Amazon S3) server access \
-               logs",
-        description: "Checks if Amazon CloudFront distributions are configured to capture \
-                      information from Amazon Simple Storage Service (Amazon S3) server \
-                      access logs. The rule is NON_COMPLIANT if a CloudFront distribution \
-                      does not have logging configured.",
+        name: "Checks if Amazon CloudFront distributions are configured to deliver access \
+               logs to an Amazon S3 bucket using standard logging (legacy)",
+        description: "Checks if Amazon CloudFront distributions are configured to deliver \
+                      access logs to an Amazon S3 bucket using standard logging (legacy). \
+                      The rule is NON_COMPLIANT if a CloudFront distribution does not have \
+                      logging configured.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("CLOUDFRONT_ACCESSLOGS_ENABLED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the thirteenth of its detective controls
+        // over Amazon CloudFront.
+        designators: &["CONFIG.CLOUDFRONT.DT.13"],
         scope: GLOBAL,
         deployable_regions: NO_REGIONS,
         parameters: NO_PARAMETERS,
@@ -511,18 +531,20 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "cw-loggroup-retention-period-check",
-        name: "Checks if Amazon CloudWatch LogGroup retention period is set to specific \
-               number of days",
-        description: "Checks if Amazon CloudWatch LogGroup retention period is set to \
-                      specific number of days. The rule is NON_COMPLIANT if the retention \
-                      period of the log group is less than the value specified by the \
-                      parameter.",
+        name: "Checks if an Amazon CloudWatch LogGroup retention period is set to greater \
+               than 365 days or else a specified retention period",
+        description: "Checks if an Amazon CloudWatch LogGroup retention period is set to \
+                      greater than 365 days or else a specified retention period. The rule \
+                      is NON_COMPLIANT if the retention period of the log group is less \
+                      than the value specified by the parameter.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("CW_LOGGROUP_RETENTION_PERIOD_CHECK"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the second of its detective controls over
+        // Amazon CloudWatch Logs.
+        designators: &["CONFIG.LOGS.DT.2"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -534,17 +556,21 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
     // --- inventory and availability of governed resources -------------------
     ControlSeed {
         slug: "ec2-instance-managed-by-ssm",
-        name: "Checks if the Amazon EC2 instances in your account are managed by AWS \
+        // Published with the clause this rule was published with, as the control over
+        // Application Load Balancer redirection above is.
+        name: "Checks whether the Amazon EC2 instances in your account are managed by AWS \
                Systems Manager",
-        description: "Checks if the Amazon EC2 instances in your account are managed by \
-                      AWS Systems Manager. The rule is NON_COMPLIANT if the EC2 instance \
-                      that is running is not managed by AWS Systems Manager.",
+        description: "Checks whether the Amazon EC2 instances in your account are managed \
+                      by AWS Systems Manager. The rule is NON_COMPLIANT if the EC2 \
+                      instance that is running is not managed by AWS Systems Manager.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("EC2_INSTANCE_MANAGED_BY_SSM"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the twenty-fifth of its detective controls
+        // over Amazon EC2.
+        designators: &["CONFIG.EC2.DT.25"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -588,7 +614,9 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("EIP_ATTACHED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the eighteenth of its detective controls
+        // over Amazon EC2.
+        designators: &["CONFIG.EC2.DT.18"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -664,17 +692,17 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "alb-waf-enabled",
-        name: "Checks if Web Application Firewall (WAF) is enabled on Application Load \
-               Balancers (ALBs)",
-        description: "Checks if Web Application Firewall (WAF) is enabled on Application \
-                      Load Balancers (ALBs). The rule is NON_COMPLIANT if key: \
-                      waf.enabled is set to false.",
+        name: "Checks if AWS WAF is enabled on Application Load Balancers (ALBs)",
+        description: "Checks if AWS WAF is enabled on Application Load Balancers (ALBs). \
+                      The rule is NON_COMPLIANT if key: waf.enabled is set to false.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("ALB_WAF_ENABLED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the first of its detective controls over
+        // Elastic Load Balancing.
+        designators: &["CONFIG.ELASTICLOADBALANCING.DT.1"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -693,9 +721,64 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
 /// catalog's own published facts, derivable from neither the request nor the row, and one
 /// identifier names the control for every caller, in every partition and on every run. A
 /// row this table does not name is served under an identifier minted from its slug.
-pub(super) const PUBLISHED_CONFIG_RULE_CATALOG_RECORDS: &[PublishedCatalogRecord] =
-    &[PublishedCatalogRecord {
+pub(super) const PUBLISHED_CONFIG_RULE_CATALOG_RECORDS: &[PublishedCatalogRecord] = &[
+    PublishedCatalogRecord {
         slug: "acm-certificate-transparent-logging-enabled",
         identifier: "807si05f8op37hy9qnk5nzylq",
         release_time: Some(1_779_840_000),
-    }];
+    },
+    PublishedCatalogRecord {
+        slug: "api-gw-cache-enabled-and-encrypted",
+        identifier: "8yfgv1as4flg600mdijhjyq69",
+        release_time: Some(1_575_936_000),
+    },
+    PublishedCatalogRecord {
+        slug: "alb-http-to-https-redirection-check",
+        identifier: "al4qqb9eufjozqgn8bbxxwg1p",
+        release_time: Some(1_559_520_000),
+    },
+    PublishedCatalogRecord {
+        slug: "cloudfront-viewer-policy-https",
+        identifier: "9g7y84m2v4q22ws0op5jqspup",
+        release_time: Some(1_563_408_000),
+    },
+    // Released with the control over Application Load Balancer certificates from ACM,
+    // which carries the same instant: one release, one instant.
+    PublishedCatalogRecord {
+        slug: "api-gw-ssl-enabled",
+        identifier: "elhhqhejew66ubuqpf8ankj1n",
+        release_time: Some(1_594_771_200),
+    },
+    // Released together with the controls over CloudWatch log-group retention and
+    // Application Load Balancer web ACLs below.
+    PublishedCatalogRecord {
+        slug: "cloudfront-default-root-object-configured",
+        identifier: "jl8cyw64jfpl9cal11yzd2j7",
+        release_time: Some(1_594_166_400),
+    },
+    PublishedCatalogRecord {
+        slug: "cloudfront-accesslogs-enabled",
+        identifier: "e7iqv7b0qx6hcpw912qqrmadf",
+        release_time: Some(1_592_179_200),
+    },
+    PublishedCatalogRecord {
+        slug: "cw-loggroup-retention-period-check",
+        identifier: "br8f3rbgtez3tn85jjem3nom",
+        release_time: Some(1_594_166_400),
+    },
+    PublishedCatalogRecord {
+        slug: "ec2-instance-managed-by-ssm",
+        identifier: "4umpryrg5l61yhv1ixcdou0ma",
+        release_time: Some(1_534_809_600),
+    },
+    PublishedCatalogRecord {
+        slug: "eip-attached",
+        identifier: "91sn66egshnk7jeyn0k6p5z8q",
+        release_time: Some(1_451_606_400),
+    },
+    PublishedCatalogRecord {
+        slug: "alb-waf-enabled",
+        identifier: "cbjkljv39xm9pnuitpntsm4xd",
+        release_time: Some(1_594_166_400),
+    },
+];

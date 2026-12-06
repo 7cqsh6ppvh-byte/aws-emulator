@@ -23,6 +23,9 @@
 //!    Security Hub controls under `SH.` followed by the control's own Security Hub id and
 //!    others under a designator of its own, so the rule tested is that every Security Hub
 //!    control is published under a `SH.…` designator of exactly one Security Hub control.
+//!    A surface's own identifier is a designator too: the catalog publishes some controls
+//!    an AWS Config managed rule implements under that rule's identifier rather than under
+//!    a `CONFIG.…` designator of the catalog's own.
 //! 3. `ParameterRequirementSummary` is "[a] summary that indicates whether the control
 //!    requires parameters, accepts optional parameters, or does not support parameters":
 //!    a function of the control's own `Parameters` list, not an independent fact.
@@ -95,6 +98,13 @@ const CONTROL_TOWER_PREFIX: &str = "AWS-GR_";
 const CONFIG_PREFIX: &str = "CONFIG.";
 /// The designator prefix of a catalog designator issued for a Control Tower control.
 const CONTROL_TOWER_DESIGNATOR_PREFIX: &str = "CT.";
+/// The designator family of a control the catalog publishes under the implementing
+/// surface's OWN identifier rather than under a designator of the catalog's own: the
+/// alias is that identifier, which is as human-readable a designator as the prefixed
+/// families and names the control on the surface that issues it just as they do. Named
+/// rather than prefixed, because the family is recognised by the alias EQUALLING the
+/// control's `Implementation.Identifier`.
+const IMPLEMENTATION_IDENTIFIER_FAMILY: &str = "<Implementation.Identifier>";
 
 /// The `Aliases` of a control summary, as strings.
 fn aliases(control: &Value) -> Vec<String> {
@@ -187,6 +197,14 @@ async fn every_alias_names_the_control_on_the_surface_that_issues_it() {
                     "case alias {alias} on {arn}: a CT designator belongs to a control \
                      Control Tower deploys, got implementation type {implementation_type}"
                 );
+            } else if identifier == Some(alias.as_str()) {
+                families_seen.insert(IMPLEMENTATION_IDENTIFIER_FAMILY);
+                assert_eq!(
+                    implementation_type, CONFIG_RULE,
+                    "case alias {alias} on {arn}: a designator that is the implementing \
+                     surface's own identifier belongs to a control an AWS Config rule \
+                     implements, got implementation type {implementation_type}"
+                );
             } else {
                 panic!(
                     "case alias {alias} on {arn}: no published designator family issues it"
@@ -215,6 +233,7 @@ async fn every_alias_names_the_control_on_the_surface_that_issues_it() {
         CONTROL_TOWER_PREFIX,
         CONFIG_PREFIX,
         CONTROL_TOWER_DESIGNATOR_PREFIX,
+        IMPLEMENTATION_IDENTIFIER_FAMILY,
     ] {
         assert!(
             families_seen.contains(family),
