@@ -493,18 +493,29 @@ fn too_large_to_decode() -> UnreadableImage {
 /// `decoded` at the resolution the scans below measure it at: itself when it holds no more
 /// than [`MAX_ANALYSIS_PIXELS`], and otherwise the same picture resampled down to that
 /// budget with its shape kept.
-///
-/// An image the service analyses is ANALYSED rather than refused, so the budget is a
-/// resolution and never a limit on the request: both sides are scaled by the square root of
-/// how far past it the frame is, and every coordinate reported below is a fraction of the
-/// frame, so a measurement over the resampled frame is reported on exactly the scale a
-/// measurement over the submitted frame would be.
 fn within_analysis_budget(decoded: ::image::DynamicImage) -> ::image::DynamicImage {
+    within_pixel_budget(decoded, MAX_ANALYSIS_PIXELS)
+}
+
+/// `decoded` at a resolution of at most `budget` pixels: itself when it holds no more than
+/// that, and otherwise the same picture resampled down to it with its shape kept.
+///
+/// A frame the service analyses is ANALYSED rather than refused, so a budget is a resolution
+/// and never a limit on the request: both sides are scaled by the square root of how far past
+/// it the frame is, and every coordinate measured off a frame is a fraction of that frame, so
+/// a measurement over the resampled frame is reported on exactly the scale a measurement over
+/// the submitted one would be. It is the one resampler of this service, shared with the
+/// stored-video analyses, which measure a frame of a caller's media at a budget of their own
+/// ([`super::video_media::MAX_MEASURED_FRAME_PIXELS`]).
+pub fn within_pixel_budget(
+    decoded: ::image::DynamicImage,
+    budget: u64,
+) -> ::image::DynamicImage {
     let pixels = u64::from(decoded.width()) * u64::from(decoded.height());
-    if pixels <= MAX_ANALYSIS_PIXELS {
+    if pixels <= budget {
         return decoded;
     }
-    let scale = (MAX_ANALYSIS_PIXELS as f64 / pixels as f64).sqrt();
+    let scale = (budget as f64 / pixels as f64).sqrt();
     // `resize` fits the frame inside the box it is handed, so neither side can come out
     // larger than asked for, and a side never rounds down to nothing.
     let side = |value: u32| ((f64::from(value) * scale) as u32).max(1);

@@ -45,13 +45,14 @@
 //! The media's size, geometry and length are a CALLER's, so every one of them is bounded
 //! before any work starts: how many frames are measured ([`MAX_ANALYSED_FRAMES`]), how many
 //! samples are decoded to reach them ([`MAX_DECODED_SAMPLES`]), how many pixels one frame and
-//! one start may hold ([`MAX_FRAME_PIXELS`], [`MAX_ANALYSED_PIXELS`]) and how long the whole
-//! measurement may run ([`MAX_ANALYSIS_TIME`]). The work is CPU-bound and is not the work of
-//! the request that started it: [`super::video_analysis::start`] runs [`measured_bytes`] on
-//! tokio's blocking pool and the job it was started for reports it once it has landed. Media
-//! past a ceiling, media this process cannot decode and media that is not a container at all
-//! are all measured as far as they can be and no further — a job starts either way, since the
-//! object exists and the start only reports that the analysis began.
+//! one start may hold ([`MAX_FRAME_PIXELS`], [`MAX_ANALYSED_PIXELS`]), how many pixels of a
+//! frame are MEASURED ([`MAX_MEASURED_FRAME_PIXELS`]) and how long the whole measurement may
+//! run ([`MAX_ANALYSIS_TIME`]). The work is CPU-bound and is not the work of the request that
+//! started it: [`super::video_analysis::start`] runs [`measured_bytes`] on tokio's blocking
+//! pool and the job it was started for reports it once it has landed. Media past a ceiling,
+//! media this process cannot decode and media that is not a container at all are all measured
+//! as far as they can be and no further — a job starts either way, since the object exists and
+//! the start only reports that the analysis began.
 
 use std::io::Cursor;
 use std::time::{Duration, Instant};
@@ -84,17 +85,34 @@ pub const FRAME_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 /// declares. NOT an AWS limit.
 pub const MAX_DECODED_SAMPLES: u32 = 600;
 
-/// The most pixels one measured frame may hold, and the most one analysis may measure over all
+/// The most pixels one measured frame may hold, and the most one analysis may DECODE over all
 /// of its frames. NOT AWS limits: every buffer below is sized from a geometry the caller's own
 /// media states, so both are checked before one is allocated.
 pub const MAX_FRAME_PIXELS: u64 = 4_000_000;
 pub const MAX_ANALYSED_PIXELS: u64 = 16_000_000;
 
+/// The most pixels of ONE frame the detectors are run over.
+///
+/// NOT an AWS limit, and not a refusal either: a decoded frame larger than this is RESAMPLED
+/// down to the budget before it is measured, exactly as the still-image detector resamples an
+/// image past its own analysis budget ([`super::face_detection::MAX_ANALYSIS_PIXELS`]). Every
+/// member a detection of a frame reports is a fraction of that frame and every appearance it
+/// measures is normalised, so the resolution a frame is measured at is not the scale an answer
+/// is reported on — what the budget bounds is what one frame of a caller's media costs, and
+/// with it how long an analysis of a video of any geometry takes. It is one standard-definition
+/// frame's worth of pixels, which the detectors of this service read a face and a label off.
+pub const MAX_MEASURED_FRAME_PIXELS: u64 = 640 * 480;
+
 /// How long the whole measurement may run.
 ///
 /// The ceilings above bound the work already; this is the backstop for a host far slower than
-/// any this emulator is developed on, so a start answers rather than waiting on a decode that
-/// is still going. What was measured before the deadline is kept.
+/// any this emulator is developed on, so an analysis finishes rather than waiting on a decode
+/// that is still going. What was measured before the deadline is kept, and the FIRST frame is
+/// never cut by it — the first picture of the media is always one of the measured ones.
+///
+/// It is generous because reaching it only delays the JOB, which is reported running until its
+/// measurement has landed: what bounds the work of an ordinary analysis is the per-frame and
+/// per-pixel ceilings above, not this.
 pub const MAX_ANALYSIS_TIME: Duration = Duration::from_secs(20);
 
 /// How wide the length field framing each unit of a sample is, in bytes, as every writer of
@@ -401,7 +419,13 @@ fn measured_frames(
     let mut next_sample_at = Duration::ZERO;
     let samples = track.sample_count.min(MAX_DECODED_SAMPLES);
     for sample_id in 1..=samples {
-        if measured.len() >= MAX_ANALYSED_FRAMES || past_deadline(deadline) {
+        // The deadline never cuts the FIRST measured frame: the first picture of the media is
+        // always one of the measured ones ([`FRAME_SAMPLE_INTERVAL`]), and one frame costs a
+        // bounded amount ([`MAX_MEASURED_FRAME_PIXELS`]), so there is always a measurement to
+        // keep.
+        if measured.len() >= MAX_ANALYSED_FRAMES
+            || (!measured.is_empty() && past_deadline(deadline))
+        {
             break;
         }
         let Ok(Some(sample)) = reader.read_sample(track.id, sample_id) else {
@@ -436,7 +460,9 @@ fn measured_frames(
             break;
         }
         measured.push(measurement.in_frame(
-            &frame,
+            // The detectors are run over the frame at the resolution one frame is measured at,
+            // which a larger picture is resampled down to.
+            &super::face_detection::within_pixel_budget(frame, MAX_MEASURED_FRAME_PIXELS),
             i64::try_from(next_sample_at.as_millis()).unwrap_or_default(),
         ));
         // Every sampled moment this picture is the one on display at is the same measurement,

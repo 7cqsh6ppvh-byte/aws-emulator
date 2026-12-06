@@ -165,7 +165,7 @@ pub async fn start(
     }
 
     // The video the analysis runs on: the object store's answer that it serves the object the
-    // request names, and the media it served. Both are read before any lock is taken.
+    // request names. It is read before any lock is taken.
     let stored = video_source::locate_video(ctx, request.video)
         .await
         .map_err(NotStarted::Unreachable)?;
