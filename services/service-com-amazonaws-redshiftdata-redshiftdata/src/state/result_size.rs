@@ -10,17 +10,15 @@
 //! different numbers, and the second one is [`super::value_bytes`], which bounds
 //! what the retained history may hold.
 //!
-//! A result travels back one RECORD per row, in the delimited character form a
-//! result set is returned in: each value's text enclosed by the pair of
-//! delimiters that bounds it, one separator between two neighbouring values, and
-//! the line break that ends the record — two bytes, the CRLF such a record is
-//! delimited by (RFC 4180 §2: "Each record is located on a separate line,
-//! delimited by a line break (CRLF)"). So the bytes a result returned are the
-//! bytes of those records ([`result_size`]) — the accounting Amazon Redshift's
-//! own `SYS_QUERY_HISTORY.returned_bytes` ("the total size, in bytes, of the
-//! returned data") reports for the query. The column names are described once,
-//! ahead of the rows rather than in a record, so they are no part of it, and a
-//! result that returned no row returned no bytes.
+//! A result travels back one RECORD per row: the characters of that row's values
+//! ([`value_text`]), plus the fixed framing the record itself is carried in
+//! ([`RECORD_FRAMING_BYTES`]). That framing is a cost of the RECORD and not of
+//! the values in it — the size this API reports for a result grows by the same
+//! amount for every row returned, whether a row carries two values or three, and
+//! by the characters of the values themselves — so a result's size is the sum
+//! over its rows of the bytes of their values and one framing per row. The
+//! column names are described once, ahead of the rows rather than in a record, so
+//! they are no part of it, and a result that returned no row returned no bytes.
 //!
 //! The text of a value is also what the CSV form of a result is written from
 //! (`GetStatementResultV2`), so it is stated here once: the size a statement
@@ -47,42 +45,30 @@ pub fn value_text(field: &Field) -> String {
     }
 }
 
-/// What ONE value of a record costs beyond its text: the pair of delimiters that
-/// encloses it, one before and one after. A NULL carries no text at all, so it
-/// costs exactly this.
-const VALUE_DELIMITER_BYTES: usize = 2;
+/// What ONE record of a result costs beyond the characters of its values: the
+/// framing the row is returned in, which this API reports as ten bytes a record.
+///
+/// It is a cost of the RECORD: a record of two values is framed in as many bytes
+/// as a record of three, so the figure reported for a result rises by this much
+/// per row returned and by nothing per column. A NULL therefore costs nothing of
+/// its own — it carries no text — and neither does the number of values a row
+/// happens to carry.
+const RECORD_FRAMING_BYTES: usize = 10;
 
-/// What ONE value costs for standing next to another: the single separator
-/// between two neighbouring values. A record of `n` values carries `n - 1` of
-/// them, and a record of one value carries none.
-const VALUE_SEPARATOR_BYTES: usize = 1;
-
-/// What ONE record costs beyond its values: the line break that ends it, which is
-/// the two-byte CRLF the delimited form specifies.
-const RECORD_TERMINATOR_BYTES: usize = 2;
-
-/// `ResultSize` for one result set: the bytes the warehouse returned for it — one
-/// record per row of the result, each carrying every value of that row as its
-/// text ([`value_text`]) between the delimiters that enclose it
-/// ([`VALUE_DELIMITER_BYTES`]), the separators between neighbouring values
-/// ([`VALUE_SEPARATOR_BYTES`]) and the line break that ends the record
-/// ([`RECORD_TERMINATOR_BYTES`]).
+/// `ResultSize` for one result set: the bytes the warehouse returned for it — per
+/// row of the result, the text of every value in that row ([`value_text`]) and
+/// the framing of the record that carried it ([`RECORD_FRAMING_BYTES`]).
 ///
 /// A value's own bytes are the characters it carries, so a result's size is a
 /// function of the result alone: the same rows are the same number of bytes
-/// whatever storage class the engine happened to keep each value in, and a NULL
-/// carries no text — only the delimiters of the empty cell that says so. A result
-/// of no rows returned nothing, so it measures 0.
+/// whatever storage class the engine happened to keep each value in. A result of
+/// no rows returned nothing, so it measures 0.
 pub fn result_size(rows: &[Vec<Field>]) -> i64 {
     let mut bytes: usize = 0;
     for row in rows {
-        bytes = bytes
-            .saturating_add(RECORD_TERMINATOR_BYTES)
-            .saturating_add(row.len().saturating_sub(1).saturating_mul(VALUE_SEPARATOR_BYTES));
+        bytes = bytes.saturating_add(RECORD_FRAMING_BYTES);
         for field in row {
-            bytes = bytes
-                .saturating_add(VALUE_DELIMITER_BYTES)
-                .saturating_add(value_text(field).len());
+            bytes = bytes.saturating_add(value_text(field).len());
         }
     }
     i64::try_from(bytes).unwrap_or(i64::MAX)

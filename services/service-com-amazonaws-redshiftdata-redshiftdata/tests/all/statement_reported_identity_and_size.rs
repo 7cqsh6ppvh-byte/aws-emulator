@@ -155,9 +155,9 @@ struct SizeCase {
     label: &'static str,
     sql: &'static str,
     status: &'static str,
-    /// Counted by hand from the rows the warehouse returned: per value its text
-    /// between the two delimiters that enclose it, one separator between two
-    /// neighbouring values, and the two-byte line break that ends the record.
+    /// Counted by hand from the result the warehouse returned: per record the
+    /// characters of its values' text and the fixed ten-byte framing the record
+    /// is carried in.
     expected: i64,
 }
 
@@ -182,33 +182,31 @@ async fn result_size_is_the_size_of_the_result_the_statement_returned() {
         },
         SizeCase {
             label: "one computed column of one row",
-            // One record of one value: the one byte of `1` between its two
-            // delimiters, no separator, and the two-byte line break.
+            // One record: the one byte of `1` and the record's own framing.
             sql: "SELECT 1",
             status: "FINISHED",
-            expected: 5,
+            expected: 11,
         },
         SizeCase {
             label: "three typed columns of two rows",
-            // `1`, `bolt`, `2.50` (3 + 6 + 6) and `22`, `washer`, `10.75`
-            // (4 + 8 + 7) with their delimiters, each record carrying two
-            // separators and its line break: 19 bytes and 23.
+            // `1`, `bolt`, `2.50` (9 bytes of text) and `22`, `washer`, `10.75`
+            // (13), each record carrying its own framing: 19 bytes and 23.
             sql: "SELECT id, label, amount FROM gear ORDER BY id",
             status: "FINISHED",
             expected: 42,
         },
         SizeCase {
             label: "a NULL, which carries no text at all",
-            // One record of two values, `x` and nothing: 3 + 2, one separator
-            // and the line break.
+            // One record of two values, `x` and nothing: one byte of text and
+            // the record's framing.
             sql: "SELECT 'x' AS a, NULL AS b",
             status: "FINISHED",
-            expected: 8,
+            expected: 11,
         },
         SizeCase {
             label: "an empty result set, which returned no row at all",
             // No row was returned, so no byte was: the column it names is
-            // metadata no row message carries.
+            // metadata no row carries.
             sql: "SELECT id FROM gear WHERE id < 0",
             status: "FINISHED",
             expected: 0,
@@ -271,9 +269,9 @@ async fn each_statement_of_a_batch_reports_its_own_size() {
         "a batch has no result of its own, so its own size is null, got {described}"
     );
 
-    // Two records of one value, `bolt` (4) and `washer` (6): each value between
-    // its two delimiters, no separator, and a line break per record.
-    let expected = [0, 0, 18];
+    // Two records of one value, `bolt` (4 bytes of text) and `washer` (6), each
+    // carrying the framing of the record it was returned in.
+    let expected = [0, 0, 30];
     let subs = list(&described, "SubStatements");
     assert_eq!(
         subs.len(),

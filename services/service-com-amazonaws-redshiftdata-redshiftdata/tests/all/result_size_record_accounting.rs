@@ -5,22 +5,20 @@
 //! RedshiftData.<Operation>` dispatched through the router.
 //!
 //! `DescribeStatement.ResultSize` is "the size in bytes of the returned
-//! results", and a result is returned one record per row: each value's text
-//! between the two delimiters that enclose it, one separator between two
-//! neighbouring values, and the two-byte line break that ends the record. So the
-//! size is a closed form over the result's SHAPE,
+//! results", and a result is returned one record per row: the characters of that
+//! row's values, plus the fixed framing the record is carried in. So the size is
+//! a closed form over the result's SHAPE,
 //!
 //! ```text
-//! sum over records of (sum over its values of (2 + bytes of text)
-//!                      + (values - 1) + 2)
+//! sum over records of (10 + bytes of that record's values' text)
 //! ```
 //!
 //! which this suite asserts as an INVARIANT rather than as one number: over a
 //! table of shapes that vary how many records the result has, how many values
 //! each carries and how many bytes each value's text takes, the reported size
 //! must equal that form — so one more byte of text costs exactly one byte, one
-//! more value in every record costs exactly three plus its text, and one more
-//! record costs its own values plus its separators and its line break.
+//! more value in every record costs exactly its own text and no framing, and one
+//! more record costs its text plus one framing.
 //!
 //! The last case is the shape of a typical round trip — an integer key, a
 //! character label and an exact-numeric amount, over rows of unequal width — read
@@ -31,16 +29,9 @@ use serde_json::{json, Value};
 
 use super::emulator::{list, number, wait_for_terminal, Emulator};
 
-/// What one value of a record costs beyond its text: the two delimiters that
-/// enclose it.
-const VALUE_DELIMITER_BYTES: i64 = 2;
-
-/// What one value costs for standing next to another: the separator between it
-/// and its neighbour.
-const VALUE_SEPARATOR_BYTES: i64 = 1;
-
-/// What one record costs beyond its values: the line break that ends it.
-const RECORD_TERMINATOR_BYTES: i64 = 2;
+/// What one record costs beyond the characters of its values: the framing the
+/// row is returned in, which does not grow with the values the record carries.
+const RECORD_FRAMING_BYTES: i64 = 10;
 
 /// One shape of result: how many values each record carries, and how many bytes
 /// of text each record's values carry — one entry per record, so records of
@@ -64,12 +55,12 @@ const SHAPES: &[Shape] = &[
         text_bytes_per_record: &[2],
     },
     Shape {
-        label: "one value more in the record, which costs three bytes more than its text",
+        label: "one value more in the record, which costs its text and no framing",
         values_per_record: 2,
         text_bytes_per_record: &[2],
     },
     Shape {
-        label: "one record more, which costs its own values and its line break",
+        label: "one record more, which costs its text and one framing",
         values_per_record: 2,
         text_bytes_per_record: &[2, 2],
     },
@@ -79,7 +70,7 @@ const SHAPES: &[Shape] = &[
         text_bytes_per_record: &[3, 9, 30],
     },
     Shape {
-        label: "a wide record, where every value carries its own delimiters",
+        label: "a wide record, which is framed like a narrow one",
         values_per_record: 8,
         text_bytes_per_record: &[8],
     },
@@ -89,7 +80,7 @@ const SHAPES: &[Shape] = &[
         text_bytes_per_record: &[1, 1, 1, 1, 1, 1, 1],
     },
     Shape {
-        label: "a value of no text at all, which still carries its delimiters",
+        label: "a value of no text at all, which costs nothing of its own",
         values_per_record: 2,
         text_bytes_per_record: &[0],
     },
@@ -148,9 +139,8 @@ async fn a_typical_round_trips_result_reports_the_bytes_its_records_carry() {
         .await;
     let described = wait_for_terminal(&emulator, "a round trip", &id).await;
 
-    // `7`, `bracket`, `3.75` (3 + 9 + 6) and `118`, `coupling`, `240.05`
-    // (5 + 10 + 8), each record carrying its two separators and its line break:
-    // 22 bytes and 27.
+    // `7`, `bracket`, `3.75` (12 bytes of text) and `118`, `coupling`, `240.05`
+    // (17), each record carrying its framing: 22 bytes and 27.
     let expected = 49;
     assert_eq!(
         number(&described, "ResultSize"),
@@ -167,10 +157,7 @@ async fn a_typical_round_trips_result_reports_the_bytes_its_records_carry() {
         .map(|record| {
             let values = record.as_array().cloned().unwrap_or_default();
             let text: i64 = values.iter().map(served_text_bytes).sum();
-            text + i64::try_from(values.len()).unwrap_or(0) * VALUE_DELIMITER_BYTES
-                + i64::try_from(values.len().saturating_sub(1)).unwrap_or(0)
-                    * VALUE_SEPARATOR_BYTES
-                + RECORD_TERMINATOR_BYTES
+            text + RECORD_FRAMING_BYTES
         })
         .sum();
     assert_eq!(
@@ -222,18 +209,13 @@ fn width_of(record_bytes: usize, values: usize, position: usize) -> usize {
     }
 }
 
-/// The closed form, applied to one shape.
+/// The closed form, applied to one shape: per record its framing and the bytes
+/// of text its values carry.
 fn expected_size(shape: &Shape) -> i64 {
-    let values = i64::try_from(shape.values_per_record).unwrap_or(0);
     shape
         .text_bytes_per_record
         .iter()
-        .map(|bytes| {
-            i64::try_from(*bytes).unwrap_or(0)
-                + values * VALUE_DELIMITER_BYTES
-                + (values - 1) * VALUE_SEPARATOR_BYTES
-                + RECORD_TERMINATOR_BYTES
-        })
+        .map(|bytes| i64::try_from(*bytes).unwrap_or(0) + RECORD_FRAMING_BYTES)
         .sum()
 }
 
