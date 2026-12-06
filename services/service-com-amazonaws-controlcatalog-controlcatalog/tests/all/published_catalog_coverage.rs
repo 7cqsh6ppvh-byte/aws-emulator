@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use crate::control_catalog::{by_arn, drain, strings, Emulator};
+use crate::control_catalog::{by_arn, catalog_arn, drain, strings, Emulator};
 
 /// The AWS Config implementation type, as the catalog spells it.
 const CONFIG_RULE: &str = "AWS::Config::ConfigRule";
@@ -1670,4 +1670,264 @@ async fn a_published_designator_resolves_to_one_control_through_the_catalog_walk
             owners.get(*designator)
         );
     }
+}
+
+/// One control the catalog publishes over an AWS Config managed rule that governs a load
+/// balancer.
+///
+/// Source: the catalog's own published content for that control — the implementing rule's
+/// identifier (what `Implementation.Identifier` reports and an `Implementations.Identifiers`
+/// filter names), the `CONFIG.ELASTICLOADBALANCING.…` designator it is published under, the
+/// opaque identifier its published ARN carries, the resource types it governs and the
+/// parameter requirement its published parameter list summarises
+/// (`smithy_query(query="shape", shape="ControlSummary",
+/// model_path="services/service-com-amazonaws-controlcatalog-controlcatalog/smithy-model/com-amazonaws-controlcatalog-controlcatalog.json")`).
+struct PublishedLoadBalancerControl {
+    rule: &'static str,
+    designator: &'static str,
+    identifier: &'static str,
+    /// The instant the catalog publishes as the control's release time, in seconds since
+    /// the Unix epoch: a property of the CONTROL, so controls the catalog released together
+    /// carry one instant.
+    release_time: i64,
+    governed_resources: &'static [&'static str],
+    parameter_requirement_summary: &'static str,
+}
+
+/// Every control the catalog publishes over the AWS Config managed rules that govern
+/// Elastic Load Balancing — the whole published family, not the one row a recorded page
+/// named.
+///
+/// The rows differ along what the rule below generalises over: the designator number the
+/// catalog publishes the control under (1 through 16, so the family is not a contiguous
+/// block), the load balancer generation the rule governs (Classic, Application / Network,
+/// and one control governing both), governed-resource lists of one and of two types, the
+/// length of the opaque identifier (24 and 25 characters), both parameter requirements a
+/// Config-implemented control can summarise, and controls whose published release instant
+/// this catalog records against one whose instant it does not.
+const PUBLISHED_LOAD_BALANCER_CONTROLS: &[PublishedLoadBalancerControl] = &[
+    PublishedLoadBalancerControl {
+        rule: "ALB_WAF_ENABLED",
+        designator: "CONFIG.ELASTICLOADBALANCING.DT.1",
+        identifier: "cbjkljv39xm9pnuitpntsm4xd",
+        release_time: 1_594_166_400,
+        governed_resources: &["AWS::ElasticLoadBalancingV2::LoadBalancer"],
+        parameter_requirement_summary: "OPTIONAL",
+    },
+    PublishedLoadBalancerControl {
+        rule: "ELBV2_ACM_CERTIFICATE_REQUIRED",
+        designator: "CONFIG.ELASTICLOADBALANCING.DT.3",
+        identifier: "aazzef7lptl5umta6690p6u5c",
+        release_time: 1_594_771_200,
+        governed_resources: &["AWS::ElasticLoadBalancingV2::LoadBalancer"],
+        parameter_requirement_summary: "OPTIONAL",
+    },
+    PublishedLoadBalancerControl {
+        rule: "ALB_HTTP_DROP_INVALID_HEADER_ENABLED",
+        designator: "CONFIG.ELASTICLOADBALANCING.DT.5",
+        identifier: "3zmcr7k70jd9p67y5h1gksa26",
+        release_time: 1_594_166_400,
+        governed_resources: &["AWS::ElasticLoadBalancingV2::LoadBalancer"],
+        parameter_requirement_summary: "NONE",
+    },
+    PublishedLoadBalancerControl {
+        rule: "ALB_HTTP_TO_HTTPS_REDIRECTION_CHECK",
+        designator: "CONFIG.ELASTICLOADBALANCING.DT.8",
+        identifier: "al4qqb9eufjozqgn8bbxxwg1p",
+        release_time: 1_559_520_000,
+        governed_resources: &["AWS::ElasticLoadBalancingV2::LoadBalancer"],
+        parameter_requirement_summary: "NONE",
+    },
+    PublishedLoadBalancerControl {
+        rule: "ELB_LOGGING_ENABLED",
+        designator: "CONFIG.ELASTICLOADBALANCING.DT.12",
+        identifier: "8abhdcvu10syqrdyfgr2300px",
+        release_time: 1_534_896_000,
+        governed_resources: &[
+            "AWS::ElasticLoadBalancing::LoadBalancer",
+            "AWS::ElasticLoadBalancingV2::LoadBalancer",
+        ],
+        parameter_requirement_summary: "OPTIONAL",
+    },
+    PublishedLoadBalancerControl {
+        rule: "ELB_TLS_HTTPS_LISTENERS_ONLY",
+        designator: "CONFIG.ELASTICLOADBALANCING.DT.16",
+        identifier: "7laz29268m0wkplaj7z2fxxl",
+        release_time: 1_594_166_400,
+        governed_resources: &["AWS::ElasticLoadBalancing::LoadBalancer"],
+        parameter_requirement_summary: "NONE",
+    },
+];
+
+/// The published control set a filter selects is enumerated WHOLE by the page walk: for
+/// every control the catalog publishes over the AWS Config managed rules that govern a load
+/// balancer, the `AWS::Config::ConfigRule` walk carries it under its published identity at
+/// every page size, the `Identifiers` filter selects the same one control, the unfiltered
+/// walk holds it too, and `GetControl` reads it back by the published ARN with the same
+/// record. No page position of the walk is left unfilled and no published control is absent
+/// from it.
+#[tokio::test]
+async fn the_published_load_balancer_control_family_is_enumerated_whole() {
+    let emulator = Emulator::new();
+    let unfiltered = catalog(&emulator).await;
+
+    for page_size in PAGE_SIZES {
+        let walked = drain(
+            &emulator,
+            "/list-controls",
+            "Controls",
+            page_size,
+            &type_filter(CONFIG_RULE),
+        )
+        .await;
+
+        for row in PUBLISHED_LOAD_BALANCER_CONTROLS {
+            let case = format!("{} at page size {page_size:?}", row.rule);
+            let expected_arn = catalog_arn(row.identifier);
+            let carried: Vec<&Value> = walked
+                .iter()
+                .filter(|control| control["Arn"].as_str() == Some(expected_arn.as_str()))
+                .collect();
+            assert_eq!(
+                carried.len(),
+                1,
+                "case {case}: expected the {CONFIG_RULE} walk to carry {expected_arn} once, \
+                 got {carried:?} among its {} control(s)",
+                walked.len()
+            );
+            let control = carried[0];
+
+            assert_eq!(
+                (
+                    control["Implementation"]["Type"].as_str(),
+                    control["Implementation"]["Identifier"].as_str(),
+                ),
+                (Some(CONFIG_RULE), Some(row.rule)),
+                "case {case}: expected the implementing surface {CONFIG_RULE}/{}, got {:?}",
+                row.rule,
+                control["Implementation"]
+            );
+            assert_eq!(
+                strings(control, "Aliases"),
+                [row.designator],
+                "case {case}: expected the published designator {}, got {:?}",
+                row.designator,
+                strings(control, "Aliases")
+            );
+            assert_eq!(
+                strings(control, "GovernedResources"),
+                row.governed_resources,
+                "case {case}: expected the governed resource types {:?}, got {:?}",
+                row.governed_resources,
+                strings(control, "GovernedResources")
+            );
+            assert_eq!(
+                strings(control, "GovernedProviders"),
+                ["AWS"],
+                "case {case}: expected the governing provider AWS, got {:?}",
+                strings(control, "GovernedProviders")
+            );
+            assert_eq!(
+                control["CreateTime"].as_f64(),
+                Some(row.release_time as f64),
+                "case {case}: expected the published release instant {}, got {:?}",
+                row.release_time,
+                control["CreateTime"]
+            );
+            assert_eq!(
+                control["ParameterRequirementSummary"].as_str(),
+                Some(row.parameter_requirement_summary),
+                "case {case}: expected the parameter requirement {}, got {:?}",
+                row.parameter_requirement_summary,
+                control["ParameterRequirementSummary"]
+            );
+            assert!(
+                unfiltered.contains_key(&expected_arn),
+                "case {case}: the unfiltered walk must publish {expected_arn} too"
+            );
+        }
+    }
+
+    // What a client does with what it walked: narrow to the one rule, then read the
+    // control back by the ARN the page carried.
+    for row in PUBLISHED_LOAD_BALANCER_CONTROLS {
+        let case = row.rule;
+        let expected_arn = catalog_arn(row.identifier);
+        let selected = drain(
+            &emulator,
+            "/list-controls",
+            "Controls",
+            Some(1),
+            &identifier_filter(row.rule),
+        )
+        .await;
+        let selected = by_arn(selected);
+        assert_eq!(
+            selected
+                .iter()
+                .map(|control| control["Arn"].as_str().unwrap_or_default())
+                .collect::<Vec<&str>>(),
+            vec![expected_arn.as_str()],
+            "case {case}: expected the Identifiers filter to select the one published \
+             control, got {selected:?}"
+        );
+
+        let read_back = emulator
+            .ok("/get-control", &format!(r#"{{"ControlArn":"{expected_arn}"}}"#))
+            .await;
+        for member in ["Arn", "Name", "Description", "Severity", "CreateTime"] {
+            assert_eq!(
+                read_back[member], selected[0][member],
+                "case {case}: GetControl and ListControls must report one {member}, got \
+                 {:?} and {:?}",
+                read_back[member], selected[0][member]
+            );
+        }
+    }
+
+    // The rows have to span what the rule generalises over for the assertions above not to
+    // be read off one shape of published control.
+    let generations: BTreeSet<&str> = PUBLISHED_LOAD_BALANCER_CONTROLS
+        .iter()
+        .flat_map(|row| row.governed_resources.iter().copied())
+        .collect();
+    let summaries: BTreeSet<&str> = PUBLISHED_LOAD_BALANCER_CONTROLS
+        .iter()
+        .map(|row| row.parameter_requirement_summary)
+        .collect();
+    let identifier_lengths: BTreeSet<usize> = PUBLISHED_LOAD_BALANCER_CONTROLS
+        .iter()
+        .map(|row| row.identifier.chars().count())
+        .collect();
+    let release_instants: BTreeSet<i64> = PUBLISHED_LOAD_BALANCER_CONTROLS
+        .iter()
+        .map(|row| row.release_time)
+        .collect();
+    assert_eq!(
+        generations.len(),
+        2,
+        "case table: the rows must span both load balancer resource types, saw \
+         {generations:?}"
+    );
+    assert_eq!(
+        summaries.len(),
+        2,
+        "case table: the rows must span both parameter requirements a Config-implemented \
+         control summarises, saw {summaries:?}"
+    );
+    assert!(
+        identifier_lengths.len() >= 2,
+        "case table: the rows must span the published identifier lengths the catalog \
+         serves, saw {identifier_lengths:?}"
+    );
+    assert!(
+        release_instants.len() < PUBLISHED_LOAD_BALANCER_CONTROLS.len(),
+        "case table: the rows must include controls the catalog released together, which \
+         therefore carry one instant, saw {release_instants:?}"
+    );
+    assert!(
+        release_instants.len() >= 3,
+        "case table: the rows must span more than one published release, saw \
+         {release_instants:?}"
+    );
 }

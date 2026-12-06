@@ -716,6 +716,40 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
         implements: "intrusion-detection-deployment",
         frameworks: NO_FRAMEWORK_ITEMS,
     },
+    ControlSeed {
+        slug: "alb-http-drop-invalid-header-enabled",
+        // The implementing rule's own published text, kept as the rule publishes it —
+        // including the "Checks if rule evaluates" opening the rule was published with —
+        // and followed by the rule's own compliance criterion, which names the load
+        // balancer attribute the rule reads.
+        name: "Checks if rule evaluates AWS Application Load Balancers (ALB) to ensure \
+               they are configured to drop http headers",
+        description: "Checks if rule evaluates AWS Application Load Balancers (ALB) to \
+                      ensure they are configured to drop http headers. The rule is \
+                      NON_COMPLIANT if the value of \
+                      routing.http.drop_invalid_header_fields.enabled is set to false.",
+        behavior: DETECTIVE,
+        severity: MEDIUM,
+        implementation_type: CONFIG_RULE,
+        implementation_identifier: Some("ALB_HTTP_DROP_INVALID_HEADER_ENABLED"),
+        control_tower_identifier: None,
+        // The catalog publishes this control as the fifth of its detective controls over
+        // Elastic Load Balancing, beside `CONFIG.ELASTICLOADBALANCING.DT.1` over the web
+        // ACL on a load balancer and `CONFIG.ELASTICLOADBALANCING.DT.8` over its HTTP
+        // listeners.
+        designators: &["CONFIG.ELASTICLOADBALANCING.DT.5"],
+        scope: REGIONAL,
+        deployable_regions: GENERALLY_AVAILABLE_REGIONS,
+        parameters: NO_PARAMETERS,
+        governed_resources: &["AWS::ElasticLoadBalancingV2::LoadBalancer"],
+        governed_providers: AWS,
+        // Dropping a malformed HTTP header at the load balancer stops a request the
+        // application behind it would otherwise have to interpret, which is the objective
+        // the catalog's other control over how a load balancer handles the requests
+        // reaching it implements as well.
+        implements: "intrusion-detection-deployment",
+        frameworks: NO_FRAMEWORK_ITEMS,
+    },
 ];
 
 /// The published catalog record of every control in this file that this catalog records
@@ -784,6 +818,15 @@ pub(super) const PUBLISHED_CONFIG_RULE_CATALOG_RECORDS: &[PublishedCatalogRecord
     PublishedCatalogRecord {
         slug: "alb-waf-enabled",
         identifier: "cbjkljv39xm9pnuitpntsm4xd",
+        release_time: Some(1_594_166_400),
+    },
+    // The opaque identifier the catalog publishes this control's ARN under, and the
+    // instant it dates the control's release at — the same instant it dates the control
+    // over the web ACL on a load balancer and the one over Classic Load Balancer listeners
+    // with (see `super::PUBLISHED_CATALOG_RECORDS`): one release, one instant.
+    PublishedCatalogRecord {
+        slug: "alb-http-drop-invalid-header-enabled",
+        identifier: "3zmcr7k70jd9p67y5h1gksa26",
         release_time: Some(1_594_166_400),
     },
     // Released together with the control over API Gateway stage SSL certificates above,
