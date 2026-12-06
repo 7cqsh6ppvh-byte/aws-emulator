@@ -278,8 +278,8 @@ const VIRTUAL_MACHINE_ID_DIGITS: usize = 16;
 ///
 /// It is `ResourceNotFoundException$ErrorCode` — "a description of which resource wasn't
 /// found" (`smithy_query(query="shape",shape="ResourceNotFoundException")`) — for EVERY
-/// operation of this service that resolves an ARN, including one whose own `errors` list
-/// declares that shape nowhere: `AssociateGatewayToServer` models only `ConflictException`
+/// operation of this service that resolves a hypervisor, including one whose own `errors`
+/// list declares that shape nowhere: `AssociateGatewayToServer` models only `ConflictException`
 /// beside this service's common errors
 /// (`smithy_query(query="operation",operation="AssociateGatewayToServer")`) and carries
 /// this condition in that shape all the same, widening its error enum to reach it, because
@@ -296,8 +296,15 @@ pub const HYPERVISOR_NOT_FOUND_MESSAGE: &str = "The hypervisor is not found.";
 ///
 /// Read like [`HYPERVISOR_NOT_FOUND`]: it is `ResourceNotFoundException$ErrorCode` — "a
 /// description of which resource wasn't found" — for every operation of this service that
-/// resolves an ARN, the one whose model declares that shape nowhere included, so one
-/// condition is named one way and answered in one shape.
+/// resolves a gateway ARN in order to READ, WRITE or act on the gateway it names, the one
+/// whose model declares that shape nowhere included, so one condition is named one way and
+/// answered in one shape.
+///
+/// An operation that resolves such an ARN as one PARAMETER of something the caller asked
+/// this service to judge, rather than as the resource the call is about, refuses the whole
+/// request instead ([`invalid_request_parameters`], stated at [`INVALID_PARAMETER`]) — so
+/// this is the answer of the operations that act on the gateway, not of every member that
+/// carries a gateway ARN.
 pub const GATEWAY_NOT_FOUND: &str = "GatewayNotFound";
 
 /// See [`GATEWAY_NOT_FOUND`]: the sentence AWS states for that refusal, entirely fixed
@@ -330,6 +337,13 @@ pub const VIRTUAL_MACHINE_NOT_FOUND_MESSAGE: &str = "The virtual machine is not 
 /// answers it with the common `ValidationException` and this code rather than resolving the
 /// ARN. `ValidationException$ErrorCode` is documented "A description of what caused the
 /// validation error" (`smithy_query(query="shape",shape="ValidationException")`).
+///
+/// That `GatewayArn` is the only member of this service carried as a parameter of something
+/// the caller asked it to judge, so this is the one condition answered this way and
+/// [`MissingResource::Gateway`] is the answer everywhere a gateway ARN names the resource
+/// the call is about. The refusal itself is composed in one place
+/// ([`invalid_request_parameters`]), and `tests/all/gateway_arn_refusal_depends_on_what_it_names.rs`
+/// pins both halves against each other.
 pub const INVALID_PARAMETER: &str = "InvalidParameter";
 
 /// See [`INVALID_PARAMETER`]: the sentence AWS states for that refusal, entirely fixed
@@ -3493,9 +3507,13 @@ pub enum MissingResource {
     PropertyMappings,
     /// A `gateway/<id>` ARN with no gateway behind it.
     ///
-    /// Named directly by every operation that resolves a gateway; the tagging operations,
-    /// which take any of this service's resources in one member, reach it through the kind
-    /// their `ResourceARN` named ([`MintedResource::missing`]).
+    /// Named directly by every operation that resolves a gateway in order to read, write or
+    /// act on it; the tagging operations, which take any of this service's resources in one
+    /// member, reach it through the kind their `ResourceARN` named
+    /// ([`MintedResource::missing`]). An operation whose `GatewayArn` is one parameter of
+    /// something it was asked to judge instead refuses the whole request
+    /// ([`invalid_request_parameters`]), so it never reaches this arm — the reason is
+    /// written out at [`INVALID_PARAMETER`].
     Gateway,
     /// A `vm/<id>` ARN naming no virtual machine this service reports, reached the same
     /// two ways [`Self::Gateway`] is.
@@ -3558,6 +3576,34 @@ impl MissingResource {
             self.status(),
         )
     }
+}
+
+/// How this service refuses a request whose PARAMETERS it will not act on: the common
+/// `ValidationException` carrying [`INVALID_PARAMETER`] and the fixed sentence
+/// [`INVALID_PARAMETER_MESSAGE`] states, at the 400 that shape's `@httpError` declares.
+///
+/// The one place that refusal is composed, as [`MissingResource::refusal`] is the one place
+/// a missing resource's is and [`resolve_resource_arn`] the one place an unidentifiable
+/// ARN's is — so the condition has a single home here rather than a branch written out in
+/// the handler that reaches it. It is reached where a resource ARN the request carries is
+/// one PARAMETER of something the caller asked this service to judge rather than the
+/// resource the call is about: an ARN of that kind resolving to no record makes the REQUEST
+/// one this service will not act on. Every operation that resolves an ARN in order to read,
+/// write or act on the record it names answers a missing resource instead
+/// ([`MissingResource`]), which is the answer across this service.
+///
+/// The sentence states no member and echoes no value, so nothing of the request comes back
+/// in it.
+///
+/// `into_modeled` is the caller's own `ValidationException` variant — each operation has its
+/// own generated error enum, which is the only part of the refusal that is per operation.
+pub fn invalid_request_parameters<E>(
+    into_modeled: impl FnOnce(ValidationException) -> E,
+) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::Modeled(into_modeled(ValidationException {
+        error_code: Some(INVALID_PARAMETER.to_string()),
+        message: Some(INVALID_PARAMETER_MESSAGE.to_string()),
+    }))
 }
 
 /// One `[a-zA-Z-0-9]+` ARN segment, as the modelled `GatewayArn` pattern spells it.

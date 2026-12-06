@@ -31,8 +31,9 @@
 //!
 //! The two lookups are refused in two different ways, because they are two different
 //! conditions: a `GatewayArn` naming no gateway makes the configuration under test an
-//! invalid REQUEST (`ValidationException` with [`crate::state::INVALID_PARAMETER`]),
-//! while a `Host` no record of this service names is the missing HYPERVISOR this service
+//! invalid REQUEST (`ValidationException` with [`crate::state::INVALID_PARAMETER`],
+//! composed by [`crate::state::invalid_request_parameters`]), while a `Host` no record of
+//! this service names is the missing HYPERVISOR this service
 //! refuses one way everywhere ([`crate::state::MissingResource::Hypervisor`]). Before
 //! either, a `GatewayArn` that identifies no gateway of this endpoint at all — of another
 //! region, or of another resource type — is refused as the invalid resource identifier it
@@ -224,17 +225,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // host and the credentials together — so a `GatewayArn` that names no gateway
         // makes the request itself one this service will not act on rather than naming a
         // resource the caller asked to read: it is refused with the common
-        // `ValidationException` and `crate::state::INVALID_PARAMETER`, not through
-        // `crate::state::MissingResource`. The sentence states no member and echoes no
-        // value, so nothing of the request comes back in it.
+        // `ValidationException` and `crate::state::INVALID_PARAMETER` through the one
+        // constructor for that condition (`crate::state::invalid_request_parameters`), not
+        // through `crate::state::MissingResource`. The sentence states no member and echoes
+        // no value, so nothing of the request comes back in it.
         if store.gateway(&input.gateway_arn).is_none() {
-            return Err(TestHypervisorConfigurationErrorModeled::ValidationException(
-                ValidationException {
-                    error_code: Some(crate::state::INVALID_PARAMETER.to_string()),
-                    message: Some(crate::state::INVALID_PARAMETER_MESSAGE.to_string()),
-                },
-            )
-            .into());
+            return Err(crate::state::invalid_request_parameters(
+                TestHypervisorConfigurationErrorModeled::ValidationException,
+            ));
         }
 
         // The hypervisor this test is to reach is named by its HOST and not by an ARN, so
