@@ -332,15 +332,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .iter()
             .map(entry_defect)
             .collect();
-        // A call that has NO message to compose is settled on its entries alone, and that
+
+        // Every mailbox this CALL asks SES to mail, in the order the request states them,
+        // read BEFORE the store is locked. Every entry whose destination NAMES mailboxes
+        // contributes them ([`entry_addresses_mailboxes`]) — a destination over the ceiling
+        // on one message's recipients included, since the mailboxes it names are mailboxes
+        // the call asks SES to mail whether or not one message may carry that many of them.
+        // They are weighed TOGETHER, as one call's addresses, by the verification check
+        // below, which is a gate on the CALL rather than on any one destination.
+        //
+        // BOUNDED at [`MAX_RECIPIENTS_WEIGHED_PER_CALL`] addresses, which is what a call SES
+        // would compose every message of can address at all, so no request makes the check
+        // walk, or the refusal name, more mailboxes than that.
+        let call_recipients: Vec<String> = input
+            .bulk_email_entries
+            .iter()
+            .filter(|entry| entry_addresses_mailboxes(entry))
+            .flat_map(|entry| {
+                crate::state::send_validation::destination_recipients(&entry.destination)
+                    .into_iter()
+                    .map(|recipient| recipient.to_string())
+                    .take(MAX_RECIPIENTS_WEIGHED_PER_CALL)
+            })
+            .take(MAX_RECIPIENTS_WEIGHED_PER_CALL)
+            .collect();
+
+        // A call that asks SES to mail NOBODY is settled on its entries alone, and that
         // settlement is the operation's 200 with one result per entry: `BulkEmailEntryResults`
-        // is required, so a request whose every entry carries a defect of its own has already
-        // been answered in full by those results. Nothing of the ACCOUNT is weighed for it —
-        // not the sending switch, not the configuration set or the template the request names,
-        // not the identity it would have sent from — because there is no message for any of
-        // them to apply to: an entry addressing nobody has nothing composed, handed to no
-        // identity and rendered from no template.
-        if entry_defects.iter().all(Option::is_some) {
+        // is required, so a request every entry of which names no mailbox at all — a
+        // destination addressing nobody, or one whose recipients name no mailbox — has
+        // already been answered in full by those results. Nothing of the ACCOUNT is weighed
+        // for it — not the sending switch, not the configuration set or the template the
+        // request names, not the identity it would have sent from — because there is no
+        // message for any of them to apply to: an entry addressing nobody has nothing
+        // composed, handed to no identity and rendered from no template. A call that DOES
+        // name mailboxes is weighed whole below, whatever its entries' own results will
+        // report.
+        if call_recipients.is_empty() && entry_defects.iter().all(Option::is_some) {
             return Ok(SendBulkEmailOutput {
                 bulk_email_entry_results: entry_defects
                     .into_iter()
@@ -361,25 +389,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // with no message to compose at all was already settled on its entries above, so
         // nothing is read for one.
         validate_entry_members(&input)?;
-
-        // Every mailbox this CALL would be mailed to, read BEFORE the store is locked and
-        // BOUNDED by what the request may send: only an entry that has a message to compose
-        // addresses anybody — an entry whose destination was already reported
-        // INVALID_PARAMETER addresses nobody this call sends to — so the list holds at most
-        // `MAX_DESTINATIONS_PER_REQUEST` entries times `MAX_RECIPIENTS_PER_MESSAGE`
-        // recipients. They are weighed TOGETHER, as one call's addresses, by the
-        // verification check below.
-        let call_recipients: Vec<String> = input
-            .bulk_email_entries
-            .iter()
-            .zip(&entry_defects)
-            .filter(|(_, defect)| defect.is_none())
-            .flat_map(|(entry, _)| {
-                crate::state::send_validation::destination_recipients(&entry.destination)
-                    .into_iter()
-                    .map(|recipient| recipient.to_string())
-            })
-            .collect();
 
         let now = ::std::time::SystemTime::now();
 
@@ -726,6 +735,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// type") to this operation, so a request past it is refused with that rather than
 /// composing a message per entry without end.
 const MAX_DESTINATIONS_PER_REQUEST: usize = 50;
+
+/// Mailboxes of ONE call the verification check weighs, which is what a call SES would
+/// compose every message of can address at all: the destinations one call may carry
+/// ([`MAX_DESTINATIONS_PER_REQUEST`]) times the recipients one message may address
+/// ([`crate::state::send_validation::MAX_RECIPIENTS_PER_MESSAGE`]).
+///
+/// A destination past the per-message ceiling has its mailboxes weighed by the call's gate
+/// like any other, but a REQUEST cannot make that gate walk — or its refusal name — more
+/// mailboxes than a servable call addresses: every message past this bound is one SES would
+/// refuse for its own recipient count anyway, so what the check decides is settled inside
+/// it, while the work one request can ask of the store every other request shares stays
+/// bounded by the service's own limits rather than by the size of the request body.
+const MAX_RECIPIENTS_WEIGHED_PER_CALL: usize =
+    MAX_DESTINATIONS_PER_REQUEST * crate::state::send_validation::MAX_RECIPIENTS_PER_MESSAGE;
 
 /// `BulkEmailStatus`'s value for an entry SES took: "SUCCESS: Amazon SES accepted the
 /// message, and will attempt to deliver it to the recipients" (the model's own value set
@@ -1173,10 +1196,15 @@ fn validate_tags(input: &SendBulkEmailInput) -> Result<(), SendBulkEmailError> {
 /// ([`crate::state::send_validation`]): the recipients it addresses, how many of them one
 /// message may carry, and each of their addresses.
 ///
-/// This is also what decides whether the call has a message to compose AT ALL: an entry with
-/// a defect here addresses nobody, so a call whose every entry has one composes nothing, and
-/// is settled on these results alone (the handler) — no identity, no template and no
-/// configuration set is weighed for a message that does not exist.
+/// This is read per entry wherever a defect belongs to ONE destination. Whether the call's
+/// own gates weigh that destination's recipients is a different reading
+/// ([`entry_addresses_mailboxes`]): the ceiling on how many recipients one message may
+/// carry is a quota on that message, so the mailboxes an entry over it names are still
+/// mailboxes the call asks SES to mail, and the call's verification check weighs them. What
+/// decides whether the call has a message to compose AT ALL is whether any entry names a
+/// mailbox: a call whose every entry names none composes nothing and is settled on these
+/// results alone (the handler) — no identity, no template and no configuration set is
+/// weighed for a message that does not exist.
 fn entry_defect(entry: &BulkEmailEntry) -> Option<String> {
     let recipients = crate::state::send_validation::destination_recipients(&entry.destination);
     if recipients.is_empty() {
@@ -1186,6 +1214,22 @@ fn entry_defect(entry: &BulkEmailEntry) -> Option<String> {
         return Some(crate::state::send_validation::too_many_recipients());
     }
     crate::state::send_validation::recipient_set_defect(&recipients)
+}
+
+/// Whether this entry's destination names mailboxes SES is asked to mail at all.
+///
+/// A destination addressing nobody names none, and so does one whose recipients name no
+/// mailbox ([`crate::state::send_validation::recipient_set_defect`]): there is no address
+/// for the call's verification check to weigh and nothing for the call's gates to apply to.
+/// Every other destination names mailboxes — one naming more of them than a single message
+/// may carry included, since that ceiling is a quota on the message rather than a statement
+/// that the addresses are not mailboxes — so the identities of those mailboxes are weighed
+/// with the rest of the CALL's (the handler), and the entry's own defect is what its result
+/// reports once the call has passed its gates.
+fn entry_addresses_mailboxes(entry: &BulkEmailEntry) -> bool {
+    let recipients = crate::state::send_validation::destination_recipients(&entry.destination);
+    !recipients.is_empty()
+        && crate::state::send_validation::recipient_set_defect(&recipients).is_none()
 }
 
 /// Refuse the request with this operation's input error: "The input you provided is

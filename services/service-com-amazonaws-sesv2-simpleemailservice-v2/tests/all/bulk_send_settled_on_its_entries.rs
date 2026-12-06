@@ -5,14 +5,18 @@
 //! The rule these cases pin: `SendBulkEmailOutput$BulkEmailEntryResults` is a REQUIRED
 //! member, which is the operation's partial-success contract — a defect in one entry's own
 //! destination is reported as that entry's `BulkEmailEntryResult` rather than as a failure of
-//! the call. So a request whose EVERY entry carries such a defect composes no message at all
-//! and is settled on those entries alone: the answer is the 200 whose results carry each
-//! entry's own `INVALID_PARAMETER` and its error, and nothing of the ACCOUNT is weighed for
-//! it — not its sending switch, not the configuration set or the template the request names,
-//! and not the identity it would have sent from — because there is no message for any of
-//! those to apply to — and neither is what an entry states for its OWN message beyond its
-//! destination, its `ReplacementHeaders` and `ReplacementTags`, which are read for a call
-//! that has a message to compose.
+//! the call. So a request whose EVERY entry NAMES NO MAILBOX — a destination addressing
+//! nobody, or one whose recipients name no mailbox — asks Amazon SES to mail nobody: it
+//! composes no message at all and is settled on those entries alone. The answer is the 200
+//! whose results carry each entry's own `INVALID_PARAMETER` and its error, and nothing of the
+//! ACCOUNT is weighed for it — not its sending switch, not the configuration set or the
+//! template the request names, and not the identity it would have sent from — because there
+//! is no message for any of those to apply to — and neither is what an entry states for its
+//! OWN message beyond its destination, its `ReplacementHeaders` and `ReplacementTags`, which
+//! are read for a call that has a message to compose.
+//!
+//! A call whose entries DO name mailboxes is weighed whole, whatever each entry's own result
+//! will report, which is `bulk_send_call_gates_before_entry_ceiling.rs`.
 //!
 //! Each case therefore drives the same all-entries-defective request against an account that
 //! would refuse a REAL message: a sender it has not verified, a configuration set it does not
@@ -63,10 +67,6 @@ const ABSENT_TEMPLATE: &str = "no-such-template";
 
 /// The configuration set the account holds with its own sending switched off.
 const PAUSED_SET: &str = "paused-set";
-
-/// Recipients one message may address
-/// (`service_com_amazonaws_sesv2_simpleemailservice_v2::state::send_validation::MAX_RECIPIENTS_PER_MESSAGE`).
-const MAX_RECIPIENTS_PER_MESSAGE: usize = 50;
 
 /// One answered request: the status, the error shape when there was one, and the parsed body.
 struct Reply {
@@ -436,8 +436,8 @@ fn entry(to: &str) -> Value {
 }
 
 /// The rows: the entries differ along the SHAPE of the destination that addresses nobody, the
-/// NUMBER of entries, and the KIND of per-entry defect — a destination with no recipient, a
-/// recipient that names no mailbox, and more recipients than one message may address.
+/// NUMBER of entries, and the KIND of per-entry defect that names no mailbox — a destination
+/// with no recipient and a recipient that names no mailbox.
 const ENTRY_ROWS: &[Entries] = &[
     Entries {
         case: "one entry whose destination has no member at all",
@@ -479,21 +479,6 @@ const ENTRY_ROWS: &[Entries] = &[
         // `send_validation::address_defect`: a value carrying no `@` has no domain for the
         // mailbox it names.
         expected: || vec![("INVALID_PARAMETER", "Missing final '@domain'".to_string())],
-    },
-    Entries {
-        case: "one entry addressing one recipient more than a message may carry",
-        entries: || {
-            let addresses: Vec<String> = (0..=MAX_RECIPIENTS_PER_MESSAGE)
-                .map(|index| format!("reader-{index}@example.net"))
-                .collect();
-            vec![json!({"Destination": {"ToAddresses": addresses}})]
-        },
-        expected: || {
-            vec![(
-                "INVALID_PARAMETER",
-                format!("Recipient count exceeds {MAX_RECIPIENTS_PER_MESSAGE}."),
-            )]
-        },
     },
     Entries {
         // What an entry states for its OWN message — the headers it adds, the tags its

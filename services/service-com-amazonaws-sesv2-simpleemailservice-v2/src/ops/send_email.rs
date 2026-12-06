@@ -772,8 +772,12 @@ struct MessageParts {
 
 /// Which form carries the message, or the refusal for content that names no single one.
 ///
-/// Exactly one of `Simple`, `Raw` and `Template` carries the message; a request
-/// that sets none or several of them names no single message to send.
+/// `SendEmailRequest$Content` is "an object that contains the body of the message. You can
+/// send either a Simple message, Raw message, or a Templated message": exactly one of
+/// `Simple`, `Raw` and `Template` carries it. Content that carries NONE of them has not
+/// said what to send at all ([`NO_CONTENT`]), and content that carries several names no
+/// single message to send ([`AMBIGUOUS_CONTENT`]) — two different mistakes about the same
+/// member, so each is reported as what it is.
 fn content_form(content: &EmailContent) -> Result<ContentForm, SendEmailError> {
     match (
         content.simple.as_ref(),
@@ -783,11 +787,24 @@ fn content_form(content: &EmailContent) -> Result<ContentForm, SendEmailError> {
         (Some(_), None, None) => Ok(ContentForm::Simple),
         (None, Some(_), None) => Ok(ContentForm::Raw),
         (None, None, Some(_)) => Ok(ContentForm::Templated),
-        _ => Err(bad_request(
-            "Content must carry exactly one of Simple, Raw or Template.",
-        )),
+        (None, None, None) => Err(bad_request(NO_CONTENT)),
+        _ => Err(bad_request(AMBIGUOUS_CONTENT)),
     }
 }
+
+/// How SES refuses `Content` that carries no message at all — an object with none of
+/// `Simple`, `Raw` and `Template`.
+///
+/// Fixed text naming the member and nothing from the request: what is wrong is that the
+/// content was not stated, whatever else the request carries.
+const NO_CONTENT: &str = "Content must be provided.";
+
+/// How SES refuses `Content` that carries several of `Simple`, `Raw` and `Template` at once:
+/// the message is in ONE form, so content in two forms states no single content type to
+/// send. Fixed text stating that rule, echoing nothing of the request — and not the
+/// sentence content carrying no form at all is refused with ([`NO_CONTENT`]), since the two
+/// mistakes are reported as what each of them is.
+const AMBIGUOUS_CONTENT: &str = "Content must have a single content type.";
 
 /// What the REQUEST and the message CONTENT have to be for Amazon SES to look at the
 /// message at all, checked before anything the account holds is read.
@@ -1108,9 +1125,7 @@ fn request_content(
         }
         // Unreachable: the form was read from these same three members
         // ([`content_form`]), and nothing between the two reads changes the request.
-        _ => Err(bad_request(
-            "Content must carry exactly one of Simple, Raw or Template.",
-        )),
+        _ => Err(bad_request(AMBIGUOUS_CONTENT)),
     }
 }
 

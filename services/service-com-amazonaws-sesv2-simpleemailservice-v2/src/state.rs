@@ -1947,8 +1947,10 @@ impl ComAmazonawsSesv2SimpleemailserviceV2State {
     /// held in a SET, so the pass costs one store lookup per address and nothing more.
     ///
     /// The caller bounds how many addresses it hands over: a single send weighs at most the
-    /// recipients one message may address, and a bulk send the recipients of the entries it
-    /// has messages for.
+    /// recipients one message may address, and a bulk send at most the mailboxes a call it
+    /// could compose every message of addresses
+    /// (`crate::ops::send_bulk_email`), so neither the walk here nor the list a refusal
+    /// names grows with the size of a request body.
     pub fn unverified_send_identities(
         &self,
         region: &str,

@@ -1929,7 +1929,7 @@ async fn a_templated_send_that_names_no_renderable_template_is_refused() {
             }),
             400,
             "BadRequestException",
-            "Content must carry exactly one of Simple, Raw or Template.".to_string(),
+            "Content must have a single content type.".to_string(),
         ),
     ];
 
