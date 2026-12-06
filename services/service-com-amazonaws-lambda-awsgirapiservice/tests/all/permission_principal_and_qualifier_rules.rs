@@ -287,12 +287,10 @@ fn principal_cases() -> Vec<PrincipalCase> {
             expected: Some(json!({ "AWS": "arn:aws:iam::123456789012:role/invoker" })),
         },
         PrincipalCase {
-            case: "an assumed-role session ARN",
-            principal: "arn:aws:sts::123456789012:assumed-role/invoker/session",
+            case: "an IAM user ARN",
+            principal: "arn:aws:iam::123456789012:user/someone",
             admitted: true,
-            expected: Some(json!({
-                "AWS": "arn:aws:sts::123456789012:assumed-role/invoker/session"
-            })),
+            expected: Some(json!({ "AWS": "arn:aws:iam::123456789012:user/someone" })),
         },
         PrincipalCase {
             case: "a service identifier",
@@ -352,6 +350,12 @@ fn principal_cases() -> Vec<PrincipalCase> {
         PrincipalCase {
             case: "an IAM ARN of something that is not an identity",
             principal: "arn:aws:iam::123456789012:policy/invoker",
+            admitted: false,
+            expected: None,
+        },
+        PrincipalCase {
+            case: "an assumed-role session ARN, which names a temporary session",
+            principal: "arn:aws:sts::123456789012:assumed-role/invoker/session",
             admitted: false,
             expected: None,
         },

@@ -194,6 +194,10 @@ mod uri_value_coercion;
 /// an element has to satisfy; see the module's own header.
 mod validation;
 
+/// The LIST a clause about a collection member quotes, where the validating walk holds only a
+/// summary of its size; see the module's own header.
+mod submitted_collections;
+
 /// The largest single value ONE clause of this service's validation refusal quotes back.
 ///
 /// An AWS constraint message always quotes the value it refused in full, and the shared
@@ -717,6 +721,12 @@ fn stated_refusal<O: Operation>(
         walked,
         unapplied,
     );
+    // And a clause about a LIST member quotes the list the request carried, which the walk
+    // above rebuilds only from a list of SCALARS: a list of STRUCTURES is rendered here, so
+    // one clause does not state the member and the bound with no value at all
+    // ([`submitted_collections`]).
+    let violations =
+        submitted_collections::quoting_the_submitted_lists::<O>(protocol, req, violations);
     collections.extend(validation::submitted_maps(req, &violations));
     let stated = stated_violations(Some(O::NAME), &violations, &collections)?;
     Some((violations, stated))

@@ -172,7 +172,6 @@ pub fn runtime_modules() -> Vec<PackageModule> {
         ("botocore/response.py", BOTOCORE_RESPONSE_SOURCE),
         ("botocore/credentials.py", BOTOCORE_CREDENTIALS_SOURCE),
         ("botocore/awsrequest.py", BOTOCORE_AWSREQUEST_SOURCE),
-        ("botocore/auth.py", BOTOCORE_AUTH_SOURCE),
         ("botocore/session.py", BOTOCORE_SESSION_SOURCE),
         ("botocore/client.py", BOTOCORE_CLIENT_SOURCE),
         ("boto3/__init__.py", BOTO3_SOURCE),
@@ -193,7 +192,23 @@ pub fn runtime_modules() -> Vec<PackageModule> {
         path: path.to_string(),
         source: source.to_string(),
     })
+    .chain([PackageModule {
+        // The signer names the header the RUNTIME reads a requested signature off
+        // (`super::guest_http::SIGN_AS_HEADER`), so the two cannot drift into two spellings
+        // of one statement.
+        path: "botocore/auth.py".to_string(),
+        source: botocore_auth_source(),
+    }])
     .collect()
+}
+
+/// [`BOTOCORE_AUTH_SOURCE`] with the header the runtime reads a requested signature off
+/// written into it ([`super::guest_http::SIGN_AS_HEADER`]).
+fn botocore_auth_source() -> String {
+    BOTOCORE_AUTH_SOURCE.replace(
+        "__SIGN_AS_HEADER__",
+        super::guest_http::SIGN_AS_HEADER,
+    )
 }
 
 /// What the paginator of one operation of the service `service` names drives, as the document
@@ -769,10 +784,23 @@ class AWSRequest:
 /// `Authorization` header, because it has nothing to write one from. A handler that signs a
 /// request and sends it with an HTTP client reaches the service it addressed, signed; a
 /// handler that reads the header back finds the request as it left it.
+///
+/// WHERE it records it: in the request's own `context`, which botocore's signer writes too,
+/// AND in the one header the runtime reads such a statement off
+/// ([`super::guest_http::SIGN_AS_HEADER`], written in by [`botocore_auth_source`]) — because
+/// the headers are what an HTTP client carries to the runtime, and for the one address whose
+/// request is otherwise sent exactly as stated (a function URL, where whether the caller
+/// presented a credential IS the endpoint's decision) that statement is how a signed request
+/// is told from an unsigned one. The header is the host's own and never travels with the
+/// request.
 const BOTOCORE_AUTH_SOURCE: &str = r#"
 """Signing one request a handler built itself."""
 
 _SIGNING_CONTEXT = "emulator_signing"
+
+# The header the runtime reads a REQUESTED signature off: the service and the Region the
+# signer named. It is the runtime's own and never travels with the request.
+_SIGN_AS_HEADER = "__SIGN_AS_HEADER__"
 
 
 class BaseSigner:
@@ -804,6 +832,14 @@ class SigV4Auth(BaseSigner):
             "service": self.service_name,
             "region": self.region_name,
         }
+        # And on the request itself, where an HTTP client carries it to the runtime that
+        # signs it.
+        headers = getattr(request, "headers", None)
+        if headers is not None:
+            headers[_SIGN_AS_HEADER] = "%s %s" % (
+                self.service_name or "",
+                self.region_name or "",
+            )
         return request
 
 

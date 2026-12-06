@@ -548,8 +548,9 @@ struct PrincipalRow {
 }
 
 /// RULE: a statement `AddPermission` wrote authorizes exactly the callers its `Principal` element
-/// names — an assumed-role session by its own ARN and by the ARN of the role it is a session of —
-/// and nobody else, so a caller no statement names falls to IAM's default deny.
+/// names — an assumed-role session by the ARN of the role it is a session of, which is the
+/// principal a grant may name for it — and nobody else, so a caller no statement names falls to
+/// IAM's default deny.
 #[tokio::test]
 async fn a_statement_authorizes_exactly_the_principals_it_names() {
     let _stream = one_invocation_stream_at_a_time().await;
@@ -594,12 +595,6 @@ async fn a_statement_authorizes_exactly_the_principals_it_names() {
             who: Who::User,
             names: Names::Service,
             allowed: false,
-        },
-        PrincipalRow {
-            case: "a session named by the session ARN",
-            who: Who::Session,
-            names: Names::Caller,
-            allowed: true,
         },
         PrincipalRow {
             case: "a session named by the ARN of the role it is a session of",
@@ -989,6 +984,13 @@ async fn a_grant_authorizes_invocations_of_the_function_it_was_written_on() {
         };
         let statement_id = format!("resource-scope-{index}");
         let marker = format!("resource-scope-{index}");
+        // The principal a POLICY names this caller by: a user by its own ARN, and a session by
+        // the ARN of the ROLE it is a session of — a temporary session's own ARN is no
+        // principal a grant may name (`tests/all/permission_principal_identity_forms.rs`).
+        let granted_to = match row.who {
+            Who::User => caller.arn.clone(),
+            Who::Session => role_arn.clone(),
+        };
         let refusal = || {
             not_authorized(
                 &caller.arn,
@@ -1003,7 +1005,7 @@ async fn a_grant_authorizes_invocations_of_the_function_it_was_written_on() {
                 row.case,
                 row.granted.function(),
                 &statement_id,
-                &caller.arn,
+                &granted_to,
                 INVOKE_FUNCTION,
                 row.granted.qualifier(),
             )

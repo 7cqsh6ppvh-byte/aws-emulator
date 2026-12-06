@@ -417,6 +417,12 @@ class _MountEntry:
     def is_symlink(self):
         return False
 
+    def is_junction(self):
+        """Whether this entry is a junction, which a directory entry of these mounts never
+        is: a junction is a Windows reparse point, and the runtimes this emulator serves are
+        Linux, where `os.DirEntry.is_junction` answers False for every entry."""
+        return False
+
     def stat(self, *, follow_symlinks=True):
         kind = _mount_kind(self.path)
         if kind is None:

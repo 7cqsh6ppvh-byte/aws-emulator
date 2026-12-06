@@ -778,14 +778,14 @@ async fn function_policy_round_trips_every_principal_form() {
             expected_principal: json!({ "Service": "s3.amazonaws.com.cn" }),
             expected_condition: None,
         },
-        // An assumed-role session is an ARN, so it goes under `AWS` as given.
+        // An IAM role is an ARN, so it goes under `AWS` as given — a path'd one included.
         PermissionCase {
-            name: "assumed role principal",
-            statement_id: "session-invoke",
-            principal: "arn:aws:sts::000000000000:assumed-role/caller/session",
+            name: "path'd role principal",
+            statement_id: "pathed-role-invoke",
+            principal: "arn:aws:iam::000000000000:role/service-role/caller",
             extra: json!({}),
             expected_principal: json!({
-                "AWS": "arn:aws:sts::000000000000:assumed-role/caller/session"
+                "AWS": "arn:aws:iam::000000000000:role/service-role/caller"
             }),
             expected_condition: None,
         },

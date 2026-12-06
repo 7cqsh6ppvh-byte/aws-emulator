@@ -90,6 +90,7 @@ const HOST_OWNED_HEADERS: &[&str] = &[
     "expect",
     "upgrade",
     "proxy-authorization",
+    SIGN_AS_HEADER,
 ];
 
 /// The headers the host decides for a request the HANDLER signed itself
@@ -107,7 +108,42 @@ const CONNECTION_HEADERS: &[&str] = &[
     "expect",
     "upgrade",
     "proxy-authorization",
+    SIGN_AS_HEADER,
 ];
+
+/// The header a handler's own SIGNER states a request is to be SIGNED in, and which service
+/// and Region the signature is for.
+///
+/// A handler that signs a request through the SDK's signer holds no secret to sign WITH — the
+/// runtime signs it, out of the credential the invocation was given
+/// ([`super::aws_sdk_guest`]'s `botocore.auth`) — so what that signer leaves on the request is
+/// a STATEMENT that a signature was asked for, and this header is where it leaves it: the
+/// service name and the Region it named, separated by a space. It is the host's own
+/// ([`HOST_OWNED_HEADERS`], [`CONNECTION_HEADERS`]), so it never travels with the request.
+///
+/// What reads it is the one address whose request is otherwise sent EXACTLY AS STATED —
+/// a function URL ([`addressed_function_url`]), where whether the caller presented a
+/// credential is the whole decision the endpoint makes. Every other address is signed as the
+/// invocation's identity whether or not the handler asked, as it was before.
+pub(super) const SIGN_AS_HEADER: &str = "x-amz-emulator-sign-as";
+
+/// The service and Region the handler's own signer asked for a signature under
+/// ([`SIGN_AS_HEADER`]), or `None` for a request it asked no signature for.
+///
+/// A header carrying no service names nothing to sign for and is read as no request at all;
+/// an empty Region leaves the one the invocation was addressed to, exactly as an address
+/// naming none does.
+fn signature_asked_for(headers: &[(String, String)]) -> Option<(String, String)> {
+    headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(SIGN_AS_HEADER))
+        .and_then(|(_, value)| {
+            let stated = value.trim();
+            let (service, region) = stated.split_once(' ').unwrap_or((stated, ""));
+            (!service.is_empty())
+                .then(|| (service.to_string(), region.trim().to_string()))
+        })
+}
 
 /// The authentication scheme SigV4 presents a credential under in a request's own
 /// `Authorization` header, which is what a client that signs a request itself writes there.
@@ -282,7 +318,12 @@ pub async fn sent(sending: &Sending<'_>) -> Result<Answered, Refusal> {
             | super::runtime_api::Reached::Elsewhere => {}
         }
     }
-    let addressed = addressed(sending.url, sending.default_region)
+    let addressed = addressed_function_url(
+        sending.url,
+        sending.default_region,
+        signature_asked_for(sending.headers).as_ref(),
+    )
+    .or_else(|| addressed(sending.url, sending.default_region))
         .or_else(|| {
             addressed_resource_plane(sending.url, sending.published, sending.default_region)
         })
@@ -414,6 +455,74 @@ fn authority_and_target(url: &str) -> Option<(&str, String)> {
         format!("/{path}")
     };
     Some((authority, target))
+}
+
+/// WHERE a URL addressing a FUNCTION URL goes, or `None` for a URL that addresses none.
+///
+/// A function URL is a RESOURCE's own endpoint — "a dedicated HTTP(S) endpoint for your Lambda
+/// function" — and not a service's own endpoint, so what authenticates a caller there is what
+/// that caller PRESENTS: the endpoint's `AuthType` says whether it admits an unauthenticated
+/// one ("Set to `AWS_IAM` if you want to restrict access to authenticated users only ...
+/// `NONE` ... to bypass IAM authentication to create a public endpoint"), and a request
+/// carrying no credential is refused by the endpoint's own front door whoever sent it. A
+/// handler's HTTP client is one such caller, so the request is handed to the front door EXACTLY
+/// AS THE URL STATES IT ([`Addressed::sent_as_stated`]): a handler that signs for this endpoint
+/// itself is judged on the credential it signed with, and one that signs nothing reaches it
+/// unsigned and reads the same refusal a stock client reads.
+///
+/// Why it is read FIRST, ahead of every reading below: the two addressings an announced
+/// `FunctionUrl` takes would each otherwise be read as a SERVICE's address and have this host's
+/// own credential put on the request — the documented endpoint host sits in an AWS endpoint
+/// zone, whose `lambda-url` label the endpoint-prefix reading would take for a service's
+/// endpoint prefix ([`addressed`]), and the listener the core opens for one function URL is a
+/// published plane the register answers a signing name for ([`addressed_resource_plane`]).
+/// Either way an unsigned request would arrive AUTHENTICATED as the invocation's own identity,
+/// which is the one decision an `AWS_IAM` endpoint rests on.
+///
+/// WHICH addresses those are is the plane's OWN reading of them
+/// ([`crate::state::function_url::named_endpoint`]) — the two addressings a caller cannot write
+/// by accident, the documented endpoint host and the reserved local-endpoint path — so the
+/// endpoint that announced the address and this seam cannot disagree about which addresses are
+/// function URLs. The path-style addressing is not one of them, there or here: its first
+/// segment is a url id only because the store holds one under it, and this seam reads no store.
+/// `asked` is what the handler's own SIGNER asked for ([`signature_asked_for`]): a handler
+/// that signs through the SDK's signer holds no secret to sign with, so the runtime signs such
+/// a request as the invocation's identity, for the service and Region that signer named — and
+/// one that asked for no signature reaches the endpoint with none, which is the request AWS
+/// refuses.
+fn addressed_function_url(
+    url: &str,
+    default_region: &str,
+    asked: Option<&(String, String)>,
+) -> Option<Addressed> {
+    let (authority, target) = authority_and_target(url)?;
+    // The PATH alone, as the plane reads one: a query is no part of the address the two
+    // addressings are read off.
+    let path = target
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(target.as_str())
+        .to_string();
+    let addressed = crate::state::AddressedFunctionUrl {
+        host: Some(authority.to_string()),
+        path: &path,
+    };
+    crate::state::function_url::named_endpoint(&addressed)?;
+    let (signing_name, region) = match asked {
+        Some((service, region)) if !region.is_empty() => (service.clone(), region.clone()),
+        Some((service, _)) => (service.clone(), default_region.to_string()),
+        // Nothing of this request is signed by this seam, so it is scoped to no service:
+        // WHICH endpoint answers at the address is the front door's own to resolve, exactly as
+        // it is for the same request made from outside this process.
+        None => (String::new(), default_region.to_string()),
+    };
+    Some(Addressed {
+        signing_name,
+        host: authority.to_string(),
+        target,
+        region,
+        sent_as_stated: asked.is_none(),
+    })
 }
 
 /// WHERE a URL addressing a RESOURCE's own published listener goes, or `None` for one that
@@ -1948,6 +2057,162 @@ mod tests {
                 actual.as_deref(),
                 *expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a request to a FUNCTION URL is sent exactly as the URL states it, with no
+    /// credential of this host on it, so an unsigned one reaches that endpoint unsigned.
+    ///
+    /// The rows span what the rule generalises over: which of the two unambiguous addressings
+    /// names the endpoint (the documented host, the reserved local-endpoint path), the zone an
+    /// endpoint host sits in (the one AWS publishes them in and the loopback zone a client on
+    /// this machine resolves), whether the address carries a port, the path and query within
+    /// the URL — beside the addresses that are NOT a function URL's and keep the readings
+    /// beside this one.
+    #[test]
+    fn a_function_url_is_addressed_exactly_as_it_is_stated() {
+        // (case, the URL, the target it addresses, or None for an address that is no function
+        // URL)
+        let rows: &[(&str, &str, Option<&str>)] = &[
+            (
+                "the endpoint's own root, in the zone AWS publishes it in",
+                "https://0123456789abcdef0123456789abcdef.lambda-url.us-east-1.on.aws/",
+                Some("/"),
+            ),
+            (
+                "a path and a query within it",
+                "https://0123456789abcdef0123456789abcdef.lambda-url.eu-west-3.on.aws/\
+                 reports/today?page=2",
+                Some("/reports/today?page=2"),
+            ),
+            (
+                "the same endpoint in the loopback zone, with a port",
+                "https://abc.lambda-url.us-west-2.localhost:39313/probe",
+                Some("/probe"),
+            ),
+            (
+                "a URL carrying no path at all",
+                "https://abc.lambda-url.us-west-2.on.aws",
+                Some("/"),
+            ),
+            (
+                "the reserved local-endpoint path on this emulator's own endpoint",
+                "https://127.0.0.1:9297/_aws/lambda-url/0123456789abcdef0123456789abcdef/",
+                Some("/_aws/lambda-url/0123456789abcdef0123456789abcdef/"),
+            ),
+            (
+                "the same path on the listener opened for that one URL",
+                "https://127.0.0.1:39313/_aws/lambda-url/abc/reports?page=2",
+                Some("/_aws/lambda-url/abc/reports?page=2"),
+            ),
+            (
+                "a service's own endpoint, which this reading does not claim",
+                "https://lambda.us-east-1.amazonaws.com/2015-03-31/functions",
+                None,
+            ),
+            (
+                "a host whose label is nearly the plane's",
+                "https://abc.lambda-urlx.us-west-2.on.aws/probe",
+                None,
+            ),
+            (
+                "a host in a zone this plane never announces in",
+                "https://abc.lambda-url.us-west-2.example.test/probe",
+                None,
+            ),
+            (
+                "another plane's reserved path on the same endpoint",
+                "https://127.0.0.1:9297/_aws/es/things/index/_search",
+                None,
+            ),
+            ("a value that is no URL at all", "not a url", None),
+        ];
+        for (case, url, expected) in rows {
+            let addressed = addressed_function_url(url, "us-west-2", None);
+            let actual = addressed
+                .as_ref()
+                .map(|addressed| (addressed.target.as_str(), addressed.sent_as_stated));
+            let wanted = expected.map(|target| (target, true));
+            assert_eq!(
+                actual, wanted,
+                "case {case:?}: expected {wanted:?}, got {actual:?}"
+            );
+            assert!(
+                addressed
+                    .as_ref()
+                    .is_none_or(|addressed| addressed.signing_name.is_empty()),
+                "case {case:?}: a request this seam signs nothing for is scoped to no service, \
+                 got {addressed:?}"
+            );
+        }
+    }
+
+    /// One row of the requested-signature table: the case, the headers the handler sent, and
+    /// the signing name and Region the request is signed under — `None` for one sent exactly
+    /// as stated.
+    struct SignatureRow {
+        case: &'static str,
+        headers: &'static [(&'static str, &'static str)],
+        signed_under: Option<(&'static str, &'static str)>,
+    }
+
+    /// RULE: a request to a FUNCTION URL whose handler's own SIGNER asked for a signature is
+    /// signed by the runtime, for the service and Region that signer named — because such a
+    /// handler holds no secret to sign with, and the credential the runtime signs with is the
+    /// one the invocation was given.
+    ///
+    /// The rows span what the statement can say: a service and a Region, a service alone
+    /// (which keeps the Region the invocation was addressed to), the header spelled in another
+    /// case, and the values that state no signature at all.
+    #[test]
+    fn a_function_url_request_the_handlers_signer_asked_for_is_signed_by_the_runtime() {
+        const URL: &str = "https://abc.lambda-url.us-east-1.on.aws/probe";
+        let rows: &[SignatureRow] = &[
+            SignatureRow {
+                case: "a service and a Region",
+                headers: &[(SIGN_AS_HEADER, "lambda us-east-1")],
+                signed_under: Some(("lambda", "us-east-1")),
+            },
+            SignatureRow {
+                case: "the service alone",
+                headers: &[(SIGN_AS_HEADER, "lambda ")],
+                signed_under: Some(("lambda", "us-west-2")),
+            },
+            SignatureRow {
+                case: "the header spelled in another case",
+                headers: &[("X-Amz-Emulator-Sign-As", "lambda eu-west-3")],
+                signed_under: Some(("lambda", "eu-west-3")),
+            },
+            SignatureRow {
+                case: "no statement at all",
+                headers: &[],
+                signed_under: None,
+            },
+            SignatureRow {
+                case: "a statement naming nothing",
+                headers: &[(SIGN_AS_HEADER, "  ")],
+                signed_under: None,
+            },
+        ];
+        for row in rows {
+            let case = row.case;
+            let sent: Vec<(String, String)> = row
+                .headers
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+                .collect();
+            let asked = signature_asked_for(&sent);
+            let addressed = addressed_function_url(URL, "us-west-2", asked.as_ref())
+                .unwrap_or_else(|| panic!("case {case:?}: the URL addresses a function URL"));
+            let actual = (!addressed.sent_as_stated)
+                .then(|| (addressed.signing_name.clone(), addressed.region.clone()));
+            let wanted = row
+                .signed_under
+                .map(|(service, region)| (service.to_string(), region.to_string()));
+            assert_eq!(
+                actual, wanted,
+                "case {case:?}: expected {wanted:?}, got {actual:?}"
             );
         }
     }

@@ -13,11 +13,21 @@
 //!
 //! * `*`, every principal;
 //! * an account, written as its twelve-digit id ([`is_account_id`]);
-//! * an IAM identity, written as its ARN (`service_common::arn::is_iam_principal_arn`,
-//!   which is where the identity ARN grammar is stated once for every service that resolves
-//!   a policy principal);
+//! * an IAM identity, written as its ARN ([`is_iam_identity_arn`], over
+//!   `service_common::arn::is_iam_principal_arn`, which is where the identity ARN grammar is
+//!   stated once for every service that resolves a policy principal);
 //! * a service, written as the domain-style identifier that service defines
 //!   ([`is_service_principal`]).
+//!
+//! The identity has to be one IAM holds — the account's own root, a user or a role. An
+//! identity ARN also covers the TEMPORARY identities STS mints for a credential it vended (an
+//! assumed-role session, a federated user), and those are not what a grant may name: the
+//! documented forms are the account, the user and the role, and a session is none of them —
+//! it is one credential's lifetime of a role, so a grant to it would name an identity that
+//! stops existing when that credential does. A grant on the ROLE is how a role's sessions are
+//! admitted, which is also how the invocation gate reads a session (the role's ARN travels
+//! with the request beside the session's, `super::invoke_authorization`), so the refusal below
+//! takes nothing away from what a policy can express.
 //!
 //! The member's own `@pattern` (`^[^\s]+$`) admits far more than that — it only forbids
 //! whitespace — so the form is read HERE, where the grant is made, and a value in none of
@@ -73,13 +83,30 @@ pub fn is_service_principal(value: &str) -> bool {
         })
 }
 
+/// Whether `value` is the ARN of an identity IAM itself holds: the account's root, a user or
+/// a role.
+///
+/// The identity ARN grammar is the tree's shared one
+/// (`service_common::arn::is_iam_principal_arn`), which admits the temporary identities STS
+/// mints as well; those are excluded here by the VENDOR field, because that is what divides
+/// the two — IAM mints the long-lived identities a policy may name and STS the per-credential
+/// sessions it may not.
+#[must_use]
+pub fn is_iam_identity_arn(value: &str) -> bool {
+    ::service_common::arn::is_iam_principal_arn(value)
+        && ::service_common::arn::vendor(value) == Some(IAM_VENDOR)
+}
+
+/// The ARN vendor field of every identity IAM holds.
+const IAM_VENDOR: &str = "iam";
+
 /// Whether `principal` names an identity a resource-based policy can be granted to: one of
 /// the four forms this module's header lists.
 #[must_use]
 pub fn is_grantable_principal(principal: &str) -> bool {
     principal == EVERY_PRINCIPAL
         || is_account_id(principal)
-        || ::service_common::arn::is_iam_principal_arn(principal)
+        || is_iam_identity_arn(principal)
         || is_service_principal(principal)
 }
 
@@ -109,10 +136,15 @@ mod tests {
             ("arn:aws:iam::123456789012:root", true),
             ("arn:aws:iam::123456789012:user/someone", true),
             ("arn:aws:iam::123456789012:role/service-role/invoker", true),
-            ("arn:aws:sts::123456789012:assumed-role/invoker/session", true),
             ("arn:aws-cn:iam::123456789012:role/invoker", true),
             ("arn:aws:s3:::uploads", false),
             ("arn:aws:iam::123456789012:policy/invoker", false),
+            // And the TEMPORARY identities STS mints for one vended credential, which name
+            // no identity a grant may be made to.
+            ("arn:aws:sts::123456789012:assumed-role/invoker/session", false),
+            ("arn:aws:sts::123456789012:assumed-role/invoker/session-1", false),
+            ("arn:aws-cn:sts::123456789012:assumed-role/invoker/session", false),
+            ("arn:aws:sts::123456789012:federated-user/someone", false),
             // A service, by the domain-style identifier it defines.
             ("s3.amazonaws.com", true),
             ("sns.amazonaws.com", true),
