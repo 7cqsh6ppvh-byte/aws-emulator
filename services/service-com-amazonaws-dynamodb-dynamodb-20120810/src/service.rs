@@ -2384,6 +2384,10 @@ fn masking_violation(violations: &[Violation]) -> Option<&Violation> {
 /// is the same wherever the member is carried: the table-naming member of a batched element
 /// is resolved exactly as the request-level one is, and the substitution map of a
 /// transactional action exactly as a single read's.
+///
+/// A resolution whose rule answers for only SOME of the values the member can carry leaves
+/// the rest to the clause the walk states — [`Self::refusal`] answers `None` for them
+/// ([`Self::RestoreSourceTableArn`] is the one such member).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SelfWordedMember {
     /// An ARN naming a BACKUP, resolved by `crate::state::check_backup_arn`.
@@ -2396,6 +2400,16 @@ enum SelfWordedMember {
     /// control-plane listings of this service address a table by — resolved by
     /// `crate::state::check_table_arn`.
     TableArn,
+    /// An ARN naming the TABLE A RESTORE READS — the member the point-in-time restore
+    /// addresses its source by — resolved by that operation's own ARN reading.
+    ///
+    /// The ONE member of this group whose declared bound still answers for part of its
+    /// values: the resolution's rule is the one every ARN keeps ("ARNs must start with
+    /// `arn:`"), so a value spelled as an ARN is one the resolution goes on to read and the
+    /// bound the model declares on the member is what such a value is held to — the walk's
+    /// own clause, which is what [`Self::refusal`] leaves it ([`Self::refusal`] answers
+    /// `None` for it).
+    RestoreSourceTableArn,
     /// The VALUE of a tag the request asks the account to carry.
     TagValue,
     /// The KEY of a tag the request asks the account to carry, or to drop.
@@ -2461,6 +2475,9 @@ fn self_worded_member(path: &str) -> Option<SelfWordedMember> {
         "exportArn" => Some(SelfWordedMember::ExportArn),
         "importArn" => Some(SelfWordedMember::ImportArn),
         "tableArn" => Some(SelfWordedMember::TableArn),
+        crate::state::SOURCE_TABLE_ARN_MEMBER_PATH => {
+            Some(SelfWordedMember::RestoreSourceTableArn)
+        }
         _ => None,
     }
 }
@@ -2474,6 +2491,13 @@ impl SelfWordedMember {
             Self::ExportArn => Some(crate::state::INVALID_EXPORT_ARN_MESSAGE.to_string()),
             Self::ImportArn => Some(crate::state::INVALID_IMPORT_ARN_MESSAGE.to_string()),
             Self::TableArn => Some(crate::state::invalid_table_arn_message()),
+            // The rule this member's resolution states is the one every ARN keeps, so it
+            // answers for a value that is no ARN at all and for nothing else: a value
+            // spelled as an ARN is one that resolution reads on, and what such a value is
+            // held to is the bound the model declares on the member — `None` leaves the
+            // walk's own clause about that bound standing.
+            Self::RestoreSourceTableArn => (!submitted.starts_with(crate::state::ARN_PREFIX))
+                .then(|| crate::state::not_an_arn_message(submitted)),
             Self::TagValue => Some(crate::state::invalid_tag_value_message(submitted)),
             Self::TagKey => Some(crate::state::invalid_tag_key_message(submitted)),
             Self::AttributeName(key) => Some(crate::state::attribute_name_too_large_message(

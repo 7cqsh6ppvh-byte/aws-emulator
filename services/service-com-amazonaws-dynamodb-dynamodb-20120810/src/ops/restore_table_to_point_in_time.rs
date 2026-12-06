@@ -275,7 +275,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let source = store
             .table(&region, &source_name)
-            .map_err(|error| lift(addressed_source(&input, &source_name), error))?;
+            .map_err(|error| lift(&source_name, error))?;
         // A caller the policies in force do not let restore this table is refused before
         // anything is written, so no restored table is left behind.
         if let Some(denial) = crate::state::authorization::control_denial(
@@ -640,9 +640,10 @@ fn sse_unresolved(fault: crate::state::SseFault) -> RestoreTableToPointInTimeErr
 /// table with the name TableName does not currently exist within the subscriber's account
 /// or the subscriber is operating in the wrong Amazon Web Services Region" — which is the
 /// miss this operation models, rather than the control plane's `ResourceNotFoundException`,
-/// which it does not. The message echoes the value the request ADDRESSED the source by,
-/// exactly as it was sent ([`addressed_source`]), rather than anything this service read
-/// out of it.
+/// which it does not. The message names the TABLE the request's source member resolved to,
+/// whichever member carried it and whichever documented form that member spelled it in: the
+/// miss is about the table, so an ARN that reads as this endpoint's own table ARN is
+/// reported as the table it names rather than as the ARN it was sent as.
 fn lift(addressed: &str, error: crate::state::RequestError) -> RestoreTableToPointInTimeError {
     match error {
         crate::state::RequestError::NotFound(_) => {
@@ -657,28 +658,15 @@ fn lift(addressed: &str, error: crate::state::RequestError) -> RestoreTableToPoi
     }
 }
 
-/// The value this request ADDRESSED its source table by, as a refusal echoes it: the ARN
-/// where the request addressed the table by ARN ("The DynamoDB table that will be restored.
-/// This value is an Amazon Resource Name (ARN)" — `$SourceTableArn`), and otherwise the
-/// table the NAME member resolved to ("Name of the source table that is being restored" —
-/// `$SourceTableName`, which carries either documented form of the table).
-///
-/// An ARN-addressed request therefore reads its own ARN back, exactly as the other
-/// ARN-addressed operation of this surface does
-/// (`crate::ops::export_table_to_point_in_time`), and a name-addressed one reads the table
-/// the name resolved to, exactly as the `TableName`-addressed operations do
-/// (`crate::ops::create_backup`).
-fn addressed_source<'r>(input: &'r RestoreTableToPointInTimeInput, resolved: &'r str) -> &'r str {
-    input.source_table_arn.as_deref().unwrap_or(resolved)
-}
-
 /// The source table this restore reads, from the two members that can name it: "The
 /// DynamoDB table that will be restored. This value is an Amazon Resource Name (ARN)"
 /// (`$SourceTableArn`) and "Name of the source table that is being restored"
 /// (`$SourceTableName`).
 ///
 /// Either member names the table, so one of them must be present and two that disagree
-/// name no single table to restore.
+/// name no single table to restore. The two are read DIFFERENTLY, because they carry
+/// different things: the NAME member carries either documented spelling of a table, while
+/// the ARN member carries an ARN alone ([`resolved_source_arn`]).
 fn resolved_source(
     input: &RestoreTableToPointInTimeInput,
     region: &str,
@@ -687,12 +675,11 @@ fn resolved_source(
         input.source_table_name.as_deref(),
         input.source_table_arn.as_deref(),
     ) {
-        (Some(name), None) | (None, Some(name)) => {
-            crate::state::resolve_table_name_in(name, region)
-        }
+        (Some(name), None) => crate::state::resolve_table_name_in(name, region),
+        (None, Some(arn)) => resolved_source_arn(arn, region),
         (Some(name), Some(arn)) => {
             let named = crate::state::resolve_table_name_in(name, region)?;
-            let addressed = crate::state::resolve_table_name_in(arn, region)?;
+            let addressed = resolved_source_arn(arn, region)?;
             if named == addressed {
                 Ok(named)
             } else {
@@ -708,6 +695,42 @@ fn resolved_source(
                 .to_string(),
         )),
     }
+}
+
+/// The table the `SourceTableArn` of a restore addresses, held to the rules an ARN-ONLY
+/// member's value is read by.
+///
+/// The member carries an ARN ALONE — "The DynamoDB table that will be restored. This value
+/// is an Amazon Resource Name (ARN)" (`$SourceTableArn`) — and not either spelling of a
+/// table the `TableName` members accept, so the value is read as an ARN and refused by the
+/// rule it broke as one:
+///
+/// * a value that does not begin with `arn:` is no ARN at all, and is refused by THAT rule
+///   over the value as the request spelled it ([`crate::state::not_an_arn_message`]),
+///   exactly as every other ARN-addressed member of this service refuses one
+///   (`crate::state::resolve_policy_resource_arn` states the same rule for the
+///   resource-policy surface's selector): a caller that sent a bare table name is told what
+///   the member takes rather than being answered about a table of that name;
+/// * every other value is read as this endpoint's own table ARN
+///   ([`crate::state::check_table_arn`], the reading the export surface's `TableArn` member
+///   and the control-plane listings' go through), whose fixed sentence states the kind of
+///   ARN the member takes whichever way the value failed as one — under the opening this
+///   operation states its own request refusals with
+///   ([`crate::state::INVALID_REQUEST_PREFIX`], which the contradicting-point refusal above
+///   states too).
+fn resolved_source_arn(arn: &str, region: &str) -> Result<String, crate::state::RequestError> {
+    if !arn.starts_with(crate::state::ARN_PREFIX) {
+        return Err(crate::state::RequestError::Validation(
+            crate::state::not_an_arn_message(arn),
+        ));
+    }
+    crate::state::check_table_arn(arn, region).map_err(|_| {
+        crate::state::RequestError::Validation(format!(
+            "{}{}",
+            crate::state::INVALID_REQUEST_PREFIX,
+            crate::state::invalid_table_arn_message()
+        ))
+    })
 }
 
 /// The point in time this restore reads the source table at.

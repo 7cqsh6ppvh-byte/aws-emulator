@@ -95,6 +95,17 @@ pub(super) const TABLE_NAME_PATTERN: &str = "^[a-zA-Z0-9_.-]+$";
 /// caller sent, never a figure of this emulator's.
 pub const TABLE_NAME_MEMBER_PATH: &str = "tableName";
 
+/// How a refusal names the member a point-in-time restore addresses its SOURCE TABLE BY ARN:
+/// the `sourceTableArn` path the request validator reports a constraint on that member
+/// against, with the rejected value echoed.
+///
+/// A member that carries an ARN ALONE — "The DynamoDB table that will be restored. This
+/// value is an Amazon Resource Name (ARN)" (`RestoreTableToPointInTime$SourceTableArn`) — is
+/// not the table-NAMING member, so a clause about the value it carried names this member and
+/// not [`TABLE_NAME_MEMBER_PATH`]: the value never arrived in `TableName`, which that
+/// operation's input does not even declare.
+pub const SOURCE_TABLE_ARN_MEMBER_PATH: &str = "sourceTableArn";
+
 /// The resource type a table's ARN names: `arn:<partition>:dynamodb:<region>:<account>:
 /// table/<name>`, the form [`table_arn`] mints and the only one the `TableName` member
 /// accepts.

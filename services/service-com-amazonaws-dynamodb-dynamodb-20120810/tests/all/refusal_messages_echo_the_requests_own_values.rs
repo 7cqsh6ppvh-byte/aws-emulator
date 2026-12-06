@@ -285,7 +285,7 @@ async fn a_not_found_refusal_echoes_the_value_the_request_addressed_the_resource
     let router = emulator();
     create_active_table(&router, TABLE, &[(KEY, "HASH", "S")]).await;
 
-    // An ARN-only member carries an ARN, so that is what the refusal echoes — over several
+    // The EXPORT surface's ARN-only member echoes the ARN the request sent — over several
     // spellings of the absent table, including the longest name a table can carry
     // (`[A-Za-z0-9_.-]{3,255}`).
     let absent = [
@@ -296,20 +296,13 @@ async fn a_not_found_refusal_echoes_the_value_the_request_addressed_the_resource
     ];
     for name in &absent {
         let arn = table_arn(name);
-        for (operation, body) in [
-            (
-                "ExportTableToPointInTime",
-                // The idempotency token every export is asked for: what is under test here
-                // is the table the ARN names, so the token is one of this suite's own.
-                json!({"TableArn": &arn, "S3Bucket": "bucket",
-                       "ClientToken": format!("echoed-{name}")}),
-            ),
-            (
-                "RestoreTableToPointInTime",
-                json!({"SourceTableArn": &arn, "TargetTableName": "Restored",
-                       "UseLatestRestorableTime": true}),
-            ),
-        ] {
+        for (operation, body) in [(
+            "ExportTableToPointInTime",
+            // The idempotency token every export is asked for: what is under test here
+            // is the table the ARN names, so the token is one of this suite's own.
+            json!({"TableArn": &arn, "S3Bucket": "bucket",
+                   "ClientToken": format!("echoed-{name}")}),
+        )] {
             let (status, answered) = call(&router, operation, body).await;
             assert_eq!(
                 (status, error_code(&answered).as_str()),
@@ -327,8 +320,9 @@ async fn a_not_found_refusal_echoes_the_value_the_request_addressed_the_resource
         }
     }
 
-    // A member that carries either documented form of the table names the TABLE the value
-    // resolved to, whichever form named it: the refusal is about the table, not the form.
+    // The RESTORE surface names the TABLE the source member resolved to, whichever member
+    // named it and whichever documented form that member carried: the refusal is about the
+    // table, not the form the request addressed it in.
     for name in &absent {
         for (operation, body) in [
             ("CreateBackup", json!({"TableName": name, "BackupName": "copy"})),
@@ -337,18 +331,23 @@ async fn a_not_found_refusal_echoes_the_value_the_request_addressed_the_resource
                 json!({"SourceTableName": name, "TargetTableName": "Restored",
                        "UseLatestRestorableTime": true}),
             ),
+            (
+                "RestoreTableToPointInTime",
+                json!({"SourceTableArn": table_arn(name), "TargetTableName": "Restored",
+                       "UseLatestRestorableTime": true}),
+            ),
         ] {
-            let (status, answered) = call(&router, operation, body).await;
+            let (status, answered) = call(&router, operation, body.clone()).await;
             assert_eq!(
                 (status, error_code(&answered).as_str()),
                 (400, "TableNotFoundException"),
-                "case the name {name:?} ({operation}): expected 400 TableNotFoundException, got \
-                 {status} with {answered}"
+                "case the name {name:?} ({operation} {body}): expected 400 \
+                 TableNotFoundException, got {status} with {answered}"
             );
             assert_eq!(
                 message(&answered),
                 format!("Table not found: {name}"),
-                "case the name {name:?} ({operation}): expected the table named, got {:?}",
+                "case the name {name:?} ({operation} {body}): expected the table named, got {:?}",
                 message(&answered)
             );
         }
