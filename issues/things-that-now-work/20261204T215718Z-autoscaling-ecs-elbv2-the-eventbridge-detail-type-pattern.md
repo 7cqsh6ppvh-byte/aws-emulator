@@ -9,6 +9,26 @@ Issue-Commit: 0760762c435f673ebe411dd18207329bc600d4e6
 
 > _Note: this issue was identified against the code base at commit `0760762c435f673ebe411dd18207329bc600d4e6`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## Resolution note
+
+The emulator-side cause was that a lifecycle event the clock owed was published only by this
+service's own background pump task: a pump whose wake-up ended the task kept the single claim for
+ever, so no later call could start one and nothing the store went on to owe was published again.
+The claim is now taken over from a task that has ended, and the service records its hand-over in
+the shared owed-delivery register that the read of a target queue asks — so a consumer watching the
+rule's target queue and calling nothing else drives the publication from its own read. The whole
+differential (scale-out, publication, pattern evaluation, non-delivery under a mismatched
+detail-type, delivery to the corrected rule) is pinned by
+`services/service-com-amazonaws-autoscaling-autoscaling-2011-01-01/tests/all/owed_lifecycle_deliveries_without_a_pump.rs`,
+the suites beside it, and `core/router/tests/all/asg_launch_into_a_discovered_default_subnet.rs`,
+and it is served in milliseconds.
+
+The replay of this check is still EXPECTED to report `Check timed out after 60.0s`: the check's own
+absence observation spans more than 45 s of the harness's 60 s per-check cap (measured by delaying
+the publication and watching that same poll still catch it), and its remaining legs — re-put the
+rule, scale to zero, poll the group empty, drain the queue with a 5 s long poll, scale back to one,
+poll again — do not fit in what is left. That window is the client's clock, not this emulator's.
+
 ## Operation
 SetDesiredCapacity
 

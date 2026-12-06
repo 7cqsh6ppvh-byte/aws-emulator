@@ -1005,26 +1005,60 @@ impl AutoScalingState {
     }
 
     /// Claim the single clock pump for this store: the claim's GENERATION when the caller
-    /// may start one, `None` when one is already running.
+    /// may start one, `None` when one is really running.
     ///
     /// The generation is what makes a release safe: a pump releases its own claim and never
     /// a later pump's (see [`Self::release_lifecycle_clock_pump`]).
+    ///
+    /// The claim is TAKEN OVER from a pump whose task has already ended while still holding
+    /// it. A pump releases its claim itself on the two ends it can see coming — nothing owed,
+    /// and the wake-up cap — so a claim still held by a task that is over belongs to a pump
+    /// that ended on neither: one wake-up's work panicked, or the task was cancelled. Without
+    /// the take-over that claim is held for as long as this store lives, and because the claim
+    /// is what stops a second pump from starting, no later call could ever start one again —
+    /// so every lifecycle event this store went on to owe would stay queued, unpublished, for
+    /// the life of the process.
+    ///
+    /// A granted claim takes the OLD handle out with it, so the window between this call and
+    /// the new handle being installed ([`Self::set_lifecycle_clock_pump`]) holds no handle at
+    /// all: a call that reaches this one inside that window sees a held claim and no ended
+    /// task, and starts nothing. One pump runs at a time.
     pub fn start_lifecycle_clock_pump(&mut self) -> Option<u64> {
-        if self.lifecycle_clock_pump_running {
+        let ended = self
+            .lifecycle_clock_pump
+            .as_ref()
+            .is_some_and(::tokio::task::JoinHandle::is_finished);
+        if self.lifecycle_clock_pump_running && !ended {
             return None;
+        }
+        if ended && self.lifecycle_clock_pump_running {
+            ::tracing::warn!(
+                "the Auto Scaling lifecycle clock pump this store holds the claim for has ended \
+                 without releasing it; the claim is taken over so the events it owes are still \
+                 published"
+            );
+        }
+        // The task this handle names has ended, or has released its claim and is ending, so
+        // nothing is lost by dropping it; the abort is what makes that true in the second
+        // case as well.
+        if let Some(previous) = self.lifecycle_clock_pump.take() {
+            previous.abort();
         }
         self.lifecycle_clock_pump_running = true;
         self.lifecycle_clock_pump_generation = self.lifecycle_clock_pump_generation.wrapping_add(1);
         Some(self.lifecycle_clock_pump_generation)
     }
 
-    /// Release the claim `generation` took — and ONLY that one.
+    /// Release the claim `generation` took, and the handle with it — and ONLY that one.
     ///
     /// A pump that ended on the wake-up cap must not clear a claim a pump started since is
-    /// holding, or two pumps would run against one store.
+    /// holding, or two pumps would run against one store. The claim and the handle are
+    /// dropped together, so a released claim never leaves a stale handle behind for the
+    /// take-over above to read.
     pub fn release_lifecycle_clock_pump(&mut self, generation: u64) {
         if self.lifecycle_clock_pump_generation == generation {
             self.lifecycle_clock_pump_running = false;
+            self.lifecycle_clock_pump = None;
         }
     }
 
@@ -1043,7 +1077,11 @@ impl AutoScalingState {
         generation: u64,
         handle: ::tokio::task::JoinHandle<()>,
     ) {
-        if self.lifecycle_clock_pump_generation != generation {
+        // A claim that is no longer the current one, or no longer held at all (the task has
+        // already run out of work and released it), installs nothing: the handle and the
+        // claim are written together, so the store never holds one without the other.
+        if self.lifecycle_clock_pump_generation != generation || !self.lifecycle_clock_pump_running
+        {
             return;
         }
         if let Some(previous) = self.lifecycle_clock_pump.replace(handle) {
@@ -1253,7 +1291,7 @@ pub(crate) fn instance_arn(region: &str, instance_id: &str) -> String {
 /// failed is retried by a later drain rather than taken as the end of that event. The group's
 /// own notification configurations are told about the step either way, by the drain that
 /// reached them.
-async fn publish_pending<Eng: Send + Sync + 'static>(
+pub(super) async fn publish_pending<Eng: Send + Sync + 'static>(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     engine: &Eng,
 ) {
@@ -1447,6 +1485,12 @@ pub fn drive_lifecycle_clock<Eng: Send + Sync + 'static>(
     let Some(state) = super::service_state(&**engine) else {
         return;
     };
+    // What the transitions of this store owe is also handed over by whoever SERVES the
+    // consumer waiting for it — a client watching a group through a queue calls Amazon SQS
+    // and nothing else — so this records HOW before it starts a pump of its own
+    // ([`super::owed_lifecycle_deliveries`]). The record is what keeps a publication from
+    // depending on this one task surviving.
+    super::owed_lifecycle_deliveries::record_owed_deliveries(engine);
     // The instances a capacity change LAUNCHED come up on Amazon EC2's own clock, and the guest
     // of each runs the launch template's user data when it does. That is work no later call of
     // either service is needed for, and this service's pass is what launched them, so the clock

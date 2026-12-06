@@ -291,6 +291,12 @@ pub use lifecycle_events::{
     InstanceMove, LifecycleEndpoint, PendingLifecycleEvent, StepOutcome,
 };
 
+/// How what this service's clock owes another service's queue is handed over by whoever
+/// serves the consumer watching that queue, rather than only by this service's own pump.
+pub mod owed_lifecycle_deliveries;
+
+pub use owed_lifecycle_deliveries::record_owed_deliveries;
+
 /// The instances a caller asks a group to launch outright — `LaunchInstances` — beside
 /// the capacity changes that launch them to converge on a desired capacity: where such a
 /// launch places them, what it answers, and the one launch a repeat of its client token
