@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! `DescribeDimensionKeys`, end to end over the wire.
+//! `DescribeDimensionKeys` and `GetDimensionKeyDetails`, end to end over the
+//! wire: the dimension KEYS of a window, and the ATTRIBUTES of one of those
+//! keys.
 //!
 //! The rules under test are the ones the model, the member documentation and the
 //! service's recorded behaviour state: `StartTime` must be earlier than
@@ -1224,4 +1226,599 @@ async fn activity_is_not_reported_for_a_data_source_the_feature_is_off_for() {
             answer.body
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// `GetDimensionKeyDetails`: the ATTRIBUTES of one dimension group key
+// ---------------------------------------------------------------------------
+//
+// The rules under test are the ones this operation's own members document:
+// `Group` names one of the four dimension groups the operation searches
+// (db.execution_plan, db.lock_snapshot, db.query, db.sql) and
+// `RequestedDimensions` names dimensions of THAT group, by their full or their
+// documented short name — anything else is the modelled
+// `InvalidArgumentException`; and for a group it searches, the answer reports
+// one detail per requested dimension whose `Value` is what the data source's
+// engine RECORDED for the key the `GroupIdentifier` names, `AVAILABLE` when it
+// holds it and `UNAVAILABLE` with no value when nothing was collected for it.
+
+/// The whole sentence a `Group` this operation does not search is refused with,
+/// written out here rather than read off the handler so a reworded refusal fails
+/// this suite. The offending value leads it, as it does in the service's other
+/// vocabulary refusal.
+fn group_not_supported(group: &str) -> String {
+    format!(
+        "{group} group is unknown. Valid values are: \
+         db.execution_plan, db.lock_snapshot, db.query, db.sql"
+    )
+}
+
+/// The groups `Group` documents as valid, each with the full name of the one
+/// dimension `RequestedDimensions` documents for it and that dimension's short
+/// name.
+///
+/// SOURCE: the operation's own input documentation —
+/// `smithy_query(query="doc",shape="GetDimensionKeyDetailsRequest",member="Group")`
+/// and the same for `RequestedDimensions`.
+const DETAIL_GROUPS: &[(&str, &str, &str)] = &[
+    ("db.execution_plan", "db.execution_plan.raw_plan", "raw_plan"),
+    ("db.lock_snapshot", "db.lock_snapshot.lock_trees", "lock_trees"),
+    ("db.query", "db.query.statement", "statement"),
+    ("db.sql", "db.sql.statement", "statement"),
+];
+
+/// Group names this operation does NOT search: every dimension group the
+/// service publishes elsewhere (the ones `ListAvailableResourceDimensions`
+/// enumerates and `DescribeDimensionKeys` groups activity by), a group name in
+/// another case, and a name that is no group at all.
+const GROUPS_WITHOUT_DETAILS: &[&str] = &[
+    "db",
+    "db.application",
+    "db.blocking_object",
+    "db.blocking_session",
+    "db.blocking_sql",
+    "db.host",
+    "db.query_tokenized",
+    "db.session_type",
+    "db.sql_tokenized",
+    "db.user",
+    "db.wait_event",
+    "db.wait_event_type",
+    "db.wait_state",
+    "DB.SQL",
+    "db.sql.statement",
+    "not.a.group",
+];
+
+/// A `GetDimensionKeyDetails` request.
+fn details_input(
+    service_type: &str,
+    identifier: &str,
+    group: &str,
+    group_identifier: &str,
+    requested: Option<&[&str]>,
+) -> Value {
+    let mut input = json!({
+        "ServiceType": service_type,
+        "Identifier": identifier,
+        "Group": group,
+        "GroupIdentifier": group_identifier,
+    });
+    if let Some(requested) = requested {
+        input["RequestedDimensions"] = json!(requested);
+    }
+    input
+}
+
+/// The answered details as `(Dimension, Value, Status)` triples, in the order
+/// answered.
+fn details(answer: &Value) -> Vec<(String, Option<String>, String)> {
+    answer
+        .get("Dimensions")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .map(|detail| {
+                    (
+                        detail
+                            .get("Dimension")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                        detail
+                            .get("Value")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        detail
+                            .get("Status")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The `db.sql.id` a `DescribeDimensionKeys` answer reports for `statement` —
+/// the id a client holds before it asks for the statement's full text.
+fn sql_id_of(answer: &Value, statement: &str) -> Option<String> {
+    answer
+        .get("Keys")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(|key| key.get("Dimensions").and_then(Value::as_object))
+        .find(|dimensions| {
+            dimensions.get("db.sql.statement").and_then(Value::as_str) == Some(statement)
+        })?
+        .get("db.sql.id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// The statements the detail rows retrieve, spanning what a statement can be: a
+/// trivial one, one carrying literal values, one long enough that a key listing
+/// is at its reporting cap, and one whose text is not ASCII.
+fn detail_statements() -> Vec<(&'static str, String)> {
+    vec![
+        ("a trivial statement", "SELECT 1".to_string()),
+        (
+            "a statement carrying literal values",
+            "UPDATE ledger SET amount = 42 WHERE id = 7".to_string(),
+        ),
+        (
+            "a statement as long as a listing reports",
+            format!("SELECT /* {} */ 1", "padding ".repeat(50)),
+        ),
+        (
+            "a statement whose text is not ascii",
+            "SELECT 'ünïcødé — ok' FROM dual".to_string(),
+        ),
+    ]
+}
+
+/// RULE: for a group it searches, the detail of a statement dimension is the
+/// statement the data source's engine RECORDED under the id the
+/// `GroupIdentifier` names — the id the key listing reports for it — answered
+/// under the dimension's FULL name with `Status` `AVAILABLE`, whether the
+/// request asked for all of the group's dimensions, for the dimension's full
+/// name or for its short name.
+#[tokio::test]
+async fn the_recorded_statement_is_the_detail_its_sql_id_reports() {
+    let t0 = past_start(WINDOW_SPAN);
+    let rows = detail_statements();
+    let samples: Vec<ActivitySample> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, (_, statement))| {
+            activity(t0 + 10 + index as i64, 30.0, CPU, "appuser", statement)
+        })
+        .collect();
+    let emulator = emulator_with_activity(&samples, None);
+
+    // The ids come from the key listing, so the round trip is the client's: list
+    // the keys of a window, then ask for the full text behind one of them.
+    let listed = call(
+        &emulator,
+        "DescribeDimensionKeys",
+        dimension_keys_input(
+            IDENTIFIER,
+            "db.sql",
+            "db.load.avg",
+            t0,
+            t0 + WINDOW_SPAN,
+            Some(WINDOW_SPAN),
+        ),
+    )
+    .await;
+    assert_eq!(
+        listed.status, 200,
+        "case the key listing: expected 200, got {} {:?}",
+        listed.status, listed.body
+    );
+
+    // Each row is how the request asked for the dimension.
+    let asked: &[(&str, Option<&[&str]>)] = &[
+        ("every dimension of the group", None),
+        ("the dimension's full name", Some(&["db.sql.statement"])),
+        ("the dimension's short name", Some(&["statement"])),
+        (
+            "the full and the short name together",
+            Some(&["statement", "db.sql.statement"]),
+        ),
+    ];
+
+    for (statement_case, statement) in &rows {
+        let id = sql_id_of(&listed.body, statement).unwrap_or_else(|| {
+            panic!(
+                "case {statement_case}: expected the listing to report an id for the \
+                 statement, got {:?}",
+                listed.body
+            )
+        });
+        for (asked_case, requested) in asked {
+            let case = format!("{statement_case} / {asked_case}");
+            let answer = call(
+                &emulator,
+                "GetDimensionKeyDetails",
+                details_input("RDS", IDENTIFIER, "db.sql", &id, *requested),
+            )
+            .await;
+            assert_eq!(
+                answer.status, 200,
+                "case {case}: expected 200, got {} {:?}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                details(&answer.body),
+                vec![(
+                    "db.sql.statement".to_string(),
+                    Some(statement.clone()),
+                    "AVAILABLE".to_string(),
+                )],
+                "case {case}: expected the recorded statement under its full dimension name, \
+                 got {:?}",
+                answer.body
+            );
+        }
+    }
+}
+
+/// RULE: the same rule holds for the Amazon DocumentDB statement group — the
+/// detail of `db.query.statement` is the statement the cluster's engine recorded
+/// under that id.
+#[tokio::test]
+async fn the_recorded_statement_is_the_detail_a_query_id_reports() {
+    /// An immutable DB cluster resource id, the form Amazon DocumentDB mints.
+    const CLUSTER: &str = "cluster-ABCDEFGHIJKL";
+
+    let (emulator, engine) = emulator_with_engine();
+    register_data_source(&engine, CLUSTER, "DOCDB", "docdb", None);
+    let t0 = past_start(WINDOW_SPAN);
+    let statement = "{\"find\": \"orders\", \"filter\": {\"status\": \"OPEN\"}}";
+    record_activity(
+        &engine,
+        CLUSTER,
+        activity(t0 + 10, 12.0, CPU, "appuser", statement),
+    );
+
+    // The id of a dimension VALUE is a digest of the value, so a client holding
+    // the statement's id holds this one.
+    let id = service_com_amazonaws_pi_performanceinsightsv20180227::state::activity::stable_id(
+        statement,
+    );
+    let answer = call(
+        &emulator,
+        "GetDimensionKeyDetails",
+        details_input("DOCDB", CLUSTER, "db.query", &id, None),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "case a recorded query: expected 200, got {} {:?}",
+        answer.status, answer.body
+    );
+    assert_eq!(
+        details(&answer.body),
+        vec![(
+            "db.query.statement".to_string(),
+            Some(statement.to_string()),
+            "AVAILABLE".to_string(),
+        )],
+        "case a recorded query: expected the recorded statement, got {:?}",
+        answer.body
+    );
+}
+
+/// RULE: `Group` names one of the dimension groups this operation searches; any
+/// other group name — including the groups the service publishes for a key
+/// LISTING — is refused with the modelled `InvalidArgumentException` (HTTP 400)
+/// under one sentence that names no request value.
+#[tokio::test]
+async fn only_the_documented_detail_groups_are_searched() {
+    let t0 = past_start(WINDOW_SPAN);
+    let samples = [activity(t0 + 10, 30.0, CPU, "appuser", "SELECT 1")];
+    let emulator = emulator_with_activity(&samples, None);
+    let id = service_com_amazonaws_pi_performanceinsightsv20180227::state::activity::stable_id(
+        "SELECT 1",
+    );
+
+    for group in GROUPS_WITHOUT_DETAILS {
+        let answer = call(
+            &emulator,
+            "GetDimensionKeyDetails",
+            details_input("RDS", IDENTIFIER, group, &id, None),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 400,
+            "case the group {group}: expected 400, got {} {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "InvalidArgumentException",
+            "case the group {group}: expected InvalidArgumentException, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.error_message(),
+            group_not_supported(group),
+            "case the group {group}: expected the group refusal, got {:?}",
+            answer.body
+        );
+        assert!(
+            answer.member("Dimensions").is_null(),
+            "case the group {group}: expected no details in a refusal, got {:?}",
+            answer.body
+        );
+    }
+
+    // And every documented group IS searched, each reporting its own dimension.
+    for (group, dimension, _) in DETAIL_GROUPS {
+        let answer = call(
+            &emulator,
+            "GetDimensionKeyDetails",
+            details_input("RDS", IDENTIFIER, group, &id, None),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 200,
+            "case the group {group}: expected it searched, got {} {:?}",
+            answer.status, answer.body
+        );
+        let answered: Vec<String> = details(&answer.body)
+            .into_iter()
+            .map(|(name, _, _)| name)
+            .collect();
+        assert_eq!(
+            answered,
+            vec![(*dimension).to_string()],
+            "case the group {group}: expected its own dimension reported, got {:?}",
+            answer.body
+        );
+    }
+}
+
+/// RULE: `RequestedDimensions` names dimensions of the group the request names,
+/// by their full or their short name; an entry naming anything else — another
+/// group's dimension, a dimension of the group's own key listing, a name that is
+/// no dimension — is refused with `InvalidArgumentException`, and the refusal
+/// leads with the entry it did not recognise and then the names that group
+/// admits.
+#[tokio::test]
+async fn a_requested_dimension_outside_the_group_is_refused() {
+    let t0 = past_start(WINDOW_SPAN);
+    let samples = [activity(t0 + 10, 30.0, CPU, "appuser", "SELECT 1")];
+    let emulator = emulator_with_activity(&samples, None);
+    let id = service_com_amazonaws_pi_performanceinsightsv20180227::state::activity::stable_id(
+        "SELECT 1",
+    );
+
+    // Each row is a group, a `RequestedDimensions` list naming something that is
+    // not a dimension of it, and the entry the refusal must name: another detail
+    // group's dimension, another group's short name, a dimension the key LISTING
+    // reports for the same group, a misspelling, a name in another case, and a
+    // name that is no dimension at all.
+    let rows: &[(&str, &[&str], &str)] = &[
+        ("db.sql", &["db.query.statement"], "db.query.statement"),
+        ("db.sql", &["raw_plan"], "raw_plan"),
+        ("db.sql", &["db.sql.id"], "db.sql.id"),
+        ("db.sql", &["db.wait_event.name"], "db.wait_event.name"),
+        (
+            "db.sql",
+            &["db.sql.statement", "db.sql.tokenized_id"],
+            "db.sql.tokenized_id",
+        ),
+        ("db.query", &["db.sql.statement"], "db.sql.statement"),
+        ("db.execution_plan", &["statement"], "statement"),
+        (
+            "db.lock_snapshot",
+            &["db.lock_snapshot.lock_tree"],
+            "db.lock_snapshot.lock_tree",
+        ),
+        ("db.execution_plan", &["lock_trees"], "lock_trees"),
+        ("db.sql", &["Statement"], "Statement"),
+    ];
+
+    for (group, requested, offending) in rows {
+        let case = format!("{group} / {requested:?}");
+        let answer = call(
+            &emulator,
+            "GetDimensionKeyDetails",
+            details_input("RDS", IDENTIFIER, group, &id, Some(requested)),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case}: expected 400, got {} {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "InvalidArgumentException",
+            "case {case}: expected InvalidArgumentException, got {:?}",
+            answer.body
+        );
+        let (documented, short) = DETAIL_GROUPS
+            .iter()
+            .find(|(name, _, _)| name == group)
+            .map(|(_, dimension, short)| (*dimension, *short))
+            .expect("every row names a documented detail group");
+        let message = answer.error_message();
+        assert_eq!(
+            message,
+            format!("{offending} dimension is unknown. Valid values are: {documented}, {short}"),
+            "case {case}: expected the refusal to lead with the entry it did not recognise \
+             and then the group's own dimension names, got {message:?}"
+        );
+    }
+}
+
+/// RULE: a dimension whose detail data was not collected for the key the
+/// `GroupIdentifier` names is reported with `Status` `UNAVAILABLE` and no
+/// `Value` — a statement id no session of THIS data source ran, and the
+/// execution plans and lock snapshots no engine here captures.
+#[tokio::test]
+async fn a_key_nothing_was_collected_for_is_reported_unavailable() {
+    /// A second monitored data source, whose engine ran a statement of its own.
+    const OTHER: &str = "db-ZYXWVUTSRQ987654";
+
+    let (emulator, engine) = emulator_with_engine();
+    register_data_source(&engine, IDENTIFIER, "RDS", "mysql", None);
+    register_data_source(&engine, OTHER, "RDS", "postgres", None);
+    let t0 = past_start(WINDOW_SPAN);
+    record_activity(
+        &engine,
+        IDENTIFIER,
+        activity(t0 + 10, 30.0, CPU, "appuser", "SELECT 1"),
+    );
+    record_activity(
+        &engine,
+        OTHER,
+        activity(t0 + 10, 30.0, CPU, "appuser", "SELECT 2"),
+    );
+
+    let stable_id = service_com_amazonaws_pi_performanceinsightsv20180227::state::activity::stable_id;
+    let other_statement_id = stable_id("SELECT 2");
+    let never_run_id = stable_id("SELECT 'nothing ever ran this'");
+    let own_statement_id = stable_id("SELECT 1");
+
+    // Each row is a (Group, GroupIdentifier) naming a key this data source has
+    // no detail data for: a statement nothing ran, another data source's
+    // statement, an id of neither form, and the two groups whose attributes
+    // nothing here captures — including the id of a statement this data source
+    // DID run, which says nothing about its execution plan.
+    let rows: Vec<(&str, &str, String)> = vec![
+        ("a statement id nothing ran", "db.sql", never_run_id.clone()),
+        (
+            "another data source's statement id",
+            "db.sql",
+            other_statement_id,
+        ),
+        ("an id of no statement form", "db.sql", "1".to_string()),
+        (
+            "a documentdb query id nothing ran",
+            "db.query",
+            never_run_id.clone(),
+        ),
+        (
+            "an execution plan of a statement that ran",
+            "db.execution_plan",
+            own_statement_id,
+        ),
+        (
+            "an execution plan id nothing captured",
+            "db.execution_plan",
+            never_run_id,
+        ),
+        (
+            // Documented for `db.lock_snapshot`: "the GroupIdentifier is the
+            // epoch timestamp when Performance Insights captured the snapshot,
+            // in seconds".
+            "a lock snapshot timestamp",
+            "db.lock_snapshot",
+            (t0 + 10).to_string(),
+        ),
+    ];
+
+    for (case, group, group_identifier) in &rows {
+        let answer = call(
+            &emulator,
+            "GetDimensionKeyDetails",
+            details_input("RDS", IDENTIFIER, group, group_identifier, None),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case}: expected 200, got {} {:?}",
+            answer.status, answer.body
+        );
+        let dimension = DETAIL_GROUPS
+            .iter()
+            .find(|(name, _, _)| name == group)
+            .map(|(_, dimension, _)| (*dimension).to_string())
+            .expect("every row names a documented detail group");
+        assert_eq!(
+            details(&answer.body),
+            vec![(dimension, None, "UNAVAILABLE".to_string())],
+            "case {case}: expected the dimension reported as uncollected and no value, got \
+             {:?}",
+            answer.body
+        );
+    }
+
+    // The data source's OWN statement is still served by its own id: nothing
+    // above withheld what was recorded.
+    let served = call(
+        &emulator,
+        "GetDimensionKeyDetails",
+        details_input("RDS", IDENTIFIER, "db.sql", &stable_id("SELECT 1"), None),
+    )
+    .await;
+    assert_eq!(
+        details(&served.body),
+        vec![(
+            "db.sql.statement".to_string(),
+            Some("SELECT 1".to_string()),
+            "AVAILABLE".to_string(),
+        )],
+        "case the data source's own statement: expected it served, got {:?}",
+        served.body
+    );
+}
+
+/// RULE: retrieving a dimension's details is a READ — repeating it answers
+/// identically, and it changes nothing a later caller sees, neither the key
+/// listing nor the next detail read.
+#[tokio::test]
+async fn retrieving_details_changes_nothing_a_later_caller_sees() {
+    let t0 = past_start(WINDOW_SPAN);
+    let samples = [
+        activity(t0 + 10, 30.0, CPU, "appuser", "SELECT 1"),
+        activity(t0 + 20, 15.0, LOCK_WAIT, "reporter", "UPDATE ledger SET amount = 1"),
+    ];
+    let emulator = emulator_with_activity(&samples, None);
+    let id = service_com_amazonaws_pi_performanceinsightsv20180227::state::activity::stable_id(
+        "SELECT 1",
+    );
+    let listing = dimension_keys_input(
+        IDENTIFIER,
+        "db.sql",
+        "db.load.avg",
+        t0,
+        t0 + WINDOW_SPAN,
+        Some(WINDOW_SPAN),
+    );
+
+    let before = call(&emulator, "DescribeDimensionKeys", listing.clone()).await;
+    let first = call(
+        &emulator,
+        "GetDimensionKeyDetails",
+        details_input("RDS", IDENTIFIER, "db.sql", &id, None),
+    )
+    .await;
+    let second = call(
+        &emulator,
+        "GetDimensionKeyDetails",
+        details_input("RDS", IDENTIFIER, "db.sql", &id, None),
+    )
+    .await;
+    let after = call(&emulator, "DescribeDimensionKeys", listing).await;
+
+    assert_eq!(
+        details(&first.body),
+        details(&second.body),
+        "case the same request twice: expected the same details, got {:?} then {:?}",
+        first.body,
+        second.body
+    );
+    assert_eq!(
+        totals(&before.body),
+        totals(&after.body),
+        "case the key listing around the reads: expected the same keys, got {:?} then {:?}",
+        before.body,
+        after.body
+    );
 }

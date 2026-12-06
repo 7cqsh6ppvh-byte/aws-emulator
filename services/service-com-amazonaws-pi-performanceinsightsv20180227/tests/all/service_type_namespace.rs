@@ -153,6 +153,19 @@ fn requests(service_type: &str, identifier: &str) -> Vec<(&'static str, Value)> 
                 "GroupBy": {"Group": "db.user"},
             }),
         ),
+        // So does the detail read: which attributes a key has is a property of
+        // the engine behind the data source. `db.sql` is one of the four groups
+        // this operation searches, so the cross-check is the only reason this row
+        // could be refused.
+        (
+            "GetDimensionKeyDetails",
+            json!({
+                "ServiceType": service_type,
+                "Identifier": identifier,
+                "Group": "db.sql",
+                "GroupIdentifier": "0123456789abcdef",
+            }),
+        ),
         (
             "GetResourceMetrics",
             json!({

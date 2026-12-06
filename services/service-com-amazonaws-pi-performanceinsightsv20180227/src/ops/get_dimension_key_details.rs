@@ -1,15 +1,48 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetDimensionKeyDetails
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetDimensionKeyDetails`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports the ATTRIBUTES of one dimension group key — the detail
+//! data `DescribeDimensionKeys` and `GetResourceMetrics` cannot carry — read off
+//! the activity the data source's engine recorded, so this read persists nothing
+//! and repeating it answers identically.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetDimensionKeyDetails::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Two rules decide every answer, and both come from the members' own
+//! documentation:
+//!
+//! * `Group` names ONE of the dimension groups this operation searches
+//!   ([`DETAIL_GROUPS`], from "The following group name values are valid:
+//!   db.execution_plan … db.lock_snapshot … db.query … db.sql"), and
+//!   `RequestedDimensions` names dimensions OF that group (its full name or the
+//!   short name the member documents beside it). Anything else is the modelled
+//!   `InvalidArgumentException`: a group this operation does not search holds no
+//!   attribute to report, so it is refused rather than answered empty. Which
+//!   groups a data source's ENGINE publishes is a different question, the one
+//!   `ListAvailableResourceDimensions` enumerates, and it is not re-decided here
+//!   (the reason [`crate::ops::describe_dimension_keys`] documents for its own
+//!   `GroupBy`).
+//! * For a group it searches, the answer carries one `DimensionKeyDetail` per
+//!   requested dimension — every dimension of the group when the request names
+//!   none ("If you don't specify this parameter, Performance Insights returns
+//!   all dimension data within the specified dimension group") — whose `Value`
+//!   is what the engine behind the data source RECORDED for the key
+//!   `GroupIdentifier` names, with `Status` `AVAILABLE`. The statement groups
+//!   (`db.sql`, `db.query`) are keyed by the id of a statement, which is the id
+//!   `DescribeDimensionKeys` reports for that statement
+//!   ([`crate::state::activity::stable_id`]), so the full text this operation
+//!   exists to retrieve is read back by the id that operation handed out.
+//!
+//! A dimension whose detail data was not collected for that key — a statement id
+//! no session of this data source ran, and the execution plans and lock
+//! snapshots this emulator's engines capture nothing of — is reported with
+//! `Status` `UNAVAILABLE` and no `Value`, which is exactly what the member
+//! documents that status for ("the dimension detail data could not be collected
+//! successfully"). No attribute is ever synthesised to fill it.
+//!
+//! The data-source authorization gate and the `(ServiceType, Identifier)`
+//! ownership cross-check are the service-wide ones this crate keeps in
+//! [`crate::state`], applied in the order every other operation of this service
+//! applies them: the caller's identity-based policies first, then the argument
+//! checks, then the data source.
 //!
 //! ## Shape of an operation
 //!
@@ -172,18 +205,272 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetDimensionKeyDetails` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetDimensionKeyDetailsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // IAM evaluates the caller's identity-based policies in FRONT of the
+        // service, so this is the first question and its answer depends on
+        // nothing the request names existing.
+        if let Some(denial) = crate::state::identity_based_denial(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::metrics_resource(ctx.parts(), &input.service_type, &input.identifier),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(denial));
+        }
+
+        // `Group` documents the group names this operation searches, and nothing
+        // else names a group whose attributes it could report.
+        let Some(group) = detail_group(&input.group) else {
+            return Err(invalid_argument(unknown_group_message(&input.group)));
+        };
+
+        // "A list of dimensions to retrieve the detail data for WITHIN THE GIVEN
+        // DIMENSION GROUP" — each entry names one of the group's own dimensions,
+        // by the full name or by the short name the member documents beside it. A
+        // dimension of another group is not detail data of this key, so it is
+        // refused rather than reported as absent. With the member left out,
+        // "Performance Insights returns all dimension data within the specified
+        // dimension group".
+        let reported: Vec<&DetailDimension> = match &input.requested_dimensions {
+            None => group.dimensions.iter().collect(),
+            Some(asked) => {
+                let mut reported: Vec<&DetailDimension> = Vec::new();
+                for name in asked {
+                    let Some(dimension) = group.dimension(name) else {
+                        return Err(invalid_argument(group.unknown_dimension_message(name)));
+                    };
+                    // One detail per DIMENSION: a list naming the same dimension
+                    // twice (its full and its short name, say) would otherwise
+                    // report the same attribute twice and leave a client to guess
+                    // which is authoritative.
+                    if !reported
+                        .iter()
+                        .any(|held| held.full_name == dimension.full_name)
+                    {
+                        reported.push(dimension);
+                    }
+                }
+                reported
+            }
+        };
+
+        // Nothing about the data source is answered until the request is
+        // authorized for it. The argument checks above run FIRST, so a request
+        // whose values do not hold together is still answered as the argument
+        // error it is rather than disappearing behind this gate.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetDimensionKeyDetails"))
+        // Which attributes a key has is a property of the ENGINE behind the data
+        // source, so the pair that names it is resolved here too: a `ServiceType`
+        // that does not own the data source the `Identifier` names addresses no
+        // data source at all (see [`crate::state::service_type_refusal`], the one
+        // resolver every operation of this service that names such a pair reads).
+        if let Some(message) = crate::state::service_type_refusal(
+            &*self.engine,
+            &input.service_type,
+            &input.identifier,
+        ) {
+            return Err(invalid_argument(message));
+        }
+        if !crate::state::is_data_source_identifier(&input.identifier) {
+            return Err(not_authorized());
+        }
+
+        // The attributes themselves: what the engine behind this data source
+        // RECORDED for the key `GroupIdentifier` names. A key it recorded nothing
+        // for reports the dimension with the status the member documents for
+        // uncollected detail data, and no value.
+        let dimensions: Vec<DimensionKeyDetail> = reported
+            .into_iter()
+            .map(|dimension| {
+                let value = match dimension.detail {
+                    RecordedDetail::Statement => crate::state::activity::recorded_statement(
+                        &*self.engine,
+                        &input.identifier,
+                        &input.group_identifier,
+                    ),
+                    RecordedDetail::NotCollected => None,
+                };
+                DimensionKeyDetail {
+                    // "The full name of the dimension. The full name includes the
+                    // group name and key name" — so a request that asked by the
+                    // short name is still answered by the full one.
+                    dimension: Some(dimension.full_name.to_string()),
+                    status: Some(
+                        match value {
+                            Some(_) => DETAIL_AVAILABLE,
+                            None => DETAIL_UNAVAILABLE,
+                        }
+                        .to_string(),
+                    ),
+                    value,
+                }
+            })
+            .collect();
+
+        Ok(GetDimensionKeyDetailsOutput {
+            dimensions: Some(dimensions),
+        })
     }
+}
+
+/// `DetailStatus`'s "AVAILABLE - The dimension detail data is ready to be
+/// retrieved", the status of an attribute this data source's engine recorded.
+const DETAIL_AVAILABLE: &str = "AVAILABLE";
+
+/// `DetailStatus`'s "UNAVAILABLE - The dimension detail data could not be
+/// collected successfully", the status of a dimension nothing was recorded for:
+/// a key no session of this data source ran, or an attribute this emulator's
+/// engines capture nothing of.
+const DETAIL_UNAVAILABLE: &str = "UNAVAILABLE";
+
+/// Where the value of one dimension's detail data comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordedDetail {
+    /// The text of the statement the group's id identifies, read off the
+    /// activity the data source's engine recorded.
+    Statement,
+    /// Detail data this emulator's engines capture nothing of: an execution plan
+    /// and a lock snapshot are captured by the engine's own plan and lock
+    /// machinery, which no data plane here runs.
+    NotCollected,
+}
+
+/// One dimension of a group this operation searches.
+#[derive(Debug)]
+struct DetailDimension {
+    /// The dimension's full name — "the full name includes the group name and
+    /// key name" — which is what the answer reports it as.
+    full_name: &'static str,
+    /// The short name `RequestedDimensions` documents beside the full one.
+    short_name: &'static str,
+    /// What fills this dimension's `Value`.
+    detail: RecordedDetail,
+}
+
+/// One dimension group `Group` may name, with the dimensions of it that
+/// `RequestedDimensions` may ask for.
+#[derive(Debug)]
+struct DetailGroup {
+    /// The group name, as `Group` documents it.
+    name: &'static str,
+    /// The group's dimensions, in the order the answer reports them.
+    dimensions: &'static [DetailDimension],
+}
+
+impl DetailGroup {
+    /// The dimension of this group `name` names — its full name or its short
+    /// name — or `None` for a name that is not a dimension of this group.
+    fn dimension(&self, name: &str) -> Option<&DetailDimension> {
+        self.dimensions
+            .iter()
+            .find(|dimension| dimension.full_name == name || dimension.short_name == name)
+    }
+
+    /// The sentence a `RequestedDimensions` entry that is not a dimension of
+    /// this group is refused with.
+    ///
+    /// The modelled requirement is the status (400) and the error code
+    /// (`InvalidArgumentException`); the sentence states the reason, naming the
+    /// group the request asked about and the dimension names that group admits —
+    /// both taken from the request and from the member's own documentation, not
+    /// from the offending value.
+    fn unknown_dimension_message(&self, name: &str) -> String {
+        let valid: Vec<&str> = self
+            .dimensions
+            .iter()
+            .flat_map(|dimension| [dimension.full_name, dimension.short_name])
+            .collect();
+        format!("{name} dimension is unknown. Valid values are: {}", valid.join(", "))
+    }
+}
+
+/// The dimension group `group` names, or `None` for a name this operation does
+/// not search.
+fn detail_group(group: &str) -> Option<&'static DetailGroup> {
+    DETAIL_GROUPS.iter().find(|spec| spec.name == group)
+}
+
+/// The sentence a `Group` this operation does not search is refused with.
+///
+/// The service states which value it did not recognise and then the vocabulary
+/// the member publishes: the offending value LEADS the sentence exactly as the
+/// request sent it, and the fixed text that follows carries the group names
+/// `Group` documents, in the order it documents them — the same shape the
+/// service's other vocabulary refusal has (`ListAvailableResourceMetrics`
+/// answers an unrecognised `MetricTypes` entry with "<value> type is unknown.
+/// Valid values are: …"). Every group outside the documented four earns it,
+/// whether it is a group another operation of this service groups activity by
+/// (`db.wait_event`, `db.user`) or no group at all.
+fn unknown_group_message(group: &str) -> String {
+    let valid: Vec<&str> = DETAIL_GROUPS.iter().map(|spec| spec.name).collect();
+    format!("{group} group is unknown. Valid values are: {}", valid.join(", "))
+}
+
+/// The dimension groups this operation searches, with the dimensions of each.
+///
+/// SOURCE: this operation's own input documentation, both halves of it —
+///
+/// ```text
+/// smithy_query(query="doc",shape="GetDimensionKeyDetailsRequest",member="Group")
+/// smithy_query(query="doc",shape="GetDimensionKeyDetailsRequest",member="RequestedDimensions")
+/// ```
+///
+/// — the first naming the four valid group names, the second naming each group's
+/// dimension by its full name and by the short name a request may use instead.
+/// The engine restrictions those sentences carry (db.lock_snapshot "Aurora
+/// only", db.query "DocumentDB only") describe which engines publish a group,
+/// which is what `ListAvailableResourceDimensions` reports; a group is listed
+/// here because this operation searches it.
+///
+/// Held in the order the `Group` documentation lists them.
+const DETAIL_GROUPS: &[DetailGroup] = &[
+    DetailGroup {
+        name: "db.execution_plan",
+        dimensions: &[DetailDimension {
+            full_name: "db.execution_plan.raw_plan",
+            short_name: "raw_plan",
+            detail: RecordedDetail::NotCollected,
+        }],
+    },
+    DetailGroup {
+        name: "db.lock_snapshot",
+        dimensions: &[DetailDimension {
+            full_name: "db.lock_snapshot.lock_trees",
+            short_name: "lock_trees",
+            detail: RecordedDetail::NotCollected,
+        }],
+    },
+    DetailGroup {
+        name: "db.query",
+        dimensions: &[DetailDimension {
+            full_name: "db.query.statement",
+            short_name: "statement",
+            detail: RecordedDetail::Statement,
+        }],
+    },
+    DetailGroup {
+        name: "db.sql",
+        dimensions: &[DetailDimension {
+            full_name: "db.sql.statement",
+            short_name: "statement",
+            detail: RecordedDetail::Statement,
+        }],
+    },
+];
+
+/// `InvalidArgumentException` (HTTP 400), this operation's modelled refusal for
+/// a request whose values do not hold together.
+fn invalid_argument(message: impl Into<String>) -> GetDimensionKeyDetailsError {
+    GetDimensionKeyDetailsErrorModeled::InvalidArgumentException(InvalidArgumentException {
+        message: Some(message.into()),
+    })
+    .into()
+}
+
+/// `NotAuthorizedException` (HTTP 400), the uniform refusal for a request that
+/// addresses a data source this account may not read.
+fn not_authorized() -> GetDimensionKeyDetailsError {
+    GetDimensionKeyDetailsErrorModeled::NotAuthorizedException(NotAuthorizedException {
+        message: Some(crate::state::NOT_AUTHORIZED_MESSAGE.to_string()),
+    })
+    .into()
 }

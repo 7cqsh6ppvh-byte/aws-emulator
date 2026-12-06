@@ -128,6 +128,18 @@ fn requests(service_type: &str, identifier: &str, report_id: &str) -> Vec<(&'sta
             }),
         ),
         (
+            // `db.sql` is one of the four dimension groups this operation
+            // searches, so the gate is the only reason this row could be
+            // refused.
+            "GetDimensionKeyDetails",
+            json!({
+                "ServiceType": service_type,
+                "Identifier": identifier,
+                "Group": "db.sql",
+                "GroupIdentifier": "0123456789abcdef",
+            }),
+        ),
+        (
             "CreatePerformanceAnalysisReport",
             json!({
                 "ServiceType": service_type,

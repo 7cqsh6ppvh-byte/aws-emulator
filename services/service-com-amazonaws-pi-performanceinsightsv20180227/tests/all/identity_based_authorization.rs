@@ -48,6 +48,7 @@ const REPORT_ID: &str = "report-0123456789abcdef0";
 const ALL_OPERATIONS: &[&str] = &[
     "GetResourceMetrics",
     "DescribeDimensionKeys",
+    "GetDimensionKeyDetails",
     "CreatePerformanceAnalysisReport",
     "ListPerformanceAnalysisReports",
     "ListAvailableResourceMetrics",
@@ -92,6 +93,19 @@ fn requests(identifier: &str) -> Vec<(&'static str, Value, String)> {
                 "EndTime": T0 + 3_600.0,
                 "Metric": "db.load.avg",
                 "GroupBy": {"Group": "db.sql"},
+            }),
+            identifier.to_string(),
+        ),
+        (
+            // `db.sql` is one of the four dimension groups this operation
+            // searches, so authorization is the only reason this row could be
+            // refused.
+            "GetDimensionKeyDetails",
+            json!({
+                "ServiceType": "RDS",
+                "Identifier": identifier,
+                "Group": "db.sql",
+                "GroupIdentifier": "0123456789abcdef",
             }),
             identifier.to_string(),
         ),
@@ -531,6 +545,7 @@ async fn a_policy_authorizes_exactly_the_actions_and_resources_it_names() {
             allowed: &[
                 "GetResourceMetrics",
                 "DescribeDimensionKeys",
+                "GetDimensionKeyDetails",
                 "ListAvailableResourceMetrics",
                 "ListAvailableResourceDimensions",
                 "GetResourceMetadata",

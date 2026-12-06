@@ -233,6 +233,29 @@ pub fn stable_id(value: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// The STATEMENT the data source `identifier` recorded under the dimension id `id`, or
+/// `None` when no session of it ran a statement with that id.
+///
+/// The id is the one [`stable_id`] reports for a statement, which is what
+/// `DescribeDimensionKeys` answers as `db.sql.id`: so the full text
+/// `GetDimensionKeyDetails` retrieves is read back by the id the key listing handed out,
+/// and an id nothing ran resolves to nothing rather than to another session's statement.
+///
+/// Every sample the store holds for the resource is searched, not a window's: this read
+/// names no window — "if you specify a SQL ID, GetDimensionKeyDetails retrieves the full
+/// text of the dimension db.sql.statement associated with this ID".
+#[must_use]
+pub fn recorded_statement<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    identifier: &str,
+    id: &str,
+) -> Option<String> {
+    sampled_activity(engine, identifier, f64::MIN, f64::MAX)
+        .into_iter()
+        .find(|sample| stable_id(&sample.statement) == id)
+        .map(|sample| sample.statement)
+}
+
 /// How many dimension keys, and how many partition keys, ONE answer reports.
 ///
 /// The modelled bound of both `DimensionGroup$Limit` ("request that Performance Insights
