@@ -3,23 +3,30 @@
 //! The rules the resource-policy surface of a private CA follows: what `DeletePolicy`
 //! removes and what it refuses, and which documents `PutPolicy` will attach.
 //!
-//! Three rules are under test, each over a table whose rows differ along what the rule
+//! Four rules are under test, each over a table whose rows differ along what the rule
 //! generalises over:
 //!
 //! 1. `DeletePolicy` is delete-if-exists — "If there is no policy attached to the private
 //!    CA, this action will return successful" (its docs) — so it resolves only the
-//!    AUTHORITY its `ResourceArn` names, in whatever lifecycle status that authority is in,
-//!    removes whatever policy is attached and succeeds; `ResourceNotFoundException` is
-//!    reserved for an ARN no authority of this service answers to. The rows span every
-//!    `CertificateAuthorityStatus` the model declares, both a CA that carries a policy and
-//!    one that carries none, a repeated call and two racing ones.
-//! 2. A resource policy of a private CA grants only the actions a CA can be SHARED for, so
+//!    AUTHORITY its `ResourceArn` names, removes whatever policy is attached and succeeds;
+//!    `ResourceNotFoundException` is reserved for an ARN no authority of this service
+//!    answers to. The rows span every `CertificateAuthorityStatus` the model declares, both
+//!    a CA that carries a policy and one that carries none, a repeated call and two racing
+//!    ones.
+//! 2. The one status that refuses it: removing the policy WRITES to what the authority
+//!    holds, and a soft-deleted CA (`DELETED`, waiting out its restoration window) is not
+//!    writable, so the removal is refused with `InvalidStateException` and the restore
+//!    sentence — the same refusal the attach of that policy (`PutPolicy`) and the CA's tag
+//!    writes answer — and the policy the CA carried survives into the restore. The rows
+//!    span both policy writes, the status the CA was deleted from, the restoration window
+//!    the deletion opened and whether the CA carried a policy at all.
+//! 3. A resource policy of a private CA grants only the actions a CA can be SHARED for, so
 //!    a statement naming any other action is refused with `InvalidPolicyException` and
 //!    nothing is attached. The accepted rows are the published catalog itself
 //!    ([`POLICY_ALLOWED_ACTIONS`]), one row per entry; the refused rows span this service's
 //!    management plane, a wildcard, another service's namespace, no namespace and a
 //!    non-string.
-//! 3. A resource policy states WHO it grants to, so each statement's `Principal` is
+//! 4. A resource policy states WHO it grants to, so each statement's `Principal` is
 //!    resolved and a document naming an identity this emulator cannot resolve is refused
 //!    with nothing attached. The rows span the wildcard, an account id, identity ARNs, a
 //!    service principal and lists of them, against account ids and ARNs of accounts that
@@ -31,17 +38,28 @@ use serde_json::{json, Value};
 use service_com_amazonaws_acmpca_acmprivateca::ops::types::CERTIFICATE_AUTHORITY_STATUS_VALUES;
 use service_com_amazonaws_acmpca_acmprivateca::state::{
     CA_NOT_FOUND_MESSAGE, DISALLOWED_POLICY_ACTION_MESSAGE, POLICY_ALLOWED_ACTIONS,
-    POLICY_NOT_FOUND_MESSAGE, POLICY_PRINCIPAL_NOT_FOUND_MESSAGE,
+    POLICY_NOT_FOUND_MESSAGE, POLICY_PRINCIPAL_NOT_FOUND_MESSAGE, STATUS_DELETED,
+    STATUS_DISABLED, STATUS_EXPIRED, STATUS_PENDING_CERTIFICATE,
 };
 
 use crate::delete_certificate_authority::force_status;
-use crate::private_ca_lifecycle::{root_ca_request, string, Emulator, ACCOUNT, REGION};
+use crate::private_ca_lifecycle::{
+    root_ca_request, string, wait_for_the_clock, Emulator, ACCOUNT, REGION,
+};
 use crate::resource_policy::error_message;
+
+/// What Amazon Web Services Private CA answers a write to what a soft-deleted CA holds,
+/// spelled out here rather than read off the service's own constant so a re-authored
+/// sentence fails this suite.
+const DELETED_STATE_MESSAGE: &str =
+    "The certificate authority is in the DELETED state and must be restored to complete \
+     this action.";
 
 /// A private CA created over the wire, named after `label`.
 ///
-/// No wait for the clock: every row below either forces the status it is about or is
-/// indifferent to it, and the policy operations are not gated on a CA's status.
+/// No wait for the clock here: a row either forces the status it is about, is indifferent
+/// to it, or (rule 2, which deletes the CA through the operation itself) settles every CA
+/// it created with one wait of its own.
 async fn certificate_authority(emulator: &Emulator, label: &str) -> String {
     let created = emulator
         .ok(label, "CreateCertificateAuthority", &root_ca_request(label))
@@ -117,8 +135,10 @@ async fn attached_policy(emulator: &Emulator, case: &str, ca_arn: &str) -> Strin
     string(&read, "Policy", case)
 }
 
-/// Rule 1: whatever status a resolvable CA is in, and whether or not it carries a policy,
-/// `DeletePolicy` leaves it carrying none and succeeds — the first call and every repeat.
+/// Rule 1: in every status a resolvable CA can be in except the soft-deleted one, and
+/// whether or not it carries a policy, `DeletePolicy` leaves it carrying none and succeeds —
+/// the first call and every repeat. A `DELETED` CA takes no write to what it holds, so the
+/// removal is refused there instead (rule 2).
 #[tokio::test]
 async fn delete_policy_succeeds_for_a_resolvable_ca_in_every_status() {
     let emulator = Emulator::new();
@@ -162,6 +182,25 @@ async fn delete_policy_succeeds_for_a_resolvable_ca_in_every_status() {
                 "case {case:?}: expected the CA to be readable as {status}, got {reported:?}"
             );
 
+            // A soft-deleted CA is the one status that takes no write to what it holds,
+            // so the removal is refused there and the policy stays where it was (rule 2
+            // tables that refusal over the deletions the operation itself performs).
+            if status == &STATUS_DELETED {
+                refused_while_deleted(&emulator, &case, "DeletePolicy", &arn).await;
+                if carries_policy {
+                    let displayed = attached_policy(&emulator, &case, &arn).await;
+                    assert_eq!(
+                        displayed,
+                        attachable_policy(&arn),
+                        "case {case:?}: expected the refused removal to leave the policy as \
+                         it was, got {displayed:?}"
+                    );
+                } else {
+                    no_policy_attached(&emulator, &case, &arn).await;
+                }
+                continue;
+            }
+
             // Delete-if-exists, so the repeat is a success too.
             for attempt in 1..=2 {
                 let case = format!("{case}, delete number {attempt}");
@@ -169,6 +208,202 @@ async fn delete_policy_succeeds_for_a_resolvable_ca_in_every_status() {
                 no_policy_attached(&emulator, &case, &arn).await;
             }
         }
+    }
+}
+
+/// Call `operation` for `ca_arn`, requiring the refusal a write to a soft-deleted CA gets:
+/// HTTP 400 `InvalidStateException` carrying the restore sentence.
+async fn refused_while_deleted(
+    emulator: &Emulator,
+    case: &str,
+    operation: &str,
+    ca_arn: &str,
+) {
+    let body = match operation {
+        "PutPolicy" => json!({"ResourceArn": ca_arn, "Policy": attachable_policy(ca_arn)}),
+        "DeletePolicy" => json!({"ResourceArn": ca_arn}),
+        other => panic!("case {case:?}: no request shape for {other}"),
+    };
+    let answered = emulator
+        .refused(case, operation, &body, "InvalidStateException")
+        .await;
+    let message = error_message(&answered, case);
+    assert_eq!(
+        message, DELETED_STATE_MESSAGE,
+        "case {case:?}: expected {operation} to answer the restore sentence, got {message:?}"
+    );
+}
+
+/// The status `DescribeCertificateAuthority` reports for `ca_arn`.
+async fn reported_status(emulator: &Emulator, case: &str, ca_arn: &str) -> String {
+    let described = emulator
+        .ok(
+            case,
+            "DescribeCertificateAuthority",
+            &json!({"CertificateAuthorityArn": ca_arn}),
+        )
+        .await;
+    string(
+        described.get("CertificateAuthority").unwrap_or(&Value::Null),
+        "Status",
+        case,
+    )
+}
+
+/// One row of rule 2's table: the policy write under test, the status the CA was deleted
+/// from, the restoration window the deletion asked for, whether the CA carried a policy
+/// when it was deleted, and the CA itself.
+struct DeletedCaRow {
+    case: String,
+    write: &'static str,
+    status: &'static str,
+    window: Option<i32>,
+    carries_policy: bool,
+    arn: String,
+}
+
+/// Rule 2: while a CA is soft-deleted neither write of its resource-based policy is
+/// accepted, and the document it carried is still there for the restore — whichever status
+/// the CA was deleted from, whatever restoration window the deletion opened and whether or
+/// not it carried a policy when it was deleted.
+#[tokio::test]
+async fn neither_policy_write_is_accepted_while_the_ca_is_soft_deleted() {
+    let emulator = Emulator::new();
+
+    // Both writes of the policy: the attach and the removal.
+    let writes = ["PutPolicy", "DeletePolicy"];
+    // The statuses a deletion is allowed from that open a restoration window, so the CA is
+    // DELETED rather than gone (`DeleteCertificateAuthority`: "A private CA deleted in the
+    // CREATING or FAILED state has no assigned restoration period").
+    let deleted_from = [
+        STATUS_PENDING_CERTIFICATE,
+        STATUS_DISABLED,
+        STATUS_EXPIRED,
+    ];
+    // `PermanentDeletionTimeInDays` is `@range(7..30)`: both published bounds and the
+    // absent member the 30-day default covers.
+    let windows = [None, Some(7), Some(30)];
+
+    // Every CA is created first, then ONE wait settles the transition the clock owes them
+    // all, so the rows below never wait again.
+    let mut rows: Vec<DeletedCaRow> = Vec::new();
+    for (first, write) in writes.iter().enumerate() {
+        for (second, status) in deleted_from.iter().enumerate() {
+            for (third, carries_policy) in [true, false].into_iter().enumerate() {
+                let window = windows[(first + second + third) % windows.len()];
+                let case = format!(
+                    "{write} on a CA deleted from {status} with {window:?} days that carried \
+                     {}",
+                    if carries_policy { "a policy" } else { "none" }
+                );
+                let label = format!("deleted-policy-{first}-{second}-{third}");
+                let arn = certificate_authority(&emulator, &label).await;
+                rows.push(DeletedCaRow {
+                    case,
+                    write,
+                    status,
+                    window,
+                    carries_policy,
+                    arn,
+                });
+            }
+        }
+    }
+    wait_for_the_clock();
+
+    for row in &rows {
+        let DeletedCaRow {
+            write,
+            status,
+            window,
+            carries_policy,
+            arn,
+            ..
+        } = row;
+        let case = row.case.as_str();
+        if *carries_policy {
+            emulator
+                .ok(
+                    case,
+                    "PutPolicy",
+                    &json!({"ResourceArn": arn, "Policy": attachable_policy(arn)}),
+                )
+                .await;
+        }
+
+        // The CA reaches the status the row deletes it from: PENDING_CERTIFICATE is where
+        // the clock has already left it, the other two are reached through the store the
+        // handlers read, since this emulator never expires or disables a CA of its own
+        // accord.
+        if *status != STATUS_PENDING_CERTIFICATE {
+            force_status(&emulator, arn, status, case);
+        }
+
+        // The deletion is the operation's own, not a forced status: the restoration window
+        // it opens is what makes the CA DELETED and still answerable.
+        let mut delete = json!({"CertificateAuthorityArn": arn});
+        if let Some(days) = window {
+            delete["PermanentDeletionTimeInDays"] = json!(days);
+        }
+        emulator
+            .ok(case, "DeleteCertificateAuthority", &delete)
+            .await;
+        let reported = reported_status(&emulator, case, arn).await;
+        assert_eq!(
+            reported, STATUS_DELETED,
+            "case {case:?}: the row needs a soft-deleted CA, got {reported:?}"
+        );
+
+        refused_while_deleted(&emulator, case, write, arn).await;
+
+        // The refusal wrote nothing: the read, which is not gated on the status, still
+        // reports exactly the document the CA carried when it was deleted.
+        if *carries_policy {
+            let displayed = attached_policy(&emulator, case, arn).await;
+            assert_eq!(
+                displayed,
+                attachable_policy(arn),
+                "case {case:?}: expected the standing policy to survive the window, got \
+                 {displayed:?}"
+            );
+        } else {
+            no_policy_attached(&emulator, case, arn).await;
+        }
+
+        // The restore puts the CA back into the status it was deleted from, with the
+        // policy it carried, and both writes are accepted again: the refusal was about the
+        // status and nothing else.
+        emulator
+            .ok(
+                case,
+                "RestoreCertificateAuthority",
+                &json!({"CertificateAuthorityArn": arn}),
+            )
+            .await;
+        let restored = reported_status(&emulator, case, arn).await;
+        assert_eq!(
+            &restored, status,
+            "case {case:?}: expected the restore to put the CA back into {status}, got \
+             {restored:?}"
+        );
+        if *carries_policy {
+            let displayed = attached_policy(&emulator, case, arn).await;
+            assert_eq!(
+                displayed,
+                attachable_policy(arn),
+                "case {case:?}: expected the restored CA to carry the policy it was deleted \
+                 with, got {displayed:?}"
+            );
+        }
+        emulator
+            .ok(
+                case,
+                "PutPolicy",
+                &json!({"ResourceArn": arn, "Policy": attachable_policy(arn)}),
+            )
+            .await;
+        delete_policy(&emulator, case, arn).await;
+        no_policy_attached(&emulator, case, arn).await;
     }
 }
 
@@ -266,7 +501,7 @@ async fn delete_policy_reports_not_found_only_for_an_arn_naming_no_authority() {
     delete_policy(&emulator, "the CA that exists", &existing).await;
 }
 
-/// Rule 2: the actions a private CA's resource policy can grant are the ones a CA is
+/// Rule 3: the actions a private CA's resource policy can grant are the ones a CA is
 /// shared for, each spelled in this service's namespace.
 #[tokio::test]
 async fn put_policy_grants_only_the_actions_a_private_ca_is_shared_for() {
@@ -351,7 +586,7 @@ async fn put_policy_grants_only_the_actions_a_private_ca_is_shared_for() {
     }
 }
 
-/// Rule 3: the identity a statement grants to is resolved, and a document naming one that
+/// Rule 4: the identity a statement grants to is resolved, and a document naming one that
 /// is not here attaches nothing.
 #[tokio::test]
 async fn put_policy_resolves_the_principal_each_statement_grants_to() {

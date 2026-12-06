@@ -6,12 +6,18 @@
 //!
 //! The deletion is delete-if-exists, as the modelled doc text below states: "If there is
 //! no policy attached to the private CA, this action will return successful". So the one
-//! resource it resolves is the AUTHORITY `ResourceArn` names, in whatever lifecycle status
-//! that authority is in, and `ResourceNotFoundException` is reserved for an ARN no
-//! authority of this service answers to. Repeating the call, and racing two of them, both
-//! succeed. The policy sentence `GetPolicy` is recorded with
-//! (`acm-pca.get-policy-not-found`) belongs to the READ: that operation reports a policy
-//! it was asked for and cannot find, while this one removes whatever is there.
+//! resource it resolves is the AUTHORITY `ResourceArn` names, and
+//! `ResourceNotFoundException` is reserved for an ARN no authority of this service answers
+//! to. Repeating the call, and racing two of them, both succeed. The policy sentence
+//! `GetPolicy` is recorded with (`acm-pca.get-policy-not-found`) belongs to the READ: that
+//! operation reports a policy it was asked for and cannot find, while this one removes
+//! whatever is there.
+//!
+//! Removing the policy is a WRITE to what the authority holds, so it is refused while that
+//! authority is in `DELETED`: a soft-deleted CA is waiting to be restored or permanently
+//! deleted and nothing it holds is writable until then, which is what the modelled
+//! `InvalidStateException` answers here exactly as it does for the attach (`PutPolicy`) and
+//! for the CA's tag set (`TagCertificateAuthority`).
 //!
 //! ## Shape of an operation
 //!
@@ -210,10 +216,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut state = state.lock();
 
-        // The one thing this operation resolves is the AUTHORITY the ARN names — in
-        // whatever lifecycle status it is in, a CA still waiting for its certificate and a
-        // soft-deleted one included, because a policy lives on the CA record itself. An
-        // ARN no authority of this service answers to is the one absence left to report.
+        // The one thing this operation resolves is the AUTHORITY the ARN names — a CA
+        // still waiting for its certificate included, because a policy lives on the CA
+        // record itself. An ARN no authority of this service answers to is the one absence
+        // left to report.
         //
         // The lookup also materialises the CREATING -> PENDING_CERTIFICATE change the
         // clock already owed, so the CA this call acts on is the one it is at this
@@ -222,6 +228,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         else {
             return Err(ca_not_found());
         };
+
+        // A deleted CA is waiting to be restored or permanently deleted: what it holds is
+        // not writable in that status, which is what the modelled `InvalidStateException`
+        // answers, as it does for the attach of the same policy (`PutPolicy`) and for the
+        // CA's tag set (`TagCertificateAuthority`). Removing the policy is such a write,
+        // and being delete-if-exists does not make it a read: the state the restoration
+        // window holds for `RestoreCertificateAuthority` includes the policy the CA carried
+        // when it was deleted. There is no gate on the statuses before that: nothing
+        // recorded says a CA refuses the removal before its certificate is imported.
+        if record.is_deleted() {
+            return Err(DeletePolicyErrorModeled::InvalidStateException(
+                InvalidStateException {
+                    message: Some(crate::state::DELETED_INVALID_STATE_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
 
         // Removing the attached policy IS the deletion, and the deletion is
         // delete-if-exists: "If there is no policy attached to the private CA, this action

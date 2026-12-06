@@ -119,6 +119,7 @@ fn mutation_request(operation: &str, arn: &str) -> Value {
             "Tags": [{"Key": BORN_WITH.0, "Value": BORN_WITH.1}],
         }),
         "PutPolicy" => json!({"ResourceArn": arn, "Policy": policy_of(arn)}),
+        "DeletePolicy" => json!({"ResourceArn": arn}),
         other => panic!("no request shape for {other}"),
     }
 }
@@ -131,11 +132,12 @@ async fn a_mutation_against_a_soft_deleted_ca_is_refused_with_the_restore_senten
     let emulator = Emulator::new();
 
     // The mutations that write to what a CA holds and so are gated on its not being
-    // deleted (`is_deleted` in `src/ops/`).
+    // deleted (`is_deleted` in `src/ops/`) — the removal of what it holds included.
     let mutations = [
         "TagCertificateAuthority",
         "UntagCertificateAuthority",
         "PutPolicy",
+        "DeletePolicy",
     ];
     // Statuses a deletion is allowed from and that open a restoration window
     // (`DELETABLE_STATUSES` minus CREATING and FAILED, which assign none).
