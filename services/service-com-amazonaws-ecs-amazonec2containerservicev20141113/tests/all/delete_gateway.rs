@@ -10,8 +10,9 @@
 //!    requests for it return a GatewayNotFoundException" — so the delete answers HTTP 200 with
 //!    the gateway's own ARN and name and the status a carried-out delete leaves ("After a
 //!    successful delete, the status is DELETED"), and the gateway is GONE when the call
-//!    answers: `DescribeGateway` of either of the two forms that name it answers the
-//!    missing-gateway class, `ListGateways` stops reporting it (unfiltered, filtered by its
+//!    answers: `DescribeGateway` of either of the two forms that name it is refused the one
+//!    sentence this surface publishes for a gateway it will not act on, `ListGateways` stops
+//!    reporting it (unfiltered, filtered by its
 //!    name, and filtered by every status the enum publishes), a repeat of the delete answers
 //!    the same missing-gateway class, and the name it held is free for a new gateway.
 //! 2. The delete acts on the ONE gateway the request names and on no other: the gateways
@@ -53,10 +54,7 @@ const EVERY_STATUS: [&str; 5] = [
     "DELETED",
 ];
 
-/// The fixed sentence the READ of a gateway this account holds none of is reported with.
-const GATEWAY_NOT_FOUND: &str = "Gateway not found.";
-
-/// The error code a missing gateway earns.
+/// The error code a missing gateway earns from the DELETE that could not act on it.
 const GATEWAY_NOT_FOUND_CODE: &str = "GatewayNotFoundException";
 
 /// The sentence the DELETE of a gateway this account deleted is refused with: the fixed text
@@ -118,8 +116,12 @@ async fn listed_names(router: &MultiServiceRouter, request: Value, case: &str) -
         .collect()
 }
 
-/// The `status` `DescribeGateway` reports for `reference`, and `None` when the read answers the
-/// missing-gateway class instead — so a case can assert either without panicking on the other.
+/// The `status` `DescribeGateway` reports for `reference`, and `None` when the read refuses the
+/// reference instead — so a case can assert either without panicking on the other.
+///
+/// A read that resolves no gateway publishes the ONE sentence this surface has for a gateway it
+/// will not act on, whichever provenance the identifier has; the DELETE is what tells a gateway
+/// this account deleted from one it never held.
 async fn described_status(
     router: &MultiServiceRouter,
     reference: &str,
@@ -134,8 +136,8 @@ async fn described_status(
             body["__type"].as_str().unwrap_or_default(),
             body["message"].as_str().unwrap_or_default()
         ),
-        (GATEWAY_NOT_FOUND_CODE, GATEWAY_NOT_FOUND),
-        "case {case:?}: expected the missing-gateway class, got {status} with {body}"
+        (ACCESS_DENIED_CODE, REFERENCE_DENIED),
+        "case {case:?}: expected the conflated refusal from the read, got {status} with {body}"
     );
     None
 }

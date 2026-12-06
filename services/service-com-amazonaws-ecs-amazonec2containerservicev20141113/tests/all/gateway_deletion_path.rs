@@ -24,7 +24,7 @@
 //!    GatewayNotFoundException"), while a reference this account resolves no gateway of its own
 //!    for earns the one sentence this surface publishes for a gateway it will not act on, which
 //!    conflates "you may not" with "there is none" so a caller cannot probe for gateways it
-//!    cannot see.
+//!    cannot see — the one sentence a READ of either is refused with.
 //!
 //! Every case goes through the shared wire harness in [`crate::ecs_wire`], the same front door
 //! a client uses, so nothing reaches into the state struct and a response that is not computed
@@ -73,10 +73,6 @@ const DELETION_PROTECTED: &str = "Gateway has deletion protection enabled. Disab
 const REFERENCE_DENIED: &str = "You are not authorized to perform this operation on the \
                                 specified gateway, or it does not exist.";
 
-/// The sentence the read of a gateway this account holds none of is refused with — the class's
-/// own fixed sentence, which the delete states with the identifier it could not act on instead.
-const GATEWAY_NOT_FOUND: &str = "Gateway not found.";
-
 /// How long a gateway name may be — `CreateGatewayRequest$name`: "The name must be unique
 /// within your account and can be up to 255 characters."
 const MAX_NAME_LENGTH: usize = 255;
@@ -106,6 +102,10 @@ async fn create_gateway(
 
 /// The stored gateway as `DescribeGateway` reports it, and `None` when the read is refused
 /// instead — so a case can assert either without panicking on the other.
+///
+/// A read that resolves no gateway is refused the ONE sentence this surface publishes for a
+/// gateway it will not act on, whichever provenance the identifier has: it is the DELETE that
+/// tells a gateway this account deleted from one it never held.
 async fn described(router: &MultiServiceRouter, reference: &str, case: &str) -> Option<Value> {
     let (status, body) = answered(router, "DescribeGateway", json!({ "gateway": reference })).await;
     if status == 200 {
@@ -116,8 +116,8 @@ async fn described(router: &MultiServiceRouter, reference: &str, case: &str) -> 
             body["__type"].as_str().unwrap_or_default(),
             body["message"].as_str().unwrap_or_default()
         ),
-        (GATEWAY_NOT_FOUND_CODE, GATEWAY_NOT_FOUND),
-        "case {case:?}: expected the missing-gateway class from the read, got {status} with \
+        (ACCESS_DENIED_CODE, REFERENCE_DENIED),
+        "case {case:?}: expected the conflated refusal from the read, got {status} with \
          {body}"
     );
     None

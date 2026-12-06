@@ -289,6 +289,25 @@
         "scalingApproach": { "target": "com.amazonaws.ecs#String" }
       }
     },
+    "com.amazonaws.ecs#Gateway": {
+      "type": "structure",
+      "members": {
+        "gatewayArn": { "target": "com.amazonaws.ecs#String" },
+        "name": { "target": "com.amazonaws.ecs#String" },
+        "status": { "target": "com.amazonaws.ecs#GatewayStatus" },
+        "statusReason": { "target": "com.amazonaws.ecs#String" },
+        "failures": { "target": "com.amazonaws.ecs#GatewayResourceFailureList" },
+        "infrastructureRoleArn": { "target": "com.amazonaws.ecs#String" },
+        "deletionProtection": { "target": "com.amazonaws.ecs#BoxedBoolean" },
+        "configuration": { "target": "com.amazonaws.ecs#DescribeGatewayConfiguration" },
+        "accessType": { "target": "com.amazonaws.ecs#AccessType" },
+        "propagateTags": { "target": "com.amazonaws.ecs#PropagateGatewayTags" },
+        "tags": { "target": "com.amazonaws.ecs#Tags" },
+        "createdAt": { "target": "com.amazonaws.ecs#Timestamp" },
+        "updatedAt": { "target": "com.amazonaws.ecs#Timestamp" },
+        "resourceManagementType": { "target": "com.amazonaws.ecs#ResourceManagementType" }
+      }
+    },
     "com.amazonaws.ecs#String": { "type": "string" },
     "com.amazonaws.ecs#Integer": { "type": "integer" },
     "com.amazonaws.ecs#BoxedInteger": { "type": "integer" },
@@ -379,6 +398,55 @@
         "ECS": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ECS" } }
       }
     },
+    "com.amazonaws.ecs#GatewayStatus": {
+      "type": "enum",
+      "members": {
+        "ACTIVE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ACTIVE" } },
+        "UPDATE_IN_PROGRESS": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "UPDATE_IN_PROGRESS" }
+        },
+        "UPDATE_COMPLETE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "UPDATE_COMPLETE" }
+        },
+        "UPDATE_FAILED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "UPDATE_FAILED" }
+        },
+        "DELETED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DELETED" }
+        }
+      }
+    },
+    "com.amazonaws.ecs#AccessType": {
+      "type": "enum",
+      "members": {
+        "PUBLIC": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "PUBLIC" } },
+        "PRIVATE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PRIVATE" }
+        }
+      }
+    },
+    "com.amazonaws.ecs#PropagateGatewayTags": {
+      "type": "enum",
+      "members": {
+        "NONE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "NONE" } },
+        "GATEWAY": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "GATEWAY" }
+        }
+      }
+    },
+    "com.amazonaws.ecs#GatewayResourceFailureList": {
+      "type": "list",
+      "traits": { "smithy.api#length": { "max": 200 } },
+      "member": { "target": "com.amazonaws.ecs#GatewayResourceFailure" }
+    },
+    "com.amazonaws.ecs#GatewayResourceFailure": { "type": "structure", "members": {} },
+    "com.amazonaws.ecs#DescribeGatewayConfiguration": { "type": "union", "members": {} },
     "com.amazonaws.ecs#ThresholdType": {
       "type": "enum",
       "members": {

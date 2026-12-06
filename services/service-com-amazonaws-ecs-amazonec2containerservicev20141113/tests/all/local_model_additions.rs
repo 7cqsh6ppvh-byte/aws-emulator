@@ -29,7 +29,8 @@
 //! deployment counters and `scale`/`stabilityStatus` by [`crate::service_run_state`], the
 //! task's provisioned size by [`crate::task_platform_and_sizing`], `scalingApproach` by
 //! [`crate::capacity_providers`], `previousStatus` by
-//! [`crate::task_definition_deregistration`], and the relaxed deployment-configuration
+//! [`crate::task_definition_deregistration`], the gateway's `resourceManagementType` by
+//! [`crate::gateway_network_placement`], and the relaxed deployment-configuration
 //! structures by [`crate::accepted_request_classes`]. The last test here drives the two
 //! members no other suite reads — the service's own `version` and
 //! `extendDeploymentTimePeriod` — over the wire, so every added member is covered somewhere.
@@ -80,6 +81,7 @@ const LOCAL_SHAPES: &[(&str, &[&str])] = &[
     ),
     ("com.amazonaws.ecs#TaskDefinition", &["previousStatus"]),
     ("com.amazonaws.ecs#ManagedScaling", &["scalingApproach"]),
+    ("com.amazonaws.ecs#Gateway", &["resourceManagementType"]),
     ("com.amazonaws.ecs#DeploymentCircuitBreaker", &[]),
     ("com.amazonaws.ecs#ThresholdConfiguration", &[]),
     ("com.amazonaws.ecs#DeploymentAlarms", &[]),
@@ -231,9 +233,9 @@ fn the_overlay_restates_every_target_shape_as_the_snapshot_declares_it() {
                 "{shape_id} must be restated with the snapshot's element target {}, got {}",
                 modelled["member"]["target"], declared["member"]["target"]
             ),
-            // A STRUCTURE target is resolved through the Rust field's type rather than
-            // through the model, so the overlay declares it for its type alone.
-            Some("structure") => assert!(
+            // A STRUCTURE or UNION target is resolved through the Rust field's type rather
+            // than through the model, so the overlay declares it for its type alone.
+            Some("structure" | "union") => assert!(
                 declared["members"].as_object().is_some_and(Map::is_empty),
                 "{shape_id} is restated for its type alone, so it must declare no members"
             ),

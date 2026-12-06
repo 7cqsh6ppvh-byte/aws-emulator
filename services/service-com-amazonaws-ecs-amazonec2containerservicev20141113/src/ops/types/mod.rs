@@ -63,6 +63,7 @@ pub mod describe_tasks_types;
 pub mod disassociate_gateway_from_cluster_types;
 pub mod discover_poll_endpoint_types;
 pub mod execute_command_types;
+pub mod gateway_report_types;
 pub mod get_task_protection_types;
 pub mod instance_launch_template_types;
 pub mod list_account_settings_types;
@@ -202,6 +203,8 @@ pub use disassociate_gateway_from_cluster_types::*;
 pub use discover_poll_endpoint_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use execute_command_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use gateway_report_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_task_protection_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

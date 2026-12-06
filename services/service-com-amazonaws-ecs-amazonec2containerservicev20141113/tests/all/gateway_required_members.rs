@@ -231,9 +231,10 @@ async fn naming_every_required_member_still_creates_and_reads_the_gateway_back()
         "case {case:?}: expected the stored gateway, got {read}"
     );
 
-    // A gateway this account holds none of is still reported MISSING rather than as an
-    // identifier the request left out: the refusals above are about a member that is not there,
-    // not about what the account holds.
+    // A gateway this account holds none of is still refused the one sentence this surface
+    // publishes for a gateway it will not act on, rather than reported as an identifier the
+    // request left out: the refusals above are about a member that is not there, not about what
+    // the account holds.
     let case = "a gateway this account holds none of";
     let (status, body) = answered(
         &router,
@@ -249,7 +250,7 @@ async fn naming_every_required_member_still_creates_and_reads_the_gateway_back()
         body["__type"]
             .as_str()
             .unwrap_or_default()
-            .contains("GatewayNotFoundException"),
-        "case {case:?}: expected a GatewayNotFoundException, got {body}"
+            .contains("AccessDeniedException"),
+        "case {case:?}: expected an AccessDeniedException, got {body}"
     );
 }

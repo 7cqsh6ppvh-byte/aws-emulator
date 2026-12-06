@@ -317,6 +317,113 @@ pub fn subnet_placements<Eng: Send + Sync + 'static>(
         .collect()
 }
 
+/// WHERE the load balancers a gateway manages are placed, and what address family that
+/// placement can carry.
+///
+/// A gateway's load balancers live in subnets of the account's own network, so both answers
+/// are Amazon VPC's records rather than anything this service holds
+/// ([`gateway_elb_placement`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GatewayElbPlacement {
+    /// The subnets the gateway's load balancers are placed in.
+    pub subnets: Vec<String>,
+    /// Whether EVERY one of those subnets carries an IPv6 CIDR block, which is what decides
+    /// whether a load balancer in them can serve IPv6 at all.
+    pub carries_ipv6: bool,
+}
+
+/// Where the load balancers of a gateway created with `requested` subnets are placed, as
+/// Amazon VPC's records answer it.
+///
+/// `GatewayElbNetworkConfiguration$subnets` documents both halves: "The subnets for the load
+/// balancers that the gateway manages. The default is the subnets in the default VPC." So a
+/// create that names subnets is placed in exactly those, and one that names none is placed in
+/// the account's DEFAULT VPC — the network an account has held in every Region since it
+/// existed, which is Amazon EC2's own to materialise
+/// (`ComAmazonawsEc2Amazonec2State::ensure_default_network`), and whose default subnets are
+/// one per Availability Zone of the Region. They are answered in zone order, which is the
+/// order that network's subnets are created in.
+///
+/// [`GatewayElbPlacement::carries_ipv6`] is what the address family of those load balancers
+/// turns on: an Application Load Balancer serves IPv6 only where every subnet it is placed in
+/// has an IPv6 CIDR block (Elastic Load Balancing User Guide, "IP address type"), so a
+/// placement with none can only serve IPv4.
+///
+/// An empty placement means Amazon VPC answered about no subnet at all: the Region holds no
+/// default VPC (the account deleted it, or the Region is outside the catalog) and the create
+/// named none.
+///
+/// LOCK ORDER: this takes the Amazon EC2 store's lock, holds no other while it does, and
+/// hands back owned values — so it is called with NO guard of this service's store held,
+/// exactly as [`subnet_placements`] is.
+pub fn gateway_elb_placement<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    requested: &[String],
+) -> GatewayElbPlacement {
+    let Some(ec2) = ::service_com_amazonaws_ec2_amazonec2::state::service_state(engine) else {
+        // Nothing to resolve the placement against: the gateway is placed where the create
+        // asked for it, and nothing says that placement carries IPv6.
+        return GatewayElbPlacement {
+            subnets: requested.to_vec(),
+            carries_ipv6: false,
+        };
+    };
+    let mut store = ec2.lock();
+    let subnets = if requested.is_empty() {
+        default_vpc_subnets(&mut store, region)
+    } else {
+        requested.to_vec()
+    };
+    // Every subnet, because one without an IPv6 CIDR block is enough to keep the load
+    // balancers IPv4-only — and a placement Amazon VPC resolved nothing for carries nothing.
+    // Which families a subnet has a block for is Amazon EC2's own reading of its record
+    // (`subnet_cidr_families` -> `(ipv4, ipv6)`), so this asks that service rather than
+    // walking the associations here.
+    let carries_ipv6 = !subnets.is_empty()
+        && subnets.iter().all(|subnet| {
+            store.subnets.get(subnet.as_str()).is_some_and(|held| {
+                let (_ipv4, ipv6) =
+                    ::service_com_amazonaws_ec2_amazonec2::state::subnet_cidr_families(held);
+                ipv6
+            })
+        });
+    GatewayElbPlacement {
+        subnets,
+        carries_ipv6,
+    }
+}
+
+/// The default subnets of the account's default VPC in `region`, in zone order.
+///
+/// "When we create a default VPC, we create a default subnet in each Availability Zone in the
+/// Region" (Amazon VPC User Guide, "Default VPCs"), and that network has been the account's
+/// since it existed, so it is materialised on first read by the service that OWNS it rather
+/// than assembled here. A Region whose default VPC the caller deleted, or one outside the
+/// Region catalog, has none and answers with no subnet.
+fn default_vpc_subnets(
+    store: &mut ::service_com_amazonaws_ec2_amazonec2::ComAmazonawsEc2Amazonec2State,
+    region: &str,
+) -> Vec<String> {
+    let Some(vpc_id) = store.ensure_default_network(region) else {
+        return Vec::new();
+    };
+    let mut placed: Vec<(String, String)> = store
+        .subnets
+        .values()
+        .filter(|subnet| subnet.vpc_id.as_deref() == Some(vpc_id.as_str()))
+        .filter(|subnet| subnet.default_for_az == Some(true))
+        .filter_map(|subnet| {
+            Some((
+                subnet.availability_zone.clone()?,
+                subnet.subnet_id.clone()?,
+            ))
+        })
+        .collect();
+    placed.sort();
+    placed.into_iter().map(|(_, subnet)| subnet).collect()
+}
+
 /// The subnets an `awsvpc` placement names, in the order it named them, and an empty list
 /// for a placement that names none — the list [`subnet_placements`] is asked about.
 pub fn configured_subnets(configuration: Option<&NetworkConfiguration>) -> Vec<String> {

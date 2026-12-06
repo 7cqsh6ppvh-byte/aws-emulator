@@ -33,11 +33,13 @@ shape of that name.
 | `Task` | `provisionedCpu`, `provisionedMemory` | `src/ops/types/task_report_types.rs` | `TaskRecord::provisioned_size`, read off the task's own reported size |
 | `TaskDefinition` | `previousStatus` | `src/ops/types/task_definition_report_types.rs` | `TaskDefinitionRecord::transition_view`, the status the revision held when the call arrived |
 | `ManagedScaling` | `scalingApproach` | `src/ops/types/managed_scaling_types.rs` | `crate::state::stored_managed_scaling`, the one rule every path that stores a provider runs |
+| `Gateway` | `resourceManagementType` | `src/ops/types/gateway_report_types.rs` | `GatewayRecord::resource_management_type`, read off the gateway's own provenance by the one projection every gateway read runs |
 
 Each is an open `string`, an `integer` with the `@default 0` its neighbours
-carry, or a structure the snapshot does declare (`Scale`), because nothing
-publishes a value set or a shape for them: whatever the service computes is what
-it reports.
+carry, a structure the snapshot does declare (`Scale`), or an enum the snapshot
+declares and does not carry on that shape (`ResourceManagementType`, which the
+snapshot declares and gives `Service`), because nothing else publishes a value
+set or a shape for them: whatever the service computes is what it reports.
 
 ## 2. A `@required` member the snapshot also gives a `@default`
 
@@ -58,10 +60,11 @@ omits one of those is still refused. They are declared in
 
 Only the shapes those members target, and only as much of each as codegen reads:
 the scalars their type and their `@range`, the enums their values (that is what
-validation enforces), the lists their element target. A STRUCTURE target is
-resolved through the Rust field's type rather than through the model, so the
+validation enforces), the lists their element target. A STRUCTURE or UNION target
+is resolved through the Rust field's type rather than through the model, so the
 overlay declares the shape without restating its members; the modelled type in
-`shared_types.rs` is what that member reads and writes.
+`shared_types.rs` or beside its own operation is what that member reads and
+writes.
 
 ## What is NOT in the overlay
 

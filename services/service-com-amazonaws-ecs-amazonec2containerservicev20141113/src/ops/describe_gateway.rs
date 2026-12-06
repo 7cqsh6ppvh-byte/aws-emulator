@@ -2,7 +2,10 @@
 
 //! @op DescribeGateway
 //! Implemented: the gateway the request names, read back out of this service's state —
-//! the record `CreateGateway` wrote, through its one projection.
+//! the record `CreateGateway` wrote, through its one projection. A reference this account
+//! resolves no gateway for is refused with the one sentence this surface publishes for a
+//! gateway it will not act on, which conflates "you may not" with "there is none"
+//! (`crate::state::GatewayWireRefusal`).
 //!
 //! ## Shape of an operation
 //!
@@ -98,9 +101,10 @@ pub enum DescribeGatewayErrorModeled {
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
-/// (`crate::ops::describe_gateway::DescribeGatewayError`). Wrapping the modeled enum is what
-/// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type DescribeGatewayError = crate::scaffolded::Scaffolded<DescribeGatewayErrorModeled>;
+/// (`crate::ops::describe_gateway::DescribeGatewayError`). It carries the modeled enum, the
+/// scaffold wrapper around it, and this surface's own refusal of a gateway reference it will
+/// not act on ([`crate::state::GatewayWireRefusal`]), whose status the model does not state.
+pub type DescribeGatewayError = crate::state::GatewayRefusable<DescribeGatewayErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -108,7 +112,7 @@ pub type DescribeGatewayError = crate::scaffolded::Scaffolded<DescribeGatewayErr
 /// this operation is implemented.
 impl From<DescribeGatewayErrorModeled> for DescribeGatewayError {
     fn from(modeled: DescribeGatewayErrorModeled) -> Self {
-        crate::scaffolded::Scaffolded::Modeled(modeled)
+        crate::state::GatewayRefusable::Channel(crate::scaffolded::Scaffolded::Modeled(modeled))
     }
 }
 
@@ -174,11 +178,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // whether or not anybody called.
         guard.advance_clock(now);
 
-        let stored = guard.gateway(&input.gateway).ok_or_else(|| {
-            DescribeGatewayErrorModeled::GatewayNotFoundException(GatewayNotFoundException {
-                message: Some(crate::state::GATEWAY_NOT_FOUND_MESSAGE.to_string()),
-            })
-        })?;
+        // A reference this account resolves no gateway of its own for — one it never held,
+        // and one whose lifecycle it has ended — is refused with the ONE sentence this surface
+        // publishes for a gateway it will not act on, which says no more to a caller that may
+        // not see the gateway than to one naming a gateway that is not there. RECORDED
+        // behaviour of this READ, which is why it does not tell the two apart the way the
+        // DELETE of a gateway does (`crate::state::gateway_not_found_message`).
+        let stored = guard
+            .gateway(&input.gateway)
+            .ok_or_else(crate::state::GatewayWireRefusal::reference_denied)?;
         Ok(DescribeGatewayOutput {
             gateway: Some(stored.view()),
         })

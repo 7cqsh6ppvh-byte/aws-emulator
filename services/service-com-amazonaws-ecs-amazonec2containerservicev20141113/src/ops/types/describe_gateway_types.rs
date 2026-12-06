@@ -23,23 +23,9 @@ pub struct DescribeGatewayOutput {
     pub gateway: Option<Gateway>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ecs#Gateway")]
-#[derive(Debug, Clone, Default)]
-pub struct Gateway {
-    pub gateway_arn: Option<String>,
-    pub name: Option<String>,
-    pub status: Option<String>,
-    pub status_reason: Option<String>,
-    pub failures: Option<Vec<GatewayResourceFailure>>,
-    pub infrastructure_role_arn: Option<String>,
-    pub deletion_protection: Option<bool>,
-    pub configuration: Option<DescribeGatewayConfiguration>,
-    pub access_type: Option<String>,
-    pub propagate_tags: Option<String>,
-    pub tags: Option<Vec<Tag>>,
-    pub created_at: Option<::aws_smithy_types::DateTime>,
-    pub updated_at: Option<::aws_smithy_types::DateTime>,
-}
+// `Gateway` itself is declared in `super::gateway_report_types`: Amazon ECS answers with one
+// member this snapshot does not declare, so that shape is generated from this crate's overlay
+// model instead (see `smithy-model/LOCAL-ADDITIONS.md`).
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ecs#GatewayResourceFailure")]
 #[derive(Debug, Clone, Default)]

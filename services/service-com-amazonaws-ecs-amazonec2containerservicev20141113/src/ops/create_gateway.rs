@@ -229,6 +229,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let region = crate::state::request_region(ctx);
+        // WHERE the load balancers this gateway manages are placed, and so what address
+        // family they can serve: the subnets the create named, or — naming none — the
+        // account's default VPC, which is Amazon VPC's record rather than this service's
+        // ("The default is the subnets in the default VPC"). Read BEFORE this service's own
+        // store is locked, which is the lock order that read is held to.
+        let requested_subnets = crate::state::requested_gateway_subnets(&input.configuration);
+        let placement =
+            crate::state::gateway_elb_placement(&*self.engine, &region, &requested_subnets);
         let now = ::std::time::SystemTime::now();
         let mut guard = state.lock();
         // Only the transitions the clock already made due, which were owed at this instant
@@ -269,9 +277,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Every member the request left out takes the value its own doc documents as the
-        // default, and the access type is DERIVED from the scheme that resolution settled
-        // ("The gateway derives this value from its scheme when you create the gateway").
-        let configuration = crate::state::resolved_gateway_configuration(&input.configuration);
+        // default — the network members resolved against the placement above — and the access
+        // type is DERIVED from the scheme that resolution settled ("The gateway derives this
+        // value from its scheme when you create the gateway").
+        let configuration =
+            crate::state::resolved_gateway_configuration(&input.configuration, &placement);
         let access_type = crate::state::gateway_access_type(
             configuration
                 .scheme

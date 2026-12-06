@@ -35,7 +35,7 @@ use crate::ops::types::{
 
 use super::{
     member_name_pattern_violation, reported_instant,
-    ComAmazonawsEcsAmazonec2containerservicev20141113State, ARN_NAMESPACE,
+    ComAmazonawsEcsAmazonec2containerservicev20141113State, GatewayElbPlacement, ARN_NAMESPACE,
 };
 
 /// The CLUSTER ASSOCIATIONS a gateway holds, and the lifecycle the two association operations
@@ -110,9 +110,18 @@ pub const GATEWAY_SCHEME_INTERNAL: &str = "internal";
 /// `HostSharedAlbConfiguration$scheme`: "The default is `internet-facing`."
 pub const DEFAULT_GATEWAY_SCHEME: &str = GATEWAY_SCHEME_INTERNET_FACING;
 
-/// The IP address type one that names none takes —
-/// `GatewayElbNetworkConfiguration$ipAddressType`: "The default is `dualstack`."
+/// The IP address type one that names none takes, where the placement it runs in can carry
+/// it — `GatewayElbNetworkConfiguration$ipAddressType`: "The default is `dualstack`."
 pub const DEFAULT_GATEWAY_IP_ADDRESS_TYPE: &str = "dualstack";
+
+/// The IP address type the load balancers of a gateway placed in subnets that carry no IPv6
+/// CIDR block run.
+///
+/// An Application Load Balancer serves IPv6 only where every subnet it is placed in has an
+/// IPv6 CIDR block (Elastic Load Balancing User Guide, "IP address type"), so the documented
+/// `dualstack` default is not a family such a placement can run: the gateway reports the one
+/// its load balancers actually serve ([`resolved_gateway_configuration`]).
+pub const IPV4_GATEWAY_IP_ADDRESS_TYPE: &str = "ipv4";
 
 /// The desync mitigation mode one that names none takes —
 /// `HostSharedAlbConfiguration$httpDesync`: "The default is `defensive`."
@@ -159,11 +168,6 @@ pub const INFRASTRUCTURE_ROLE_BLANK_MESSAGE: &str = "InfrastructureRoleArn can n
 /// sentence — the whole of it fixed, since the rule names both values it allows.
 pub const GATEWAY_LISTENER_MESSAGE: &str = "The gateway supports only HTTPS at port 443.";
 
-/// `GatewayNotFoundException$message` for a reference that names no gateway of this account
-/// and Region: the fixed sentence of the class, worded as every other missing resource of this
-/// service is ("Cluster not found.").
-pub const GATEWAY_NOT_FOUND_MESSAGE: &str = "Gateway not found.";
-
 /// `GatewayNotFoundException$message` for a DELETE that addresses a gateway this account held
 /// and has already deleted.
 ///
@@ -171,9 +175,9 @@ pub const GATEWAY_NOT_FOUND_MESSAGE: &str = "Gateway not found.";
 /// carried after it — as this service's other delete-time not-found refusals are worded
 /// ([`super::daemon_not_found_message`]) — because the gateway it names is not there to report
 /// anything else about, and the identifier is the only thing a client can match the refusal
-/// back to when it is deleting several gateways at once. The READS of a gateway state the
-/// class's own sentence instead ([`GATEWAY_NOT_FOUND_MESSAGE`]): the sentence belongs to the
-/// call that was refused, not to the store it looked in.
+/// back to when it is deleting several gateways at once. Every OTHER gateway operation
+/// publishes the one conflated refusal instead ([`GATEWAY_REFERENCE_DENIED_MESSAGE`]): it is
+/// the DELETE that tells a gateway this account ended the lifecycle of from one it never held.
 pub fn gateway_not_found_message(reference: &str) -> String {
     format!("Gateway not found: {}", reference.trim())
 }
@@ -183,9 +187,10 @@ pub fn gateway_not_found_message(reference: &str) -> String {
 ///
 /// ONE sentence covering both a caller that may not act on the gateway and a gateway that is
 /// not there, so a refused call tells a caller nothing about what another account holds and a
-/// caller cannot probe for gateways it cannot see. RECORDED behaviour of this surface, and the
-/// same sentence it refuses an association of a gateway with a cluster with
-/// ([`crate::service::refusal_wording::gateways`]), which is why it is stated once here.
+/// caller cannot probe for gateways it cannot see. RECORDED behaviour of this surface — what a
+/// read, an update and a delete of a reference this account resolves nothing for are each
+/// answered with — and the same sentence it refuses an association of a gateway with a cluster
+/// with ([`crate::service::refusal_wording::gateways`]), which is why it is stated once here.
 pub const GATEWAY_REFERENCE_DENIED_MESSAGE: &str = "You are not authorized to perform this \
                                                    operation on the specified gateway, or it \
                                                    does not exist.";
@@ -276,6 +281,18 @@ pub fn gateway_access_type(scheme: &str) -> &'static str {
     }
 }
 
+/// The subnets a requested gateway configuration names for the load balancers the gateway
+/// manages, and an empty list for one that names none — the list the placement those load
+/// balancers run in is resolved from ([`crate::state::gateway_elb_placement`]).
+pub fn requested_gateway_subnets(configuration: &GatewayConfiguration) -> Vec<String> {
+    let GatewayConfiguration::hostSharedAlb(requested) = configuration;
+    requested
+        .network_configuration
+        .as_ref()
+        .and_then(|network| network.subnets.clone())
+        .unwrap_or_default()
+}
+
 /// The configuration a gateway RUNS, resolved from the one the request asked for: every member
 /// it named kept as it named it, and every member it left out filled in with the value that
 /// member's own doc documents as the default.
@@ -284,8 +301,23 @@ pub fn gateway_access_type(scheme: &str) -> &'static str {
 /// model states them as facts of the gateway ("The port that the load balancer listener uses
 /// is 443", "The protocol for the load balancer listener is `HTTPS`"), and a request naming
 /// any other is refused before this runs ([`gateway_listener_violation`]).
+///
+/// The network configuration is resolved against the account's own network rather than from
+/// the request alone, because both of its defaults are properties of WHERE the gateway's load
+/// balancers run ([`placement`], read out of Amazon VPC's records by
+/// [`crate::state::gateway_elb_placement`]):
+///
+/// * `subnets` — "The subnets for the load balancers that the gateway manages. The default is
+///   the subnets in the default VPC", so a create that names none runs in that network's
+///   subnets, and the gateway reports the subnets it runs in;
+/// * `ipAddressType` — "The default is `dualstack`", which is the family the load balancers
+///   take where that placement can carry IPv6; a placement whose subnets carry no IPv6 CIDR
+///   block can only serve IPv4 ([`IPV4_GATEWAY_IP_ADDRESS_TYPE`]), so that is the family the
+///   gateway reports. A value the request NAMED is kept whatever the placement is: the
+///   default applies only to a member the caller left out.
 pub fn resolved_gateway_configuration(
     configuration: &GatewayConfiguration,
+    placement: &GatewayElbPlacement,
 ) -> DescribeGatewayAlbConfiguration {
     let GatewayConfiguration::hostSharedAlb(requested) = configuration;
     let HostSharedAlbConfiguration {
@@ -300,14 +332,23 @@ pub fn resolved_gateway_configuration(
         test_traffic_rules,
     } = requested.clone();
     let network_configuration = network_configuration.unwrap_or_default();
+    let subnets = match network_configuration.subnets {
+        Some(named) if !named.is_empty() => named,
+        _ => placement.subnets.clone(),
+    };
+    let default_ip_address_type = if placement.carries_ipv6 {
+        DEFAULT_GATEWAY_IP_ADDRESS_TYPE
+    } else {
+        IPV4_GATEWAY_IP_ADDRESS_TYPE
+    };
     DescribeGatewayAlbConfiguration {
         network_configuration: Some(GatewayElbNetworkConfiguration {
             inbound_security_group: network_configuration.inbound_security_group,
-            subnets: network_configuration.subnets,
+            subnets: (!subnets.is_empty()).then_some(subnets),
             ip_address_type: Some(
                 network_configuration
                     .ip_address_type
-                    .unwrap_or_else(|| DEFAULT_GATEWAY_IP_ADDRESS_TYPE.to_string()),
+                    .unwrap_or_else(|| default_ip_address_type.to_string()),
             ),
         }),
         scheme: Some(scheme.unwrap_or_else(|| DEFAULT_GATEWAY_SCHEME.to_string())),
@@ -368,6 +409,18 @@ pub struct GatewayRecord {
 }
 
 impl GatewayRecord {
+    /// Who manages this gateway (`Gateway$resourceManagementType`, the enum
+    /// `ResourceManagementType` this model declares: "CUSTOMER" or "ECS").
+    ///
+    /// Every gateway this store holds came from `CreateGateway`, the caller's own create, so
+    /// it is the customer's ([`super::RESOURCE_MANAGEMENT_CUSTOMER`]) — the same reading this
+    /// service gives a service it holds (`ServiceRecord::resource_management_type`), where an
+    /// Amazon ECS-managed one comes from a different create. Read by the one projection every
+    /// gateway read reports through, so no two reads can disagree about one gateway.
+    pub fn resource_management_type(&self) -> &'static str {
+        super::RESOURCE_MANAGEMENT_CUSTOMER
+    }
+
     /// The `Gateway` every gateway read reports this record through.
     ///
     /// `statusReason` and `failures` are what a gateway in a FAILURE state carries
@@ -390,6 +443,7 @@ impl GatewayRecord {
             tags: Some(self.tags.clone()),
             created_at: Some(self.created_at),
             updated_at: Some(self.updated_at),
+            resource_management_type: Some(self.resource_management_type().to_string()),
         }
     }
 

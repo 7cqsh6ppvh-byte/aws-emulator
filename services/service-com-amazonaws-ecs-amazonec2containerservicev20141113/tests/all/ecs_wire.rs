@@ -1257,11 +1257,30 @@ pub(crate) fn ec2_element(xml: &str, name: &str, case: &str) -> String {
 
 /// The text of the FIRST `<name>` element of an XML body — an `ec2Query` or `awsQuery`
 /// response — and `None` for a body carrying none, such as the console of a guest that has
-/// written nothing yet. [`ec2_element`] is the form for an element that must be there.
+/// written nothing yet. [`ec2_element`] is the form for an element that must be there, and
+/// [`xml_elements`] the form for a body that repeats the element.
 pub(crate) fn xml_element(xml: &str, name: &str) -> Option<String> {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
     let start = xml.find(&open)? + open.len();
     let end = xml[start..].find(&close)? + start;
     Some(xml[start..end].to_string())
+}
+
+/// EVERY `<name>` element of such a body, in the order it carries them — what a listing
+/// answers with one entry per resource it reports.
+pub(crate) fn xml_elements(xml: &str, name: &str) -> Vec<String> {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let mut found = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find(&open) {
+        let from = start + open.len();
+        let Some(end) = rest[from..].find(&close) else {
+            break;
+        };
+        found.push(rest[from..from + end].to_string());
+        rest = &rest[from + end + close.len()..];
+    }
+    found
 }

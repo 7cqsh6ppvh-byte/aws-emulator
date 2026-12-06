@@ -7,10 +7,11 @@
 //!
 //! 1. A gateway is a persisted, ACCOUNT-scoped record whose configuration is RESOLVED from
 //!    the request: every member the request leaves out takes the value its own model doc
-//!    documents as the default (`scheme` internet-facing, `ipAddressType` dualstack,
-//!    `maxAlbCount` 10, `httpDesync` defensive, `deletionProtection` true, `propagateTags`
-//!    GATEWAY), the listener is the one the model allows (port 443, `HTTPS`), and a created
-//!    gateway manages no load balancer yet (`currentAlbCount` 0).
+//!    documents as the default (`scheme` internet-facing, `maxAlbCount` 10, `httpDesync`
+//!    defensive, `deletionProtection` true, `propagateTags` GATEWAY), the listener is the one
+//!    the model allows (port 443, `HTTPS`), and a created gateway manages no load balancer yet
+//!    (`currentAlbCount` 0). The two network members whose defaults come from WHERE the
+//!    gateway's load balancers run are the subject of [`crate::gateway_network_placement`].
 //! 2. `accessType` is DERIVED from the resolved scheme — an `internet-facing` gateway is
 //!    `PUBLIC`, an `internal` one `PRIVATE` — and never taken from the request.
 //! 3. A created gateway is `ACTIVE` straight away, and is addressed afterwards by its name
@@ -39,14 +40,20 @@ use crate::express_gateway_services::infrastructure_role;
 const ACTIVE: &str = "ACTIVE";
 
 /// The documented defaults a create applies, from the member docs of
-/// `CreateGatewayRequest`/`HostSharedAlbConfiguration`/`GatewayElbNetworkConfiguration` ("The
-/// default is `internet-facing`", "The default is `dualstack`", "The default is 10", "The
-/// default is `defensive`", "The default is true", "The default is GATEWAY").
+/// `CreateGatewayRequest`/`HostSharedAlbConfiguration` ("The default is `internet-facing`",
+/// "The default is 10", "The default is `defensive`", "The default is true", "The default is
+/// GATEWAY").
 const DEFAULT_SCHEME: &str = "internet-facing";
-const DEFAULT_IP_ADDRESS_TYPE: &str = "dualstack";
 const DEFAULT_MAX_ALB_COUNT: i64 = 10;
 const DEFAULT_HTTP_DESYNC: &str = "defensive";
 const DEFAULT_PROPAGATE_TAGS: &str = "GATEWAY";
+
+/// The IP address type the load balancers of a gateway whose placement carries no IPv6 CIDR
+/// block run: a create that names no subnets is placed in the account's default VPC, whose
+/// subnets carry none, so the documented `dualstack` default is not a family those load
+/// balancers could serve. The rule itself is the subject of
+/// [`crate::gateway_network_placement`].
+const IPV4_PLACEMENT_IP_ADDRESS_TYPE: &str = "ipv4";
 
 /// The ONE listener a gateway serves — `HostSharedAlbConfiguration$port`: "The port that the
 /// load balancer listener uses is 443. The gateway supports only HTTPS at port 443."
@@ -63,8 +70,14 @@ const NAME_REQUIRED: &str = "GatewayName must be provided.";
 /// The sentence an `infrastructureRoleArn` that names no role is refused with.
 const ROLE_BLANK: &str = "InfrastructureRoleArn can not be blank.";
 
-/// The fixed sentence a gateway this account holds none of is reported with.
-const GATEWAY_NOT_FOUND: &str = "Gateway not found.";
+/// The fixed sentence a gateway reference this account resolves nothing for is reported with:
+/// ONE sentence for a caller that may not act on the gateway and for a gateway that is not
+/// there, so a caller cannot probe for gateways it cannot see.
+const REFERENCE_DENIED: &str = "You are not authorized to perform this operation on the \
+                               specified gateway, or it does not exist.";
+
+/// The error code such a refusal carries.
+const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
 
 /// The sentence a repeat of a gateway name that is not the same create is refused with.
 const NOT_IDEMPOTENT: &str = "Creation of gateway was not idempotent.";
@@ -154,7 +167,7 @@ async fn a_created_gateway_is_stored_with_the_documented_defaults() {
             propagate_tags: None,
             tags: &[],
             scheme: DEFAULT_SCHEME,
-            ip_address_type: DEFAULT_IP_ADDRESS_TYPE,
+            ip_address_type: IPV4_PLACEMENT_IP_ADDRESS_TYPE,
             max_alb_count: DEFAULT_MAX_ALB_COUNT,
             http_desync: DEFAULT_HTTP_DESYNC,
             access_type: "PUBLIC",
@@ -198,7 +211,7 @@ async fn a_created_gateway_is_stored_with_the_documented_defaults() {
             propagate_tags: None,
             tags: &[],
             scheme: "internal",
-            ip_address_type: DEFAULT_IP_ADDRESS_TYPE,
+            ip_address_type: IPV4_PLACEMENT_IP_ADDRESS_TYPE,
             max_alb_count: DEFAULT_MAX_ALB_COUNT,
             http_desync: DEFAULT_HTTP_DESYNC,
             access_type: "PRIVATE",
@@ -231,7 +244,7 @@ async fn a_created_gateway_is_stored_with_the_documented_defaults() {
             propagate_tags: None,
             tags: &[],
             scheme: DEFAULT_SCHEME,
-            ip_address_type: DEFAULT_IP_ADDRESS_TYPE,
+            ip_address_type: IPV4_PLACEMENT_IP_ADDRESS_TYPE,
             max_alb_count: DEFAULT_MAX_ALB_COUNT,
             http_desync: "monitor",
             access_type: "PUBLIC",
@@ -393,13 +406,29 @@ async fn a_created_gateway_is_stored_with_the_documented_defaults() {
                      {configuration}"
                 );
             }
-            for member in ["inboundSecurityGroup", "subnets"] {
-                assert_eq!(
-                    configuration["networkConfiguration"][member],
-                    row.configuration["networkConfiguration"][member],
-                    "case {case:?}: expected {member} as the request spelled it, got \
+            assert_eq!(
+                configuration["networkConfiguration"]["inboundSecurityGroup"],
+                row.configuration["networkConfiguration"]["inboundSecurityGroup"],
+                "case {case:?}: expected inboundSecurityGroup as the request spelled it, got \
+                 {configuration}"
+            );
+            // The subnets the gateway's load balancers run in: the ones the request named, or
+            // — naming none — the account's default VPC's, which is the documented default
+            // ([`crate::gateway_network_placement`] is where that rule is pinned).
+            let reported_subnets = &configuration["networkConfiguration"]["subnets"];
+            match &row.configuration["networkConfiguration"]["subnets"] {
+                Value::Array(named) => assert_eq!(
+                    reported_subnets,
+                    &Value::Array(named.clone()),
+                    "case {case:?}: expected the subnets the request named, got \
                      {configuration}"
-                );
+                ),
+                _ => assert!(
+                    reported_subnets
+                        .as_array()
+                        .is_some_and(|subnets| !subnets.is_empty()),
+                    "case {case:?}: expected the default VPC's subnets, got {configuration}"
+                ),
             }
         }
     }
@@ -487,8 +516,8 @@ async fn a_gateway_request_the_service_cannot_serve_is_refused_and_stores_nothin
             case: "a gateway this account holds none of",
             operation: "DescribeGateway",
             request: json!({ "gateway": "nothing-holds-this" }),
-            code: "GatewayNotFoundException",
-            message: GATEWAY_NOT_FOUND.to_string(),
+            code: ACCESS_DENIED_CODE,
+            message: REFERENCE_DENIED.to_string(),
         },
         RefusalCase {
             case: "an ARN naming another Region's gateway",
@@ -526,14 +555,15 @@ async fn a_gateway_request_the_service_cannot_serve_is_refused_and_stores_nothin
         );
 
         // A refused create stores nothing: the name it asked for is still free, so the
-        // describe of it reports the class's missing-gateway sentence.
+        // describe of it is refused the one sentence this surface publishes for a gateway it
+        // will not act on.
         if row.operation == "CreateGateway" {
             let name = row.request["name"].as_str().unwrap_or_default().to_string();
             let (code, message) =
                 refusal(&router, "DescribeGateway", json!({ "gateway": name }), case).await;
             assert_eq!(
                 (code.as_str(), message.as_str()),
-                ("GatewayNotFoundException", GATEWAY_NOT_FOUND),
+                (ACCESS_DENIED_CODE, REFERENCE_DENIED),
                 "case {case:?}: expected a refused create to have stored nothing, got {code} \
                  with {message:?}"
             );
