@@ -318,7 +318,14 @@ pub async fn invoke(
     // reported an error, is the trigger's own failure and is the issuing operation's to
     // report ([`super::invoke`]).
     match super::invoke(ctx, &dispatch).await? {
-        Verdict::Answered(_) | Verdict::NoVerdict(_) => Ok(()),
+        Verdict::Answered(_) => Ok(()),
+        // An invocation that did not REACH the function delivered nothing: this trigger is the
+        // WHOLE delivery path of the medium it serves — the pool "routes all email
+        // notifications ... to a Lambda function" and sends none itself (this service's model)
+        // — so there is no other channel the message could have gone out over. The issuing
+        // operation reports the trigger's failure rather than announcing a delivery that was
+        // never made.
+        Verdict::NoVerdict(message) => Err(Failure::NotInvokable(message)),
     }
 }
 

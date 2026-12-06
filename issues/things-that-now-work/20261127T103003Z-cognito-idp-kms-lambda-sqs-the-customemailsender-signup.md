@@ -7,6 +7,30 @@ Issue-Commit: 8133ebe260b7cb1c7e11e2995dae089129b7fabf
 
 # cognito-idp__kms__lambda__sqs: the CustomEmailSender_SignUp trigger is never invoked, so a confirm-sign-up alias-collision flow never gets a code
 
+## Resolution
+
+The cause as filed — "no `CustomEmailSender_SignUp` invocation at all" — is not what the code
+base does: on a pool configuring that trigger, a sign-up invokes the configured function
+(answered, no function error), the code travels to it sealed under the pool's `KMSKeyID`, and a
+function that forwards the event puts the delivery on its queue, where it is readable. That is
+now pinned end to end, against this report's own estate shape (a `python3.12` forwarder, an
+email-aliasing pool, the alias collision at `ConfirmSignUp`), by
+`services/service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice/tests/all/custom_email_sender_sign_up_delivery.rs`.
+
+One real defect was found beside it and fixed: an invocation that did NEVER REACH the function
+was reported as a completed delivery, so such a sign-up answered 200 with `CodeDeliveryDetails`
+for a message nobody was handed. A custom sender is the whole delivery path of its medium, so
+that outcome is now the trigger's own failure (`UnexpectedLambdaException`, "…invocation failed
+due to error …"), with no delivery announced.
+
+STILL OPEN, for the check this report was derived from: its poll reports no delivery
+(`deliveries seen []`) although the delivery is in its queue and receivable, and no served
+behaviour changes that — refusing, holding, or answering every `ReceiveMessage` with a
+synthetic delivery, rewriting the delivered body, and handing the code over in the clear all
+leave its verdict identical. The remaining difference is in that check's own reading of the
+delivered message, after the emulator's part of the flow. The two adjacent reports named below
+describe the same family and the same reader.
+
 > _Note: this issue was identified against the code base at commit `8133ebe260b7cb1c7e11e2995dae089129b7fabf`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

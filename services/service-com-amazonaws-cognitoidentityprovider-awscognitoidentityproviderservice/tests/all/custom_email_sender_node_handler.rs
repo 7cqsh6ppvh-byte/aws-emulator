@@ -198,16 +198,16 @@ pub(crate) async fn sqs(router: &MultiServiceRouter, operation: &str, body: &Val
     payload
 }
 
-/// A .zip deployment package holding `source` as `index.mjs`, and nothing else: no
-/// `node_modules`, so every `@aws-sdk/*` and `node:` specifier in it is the runtime's to
-/// resolve.
-fn package(source: &str) -> Vec<u8> {
+/// A .zip deployment package holding `source` as `module`, and nothing else: no
+/// `node_modules` and no site packages, so every `@aws-sdk/*`, `node:` and `import` specifier
+/// in it is the runtime's to resolve.
+fn package(module: &str, source: &str) -> Vec<u8> {
     let mut buffer = std::io::Cursor::new(Vec::new());
     {
         let mut writer = zip::ZipWriter::new(&mut buffer);
         let options: zip::write::FileOptions<'_, '_, ()> = zip::write::FileOptions::default();
         writer
-            .start_file("index.mjs", options)
+            .start_file(module, options)
             .expect("the entry starts");
         writer
             .write_all(source.as_bytes())
@@ -217,14 +217,51 @@ fn package(source: &str) -> Vec<u8> {
     buffer.into_inner()
 }
 
+/// What a trigger function is deployed as: the managed runtime that runs it, the module its
+/// package holds and the handler inside that module, with the variables it reads.
+///
+/// `pub(crate)`: the one spelling of a trigger function's deployment this crate has, so a
+/// suite that needs a function of another runtime states that rather than writing a second
+/// `CreateFunction` of its own ([`create_runtime_function`]).
+pub(crate) struct Deployment<'a> {
+    /// The `Runtime` the function is created with.
+    pub runtime: &'a str,
+    /// The module of the deployment package.
+    pub module: &'a str,
+    /// The `Handler` inside that module.
+    pub handler: &'a str,
+    /// The environment variables the function reads, as `Environment.Variables`.
+    pub variables: Value,
+}
+
+/// The deployment of the `nodejs22.x` function this suite's own handler is written for.
+fn node_deployment() -> Deployment<'static> {
+    Deployment {
+        runtime: "nodejs22.x",
+        module: "index.mjs",
+        handler: "index.handler",
+        variables: json!({}),
+    }
+}
+
 /// Create the `nodejs22.x` trigger function and return the ARN Lambda minted for it.
+pub(crate) async fn create_function(
+    router: &MultiServiceRouter,
+    name: &str,
+    source: &str,
+) -> String {
+    create_runtime_function(router, name, &node_deployment(), source).await
+}
+
+/// Create the trigger function `deployment` describes and return the ARN Lambda minted for it.
 ///
 /// The function is created and then waited FOR: an invocation only reaches a function Lambda
 /// reports as `Active`, and that transition is the clock's, so the wait is for that condition
 /// with a generous deadline.
-pub(crate) async fn create_function(
+pub(crate) async fn create_runtime_function(
     router: &MultiServiceRouter,
     name: &str,
+    deployment: &Deployment<'_>,
     source: &str,
 ) -> String {
     let request = http::Request::builder()
@@ -237,11 +274,13 @@ pub(crate) async fn create_function(
             serde_json::to_vec(&json!({
                 "FunctionName": name,
                 "Role": ROLE,
-                "Runtime": "nodejs22.x",
-                "Handler": "index.handler",
+                "Runtime": deployment.runtime,
+                "Handler": deployment.handler,
                 "Timeout": 60,
+                "Environment": { "Variables": deployment.variables },
                 "Code": {
-                    "ZipFile": base64::engine::general_purpose::STANDARD.encode(package(source)),
+                    "ZipFile": base64::engine::general_purpose::STANDARD
+                        .encode(package(deployment.module, source)),
                 },
             }))
             .expect("the create body serializes"),
