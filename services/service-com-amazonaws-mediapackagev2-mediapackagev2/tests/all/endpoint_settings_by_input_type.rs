@@ -101,7 +101,11 @@ fn force_endpoint_error() -> Value {
 /// A manifest's `FilterConfiguration` carrying nothing but a pinned multiview combination
 /// — the `Layout` and the `Sources`, in tile order, that `MultiviewFilterConfiguration`
 /// declares as its two required members.
-fn pin(layout: &str, sources: &[&str]) -> Value {
+///
+/// `pub(crate)` because it is the ONE builder this crate's suites share for a pin
+/// (`multiview_configuration_validation` pins the endpoints its channel-update rows read
+/// through it), so no suite needs a second copy.
+pub(crate) fn pin(layout: &str, sources: &[&str]) -> Value {
     json!({"Multiview": {"Layout": layout, "Sources": sources}})
 }
 

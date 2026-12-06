@@ -13,6 +13,10 @@
 //! neither of its lists may repeat an entry, and each available source must name a
 //! channel of the same group whose input type and output locking mode a tile source may
 //! have.
+//! A replacement offer is also judged against the channel's STORED origin endpoints: a
+//! manifest of one may pin itself to one combination of the offer, and an offer that no
+//! longer serves such a pin is refused `ConflictException` (409, `RESOURCE_IN_USE`) rather
+//! than stored, since both endpoint writers refuse to write exactly that state.
 //! The read-only `AttachedMultiviewChannels` member is DERIVED from the group after the
 //! write, as on every other channel reader, since an update neither adds nor removes an
 //! attachment.
@@ -296,6 +300,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // which they cannot do while a borrow of one channel is alive.
         let stored_etag = channel.etag.clone();
         let stored_input_type = channel.input_type.clone();
+        // Whether the submitted offer would leave one of THIS channel's stored origin
+        // endpoints pinned to a combination it no longer serves. Read here, while the
+        // addressed channel is in hand, and acted on below once every refusal about the
+        // request and the group has been decided.
+        let breaks_stored_pin = input
+            .multiview_configuration
+            .as_ref()
+            .is_some_and(|requested| {
+                crate::state::stored_pin_outside_multiview_offer(channel, requested)
+            });
 
         // The precondition, resolved through the ONE rule every conditional writer of this
         // service shares (`crate::state::stale_entity_tag_rejection`): a presented entity
@@ -357,6 +371,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(|multiview| crate::state::multiview_source_violation(group, multiview))
         {
             return Err(UpdateChannelErrorModeled::ValidationException(violation).into());
+        }
+        // An offer this channel's own origin endpoints are already pinned against is the
+        // other half of the relationship the endpoint writers resolve: a manifest of a
+        // stored endpoint may pin itself to one combination of this channel's offer, and
+        // both `CreateOriginEndpoint` and `UpdateOriginEndpoint` refuse a pin the offer
+        // does not serve. So an offer that no longer serves a stored pin is refused here
+        // rather than assigned, because assigning it would leave the store holding an
+        // endpoint whose pin names a layout or a source its channel does not have — the
+        // state those two writers refuse to write, and the inconsistency the model's
+        // `ConflictException` describes. The same reasoning as the two sibling
+        // dangling-reference refusals this service already answers (a channel still listed
+        // as a multiview source on `DeleteChannel`, a harvested manifest on
+        // `UpdateOriginEndpoint`), and the same `RESOURCE_IN_USE` discriminator.
+        if breaks_stored_pin {
+            return Err(UpdateChannelErrorModeled::ConflictException(
+                crate::state::pinned_multiview_combination_in_use(),
+            )
+            .into());
         }
 
         // Only the members `UpdateChannelRequest` binds are editable; everything else

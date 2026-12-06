@@ -19,6 +19,12 @@
 //! 3. Each of the two lists names a set, so an entry may appear at most once ("Each layout
 //!    must appear at most once"): a repeat is `MULTIVIEW_DUPLICATE_SOURCE` /
 //!    `MULTIVIEW_DUPLICATE_LAYOUT`.
+//! 4. The offer is what the channel's OWN origin endpoints pin their manifests against
+//!    (`MultiviewFilterConfiguration$Layout`: "This layout must be one of the
+//!    `AvailableLayouts` of the channel that this origin endpoint is on"; `Sources`: "Each
+//!    channel must be one of the `AvailableSources`"), so a write that replaced it with an
+//!    offer no longer serving a stored pin is refused `ConflictException` (409,
+//!    `RESOURCE_IN_USE`) — the write would leave a reference pointing at nothing.
 //!
 //! Each rule is asserted on `CreateChannel` and on `UpdateChannel`, which write the same
 //! member, and every refusal is asserted to have written nothing.
@@ -26,6 +32,7 @@
 use serde_json::{json, Value};
 
 use crate::channel_lifecycle::{error_type, Emulator};
+use crate::endpoint_settings_by_input_type::pin;
 
 /// The group the tables operate in.
 const GROUP: &str = "mv-group";
@@ -635,6 +642,378 @@ async fn each_multiview_list_admits_an_entry_at_most_once() {
                     );
                 }
             }
+        }
+    }
+}
+
+// =============================================================================
+// RULE 4 — the offer a channel update stores still serves the pins the channel's own
+// origin endpoints hold
+// =============================================================================
+
+/// The CMAF channels the multiview channel of the rows below offers as tiles. Three, so a
+/// replacement offer can drop a source a pin names, one it does not, or both.
+const PIN_SOURCES: [&str; 3] = ["pin-a", "pin-b", "pin-c"];
+
+/// The layouts it offers, taken from [`LAYOUTS`]: a two-tile and a three-tile one
+/// (`MultiviewLayoutType`'s own doc states the tile count of every value), so a pin can
+/// name either tile count.
+const PIN_LAYOUTS: [&str; 2] = [LAYOUTS[0], LAYOUTS[2]];
+
+/// One manifest of an origin endpoint — the two members a pinned manifest of either family
+/// this suite publishes carries: the name it is published under and, when the row pins it,
+/// the filter block holding the combination.
+fn manifest(name: &str, pinned: Option<Value>) -> Value {
+    let mut manifest = json!({"ManifestName": name});
+    if let Some(filter) = pinned {
+        manifest["FilterConfiguration"] = filter;
+    }
+    manifest
+}
+
+/// A `CreateOriginEndpoint` / `UpdateOriginEndpoint` body publishing `hls` HLS manifests
+/// and `dash` DASH manifests under a CMAF container — the two families an endpoint of a
+/// multiview channel may carry, since the model refuses low-latency HLS manifests, MSS
+/// manifests and the ISM container there.
+fn endpoint_publishing(hls: Vec<Value>, dash: Vec<Value>) -> Value {
+    let mut body = json!({"ContainerType": "CMAF"});
+    if !hls.is_empty() {
+        body["HlsManifests"] = Value::Array(hls);
+    }
+    if !dash.is_empty() {
+        body["DashManifests"] = Value::Array(dash);
+    }
+    body
+}
+
+/// One row of the stored-pin table: the endpoints the multiview channel holds, the
+/// replacement offer the update submits, and whether that update has to be refused.
+struct OfferCase {
+    label: &'static str,
+    /// Each origin endpoint the row seeds, as the body it is created with — which is also
+    /// the body the row RE-SUBMITS once the channel update has answered.
+    endpoints: Vec<Value>,
+    sources: Vec<&'static str>,
+    layouts: Vec<&'static str>,
+    /// Whether a stored pin would stop resolving against the replacement offer.
+    refused: bool,
+}
+
+/// The rows span what the rule generalises over: which half of the offer the replacement
+/// drops (a layout, a source, both), whether the dropped entry is one a pin names, the
+/// pinned layout's tile count, where the pinned manifest sits in its list, which manifest
+/// family carries it, which endpoint of the channel holds it, and an endpoint that pins
+/// nothing at all.
+fn offer_cases() -> Vec<OfferCase> {
+    // The two combinations the seeded offer serves: the two-tile layout over its first two
+    // sources, and the three-tile layout over all three.
+    let two_tile = || pin(PIN_LAYOUTS[0], &PIN_SOURCES[..2]);
+    let three_tile = || pin(PIN_LAYOUTS[1], &PIN_SOURCES);
+    let one_pinned_hls = |pinned: Value| {
+        vec![endpoint_publishing(
+            vec![manifest("index", Some(pinned))],
+            vec![],
+        )]
+    };
+    [
+        (
+            "the stored offer re-submitted unchanged",
+            one_pinned_hls(two_tile()),
+            PIN_SOURCES.to_vec(),
+            PIN_LAYOUTS.to_vec(),
+            false,
+        ),
+        (
+            "the same offer with both lists reordered",
+            one_pinned_hls(two_tile()),
+            vec![PIN_SOURCES[2], PIN_SOURCES[1], PIN_SOURCES[0]],
+            vec![PIN_LAYOUTS[1], PIN_LAYOUTS[0]],
+            false,
+        ),
+        (
+            "an offer that drops a source no pin names",
+            one_pinned_hls(two_tile()),
+            PIN_SOURCES[..2].to_vec(),
+            PIN_LAYOUTS.to_vec(),
+            false,
+        ),
+        (
+            "an offer that drops a layout no pin names",
+            one_pinned_hls(two_tile()),
+            PIN_SOURCES.to_vec(),
+            vec![PIN_LAYOUTS[0]],
+            false,
+        ),
+        (
+            "an offer that adds another layout the model declares",
+            one_pinned_hls(two_tile()),
+            PIN_SOURCES.to_vec(),
+            vec![PIN_LAYOUTS[0], PIN_LAYOUTS[1], LAYOUTS[4]],
+            false,
+        ),
+        (
+            "an endpoint that pins nothing, under an offer cut to one source and layout",
+            vec![endpoint_publishing(vec![manifest("index", None)], vec![])],
+            vec![PIN_SOURCES[0]],
+            vec![PIN_LAYOUTS[1]],
+            false,
+        ),
+        (
+            "two endpoints whose pins the offer still serves",
+            vec![
+                endpoint_publishing(vec![manifest("index", Some(two_tile()))], vec![]),
+                endpoint_publishing(vec![manifest("index", Some(three_tile()))], vec![]),
+            ],
+            PIN_SOURCES.to_vec(),
+            vec![PIN_LAYOUTS[0], PIN_LAYOUTS[1], LAYOUTS[5]],
+            false,
+        ),
+        (
+            "an offer that drops the pinned layout",
+            one_pinned_hls(two_tile()),
+            PIN_SOURCES.to_vec(),
+            vec![PIN_LAYOUTS[1]],
+            true,
+        ),
+        (
+            "an offer that drops the pin's first source",
+            one_pinned_hls(two_tile()),
+            vec![PIN_SOURCES[1], PIN_SOURCES[2]],
+            PIN_LAYOUTS.to_vec(),
+            true,
+        ),
+        (
+            "an offer that drops the pin's second source",
+            one_pinned_hls(two_tile()),
+            vec![PIN_SOURCES[0], PIN_SOURCES[2]],
+            PIN_LAYOUTS.to_vec(),
+            true,
+        ),
+        (
+            "an offer that drops the pinned layout and a pinned source at once",
+            one_pinned_hls(two_tile()),
+            vec![PIN_SOURCES[0]],
+            vec![PIN_LAYOUTS[1]],
+            true,
+        ),
+        (
+            "a three-tile pin whose layout the offer drops",
+            one_pinned_hls(three_tile()),
+            PIN_SOURCES.to_vec(),
+            vec![PIN_LAYOUTS[0]],
+            true,
+        ),
+        (
+            "a pin on the endpoint's second HLS manifest",
+            vec![endpoint_publishing(
+                vec![
+                    manifest("plain", None),
+                    manifest("tiled", Some(pin(PIN_LAYOUTS[0], &PIN_SOURCES[1..]))),
+                ],
+                vec![],
+            )],
+            PIN_SOURCES[..2].to_vec(),
+            PIN_LAYOUTS.to_vec(),
+            true,
+        ),
+        (
+            "a pin on a DASH manifest",
+            vec![endpoint_publishing(
+                vec![],
+                vec![manifest("dash", Some(two_tile()))],
+            )],
+            PIN_SOURCES.to_vec(),
+            vec![PIN_LAYOUTS[1]],
+            true,
+        ),
+        (
+            "a second endpoint of the same channel holds the pin",
+            vec![
+                endpoint_publishing(vec![manifest("index", None)], vec![]),
+                endpoint_publishing(
+                    vec![manifest(
+                        "index",
+                        Some(pin(PIN_LAYOUTS[0], &[PIN_SOURCES[0], PIN_SOURCES[2]])),
+                    )],
+                    vec![],
+                ),
+            ],
+            PIN_SOURCES[..2].to_vec(),
+            PIN_LAYOUTS.to_vec(),
+            true,
+        ),
+    ]
+    .into_iter()
+    .map(|(label, endpoints, sources, layouts, refused)| OfferCase {
+        label,
+        endpoints,
+        sources,
+        layouts,
+        refused,
+    })
+    .collect()
+}
+
+/// Assert one answer is the 409 a channel write that would strand a stored pin earns: the
+/// modeled `ConflictException` envelope, the `RESOURCE_IN_USE` discriminator, and a
+/// sentence that names what the caller has to change first rather than any identifier it
+/// sent.
+fn assert_pin_conflict(case: &str, answer: &(u16, Value), identifiers: &[&str]) {
+    let (status, body) = answer;
+    assert_eq!(
+        *status, 409,
+        "case {case:?}: expected 409, got {status} {body}"
+    );
+    assert_eq!(
+        error_type(body),
+        "ConflictException",
+        "case {case:?}: expected a ConflictException envelope, got {body}"
+    );
+    assert_eq!(
+        body.get("ConflictExceptionType").and_then(Value::as_str),
+        Some("RESOURCE_IN_USE"),
+        "case {case:?}: expected the RESOURCE_IN_USE discriminator, got {body}"
+    );
+    assert!(
+        message(body).contains("you must first update the origin endpoints"),
+        "case {case:?}: the refusal must name what has to change first, got {:?}",
+        message(body)
+    );
+    for identifier in identifiers {
+        assert!(
+            !message(body).contains(identifier),
+            "case {case:?}: no refusal of this service echoes a caller's identifier, but the \
+             message names {identifier:?}: {:?}",
+            message(body)
+        );
+    }
+}
+
+/// RULE 4 — an offer a channel update stores has to serve every pinned combination the
+/// channel's own origin endpoints already hold: an offer that no longer does is refused
+/// 409 `RESOURCE_IN_USE` and nothing is written, and one that still does is stored.
+///
+/// Whichever way the update answered, the invariant asserted after it is the same: each
+/// endpoint still reports the manifest set it was created with, and re-submitting that same
+/// set through `UpdateOriginEndpoint` is still accepted — so the store never holds an
+/// endpoint whose pin the endpoint writers themselves would refuse to write.
+#[tokio::test]
+async fn a_channel_update_keeps_an_offer_its_endpoints_pins_resolve_against() {
+    for (index, case) in offer_cases().into_iter().enumerate() {
+        let label = case.label;
+        let emulator = Emulator::new();
+        let group = format!("pinned-group-{index}");
+        let channel = "tiled";
+
+        let (status, body) = emulator.create_group(&group, json!({})).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: CreateChannelGroup expected 200, got {status} {body}"
+        );
+        for source in PIN_SOURCES {
+            let (status, body) = emulator
+                .create_channel(&group, source, json!({"InputType": "CMAF"}))
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: seeding source {source} expected 200, got {status} {body}"
+            );
+        }
+        let (status, created_channel) = emulator
+            .create_channel(
+                &group,
+                channel,
+                json!({
+                    "InputType": "MULTIVIEW",
+                    "MultiviewConfiguration": multiview(&PIN_SOURCES, &PIN_LAYOUTS),
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: CreateChannel expected 200, got {status} {created_channel}"
+        );
+        let stored_offer = created_channel["MultiviewConfiguration"].clone();
+        let stored_etag = created_channel["ETag"].clone();
+
+        // (name, the body it was created with, the create's own projection of it)
+        let mut endpoints: Vec<(String, Value, Value)> = Vec::new();
+        for (slot, body) in case.endpoints.iter().enumerate() {
+            let name = format!("pinned-endpoint-{slot}");
+            let (status, created) = emulator
+                .create_endpoint(&group, channel, &name, body.clone())
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: CreateOriginEndpoint {name} expected 200, got {status} {created}"
+            );
+            endpoints.push((name, body.clone(), created));
+        }
+
+        let replacement = multiview(&case.sources, &case.layouts);
+        let answer = emulator
+            .update_channel(
+                &group,
+                channel,
+                json!({"MultiviewConfiguration": replacement}),
+                &[],
+            )
+            .await;
+
+        let (status, read) = emulator.get_channel(&group, channel).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: GetChannel expected 200, got {status} {read}"
+        );
+        match case.refused {
+            true => {
+                assert_pin_conflict(label, &answer, &[group.as_str(), channel]);
+                assert_eq!(
+                    read["MultiviewConfiguration"], stored_offer,
+                    "case {label:?}: a refused update must leave the stored offer alone, got \
+                     {read}"
+                );
+                assert_eq!(
+                    read["ETag"], stored_etag,
+                    "case {label:?}: a refused update must commit nothing, got {read}"
+                );
+            }
+            false => {
+                let (status, updated) = &answer;
+                assert_eq!(
+                    *status, 200,
+                    "case {label:?}: expected 200, got {status} {updated}"
+                );
+                assert_eq!(
+                    read["MultiviewConfiguration"],
+                    multiview(&case.sources, &case.layouts),
+                    "case {label:?}: the read must report the stored offer, got {read}"
+                );
+            }
+        }
+
+        for (name, submitted, created) in &endpoints {
+            let (status, read_endpoint) = emulator.get_endpoint(&group, channel, name).await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: GetOriginEndpoint {name} expected 200, got {status} \
+                 {read_endpoint}"
+            );
+            for family in ["HlsManifests", "DashManifests"] {
+                assert_eq!(
+                    read_endpoint[family], created[family],
+                    "case {label:?}: {name} must still report the {family} the create stored, \
+                     got {read_endpoint}"
+                );
+            }
+            let (status, resubmitted) = emulator
+                .update_endpoint(&group, channel, name, submitted.clone(), &[])
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: re-submitting {name}'s own manifest set must still be \
+                 accepted, got {status} {resubmitted}"
+            );
         }
     }
 }

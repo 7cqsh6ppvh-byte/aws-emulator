@@ -158,6 +158,28 @@ pub fn harvested_manifest_in_use() -> ConflictException {
     }
 }
 
+/// The 409 an update answers while an origin endpoint of the channel it names still pins a
+/// manifest to a multiview combination the submitted offer would not serve.
+///
+/// `RESOURCE_IN_USE`, the same discriminator the refusals above use: a stored pin is a use
+/// of the channel's offer, and the write would leave that pin naming a layout or a source
+/// the channel no longer has. The sentence names what has to change first and, like every
+/// refusal here, neither the caller's names nor how many pins there are — nor WHICH part of
+/// the combination the new offer drops, because what the caller has to do about it is the
+/// same either way.
+pub fn pinned_multiview_combination_in_use() -> ConflictException {
+    ConflictException {
+        message: Some(
+            "The channel you tried to update has origin endpoints that pin manifests to \
+             multiview combinations the multiview configuration you requested doesn't \
+             offer. If you want to update this channel, you must first update the origin \
+             endpoints that pin those combinations"
+                .to_string(),
+        ),
+        conflict_exception_type: Some("RESOURCE_IN_USE".to_string()),
+    }
+}
+
 /// The 409 a create answers when the name it was given is already taken.
 ///
 /// `RESOURCE_ALREADY_EXISTS`, and resource-agnostic: mediapackagev2 states the collision

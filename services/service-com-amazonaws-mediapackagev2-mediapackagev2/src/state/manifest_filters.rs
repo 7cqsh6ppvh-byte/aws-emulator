@@ -11,7 +11,11 @@
 //! materialised window — which is why none of them can be a model constraint, and the
 //! model names one `ValidationExceptionType` per failure. Both writers of an endpoint's
 //! manifest set (`CreateOriginEndpoint` and `UpdateOriginEndpoint`) read them, so the two
-//! cannot disagree about which filter configurations an endpoint can be stored with.
+//! cannot disagree about which filter configurations an endpoint can be stored with — and
+//! the writer of the OTHER half of the multiview relationship (`UpdateChannel`, which
+//! replaces the parent channel's offer) reads the same verdict against the endpoints
+//! already stored ([`stored_pin_outside_multiview_offer`]), so neither side can leave the
+//! store holding a pin the other would refuse.
 
 use super::*;
 
@@ -56,23 +60,63 @@ pub fn submitted_filter_configurations<'a>(
     dash_manifests: Option<&'a [CreateDashManifestConfiguration]>,
     mss_manifests: Option<&'a [CreateMssManifestConfiguration]>,
 ) -> Vec<SubmittedFilterConfiguration<'a>> {
-    let per_family: [Vec<Option<&'a FilterConfiguration>>; ManifestFamily::ALL.len()] =
-        ManifestFamily::ALL.map(|family| match family {
-            ManifestFamily::Hls => family_filters(hls_manifests, |manifest| {
+    filter_configurations(ManifestFamily::ALL.map(|family| match family {
+        ManifestFamily::Hls => family_filters(hls_manifests, |manifest| {
+            manifest.filter_configuration.as_ref()
+        }),
+        ManifestFamily::LowLatencyHls => family_filters(low_latency_hls_manifests, |manifest| {
+            manifest.filter_configuration.as_ref()
+        }),
+        ManifestFamily::Dash => family_filters(dash_manifests, |manifest| {
+            manifest.filter_configuration.as_ref()
+        }),
+        ManifestFamily::Mss => family_filters(mss_manifests, |manifest| {
+            manifest.filter_configuration.as_ref()
+        }),
+    }))
+}
+
+/// Every `FilterConfiguration` an origin endpoint is STORED with, in the same order
+/// [`submitted_filter_configurations`] reads a request's — so one reading of a filter set
+/// judges both the set a request carries and the set the store already holds, and the two
+/// cannot disagree about which combinations an endpoint is pinned to.
+///
+/// The stored manifests are the materialised (`Get*`) projections the endpoint's writers
+/// persisted, and each family's filter block is read off its own list, exactly as the
+/// submitted set is.
+pub fn stored_filter_configurations(
+    endpoint: &OriginEndpoint,
+) -> Vec<SubmittedFilterConfiguration<'_>> {
+    filter_configurations(ManifestFamily::ALL.map(|family| match family {
+        ManifestFamily::Hls => {
+            family_filters(Some(endpoint.hls_manifests.as_slice()), |manifest| {
                 manifest.filter_configuration.as_ref()
-            }),
-            ManifestFamily::LowLatencyHls => {
-                family_filters(low_latency_hls_manifests, |manifest| {
-                    manifest.filter_configuration.as_ref()
-                })
-            }
-            ManifestFamily::Dash => family_filters(dash_manifests, |manifest| {
+            })
+        }
+        ManifestFamily::LowLatencyHls => family_filters(
+            Some(endpoint.low_latency_hls_manifests.as_slice()),
+            |manifest| manifest.filter_configuration.as_ref(),
+        ),
+        ManifestFamily::Dash => {
+            family_filters(Some(endpoint.dash_manifests.as_slice()), |manifest| {
                 manifest.filter_configuration.as_ref()
-            }),
-            ManifestFamily::Mss => family_filters(mss_manifests, |manifest| {
+            })
+        }
+        ManifestFamily::Mss => {
+            family_filters(Some(endpoint.mss_manifests.as_slice()), |manifest| {
                 manifest.filter_configuration.as_ref()
-            }),
-        });
+            })
+        }
+    }))
+}
+
+/// The filter blocks of a whole manifest set, flattened into one list in
+/// [`ManifestFamily::ALL`] order and, within a family, in list order — the ONE place an
+/// entry's family and position are attached to its block, so a refusal names the same
+/// member path however the set was obtained.
+fn filter_configurations<'a>(
+    per_family: [Vec<Option<&'a FilterConfiguration>>; ManifestFamily::ALL.len()],
+) -> Vec<SubmittedFilterConfiguration<'a>> {
     ManifestFamily::ALL
         .into_iter()
         .zip(per_family)
@@ -220,6 +264,27 @@ pub fn multiview_filter_violation(
         }
     }
     None
+}
+
+/// Whether any origin endpoint of `channel` is STORED with a pinned multiview combination
+/// that `replacement` would not serve — the question a write replacing the channel's own
+/// multiview offer is refused by.
+///
+/// A pin is a reference from a stored endpoint INTO its channel's offer
+/// ([`multiview_filter_violation`]), so the channel writer owns the other half of the same
+/// relationship the endpoint writers own: replacing the offer with one that no longer
+/// serves a stored pin would leave that pin naming a layout or a source its channel does
+/// not have — the state those writers refuse to write, so the service cannot be left
+/// holding it by a write from the other side either. The verdict is the WHOLE reading the
+/// endpoint writers apply, taken against the replacement offer, so what an endpoint may be
+/// stored with and what a channel may be left offering can never disagree.
+pub fn stored_pin_outside_multiview_offer(
+    channel: &Channel,
+    replacement: &MultiviewConfiguration,
+) -> bool {
+    channel.origin_endpoints.values().any(|endpoint| {
+        multiview_filter_violation(replacement, &stored_filter_configurations(endpoint)).is_some()
+    })
 }
 
 /// The first egress time delay a request carries that the endpoint's startover window
