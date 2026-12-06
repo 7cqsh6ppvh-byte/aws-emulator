@@ -317,6 +317,16 @@ impl Provisioner {
             Self::MskConfiguration => {
                 describe_msk_configuration(ctx, region, physical_resource_id).await
             }
+            // And `GetClusterPolicy` reads the attached policy back, by the ARN of the cluster
+            // it is on — which is this resource's physical id.
+            Self::MskClusterPolicy => {
+                Box::pin(describe_msk_cluster_policy(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             Self::MqBroker => describe_mq_broker(ctx, region, physical_resource_id).await,
             // And `DescribeConfiguration` reads a configuration back, by the id that service
             // minted for it.

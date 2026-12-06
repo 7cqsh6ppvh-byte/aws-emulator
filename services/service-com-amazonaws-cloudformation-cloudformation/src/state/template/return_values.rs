@@ -977,6 +977,10 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
             MSK_CONFIGURATION_REVISION_CREATION_TIME,
             MSK_CONFIGURATION_REVISION_NUMBER,
         ],
+        // A cluster policy publishes the one read-only property its schema states: the version
+        // Amazon MSK holds the attached policy at. Its `Ref` is the cluster the policy is on,
+        // which is the resource's identity rather than an attribute.
+        MSK_CLUSTER_POLICY => &[MSK_CLUSTER_POLICY_CURRENT_VERSION],
         MQ_BROKER => &["Arn"],
         // An Amazon MQ configuration publishes the ARN and the id that service minted for it
         // beside the number of its LATEST revision.

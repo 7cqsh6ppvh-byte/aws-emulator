@@ -1285,6 +1285,14 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
         KINESIS_RESOURCE_POLICY => {
             Some(crate::state::provisioner::kinesis_resources::RESOURCE_POLICY_ARN)
         }
+        // An `AWS::MSK::ClusterPolicy` declares no name at all either: the resource IS the
+        // attachment of one policy to one Amazon MSK cluster, and every call on it carries that
+        // cluster's ARN — so the `ClusterArn` its declaration states is what identifies it (the
+        // type's primary identifier, which is what its `Ref` returns), and a generated
+        // `<stack>-<logical id>-<unique id>` would name no attachment.
+        MSK_CLUSTER_POLICY => {
+            Some(crate::state::provisioner::MSK_CLUSTER_POLICY_CLUSTER_ARN)
+        }
         // Amazon Location Service spells each resource's name member with the resource's own
         // noun rather than with the CloudFormation type's last segment: `CreatePlaceIndex`
         // takes an `IndexName`, `CreateRouteCalculator` a `CalculatorName`,

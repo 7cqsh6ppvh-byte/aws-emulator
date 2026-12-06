@@ -162,6 +162,7 @@ use super::template::{
     LOCATION_ROUTE_CALCULATOR, LOCATION_TRACKER, LOCATION_TRACKER_CONSUMER,
     MEDIAPACKAGEV2_CHANNEL, MEDIAPACKAGEV2_CHANNEL_GROUP, MEDIAPACKAGEV2_CHANNEL_POLICY,
     MEDIAPACKAGEV2_ORIGIN_ENDPOINT, MEDIAPACKAGEV2_ORIGIN_ENDPOINT_POLICY,
+    MSK_CLUSTER_POLICY,
     MWAA_ENVIRONMENT, NEPTUNE_GRAPH_GRAPH,
     NEPTUNE_GRAPH_GRAPH_SNAPSHOT,
     NETWORK_SECURITY_MANAGER_POLICY, NETWORK_SECURITY_MANAGER_RULE,
@@ -1003,7 +1004,9 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // Amazon MSK
     "AWS::MSK::BatchScramSecret",
     "AWS::MSK::Cluster",
-    "AWS::MSK::ClusterPolicy",
+    // The resource-based policy on such a cluster, attached in the owning service
+    // (`super::provisioner`), which keys it by the cluster its declaration names.
+    MSK_CLUSTER_POLICY,
     "AWS::MSK::Configuration",
     "AWS::MSK::Replicator",
     "AWS::MSK::ServerlessCluster",

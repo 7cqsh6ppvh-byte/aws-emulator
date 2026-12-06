@@ -1965,6 +1965,26 @@ pub const MSK_SERVERLESS_CLUSTER: &str = "AWS::MSK::ServerlessCluster";
 /// this type too: what a completed stack reports is what `CreateConfiguration` answered.
 pub const MSK_CONFIGURATION: &str = "AWS::MSK::Configuration";
 
+/// The type of the resource-based POLICY an Amazon MSK cluster carries, declared in that same
+/// `MSK` namespace.
+///
+/// The resource IS the attachment of one policy to one cluster: its schema states the cluster
+/// the policy is on (`ClusterArn`) and the document (`Policy`), and marks the version the
+/// attached policy is at read-only. So "Ref returns the cluster ARN" — the type's primary
+/// identifier, a value its own declaration states — and `Fn::GetAtt` reads that version, which
+/// only Amazon MSK can mint ([`MSK_CLUSTER_POLICY_CURRENT_VERSION`]). This is the type
+/// [`crate::state::provisioning`] attaches in Amazon MSK itself, whose `PutClusterPolicy`
+/// answers the version the policy is stored at — and THAT, not the value computed before the
+/// attachment, is what the stack reports for it.
+pub const MSK_CLUSTER_POLICY: &str = "AWS::MSK::ClusterPolicy";
+
+/// The `Fn::GetAtt` attribute an [`MSK_CLUSTER_POLICY`] publishes the version of the attached
+/// policy at, as the arm that attaches it names the member
+/// ([`crate::state::provisioner::MSK_CLUSTER_POLICY_CURRENT_VERSION`]) — so the catalogue of
+/// return values and that arm cannot name the same value differently.
+pub const MSK_CLUSTER_POLICY_CURRENT_VERSION: &str =
+    crate::state::provisioner::MSK_CLUSTER_POLICY_CURRENT_VERSION;
+
 /// The `Fn::GetAtt` attribute an [`MSK_CONFIGURATION`] publishes the creation instant of its
 /// latest revision at, as the type spells the nested read.
 pub const MSK_CONFIGURATION_REVISION_CREATION_TIME: &str = "LatestRevision.CreationTime";

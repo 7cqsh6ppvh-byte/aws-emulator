@@ -466,8 +466,8 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // rolled-back`, whose reasons read `Resource handler returned message: "[ClientRequestToken:
     // …] <the service's sentence> (Service: Kafka, Status Code: 400, Request ID: …) (SDK Attempt
     // Count: …)…" (RequestToken: …, HandlerErrorCode: InvalidRequest)`). Every type this
-    // emulator provisions over this signing name is that service's (the two cluster types and
-    // the configuration).
+    // emulator provisions over this signing name is that service's (the two cluster types, the
+    // configuration and the policy attached to a cluster).
     ("kafka", "Kafka", SdkDiagnostic::Attempts),
     // Amazon Kinesis Data Streams' SDK names it `Kinesis` — that model's own `sdkId`
     // (`smithy_query(query="service_info")` on that service's model), which is also the

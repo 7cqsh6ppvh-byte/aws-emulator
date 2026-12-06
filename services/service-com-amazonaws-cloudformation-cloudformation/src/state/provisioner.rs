@@ -547,7 +547,7 @@ use super::template::{
     LOCATION_TRACKER_CONSUMER_IDENTITY,
     MASTER_USER_SECRET_ARN_ATTRIBUTE,
     MEDIACONVERT_CERTIFICATE_ASSOCIATION,
-    MQ_BROKER, MQ_CONFIGURATION, MSK_CLUSTER, MSK_CONFIGURATION,
+    MQ_BROKER, MQ_CONFIGURATION, MSK_CLUSTER, MSK_CLUSTER_POLICY, MSK_CONFIGURATION,
     MSK_CONFIGURATION_REVISION_CREATION_TIME, MSK_CONFIGURATION_REVISION_DESCRIPTION,
     MSK_CONFIGURATION_REVISION_NUMBER,
     MSK_SERVERLESS_CLUSTER, MWAA_ENVIRONMENT, NEPTUNE_GRAPH_GRAPH, NEPTUNE_GRAPH_GRAPH_SNAPSHOT,
@@ -1051,6 +1051,12 @@ pub(super) enum Provisioner {
     /// offer fails the resource instead of reporting a configuration no cluster could be
     /// given.
     MskConfiguration,
+    /// `AWS::MSK::ClusterPolicy`: the resource-based policy a cluster of that service carries,
+    /// which `PutClusterPolicy` attaches to the cluster its declaration names and
+    /// `DeleteClusterPolicy` takes off again. The resource IS the attachment, so its identity is
+    /// that cluster's ARN — which the declaration itself states — the put is its create and its
+    /// update alike, and what it publishes is the VERSION Amazon MSK stored the document at.
+    MskClusterPolicy,
     MqBroker,
     /// `AWS::AmazonMQ::Configuration`: the engine configuration document a broker of that
     /// service can be given, which `CreateConfiguration` creates under the name the
@@ -2344,6 +2350,7 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
         MSK_CLUSTER => Some(Provisioner::MskCluster),
         MSK_SERVERLESS_CLUSTER => Some(Provisioner::MskServerlessCluster),
         MSK_CONFIGURATION => Some(Provisioner::MskConfiguration),
+        MSK_CLUSTER_POLICY => Some(Provisioner::MskClusterPolicy),
         MQ_BROKER => Some(Provisioner::MqBroker),
         MQ_CONFIGURATION => Some(Provisioner::MqConfiguration),
         RDS_DB_INSTANCE => Some(Provisioner::RdsDbInstance),
@@ -3004,6 +3011,11 @@ impl Provisioner {
             // minted for it.
             Self::MskConfiguration => {
                 delete_msk_configuration(ctx, region, physical_resource_id).await
+            }
+            // A cluster policy is taken off the cluster its physical id names, which is the
+            // cluster the declaration attached it to.
+            Self::MskClusterPolicy => {
+                delete_msk_cluster_policy(ctx, region, physical_resource_id).await
             }
             Self::MqBroker => delete_mq_broker(ctx, region, physical_resource_id).await,
             // And a configuration by its own, addressed by the id Amazon MQ minted for it.

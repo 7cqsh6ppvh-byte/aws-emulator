@@ -80,7 +80,10 @@ impl Provisioner {
         // refusal rather than something it says about one kind of refusal.
         if matches!(
             self,
-            Self::MskCluster | Self::MskServerlessCluster | Self::MskConfiguration
+            Self::MskCluster
+                | Self::MskServerlessCluster
+                | Self::MskConfiguration
+                | Self::MskClusterPolicy
         ) {
             return format!("[{MSK_HANDLER_REQUEST_TOKEN_LABEL}: {token}] {message}");
         }

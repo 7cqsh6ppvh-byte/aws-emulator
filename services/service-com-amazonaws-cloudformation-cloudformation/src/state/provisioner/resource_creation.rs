@@ -410,6 +410,13 @@ impl Provisioner {
             // `AWS::MSK::Configuration` publishes no `Tags` property — a configuration is not
             // a taggable Amazon MSK resource — so no tags are propagated to one.
             Self::MskConfiguration => create_msk_configuration(ctx, region, resource).await,
+            // `AWS::MSK::ClusterPolicy` publishes no `Tags` property either — the resource is
+            // an attachment, which Amazon MSK holds no tags on — so no tags are propagated to
+            // one. The create is the put of the document the declaration states, onto the
+            // cluster it names.
+            Self::MskClusterPolicy => {
+                put_msk_cluster_policy(ctx, region, resource, &resource.properties).await
+            }
             Self::MqBroker => create_mq_broker(ctx, region, resource, propagated).await,
             // A configuration is created by its own call and then given the document the
             // declaration states, which is a revision of it.

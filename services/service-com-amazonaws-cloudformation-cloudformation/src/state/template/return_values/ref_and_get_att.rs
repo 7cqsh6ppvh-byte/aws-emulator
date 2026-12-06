@@ -4459,6 +4459,20 @@ pub(crate) fn return_values(
             );
             (arn, attributes)
         }
+        // "Ref returns the cluster ARN" for the POLICY attached to one: the resource is the
+        // attachment, so its identity is the cluster its declaration names, which the naming
+        // rules read out of that declaration ([`super::declared_name_property`]). Its one
+        // published attribute is the VERSION the attached policy is at, which only Amazon MSK
+        // mints — so what is computed here is a stand-in for a value only that service can
+        // report, and `super::provisioning` re-points it at the version `PutClusterPolicy`
+        // answered when it attached the document.
+        MSK_CLUSTER_POLICY => {
+            attributes.insert(
+                MSK_CLUSTER_POLICY_CURRENT_VERSION.to_string(),
+                service_assigned_document(name, MSK_CLUSTER_POLICY_CURRENT_VERSION),
+            );
+            (name.to_string(), attributes)
+        }
         // "Ref returns the Amazon MQ broker ID"; Fn::GetAtt: Arn ("the broker's ARN").
         // Amazon MQ MINTS that id — `CreateBroker` takes a broker NAME and answers with the
         // `brokerId` it generated — so a declaration reports an identifier of Amazon MQ's

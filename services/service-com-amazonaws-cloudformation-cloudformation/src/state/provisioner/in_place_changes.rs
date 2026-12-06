@@ -1319,6 +1319,16 @@ impl Provisioner {
                     .await
                     .map(Some)
             }
+            // An Amazon MSK cluster policy is stored by `PutClusterPolicy` whether or not the
+            // cluster already carries one — that call "creates or updates the MSK cluster
+            // policy specified by the cluster Amazon Resource Name (ARN) in the request" — so
+            // that one call is this type's update as well as its create, and a changed document
+            // reaches the cluster the policy is on rather than replacing the attachment. The
+            // `ClusterArn` is the resource's own identity, so a declaration restating it asks
+            // for a DIFFERENT attachment and is create-only.
+            Self::MskClusterPolicy => put_msk_cluster_policy(ctx, region, resource, declared)
+                .await
+                .map(Some),
             // Every property of an `AWS::Kinesis::Stream` but its `Name` is one Amazon Kinesis
             // Data Streams changes on a stream that goes on existing, each through a call of
             // its own — the retention window, the shard count, the capacity mode, the

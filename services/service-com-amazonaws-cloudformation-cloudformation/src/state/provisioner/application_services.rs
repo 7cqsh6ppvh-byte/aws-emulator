@@ -14,6 +14,11 @@ pub(crate) use databases_and_networks::*;
 // this module is the one path to it.
 mod msk_configuration;
 pub(crate) use msk_configuration::*;
+// The Amazon MSK CLUSTER POLICY arm, whose attach, read, delete and published version are a
+// concern of their own beside that service's cluster and configuration types; re-exported the
+// same way, so this module is the one path to it.
+mod msk_cluster_policy;
+pub(crate) use msk_cluster_policy::*;
 // The Amazon MQ CONFIGURATION arm, whose create, delete and published revision are a concern
 // of their own beside that service's broker type; re-exported the same way, so this module is
 // the one path to it.
