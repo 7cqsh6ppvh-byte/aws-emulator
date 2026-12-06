@@ -620,3 +620,121 @@ async fn a_send_to_an_unknown_instance_is_an_authorization_failure() {
         "case \"the live instance\": a refused send must record nothing anywhere"
     );
 }
+
+/// RULE: the `eventTimestamp` a send carries is the stamp the event is recorded with and
+/// every later read reports unchanged — for EVERY instant the member admits — and the
+/// service's own clock stamps only an event whose request carried no stamp.
+#[tokio::test]
+async fn the_event_timestamp_a_send_carries_is_the_one_every_read_reports() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+
+    // The rows span the instants the member admits, and the absence of one.
+    //
+    // SOURCE: `SendDataIntegrationEventRequest$eventTimestamp` is a bare `Timestamp` with
+    // no `@range` — "The timestamp (in epoch seconds) associated with the event. If not
+    // provided, it will be assigned with current timestamp" — and restJson1 carries a
+    // timestamp as epoch seconds, so an instant before the epoch, the epoch itself, a
+    // fractional second and a far-future instant are all values a client can send.
+    let rows: [(&str, Option<Value>, Option<f64>); 8] = [
+        ("one second before the epoch", Some(json!(-1)), Some(-1.0)),
+        (
+            "a fractional instant before the epoch",
+            Some(json!(-0.5)),
+            Some(-0.5),
+        ),
+        (
+            "the start of the twentieth century",
+            Some(json!(-2_208_988_800_i64)),
+            Some(-2_208_988_800.0),
+        ),
+        ("the epoch itself", Some(json!(0)), Some(0.0)),
+        (
+            "an instant of the recent past",
+            Some(json!(1_700_000_000_i64)),
+            Some(1_700_000_000.0),
+        ),
+        (
+            "a fractional instant of the recent past",
+            Some(json!(1_700_000_000.25)),
+            Some(1_700_000_000.25),
+        ),
+        (
+            "an instant far in the future",
+            Some(json!(4_102_444_800_i64)),
+            Some(4_102_444_800.0),
+        ),
+        ("no stamp at all", None, None),
+    ];
+
+    for (case, stamp, expected) in rows {
+        let mut request = json!({
+            "eventType": "scn.data.forecast",
+            "eventGroupId": format!("group-{case}"),
+            "data": "{\"id\": \"one\"}",
+        });
+        if let Some(stamp) = stamp.clone() {
+            request["eventTimestamp"] = stamp;
+        }
+
+        let (status, body) = emulator.send_event(&instance_id, request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: SendDataIntegrationEvent expected 200, got {status} with {body}"
+        );
+        let event_id = body
+            .get("eventId")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case:?}: the send carried no eventId: {body}"))
+            .to_string();
+
+        // The event READ reports the stamp the request named, not the instant of the send.
+        let (status, body) = emulator.get_event(&instance_id, &event_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetDataIntegrationEvent expected 200, got {status} with {body}"
+        );
+        let read = body
+            .get("event")
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case:?}: the read carried no event: {body}"));
+        let actual = read.get("eventTimestamp").and_then(Value::as_f64);
+        match expected {
+            Some(sent) => assert_eq!(
+                actual,
+                Some(sent),
+                "case {case:?}: the caller's eventTimestamp must be recorded as sent, got \
+                 {actual:?} in {read}"
+            ),
+            // A send that named no stamp is stamped by the service, which is still a
+            // timestamp of this send and not of any value the request carried.
+            None => assert!(
+                actual.is_some_and(|stamp| stamp > 0.0),
+                "case {case:?}: an unstamped event must be stamped by the service, got \
+                 {actual:?} in {read}"
+            ),
+        }
+
+        // The listing answers the same stored record the read does, and reading changes
+        // nothing a later reader sees: the second read reports the same stamp.
+        let listed = emulator.listed_events(case, &instance_id).await;
+        let from_listing = listed
+            .iter()
+            .find(|event| event.get("eventId").and_then(Value::as_str) == Some(&event_id))
+            .unwrap_or_else(|| panic!("case {case:?}: the sent event is not listed: {listed:?}"));
+        assert_eq!(
+            from_listing.get("eventTimestamp").and_then(Value::as_f64),
+            actual,
+            "case {case:?}: the listing must report the stamp the read does, got \
+             {from_listing}"
+        );
+        let (_, body) = emulator.get_event(&instance_id, &event_id).await;
+        assert_eq!(
+            body.get("event")
+                .and_then(|event| event.get("eventTimestamp"))
+                .and_then(Value::as_f64),
+            actual,
+            "case {case:?}: the stored stamp must be stable across reads, got {body}"
+        );
+    }
+}

@@ -281,7 +281,10 @@ impl InstanceRecord {
 }
 
 /// A `SystemTime` as the modelled timestamp type.
-fn as_date_time(time: SystemTime) -> ::aws_smithy_types::DateTime {
+///
+/// Public because it is also how a handler expresses an instant of the emulator's own
+/// clock as the modelled timestamp a record holds, rather than converting in two places.
+pub fn as_date_time(time: SystemTime) -> ::aws_smithy_types::DateTime {
     ::aws_smithy_types::DateTime::from(time)
 }
 
@@ -741,7 +744,13 @@ pub struct DataIntegrationEventRecord {
     pub event_id: String,
     pub event_type: String,
     pub event_group_id: String,
-    pub event_timestamp: SystemTime,
+    /// The event's stamp, held as the MODELLED timestamp type rather than as a
+    /// `SystemTime`: unlike every server-stamped time in this store, this one is a value
+    /// the REQUEST may carry, and the modelled member is an unconstrained `Timestamp`, so
+    /// an instant before the Unix epoch is one a client can legitimately send and a read
+    /// must report unchanged. Keeping the modelled value means no instant the model admits
+    /// can be lost between the send and the reads.
+    pub event_timestamp: ::aws_smithy_types::DateTime,
     /// Set only for the event type that targets a data-lake dataset directly; the model
     /// makes the member optional for exactly that reason.
     pub dataset_target_details: Option<DataIntegrationEventDatasetTargetDetails>,
@@ -755,7 +764,7 @@ impl DataIntegrationEventRecord {
             event_id: self.event_id.clone(),
             event_type: self.event_type.clone(),
             event_group_id: self.event_group_id.clone(),
-            event_timestamp: as_date_time(self.event_timestamp),
+            event_timestamp: self.event_timestamp,
             dataset_target_details: self.dataset_target_details.clone(),
         }
     }

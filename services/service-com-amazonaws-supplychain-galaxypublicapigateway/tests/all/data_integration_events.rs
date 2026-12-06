@@ -30,7 +30,7 @@ use service_com_amazonaws_supplychain_galaxypublicapigateway::ops::types::{
     DATA_INTEGRATION_EVENT_DATASET_OPERATION_TYPE_VALUES, DATA_INTEGRATION_EVENT_TYPE_VALUES,
 };
 use service_com_amazonaws_supplychain_galaxypublicapigateway::state::{
-    data_integration_event_key, service_state, DataIntegrationEventRecord,
+    as_date_time, data_integration_event_key, service_state, DataIntegrationEventRecord,
     MAX_DATA_INTEGRATION_EVENTS_PER_INSTANCE,
 };
 use service_com_amazonaws_supplychain_galaxypublicapigateway::EmulatedService;
@@ -135,7 +135,9 @@ impl Emulator {
             event_id: event.event_id.clone(),
             event_type: event.event_type.clone(),
             event_group_id: event.event_group_id.clone(),
-            event_timestamp: SystemTime::UNIX_EPOCH + Duration::from_secs(event.timestamp_secs),
+            event_timestamp: as_date_time(
+                SystemTime::UNIX_EPOCH + Duration::from_secs(event.timestamp_secs),
+            ),
             dataset_target_details: event.dataset_target_details.clone(),
         };
         service_state(&*self.engine)

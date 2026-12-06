@@ -318,11 +318,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         // "The timestamp (in epoch seconds) associated with the event. If not provided, it
-        // will be assigned with current timestamp" (the member's own documentation).
+        // will be assigned with current timestamp" (the member's own documentation). The
+        // wall clock therefore stamps ONLY an event whose request carried no stamp: a stamp
+        // the request DID carry is recorded exactly as sent, for every instant the
+        // unconstrained modelled `Timestamp` admits — an instant before the Unix epoch
+        // included, which is why the record holds the modelled timestamp itself.
         let event_timestamp = input
             .event_timestamp
-            .and_then(|stamp| ::std::time::SystemTime::try_from(stamp).ok())
-            .unwrap_or(now);
+            .unwrap_or_else(|| crate::state::as_date_time(now));
         let record = crate::state::DataIntegrationEventRecord {
             instance_id: input.instance_id.clone(),
             event_id: event_id.clone(),
